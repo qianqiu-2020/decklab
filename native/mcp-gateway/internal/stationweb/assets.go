@@ -20,6 +20,16 @@ import (
 	"sync"
 )
 
+// Only finished printing projects are downloadable. Keep source models out
+// of the static directory, including when adding a new tray or preview.
+var rackDownloads = map[string]string{
+	"/static/wiring/u4f-kit.3mf":       "DeckLab-U4F.3mf",
+	"/static/wiring/u4f-lite.3mf":      "DeckLab-U4F-Lite.3mf",
+	"/static/wiring/u4f-tray.3mf":      "DeckLab-U4F-Tray.3mf",
+	"/static/wiring/u4f-left.3mf":      "DeckLab-U4F-Left.3mf",
+	"/static/wiring/u4f-lite-left.3mf": "DeckLab-U4F-Lite-Left.3mf",
+}
+
 type assetCache struct {
 	allowed    map[string]bool
 	mu         sync.Mutex
@@ -45,11 +55,10 @@ func (a *assetCache) init(root string) {
 		"/static/station-3d.js":                  true,
 		"/static/wiring/u4-rack.glb":             true,
 		"/static/wiring/u4f-rack.jpg":            true,
+		"/static/wiring/u4f-lite-k1.jpg":         true,
 		"/static/wiring/u4f-assembly.jpg":        true,
 		"/static/wiring/u4f-lite-assembly.jpg":   true,
 		"/static/wiring/u4f-ports.jpg":           true,
-		"/static/wiring/u4f-kit.3mf":             true,
-		"/static/wiring/u4f-lite.3mf":            true,
 		"/static/wiring/com260-header.png":       true,
 		"/static/wiring/pico-overview.png":       true,
 		"/static/wiring/pico-uart.png":           true,
@@ -65,6 +74,9 @@ func (a *assetCache) init(root string) {
 		"/vendor/ace/mode-yaml.js":               true,
 		"/vendor/ace/theme-github.js":            true,
 		"/vendor/ace/theme-tomorrow_night.js":    true,
+	}
+	for path := range rackDownloads {
+		a.allowed[path] = true
 	}
 	a.compressed = map[string][]byte{}
 	if root == "" {
@@ -198,12 +210,8 @@ func (a *assetCache) serve(w http.ResponseWriter, r *http.Request, root string) 
 	if strings.HasSuffix(name, ".js") {
 		t = "text/javascript; charset=utf-8"
 	}
-	if strings.HasSuffix(name, ".3mf") {
+	if filename, ok := rackDownloads[name]; ok {
 		t = "model/3mf"
-		filename := "DeckLab-U4F.3mf"
-		if name == "/static/wiring/u4f-lite.3mf" {
-			filename = "DeckLab-U4F-Lite.3mf"
-		}
 		h.Set("Content-Disposition", `attachment; filename="`+filename+`"`)
 	}
 	if t == "" {

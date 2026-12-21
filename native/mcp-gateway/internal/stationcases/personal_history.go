@@ -14,7 +14,7 @@ import (
 // reader. Never accept a free-standing job ID as evidence of ownership.
 func (p *Platform) PersonalHistory(ctx context.Context, m *Mapping, q url.Values) (object, error) {
 	tid := positive(q.Get("plan_id"), 18)
-	if !p.personal || m == nil || m.serial == "" || tid == 0 {
+	if p == nil || p.token == "" || m == nil || m.serial == "" || tid == 0 {
 		return nil, &Error{400, "请选择已接入的个人设备并填写计划编号"}
 	}
 	overview, jobs, e := readPlanJobs(tid, func(page int64) (object, error) {

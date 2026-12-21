@@ -80,6 +80,7 @@ type shell struct {
 	kind, sid, title, address, actor string
 	generation                       int64
 	persistent                       bool
+	dedicated                        bool // explicitly opened SSH terminal, never the implicit default
 	share                            string
 	collaborator                     object
 	created                          time.Time
@@ -211,11 +212,9 @@ func (h *shell) consume() {
 			if len(feedback) > 0 {
 				h.control.Lock()
 				for _, line := range feedback {
-					if h.feedbackAllowed() {
-						if err := h.wire.Send([]byte(line)); err != nil {
-							e = err
-							break
-						}
+					if err := h.sendFeedback(line); err != nil {
+						e = err
+						break
 					}
 				}
 				h.control.Unlock()
@@ -245,6 +244,9 @@ func (h *shell) snapshot() object {
 	h.output.Lock()
 	defer h.output.Unlock()
 	row := object{"sid": h.sid, "kind": h.kind, "actor": h.actor, "title": h.title, "ip": h.address, "persistent": h.persistent, "started": float64(h.created.UnixNano()) / 1e9, "alive": !h.closed, "bytes": min(h.stream.cursor(), int64(h.s.config.Scrollback)), "log_error": h.log.snapshot().Error, "transport_error": h.status, "terminal_state": h.describe(h.parser.Metadata())}
+	if h.dedicated {
+		row["dedicated"] = true
+	}
 	if h.share != "" {
 		row["share_creator"] = h.share
 	}

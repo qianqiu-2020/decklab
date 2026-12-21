@@ -107,11 +107,14 @@ func PrepareSSH(ctx context.Context, o SSHOptions, public string) (Channel, erro
 }
 
 type sshChannel struct {
-	remote  net.Conn
-	client  *ssh.Client
+	*sshCommandConnection
 	session *ssh.Session
 	once    sync.Once
 	used    atomic.Bool
+	stopped chan struct{}
+	park    func(*sshChannel)
+	reused  bool
+	exited  bool
 }
 
 func connectSSH(ctx context.Context, req sshRequest, cfg *ssh.ClientConfig) (*sshChannel, error) {
@@ -120,7 +123,7 @@ func connectSSH(ctx context.Context, req sshRequest, cfg *ssh.ClientConfig) (*ss
 	if e != nil {
 		return nil, ErrSSHConnect
 	}
-	c := &sshChannel{remote: conn}
+	c := &sshChannel{sshCommandConnection: &sshCommandConnection{remote: conn}, stopped: make(chan struct{})}
 	ready := false
 	defer func() {
 		if !ready {
@@ -144,11 +147,13 @@ func connectSSH(ctx context.Context, req sshRequest, cfg *ssh.ClientConfig) (*ss
 		return nil, ErrSSHConnect
 	}
 	ready = true
+	go keepSSHAlive(c.client, c.remote, c.stopped)
 	return c, nil
 }
 func (c *sshChannel) Engine() string { return "native-ssh-exec" }
 func (c *sshChannel) Close() error {
 	c.once.Do(func() {
+		close(c.stopped)
 		c.remote.Close()
 		if c.client != nil {
 			c.client.Close()
@@ -162,16 +167,15 @@ func (c *sshChannel) Run(ctx context.Context, script string, input io.Reader, ou
 	}
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
-	done := make(chan struct{})
-	defer close(done)
-	go keepSSHAlive(c.client, c.remote, done)
 	c.session.Stdout, c.session.Stderr, c.session.Stdin = out, stderr, input
+	code := 0
 	if e := c.session.Run(script); e != nil {
 		var status *ssh.ExitError
-		if errors.As(e, &status) {
-			return status.ExitStatus(), nil
+		if !errors.As(e, &status) {
+			return -1, ErrDispatch
 		}
-		return -1, ErrDispatch
+		code = status.ExitStatus()
 	}
-	return 0, nil
+	c.exited = stop() && ctx.Err() == nil && code >= 0 && code <= 255
+	return code, nil
 }

@@ -19,6 +19,18 @@ func terminalOpenTaskKind(kind string) bool {
 	return kind == sshOpenTask || kind == adbOpenTask
 }
 
+// A new terminal owns its own remote stream. Opening it still takes the
+// short connection task hold to serialize identity changes and recovery.
+func checkTerminalLease(ctx context.Context, tx *sql.Tx, serial, actor, client string, proof *boardLeaseProof, now float64) error {
+	if proof != nil {
+		return requireBoardLease(ctx, tx, serial, actor, client, proof, now)
+	}
+	if err := checkExclusiveOwner(ctx, tx, serial, now); err != nil {
+		return err
+	}
+	return checkChannelRecovery(ctx, tx, serial)
+}
+
 var invalidTerminalOpenTask = &QueueFailure{400, "invalid terminal connection task transition"}
 var staleTerminalOpenTask = &QueueFailure{409, "terminal connection task or session changed"}
 
@@ -291,7 +303,7 @@ func changeTerminalOpenTask(ctx context.Context, db *sql.Conn, req boardTransiti
 				if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
 					return false, err
 				}
-				if err := checkControlLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {
+				if err := checkTerminalLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {
 					return false, err
 				}
 			}

@@ -7,12 +7,13 @@ import (
 
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationcases"
+	"decklab/mcp-gateway/internal/teamrounds"
 )
 
 func CaseTool(name string) bool {
 	switch name {
 	case "run_test_plan", "list_local_test_cases", "get_local_test_round", "save_local_test_case", "delete_local_test_case", "run_local_test_case",
-		"list_team_test_cases", "get_team_test_case", "list_team_test_groups", "list_team_test_group_members", "get_team_test_round", "inspect_team_test_failure", "run_team_test_case", "retry_team_test_case":
+		"list_team_test_cases", "get_team_test_case", "get_team_test_round", "run_team_test_case":
 		return true
 	}
 	_, ok := teamAuthorTools[name]
@@ -42,7 +43,7 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 		}
 	} else if !s.managesCases() && s.actor != stationaccess.CaseMCP {
 		switch name {
-		case "list_local_test_cases", "list_team_test_cases", "list_team_test_groups", "list_team_test_group_members", "save_local_test_case", "delete_local_test_case":
+		case "list_local_test_cases", "list_team_test_cases", "save_local_test_case", "delete_local_test_case":
 			// Board-scoped grants still need a target. Web checks the grant
 			// before forwarding station-wide library operations.
 		default:
@@ -50,14 +51,11 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 		}
 	}
 	switch name {
-	case "list_team_test_groups", "list_team_test_group_members", "save_local_test_case", "delete_local_test_case":
+	case "save_local_test_case", "delete_local_test_case":
 		if a.Key != "" || a.Connection != "" || a.Serial != "" || has(args, "device") || has(args, "connection_id") {
 			return nil, errors.New("This operation accepts no board selector")
 		}
-	case "inspect_team_test_failure", "retry_team_test_case":
-		if a.Serial == "" || str(args, "connection_id") == "" {
-			return nil, errors.New(staleConnection)
-		}
+
 	}
 	path := team
 	var q Object
@@ -83,6 +81,14 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 		}
 		q = Object{"view": "round", "round": args["round_number"], "task_id": args["task_id"]}
 		if name == "get_team_test_round" {
+			if args["status_only"] == true {
+				if has(args, "log_cursor") {
+					return nil, errors.New("Use log_cursor for one round without status_only or page_size")
+				}
+				// A page reads the original archive only. Never fetch live logs
+				// and then discard them just to answer a status query.
+				q["page_size"] = teamrounds.StandardLimit
+			}
 			for _, key := range []string{"page_size", "log_cursor"} {
 				if args[key] != nil {
 					q[key] = args[key]
@@ -110,14 +116,7 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 		if has(args, "case_code") {
 			q["case_code"] = args["case_code"]
 		}
-	case "list_team_test_groups":
-		q = Object{"view": "groups"}
-	case "list_team_test_group_members":
-		q = Object{"view": "members", "id": args["group_id"]}
-	case "inspect_team_test_failure":
-		q = pick(args, "plan_id", "job_id", "record_id")
-		q["view"] = "retry"
-	case "run_team_test_case", "retry_team_test_case", "run_local_test_case":
+	case "run_team_test_case", "run_local_test_case":
 		if name == "run_local_test_case" && args["channel"] == "serial" {
 			return s.serialCase(ctx, a, args)
 		}
@@ -152,15 +151,10 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 			}
 		} else {
 			body["source"] = "titanx"
-			if name == "run_team_test_case" {
-				for _, key := range []string{"case_code", "visual_sha256", "script_sha256", "board_script_sha256", "project"} {
-					if args[key] != nil {
-						body[key] = args[key]
-					}
+			for _, key := range []string{"case_code", "visual_sha256", "script_sha256", "board_script_sha256", "project"} {
+				if args[key] != nil {
+					body[key] = args[key]
 				}
-			}
-			if name == "retry_team_test_case" {
-				body["retry"] = pick(args, "plan_id", "job_id", "record_id")
 			}
 		}
 		rid := str(args, "request_id")
@@ -179,6 +173,11 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 	result, e := s.Get(ctx, a, path, q)
 	if e != nil {
 		return nil, e
+	}
+	if name == "get_team_test_round" && args["status_only"] == true {
+		if err := compactRoundPage(result, args, a.Serial); err != nil {
+			return nil, err
+		}
 	}
 	if name == "get_team_test_case" && has(args, "case_code") {
 		item := obj(result, "case")
@@ -200,6 +199,63 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 		}
 	}
 	return a.WithSelection(result), nil
+}
+
+// Keep each round number, its original status and evidence source. Hoist
+// identical job handles only after checking the entire page. Never count
+// missing rounds as passes or treat a legacy single-round reply as a page.
+func compactRoundPage(page, args Object, serial string) error {
+	invalid := errors.New("Incomplete round page. Check the original task and read the round without status_only")
+	rows := list(page, "rounds")
+	start, ok := number64(args, "round_number")
+	total, _ := number64(page, "total_rounds")
+	size := int64(teamrounds.StandardLimit)
+	if has(args, "page_size") {
+		size, _ = number64(args, "page_size")
+	}
+	if !ok || start < 1 || size < 1 || size > teamrounds.StandardLimit || total < start || total > teamrounds.ScriptLimit ||
+		page["task_id"] != args["task_id"] || page["serial"] != serial ||
+		len(rows) == 0 || int64(len(rows)) != min(size, total-start+1) {
+		return invalid
+	}
+	last := start + int64(len(rows)) - 1
+	next, _ := number64(page, "next_round")
+	if last < total && next != last+1 || last == total && has(page, "next_round") {
+		return invalid
+	}
+	for i, raw := range rows {
+		row, _ := raw.(Object)
+		if n, valid := number64(row, "round"); !valid || n != start+int64(i) {
+			return invalid
+		}
+		// Keep timings for exceptions. Full timings remain on the normal page.
+		if row["status"] == "passed" {
+			delete(row, "started_at")
+			delete(row, "ended_at")
+		}
+	}
+	for _, key := range []string{"job_id", "task_case_id"} {
+		value := rows[0].(Object)[key]
+		switch value.(type) {
+		case string, json.Number:
+		default:
+			continue
+		}
+		same := true
+		for _, raw := range rows[1:] {
+			if raw.(Object)[key] != value {
+				same = false
+				break
+			}
+		}
+		if same {
+			page[key] = value
+			for _, raw := range rows {
+				delete(raw.(Object), key)
+			}
+		}
+	}
+	return nil
 }
 
 // A port case uses only the current logged-in shell, never credentials,

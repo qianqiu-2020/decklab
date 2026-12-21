@@ -135,7 +135,7 @@ func (binding boardTaskBinding) controlResources(serial, connection string) []st
 		}
 		return resources
 	}
-	resources := boardResources(serial, binding.USBPort)
+	resources := commandResources(serial, binding.USBPort, binding.LeaseChannel, binding.LeaseID, binding.Issued)
 	if binding.Download == nil {
 		return resources
 	}

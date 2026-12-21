@@ -38,7 +38,6 @@ from tools.stage_platform_tools import stage as stage_platform_tools
 
 
 TITANX_UNITS = ('decklab-titanx.service', 'decklab-titanx-prepare.service',
-                'decklab-titanx-enroll.service', 'decklab-titanx.path',
                 'decklab-titanx-boards.path', 'decklab-titanx-boards.service')
 
 
@@ -244,15 +243,17 @@ def stage_desktop_runtime(source, destination, inventory):
         target.chmod(mode)
 
 
-def postinst_script(*, ships_edge, addon=False):
+def postinst_script(*, manages_edge, addon=False):
     name = 'titanx-postinst' if addon else 'postinst'
     template = (ROOT / 'packaging' / name).read_text()
-    prefix = '    ' if addon else '      '
-    marker = prefix + '# @TITANX_REFRESH@\n'
-    if template.count(marker) != 1:
-        raise ValueError(f'missing TitanX refresh marker in {name}')
-    refresh = (ROOT / 'packaging/refresh-titanx.sh').read_text() if ships_edge else ''
-    return template.replace(marker, textwrap.indent(refresh, prefix))
+    indent = '  ' if addon else '    '
+    for action, prefix in [('retire', indent), ('refresh', indent + '  ')]:
+        marker = f'{prefix}# @TITANX_{action.upper()}@\n'
+        if template.count(marker) != 1:
+            raise ValueError(f'missing TitanX {action} marker in {name}')
+        script = (ROOT / f'packaging/{action}-titanx.sh').read_text() if manages_edge else ''
+        template = template.replace(marker, textwrap.indent(script, prefix))
+    return template
 
 
 def stage_launchers(write, version, complete, flash):
@@ -499,7 +500,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                    .replace('@TITANX_RETENTION_SOURCE@', (ROOT / 'packaging/retain-titanx.sh').read_text().rstrip()
                             if retains_titanx else ''))
         write('DEBIAN/preinst', preinst, 0o755)
-        write('DEBIAN/postinst', postinst_script(ships_edge=embeds_titanx), 0o755)
+        write('DEBIAN/postinst', postinst_script(manages_edge=embeds_titanx or retains_titanx), 0o755)
         for name in ('prerm', 'postrm'):
             put('packaging/' + name, 'DEBIAN/' + name, 0o755)
         conffiles = '/etc/decklab/decklab.env\n/etc/sudoers.d/decklab-rescue\n'
@@ -575,7 +576,7 @@ def build_titanx_addon(stage, package_dir, output, version, architecture, local_
         f'Replaces: decklab-station (<< {version})\nConflicts: decklab\n'
         'Description: TitanX execution worker for internal DeckLab stations\n'
         ' Adds Edge and case-cli to a matching station without replacing the collector.\n')
-    (control / 'postinst').write_text(postinst_script(ships_edge=True, addon=True))
+    (control / 'postinst').write_text(postinst_script(manages_edge=True, addon=True))
     (control / 'postinst').chmod(0o755)
     shutil.copyfile(ROOT / 'packaging/titanx-prerm', control / 'prerm')
     (control / 'prerm').chmod(0o755)

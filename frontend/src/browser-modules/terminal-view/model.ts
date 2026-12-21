@@ -14,6 +14,7 @@ interface Board {
   by_path?: string;
   last_path?: string;
   input_owner?: Owner | null;
+  channel_owners?: ChannelOwners;
 }
 interface Session {
   kind?: Kind;
@@ -26,7 +27,7 @@ interface TerminalState {
   managed?: boolean;
   internal_output?: boolean;
   revision?: number;
-  phase?: Mode;
+  phase?: Mode | 'application';
   geometry?: Geometry | null;
   needs_boot_viewport?: boolean;
   serial_configured?: boolean;
@@ -38,6 +39,7 @@ interface TerminalState {
   error?: string;
 }
 export interface Payload {
+  registry_degraded?: boolean;
   key?: string;
   sid?: string;
   off?: number;
@@ -144,6 +146,7 @@ export interface View {
   registryDegraded?: boolean;
   readonly: boolean;
   inputOwner: Owner | null;
+  channelOwners?: ChannelOwners;
   inputOwnerRevision?: number;
   canTakeover: boolean;
   sessionController?: Owner | null;
@@ -183,13 +186,16 @@ export interface View {
   terminalRevision?: number;
   screenGeometry?: Geometry;
   screenManaged?: boolean;
-  screenPhase?: Mode;
+  screenPhase?: TerminalState['phase'];
   needsBootViewport?: boolean;
   internalOutput?: boolean;
   serialCols?: number | null;
   serialRows: number;
   serialMode: Mode;
   serialConfigured?: boolean;
+  serialReady?: boolean;
+  serialViewport?: string;
+  serialViewportChanged?: boolean;
   serialStartupPending?: boolean;
   serialSizePending?: boolean;
   serialSizeNotice?: ChildNode | null;

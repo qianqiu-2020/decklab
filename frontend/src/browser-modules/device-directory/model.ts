@@ -56,6 +56,7 @@ export interface Board {
   needs_provisioning?: boolean;
   controller?: {provider: string; controller_identity?: string} | null;
   input_owner?: InputOwner | null;
+  channel_owners?: ChannelOwners;
   management?: {reachable: boolean; power_state?: string};
   management_observation?: DeviceBmcObservation;
   flash_connected?: boolean;
@@ -91,4 +92,5 @@ export interface TerminalView {
   registryDegraded?: boolean;
   ownerPending?: boolean | 'stale';
   inputOwner?: InputOwner | null;
+  channelOwners?: ChannelOwners;
 }

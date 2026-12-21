@@ -4,42 +4,37 @@ export interface Candidate {
   label: string;
   online: boolean;
   busy?: boolean;
-  project?: string;
   desktop_access?: DesktopAccess;
   management_mode?: string;
   identity_status?: string;
 }
-export interface Lab {id: number; name: string}
-export interface InitializeStatus {
-  configured: false;
+interface WorkerStatus {
   personal_supported?: boolean;
+  worker_warning?: string;
+}
+export interface InitializeStatus extends WorkerStatus {
+  configured: false;
   personal_node_id?: string;
-  replace_revision?: string;
   api_url?: string;
   broker?: string;
-  node_id: string;
   boards: Candidate[];
 }
 export interface ComponentStatus {state?: string; version: string; local_install: boolean; error?: string}
 export interface Connection {
   mode?: 'personal'; allow_plain_mqtt?: boolean;
-  broker?: string | null; api_url?: string | null; lab_id?: number | null;
-  username?: string | null; project?: string | null; accept_dispatch?: boolean | null;
+  broker?: string | null; api_url?: string | null;
+  username?: string | null;
 }
-export interface StationStatus {
+export interface StationStatus extends WorkerStatus {
   configured: true;
-  personal?: boolean;
-  personal_supported?: boolean;
+  personal: true;
+  // An older server can reactivate a different profile on disconnect.
   has_lab?: boolean;
-  personal_setup?: InitializeStatus;
-  node_id?: string | null;
-  lab_id?: number | null;
-  lab_name?: string;
+  node_id: string;
   revision?: string;
   worker_state?: string;
   platform_state?: string | null;
   platform_error?: string;
-  first_com: number;
   slots: Record<string, string>;
   registered?: string[];
   reported_slots?: string[];
@@ -49,11 +44,9 @@ export interface StationStatus {
   local_board_states?: Record<string, 'adb_verified' | 'adb_unverified' | 'disconnected' | 'serial_connected' | 'serial_adb'>;
   reported_channels?: Record<string, ('uart' | 'adb' | 'ssh')[]>;
   desktop_access?: Record<string, DesktopAccess>;
-  enrollment?: {state: string; slot?: string} | null;
   connection?: Connection;
   boards?: Candidate[];
   available_boards?: Candidate[];
-  default_project?: string;
   next_slot?: number | null;
 }
 export type Status = InitializeStatus | StationStatus | {component: ComponentStatus};
@@ -67,25 +60,21 @@ export type InitialConfiguration = {
   username?: string;
   password?: string;
   slots: Record<number, string>;
-} | {
-  slots: Record<number, string>;
-  projects: Record<number, string>;
-  first_com: number;
-  lab_id: number;
-  accept_dispatch: boolean;
-} & Partial<Record<'api_url' | 'api_token' | 'node_id' | 'broker' | 'username' | 'password' | 'project', string>>;
+};
 
 export type StationChange =
-  | {action: 'add-board'; node_id?: string | null; lab_id?: number | null;
-    serial: string; project: string; slot: number; com: number}
+  | {action: 'add-board'; node_id: string; serial: string; slot: number}
   | {action: 'maintain'; operation: 'pause' | 'resume'; slot: string; serial: string}
-  | {action: 'maintain'; operation: 'retry' | 'disconnect'}
-  | {action: 'maintain'; operation: 'connection'; connection: Record<string, string | number | boolean>};
+  | {action: 'maintain'; operation: 'disconnect'}
+  | {action: 'maintain'; operation: 'connection'; connection: Record<string, string | boolean>};
+
+export class InvalidForm extends Error {}
 
 async function post<T>(fetcher: typeof fetch, path: string, values: object, signal?: AbortSignal) {
   const response = await fetcher(path, {method:'POST', headers:{'Content-Type':'application/json'},
     body:JSON.stringify(values), signal});
   const data = await response.json() as T & {error?: string};
+  if (response.status === 400) throw new InvalidForm(data.error || '工位请求失败');
   if (!response.ok || data.error) throw new Error(data.error || '工位请求失败');
   return data;
 }
@@ -108,7 +97,7 @@ export async function status(fetcher: typeof fetch, signal: AbortSignal) {
   if ('component' in result) return result;
   if (result.boards) result.boards = confirmed(result.boards);
   if (result.configured) {
-    if (result.personal_setup) result.personal_setup.boards = confirmed(result.personal_setup.boards);
+    if (!result.personal) throw new Error('请更新工位服务并重新读取个人接入状态。');
     if (result.available_boards) {
       const allocated = new Set(Object.values(result.slots));
       result.available_boards = confirmed(result.available_boards).filter(row =>
@@ -118,12 +107,10 @@ export async function status(fetcher: typeof fetch, signal: AbortSignal) {
   return result;
 }
 
-export function labs(fetcher: typeof fetch, api_url: string, api_token: string, signal: AbortSignal) {
-  return post<{labs: Lab[]}>(fetcher, '/api/settings', {action:'titanx-labs', api_url, api_token}, signal);
-}
-
-export function initialize(fetcher: typeof fetch, configuration: InitialConfiguration, revision?: string) {
-  return post<StationStatus>(fetcher, '/api/settings', {action:'titanx-initialize', configuration, revision});
+export async function initialize(fetcher: typeof fetch, configuration: InitialConfiguration) {
+  const result = await post<StationStatus>(fetcher, '/api/settings', {action:'titanx-initialize', configuration});
+  if (!result.configured || !result.personal) throw new Error('请更新工位服务并重新读取个人接入状态。');
+  return result;
 }
 
 export function update(fetcher: typeof fetch, revision: string | undefined, change: StationChange) {

@@ -170,7 +170,7 @@ func (s *Station) cases(r request) (int, object, error) {
 		if err != nil {
 			return 0, nil, caseError(err)
 		}
-		if p == nil || !p.Personal() {
+		if p == nil {
 			return 409, nil, problem(409, "请在 TitanX 工位接入中启用个人设备并配置 MCP 个人密钥")
 		}
 		var reply object
@@ -263,7 +263,7 @@ func (s *Station) cases(r request) (int, object, error) {
 	// Choose the initial library without making a remote request. An invalid
 	// or unavailable team configuration must not hide the local run history.
 	if manageLocal {
-		if p, err := s.config.workbench.Configured(s.settingsPath()); err == nil && p != nil && p.Personal() {
+		if p, err := s.config.workbench.Configured(); err == nil && p != nil {
 			result["prefer_team"] = true
 		}
 	}
@@ -373,17 +373,30 @@ func (s *Station) submitCase(r request) (object, error) {
 		return nil, problem(409, "当前板卡连接已变化")
 	}
 	j.target = v
-	if v.a.transfer.Load() != nil {
-		return nil, problem(423, "file transfer in progress")
+	checkInput := func() error {
+		if v.a.transfer.Load() != nil {
+			return problem(423, "file transfer in progress")
+		}
+		if own := v.a.input.owner(); own != nil && !r.owns(own) {
+			return problem(423, "serial input already owned")
+		}
+		return nil
 	}
-	if own := v.a.input.owner(); own != nil && !r.owns(own) {
-		return nil, problem(423, "serial input already owned")
+	if e = checkInput(); e != nil {
+		return nil, e
 	}
 	if e = j.prepare(j); e != nil {
 		return nil, caseError(e)
 	}
-	if !s.current(v) {
-		return nil, problem(409, "当前板卡连接已变化")
+	// Wait after any catalog lookup, without holding a writer across
+	// network I/O. The case still needs normal durable admission.
+	leave, err := s.admitAfterMaintenance(r, &j.target)
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	if e = checkInput(); e != nil {
+		return nil, e
 	}
 	key, e := j.launch()
 	if e != nil {

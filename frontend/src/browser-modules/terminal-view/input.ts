@@ -16,7 +16,8 @@ interface Options {
 export function createTerminalInput(options: Options) {
   const {isCurrent} = options;
   async function flushInput(ctx: View) {
-    if (!isCurrent(ctx) || ctx.readonly || ctx.serialStartupPending || ctx.inputSending || ctx.inputTimer || !ctx.inputQueue.length) return;
+    if (!isCurrent(ctx) || ctx.readonly || ctx.serialStartupPending || ctx.serialSizePending
+        || ctx.inputSending || ctx.inputTimer || !ctx.inputQueue.length) return;
     const item = ctx.inputQueue.shift();
     if (!item) return;
     const revision = ctx.inputOwnerRevision;
@@ -62,6 +63,7 @@ export function createTerminalInput(options: Options) {
     }
     options.prepare(ctx, text, paste);
     clearTimeout(ctx.serialSizeTimer);
+    ctx.serialSizeTimer = undefined;
     // Preserve order.  Ordinary keystrokes coalesce during a network round
     // trip; firmware paste deliberately stays one character per write.
     const last = ctx.inputQueue[ctx.inputQueue.length - 1];

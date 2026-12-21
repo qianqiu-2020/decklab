@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/stationshell"
 )
 
 // The embedded service owns the whole write path for an attachment. A bridge
@@ -22,6 +24,7 @@ var actions = map[string]action{
 	"prepare_device_replacement":         (*Session).replace,
 	"start_task":                         (*Session).start,
 	"execute_adb_command":                (*Session).adbCommand,
+	"execute_session_command":            (*Session).sessionCommand,
 	"execute_command":                    (*Session).sshCommand,
 	"execute_terminal_command":           (*Session).sharedCommand,
 	"send_input":                         (*Session).sendInput,
@@ -68,7 +71,22 @@ func (s *Session) Action(ctx context.Context, a Attachment, name string, args Ob
 	if fn == nil {
 		return nil, errors.New("unsupported device action")
 	}
-	writer, done, e := s.Write(a, args)
+	var channel, terminal string
+	switch name {
+	case "execute_adb_command":
+		channel = "adb"
+	case "execute_session_command":
+		channel = str(args, "channel")
+	case "execute_terminal_command", "send_input", "resize_terminal", "close_ssh", "close_adb", "manage_terminal_input":
+		if sid := textOr(args, "sid", "serial"); terminalID.MatchString(sid) {
+			terminal = sid
+		}
+	case "start_task":
+		if args["kind"] == "ssh-connect" && args["new_session"] == true || args["kind"] == "adb-connect" && str(args, "recover_from") == "" {
+			terminal = ":open"
+		}
+	}
+	writer, done, e := s.write(a, args, channel, terminal)
 	if e != nil {
 		return nil, e
 	}
@@ -83,6 +101,26 @@ func (s *Session) adbCommand(ctx context.Context, a Attachment, args Object) (Ob
 	}
 	return s.Submit(ctx, a, "adb-command", str(args, "request_id"), Object{"command": args["command"], "timeout": timeout})
 }
+
+func (s *Session) sessionCommand(ctx context.Context, a Attachment, args Object) (Object, error) {
+	channel := str(args, "channel")
+	if channel != "ssh" && channel != "adb" && channel != "serial" {
+		return nil, errors.New("Select serial, adb or ssh for the current command")
+	}
+	if a.Serial == "" || a.Connection == "" || str(args, "connection_id") != a.Connection {
+		return nil, errors.New(staleConnection)
+	}
+	timeout, err := integer(args, "timeout", 60, 1, 3600)
+	if err != nil {
+		return nil, err
+	}
+	// A center allocation supplies its proof in the authenticated Web
+	// adapter. In both modes the collector requires and validates it.
+	return s.Submit(ctx, a, channel+"-command", str(args, "request_id"), Object{
+		"command": args["command"], "timeout": timeout, "command_session": true,
+	})
+}
+
 func (s *Session) sshCommand(ctx context.Context, a Attachment, args Object) (Object, error) {
 	timeout := 60.0
 	if has(args, "timeout") {
@@ -117,6 +155,22 @@ func (s *Session) start(ctx context.Context, a Attachment, args Object) (Object,
 	data, e := s.controller(args)
 	if e != nil {
 		return nil, e
+	}
+	if value, supplied := args["login_os"]; supplied {
+		os, ok := value.(string)
+		if !ok || !stationshell.LoginOS(os) || kind != "identify" || conn == "" || request == "" {
+			return nil, errors.New("login_os requires identify, the current serial connection and a request ID")
+		}
+		data["login_os"] = os
+	}
+	if opt, present := args["new_session"]; present {
+		fresh, ok := opt.(bool)
+		if !ok || fresh && (kind != "ssh-connect" || a.Serial == "" || conn == "" || request == "") {
+			return nil, errors.New("new_session requires ssh-connect, an identified board, the current connection and a request ID")
+		}
+		if fresh {
+			data["new_session"] = true
+		}
 	}
 	login := args["ssh_user"] != nil || args["ssh_password"] != nil
 	if login {

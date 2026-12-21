@@ -255,9 +255,15 @@ func caseCommandPhase(cmd string) string {
 }
 
 func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, result, row object, n int) (object, error) {
-	p, e := s.config.workbench.Configured(s.settingsPath())
+	warnings := []string{}
+	p, e := s.config.workbench.Configured()
 	if e != nil {
-		return nil, e
+		if row == nil || r.q.Has("log_cursor") {
+			return nil, e
+		}
+		// A saved round belongs to the original task. Its local evidence
+		// remains available even while the platform profile is unreadable.
+		warnings = append(warnings, "无法读取当前工位接入配置，仅显示本机记录。")
 	}
 	code, script := text(result, "case_code"), text(result, "script_url")
 	visual := result["personal"] == true && result["execution_mode"] == "ai_visual"
@@ -284,14 +290,6 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 		if e != nil {
 			return nil, e
 		}
-	} else if row["job_id"] == nil || row["job_id"] == "" {
-		if p == nil {
-			return nil, problem(503, "读取历史轮次需要原 TitanX 平台连接")
-		}
-		row, code, script, e = p.Historical(r.ctx, t.ID, result, row)
-		if e != nil {
-			return nil, e
-		}
 	}
 	out := object{"round": row, "script_url": script, "script": object{}}
 	// The platform assigns a separate task_case_id for each plan. Only the
@@ -303,7 +301,7 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 		out["case_code"] = code
 	}
 	if p != nil {
-		if link := p.PersonalPlanURL(result); link != "" {
+		if link := p.ReceiptPlanURL(result); link != "" {
 			out["plan_url"] = link
 		}
 	}
@@ -316,9 +314,10 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 			out["target"] = target
 		}
 	}
+	hasJob := row["job_id"] != nil && fmt.Sprint(row["job_id"]) != ""
 	if r.q.Has("log_cursor") {
 		cursor := r.q.Get("log_cursor")
-		if cursor == "" || visual || p == nil || p.PersonalPlanURL(result) == "" {
+		if cursor == "" || !hasJob || visual || p == nil || p.ReceiptPlanURL(result) == "" {
 			return nil, problem(400, "请使用原个人脚本计划的日志游标")
 		}
 		lines, _, next, err := p.PersonalLogPage(r.ctx, row["job_id"], row["task_case_id"], n, code, nil, cursor)
@@ -331,7 +330,8 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 		}
 		return out, nil
 	}
-	warnings := []string{}
+	// Legacy receipts without a job ID have no scoped query for command
+	// evidence. Keep the original round, never join on a guessed ID.
 	commands := []object{}
 	known := map[string]bool{}
 	reservations := map[stationtask.TeamReservation]bool{}
@@ -396,7 +396,7 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 		}
 		return nil
 	}
-	if !visual {
+	if !visual && hasJob {
 		if e = read(nil); e != nil {
 			return nil, e
 		}
@@ -434,22 +434,21 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 		return cmp.Or(cmp.Compare(x, y), strings.Compare(text(a, "id"), text(b, "id")))
 	})
 	out["commands"] = commands
-	if p != nil && ((result["personal"] == true) != p.Personal() ||
-		p.Personal() && text(result, "platform_origin") != p.Fingerprint()) {
+	if !hasJob {
+		warnings = append(warnings, "原回执没有作业编号，仅显示本机记录。")
+	} else if p != nil && (result["personal"] != true || text(result, "platform_origin") != p.Fingerprint()) {
 		warnings = append(warnings, "当前平台与原计划不一致，仅显示本机记录。")
 	} else if p != nil {
 		var logs []string
 		var limited bool
 		if visual {
 			logs, limited, e = p.VisualLogs(r.ctx, row, n, code)
-		} else if p.Personal() {
+		} else {
 			var next string
 			logs, limited, next, e = p.PersonalLogPage(r.ctx, row["job_id"], row["task_case_id"], n, code, nil, "")
 			if next != "" {
 				out["next_log_cursor"] = next
 			}
-		} else {
-			logs, limited, e = p.Logs(r.ctx, row["job_id"], row["task_case_id"], n, code)
 		}
 		if e != nil {
 			if pending {

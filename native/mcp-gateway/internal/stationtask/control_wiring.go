@@ -95,7 +95,7 @@ func checkControlWiring(ctx context.Context, conn *sql.Conn, targets map[string]
 				return false, err
 			}
 			var leased bool
-			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM board_input_owners
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+executionOwners+`
 				WHERE serial=? AND state!='released')`, serial).Scan(&leased)
 			if err != nil {
 				return false, err

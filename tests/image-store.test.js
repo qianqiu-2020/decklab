@@ -107,6 +107,49 @@ function setup(request, storage=new Map()){
   assert.match(requests[1],/source=internal/);
   assert.equal(offline.ids['is-source'].value,'internal');
   assert.doesNotMatch(offline.ids['image-store-dialog'].textContent,/public unavailable/);
+  const migrated=new Map([['decklab-image-store-views',JSON.stringify({store:{source:'public',path:'old/',version:'v1'}})]]);
+  const preferredCalls=[];
+  const index=url=>{preferredCalls.push(url);return Promise.resolve({sources:[{id:'public'},{id:'internal'}],entries:[]});};
+  const preferred=setup(index,migrated);
+  preferred.store.setOrganizationAvailable(true,true);
+  preferred.store.open();await flush();
+  assert.deepEqual(preferredCalls,['/api/image-catalog?source=internal&path=']);
+  assert.equal(preferred.ids['is-source'].options[0].value,'internal');
+  preferred.ids['is-close'].fire();
+  const unconfigured=setup(url=>{
+    assert.equal(url,'/api/image-catalog?source=public&path=');
+    return Promise.resolve({sources:[{id:'public'}], entries:[]});
+  },new Map(migrated));
+  unconfigured.store.setOrganizationAvailable(false,false);
+  unconfigured.store.open();await flush();
+  assert.equal(unconfigured.ids['is-source'].value,'public');
+  preferred.store.open();await flush();
+  assert.equal(preferred.ids['is-source'].value,'internal');
+  await preferred.source('public');
+  preferred.ids['is-close'].fire();
+  const remembered=setup(index,migrated);
+  remembered.store.setOrganizationAvailable(true,true);
+  remembered.store.open();await flush();
+  assert.equal(remembered.ids['is-source'].value,'public');
+  const internalPicker=setup(index);
+  internalPicker.store.setOrganizationAvailable(true,true);
+  internalPicker.store.open(()=>{}, {streamURL:()=>true});await flush();
+  assert.equal(internalPicker.ids['is-source'].value,'internal');
+  internalPicker.store.open(()=>{}, {source:'public'});await flush();
+  assert.equal(internalPicker.ids['is-source'].value,'public');
+  internalPicker.store.open(()=>{}, {fileOnly:true});await flush();
+  assert.equal(internalPicker.ids['is-source'].value,'local');
+  const community=setup(index);
+  community.store.setOrganizationAvailable(true,false);
+  community.store.open();await flush();
+  assert.equal(community.ids['is-source'].value,'public');
+  let latePublic;
+  const lateCatalog=setup(url=>url.includes('source=public')?new Promise(resolve=>{latePublic=resolve;}):index(url));
+  lateCatalog.store.open();await flush();
+  lateCatalog.store.setOrganizationAvailable(true,true);await flush();
+  latePublic({sources:[{id:'public'}],entries:[{name:'old.itb',kind:'payload'}]});await flush();
+  assert.equal(lateCatalog.ids['is-source'].value,'internal');
+  assert.doesNotMatch(lateCatalog.ids['is-list'].textContent,/old\.itb/);
   const streamImage={name:'Debian-13-GNOME-K1.tar.gz',kind:'package',url:'https://repo.example/os.tar.gz'};
   const streamCalls=[];let streamChoice;
   const stream=setup((url,payload)=>{
@@ -303,7 +346,8 @@ function setup(request, storage=new Map()){
     'k3/daily/debian/':[dir('13','k3/daily/debian/13/')],
     'k3/daily/debian/13/':[dir('20261117','k3/daily/debian/13/20261117/'),dir('20261115','k3/daily/debian/13/20261115/')],
     'k3/daily/debian/13/20261117/':[pkg('Debian-13-Minimal-K3-202611170600.tar.gz')],
-    'k3/version/bianbu/':[dir('v4.0.8','k3/version/bianbu/v4.0.8/'),dir('v4.0.10','k3/version/bianbu/v4.0.10/'),dir('v4.0.10rc1','k3/version/bianbu/v4.0.10rc1/')],
+    'k3/version/bianbu/':['4.0rc10','v4.0.8','v4.0.10','4.0rc2','v4.0.10rc1','v4.0beta2','v4.0alpha1','v4.0','4.0.0','v4.0.1','v3.9.99']
+      .map(name=>dir(name,'k3/version/bianbu/'+name+'/')).concat([pkg('Bianbu-LXQt-K3-v4.0rc11-20260514.tar.gz')]),
     'k3/version/bianbu/v4.0.10/':[pkg('Bianbu-LXQt-K3-v4.0.10.tar.gz'),pkg('Bianbu-Minimal-UEFI-K3-v4.0.10.tar.gz'),pkg('bad.img.gz'),pkg('bad.img.zip')],
     'k3/version/bianbu/v4.0.8/':[pkg('Bianbu-LXQt-K3-v4.0.8.tar.gz')],
     'k3/version/debian/':[pkg('Debian-13-GNOME-K3-202607301654.tar.gz'),pkg('Debian-13-GNOME-K3-202605140900.tar.gz')],
@@ -331,6 +375,8 @@ function setup(request, storage=new Map()){
   assert.ok(browse.ids['is-list'].textContent.includes('v4.0.10.tar.gz'));
   assert.ok(!browse.ids['is-list'].textContent.includes('.img'));
   assert.equal(browse.ids['is-version'].value,'k3/version/bianbu/v4.0.10/');
+  assert.deepEqual(browse.ids['is-version'].options.map(o=>o.value.split('/').filter(Boolean).pop()),
+    ['v4.0.10','v4.0.10rc1','v4.0.8','v4.0.1','4.0.0','v4.0','files:v4.0rc11 · 20260514','4.0rc10','4.0rc2','v4.0beta2','v4.0alpha1','v3.9.99']);
   assert.ok(!visited.includes('k3/version/bianbu/v4.0.8/')); // no eager history crawl
   assert.ok(!visited.includes('k3/daily/20261116/'));
   await clickAt('is-variants','Minimal');

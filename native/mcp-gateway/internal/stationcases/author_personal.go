@@ -38,7 +38,7 @@ func (p *Platform) personalVerifyCheck(ctx context.Context) func(object) string 
 }
 
 func (p *Platform) personalVerifyDevices(ctx context.Context, w Workbench, query string, page, size int64, serial string) (object, error) {
-	cfg, err := w.readPersonal()
+	cfg, err := w.Read()
 	if err != nil {
 		return nil, err
 	}

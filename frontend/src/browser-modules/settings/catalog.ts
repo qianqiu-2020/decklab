@@ -3,7 +3,6 @@ export type SettingGroup = readonly [id: string, title: string, sections: readon
 export const groups: SettingGroup[] = [
   ['access', '访问与共享', [
     ['网页登录', ['PORT', 'BIND', 'PUBLIC_ORIGIN', 'AUTH_TOKEN', 'UI_LANGUAGE', 'SHARE_SECONDS']],
-    ['团队用例（TitanX）', ['TEAM_CATALOGUE_URL', 'TEAM_CATALOGUE_TOKEN']],
     ['AI 接入（MCP）', ['MCP_ENABLED']],
     ['HTTPS 证书', ['HTTPS_CERT_MODE', 'HTTPS_PORT', 'HTTPS_LISTEN_ADDRESSES', 'HTTPS_CERT', 'HTTPS_KEY'], true],
     ['高级访问设置', ['TRUST_LOOPBACK', 'MCP_ALLOWED_HOSTS', 'AGENT_TOKENS_FILE'], true, ['agent_tokens']]
@@ -31,7 +30,6 @@ export const groups: SettingGroup[] = [
 export const labels: Record<string, string> = {
   PUBLIC_ORIGIN: '工位对外地址',
   IMAGE_INTERNAL_BROWSE: '组织 Nexus 地址', IMAGE_INTERNAL_DOWNLOAD: '自定义下载地址（可选）',
-  TEAM_CATALOGUE_URL: '平台 HTTPS 地址', TEAM_CATALOGUE_TOKEN: '平台访问令牌',
   DESKTOP: '图形接入配置文件',
   IMAGE_RAPIDGZIP: '使用 rapidgzip 加速解压',
   FLASH_K3_USB_SPEED: 'K3 下载模式 USB 速度',

@@ -100,8 +100,8 @@ func (s *Station) currentPCWorker(ctx context.Context, site *stationcases.Platfo
 // Each authoring request and each plan has its own platform client. Pin the
 // first local confirmation so later checks cannot follow a replaced board.
 func (s *Station) casePlatform(pin *pcBinding) (*stationcases.Platform, error) {
-	p, err := s.config.workbench.Configured(s.settingsPath())
-	if err == nil && p != nil && p.Personal() {
+	p, err := s.config.workbench.Configured()
+	if err == nil && p != nil {
 		p.LocalBoardPresent = func(serial string) bool {
 			v, err := s.selectView("", serial, "")
 			return err == nil && !v.byPort() && v.live() && s.current(v)

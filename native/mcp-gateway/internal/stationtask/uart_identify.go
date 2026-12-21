@@ -20,6 +20,16 @@ const uartIdentifyKind = "identify"
 // response, account or command in an identification failure.
 const ProbeDisabled = "probe disabled"
 const SerialLoginRefused = "serial login refused"
+const SerialLoginConflict = "serial login system mismatch"
+const SerialPromptMissing = "serial shell not ready"
+
+func IdentifyError(message string) bool {
+	switch message {
+	case SerialLoginRefused, SerialLoginConflict, SerialPromptMissing, ProbeDisabled:
+		return true
+	}
+	return false
+}
 
 // Share the public explanations with the pending device card. Never copy
 // arbitrary registry errors or another actor's task details into inventory.
@@ -331,7 +341,7 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 		return nil, nil, err
 	}
 	result := row.Result
-	for _, key := range []string{"hostname", "ips", "sshd", "identity_status", "serial_source"} {
+	for _, key := range []string{"hostname", "ips", "sshd", "os_id", "identity_status", "serial_source"} {
 		if value, ok := facts[key]; ok {
 			result[key] = value
 		}
@@ -502,7 +512,7 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 		req.Proof != nil && req.Event != "issue" || req.Outcome != "" ||
 		req.Result != nil && req.Event != "complete" && req.Event != "association-offer" && req.Event != "identity-blocked" &&
 			req.Event != "boot-marker-observed" && req.Event != "boot-marker-refused" && req.Event != "slot-binding" ||
-		req.Error != "" && (req.Event != "fail" || req.Error != SerialLoginRefused && req.Error != ProbeDisabled) ||
+		req.Error != "" && (req.Event != "fail" || !IdentifyError(req.Error)) ||
 		req.Event != "fail" && (req.Cancelled || req.Entered) || (req.Event == "update") != (req.Progress != nil) {
 		return false, invalidUARTIdentify
 	}
@@ -732,7 +742,15 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 			}
 			if !rowState.Cancelled && progress.Phase == "checking-shell" && req.Error == SerialLoginRefused {
 				row.Result["code"] = json.RawMessage(`"serial-login-refused"`)
-				message = "板卡拒绝串口登录。请在「设备 → 探测设置」核对账号来源，或手动登录后再识别。"
+				message = "板卡拒绝串口登录。请在「设备 → 探测设置」核对账号来源或选择本次登录系统，也可手动登录后再识别。"
+			}
+			if !rowState.Cancelled && progress.Phase == "checking-shell" && req.Error == SerialLoginConflict {
+				row.Result["code"] = json.RawMessage(`"serial-login-os-mismatch"`)
+				message = "本次选择与串口显示的系统不一致，未发送账号。请核对系统或手动登录后再识别。"
+			}
+			if !rowState.Cancelled && progress.Phase == "checking-shell" && req.Error == SerialPromptMissing {
+				row.Result["code"] = json.RawMessage(`"serial-prompt-missing"`)
+				message = "未看到登录或 Shell 提示符。请核对串口输出，看到空闲提示符后再识别。"
 			}
 			if progress.Phase == "sending-slot-reset" {
 				message = "未收到串口控制器的复位确认，请核对原任务和板卡状态"

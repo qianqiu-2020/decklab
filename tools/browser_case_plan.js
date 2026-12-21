@@ -88,7 +88,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
       if (path==='/api/board-test-cases') return response({cases:[item]});
       if (path==='/api/image-library') return response({artifacts:[image]});
       if (path==='/api/visual-case-catalog') return response({revision:'c'.repeat(64),cases:[{id:'window',title:names.visual,session:'desktop'}]});
-      if (path==='/api/team-test-cases') return response({configured:true,personal:true,plans:[],groups:[],cases:[],total:0,page:1,page_size:20});
+      if (path==='/api/team-test-cases') return response({configured:true,personal:true,plans:[],cases:[],total:0,page:1,page_size:20});
       if (path==='/api/task-start') { f.unexpected.push(path);return response({error:'unexpected'},400); }
       return original(input,init);
     };

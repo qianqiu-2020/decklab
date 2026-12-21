@@ -63,11 +63,12 @@ func TestLogSharingUsesInstalledChannel(t *testing.T) {
 			write(config, "release-edition.txt", edition)
 			s := fixture(t, nil, func(c *Config) {
 				c.Version = "1.2.3"
-				c.internalImageCatalog = channel == "community"
+				c.internalImageCatalog = channel != "incomplete"
 				ConfigureUpdates(c, root, root)
 			})
 			owner := func(path, body string) *http.Request { return bearer(request(path, body), s.admin()) }
-			if access := output(t, call(t, s, owner("/api/access", ""), 200)); access["log_share_role"] != role {
+			if access := output(t, call(t, s, owner("/api/access", ""), 200)); access["log_share_role"] != role ||
+				access["prefer_internal_images"] != (channel == "internal") {
 				t.Fatalf("wrong default for %s", channel)
 			}
 			body := fmt.Sprintf(`{"action":"invite","name":"Log","role":%q,"ttl":604800,"delegate":false}`, role)

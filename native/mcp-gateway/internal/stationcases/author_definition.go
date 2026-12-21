@@ -33,7 +33,7 @@ func (p *Platform) authorWriter() *Platform {
 // authorDefinition uses only the personal MCP endpoint. The caller authorizes
 // the owner and records the request before a write. Never replay a write here.
 func (p *Platform) authorDefinition(ctx context.Context, action string, d object) (object, error) {
-	if p == nil || !p.personal {
+	if p == nil || p.token == "" {
 		return nil, &Error{409, "请先配置 TitanX 个人 MCP 接入"}
 	}
 	switch action {

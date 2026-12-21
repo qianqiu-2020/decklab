@@ -41,8 +41,28 @@ func ProbePayload(script, nonce string) string {
 			out.WriteByte(b)
 			continue
 		}
+		// POSIX printf %b accepts \0 followed by one to three octal
+		// digits. Keep all three if the next literal could be consumed.
+		// Short escapes reduce the number of guarded UART bursts without
+		// increasing their size or exposing shell syntax on a damaged line.
+		switch b {
+		case '\n':
+			out.WriteString(`\n`)
+			continue
+		case '\r':
+			out.WriteString(`\r`)
+			continue
+		case '\t':
+			out.WriteString(`\t`)
+			continue
+		case '\\':
+			out.WriteString(`\\`)
+			continue
+		}
 		out.WriteString(`\0`)
-		out.WriteByte('0' + b>>6)
+		if b >= 64 || i+1 < len(raw) && raw[i+1] >= '0' && raw[i+1] <= '7' {
+			out.WriteByte('0' + b>>6)
+		}
 		out.WriteByte('0' + (b>>3)&7)
 		out.WriteByte('0' + b&7)
 	}

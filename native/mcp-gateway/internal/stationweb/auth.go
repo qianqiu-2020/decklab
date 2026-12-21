@@ -282,9 +282,7 @@ func (p principal) allows(method, path string, data object) bool {
 		case "/api/task-start":
 			if data["kind"] == "board-test" {
 				return method == "POST" && (data["source"] == nil || data["source"] == "titanx") &&
-					(!has(data, "retry") || data["source"] == "titanx" && str(data, "key") != "" &&
-						str(data, "serial") != "" && str(data, "connection_id") != "" &&
-						!has(data, "script_sha256") && !has(data, "execution_lease"))
+					!has(data, "retry")
 			}
 			if data["kind"] == "serial-command" && has(data, "serial_case") {
 				return method == "POST" && !p.maintainer()

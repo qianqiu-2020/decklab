@@ -193,7 +193,7 @@ func (s *Station) degrading() bool {
 
 // A quiet terminal or desktop can outlive its opening task and hold no
 // input lease. Report only activity to the owner, never session details.
-func (s *Station) describeSessionActivity(rows []object) {
+func (s *Station) describeSessionActivity(ctx context.Context, rows []object) {
 	views, _ := s.views()
 	active := make(map[string]bool)
 	for _, v := range views {
@@ -208,9 +208,15 @@ func (s *Station) describeSessionActivity(rows []object) {
 			active[v.serial()] = true
 		}
 	}
+	// A missing task_busy means the collector could not verify this board.
+	// Keep the existing operation and session indicators independent.
+	tasks, err := s.registry.BoardTaskActivity(ctx)
 	for _, row := range rows {
 		if sn := text(row, "serial"); sn != "" {
 			row["session_active"] = active[sn] || s.desktops.get(sn) != nil
+			if busy, known := tasks[sn]; err == nil && known && !s.degrading() {
+				row["task_busy"] = busy
+			}
 		}
 	}
 }
@@ -228,9 +234,14 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 	}
 	for _, v := range rows {
 		var inputOwner any
+		var channels map[string][]*stationtask.LeaseOwner
 		if !degraded && v.b != nil {
-			if o, e := s.readOwner(ctx, v); e == nil {
-				inputOwner = o
+			read, stop := context.WithTimeout(ctx, 500*time.Millisecond)
+			status, e := s.owners(read, v)
+			stop()
+			if e == nil {
+				inputOwner = visibleOwner(status, v, true)
+				channels = status.ChannelOwners
 			} else {
 				degraded = true
 			}
@@ -249,6 +260,9 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 		r := s.snapshotWithSSH(v, owner, restricted, ssh)
 		if v.b != nil {
 			r["input_owner"] = inputOwner
+			if len(channels) > 0 {
+				r["channel_owners"] = channels
+			}
 		}
 		if !restricted && !v.byPort() {
 			s.applyUSB(v, r, presence[v.serial()])
@@ -295,6 +309,7 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 			demoteProof(d)
 			delete(d, "runtime_observation")
 			d["registry_degraded"], d["input_owner"], d["operation"] = true, nil, nil
+			delete(d, "channel_owners")
 			l := d["links"].(stationuart.BoardLinks)
 			l.Serial.Capabilities = []string{}
 			for _, p := range []*stationuart.Link{l.Adb, l.Ssh, l.Fastboot, l.Control} {

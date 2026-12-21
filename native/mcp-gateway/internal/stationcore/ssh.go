@@ -254,7 +254,14 @@ func (c *remoteCommand) openSSH(j *job) (stationadb.Channel, error) {
 		return nil, e
 	}
 	c.loginSource = cfg.LoginSource
-	ch, e := j.s.config.OpenSSH(j.ctx, cfg, keys)
+	var ch stationadb.Channel
+	if a := j.admission; a.CommandSession && a.Proof != nil && j.target.a != nil {
+		scope := stationadb.SSHScope{Actor: a.Actor, Client: a.ClientID, Connection: a.ConnectionID, Lease: a.Proof.ID,
+			Generation: a.Proof.Generation, Authorization: j.r.generation, Device: c.device, UART: c.uart}
+		ch, e = j.target.a.commandSSH.Open(j.ctx, scope, j.leaseExpires, cfg, keys, j.s.config.OpenSSH)
+	} else {
+		ch, e = j.s.config.OpenSSH(j.ctx, cfg, keys)
+	}
 	if e != nil {
 		j.transportUnavailable = errors.Is(e, stationadb.ErrSSHConnect)
 		if cfg.LoginSource == "key" && (errors.Is(e, stationadb.ErrSSHLogin) || errors.Is(e, stationadb.ErrSSHHost)) {

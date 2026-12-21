@@ -54,7 +54,15 @@ func (s *Station) shellControl(r request, v view) (object, error) {
 		if e != nil {
 			return nil, e
 		}
-		if _, e = s.registry.Lease(r.ctx, stationtask.LeaseRequest{Action: "check", Actor: r.actor, ClientID: r.client, Serial: v.serial(), Proof: proof}); e != nil {
+		q := stationtask.LeaseRequest{Action: "check", Actor: r.actor, ClientID: r.client, Serial: v.serial(), Proof: proof}
+		if h := v.shell(sid); h != nil && proof == nil && v.a != nil {
+			q.Channel, q.ConnectionID = h.kind, v.connection()
+			if !v.a.remoteInput.TryRLock() {
+				return nil, problem(423, "terminal input busy")
+			}
+			defer v.a.remoteInput.RUnlock()
+		}
+		if _, e = s.registry.Lease(r.ctx, q); e != nil {
 			return nil, e
 		}
 	}
@@ -216,6 +224,19 @@ func (h *shell) apply(r request) (object, error) {
 	return nil, problem(404, "unknown terminal action")
 }
 
+// Called with control held. Never wait for a whole-board claim
+// and never let one start between a protocol reply's check and its write.
+func (h *shell) sendFeedback(line string) error {
+	if !h.v.a.remoteInput.TryRLock() {
+		return nil
+	}
+	defer h.v.a.remoteInput.RUnlock()
+	if !h.feedbackAllowed() {
+		return nil
+	}
+	return h.wire.Send([]byte(line))
+}
+
 // The parser is a passive observer. It has no proof for a held board.
 func (h *shell) feedbackAllowed() bool {
 	if h.s.degrading() || !h.alive() || !h.v.live() || !h.current() {
@@ -226,7 +247,7 @@ func (h *shell) feedbackAllowed() bool {
 	if h.s.grants.CheckActor(ctx, h.actor, h.generation) != nil {
 		return false
 	}
-	if v, e := h.s.ownership(ctx, h.v, false); e != nil || v != nil {
+	if _, e := h.s.registry.Lease(ctx, stationtask.LeaseRequest{Action: "check", Serial: h.v.serial(), Channel: h.kind, ConnectionID: h.v.connection(), Actor: "service"}); e != nil {
 		return false
 	}
 	_, e := h.s.registry.Lease(ctx, stationtask.LeaseRequest{Action: "serial-access", Actor: "service", Serial: h.v.serial(), ConnectionID: h.v.connection(), UARTPath: h.v.a.port.Key})

@@ -2,6 +2,23 @@
 
 package stationdb
 
+// A step is indexed at admission. Until it settles the original task is
+// authoritative. A non-NULL result is an archived, confirmed command.
+const CommandStepsTable = `CREATE TABLE IF NOT EXISTS command_steps (
+	id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES tasks(id),
+	seq INTEGER NOT NULL, request_id TEXT NOT NULL, kind TEXT NOT NULL, created REAL NOT NULL,
+	updated REAL, exit_code INTEGER, result TEXT, progress TEXT, document TEXT,
+	UNIQUE(session_id,seq), UNIQUE(session_id,request_id))`
+
+// Each reservation pins its attachment. Generations are unique across
+// concurrent sessions of the same transport, including during recovery.
+const ChannelOwnersTable = `CREATE TABLE IF NOT EXISTS channel_input_owners (
+	serial TEXT NOT NULL REFERENCES boards(serial) ON UPDATE CASCADE,
+	channel TEXT NOT NULL CHECK(channel IN ('serial','adb','ssh')), connection_id TEXT NOT NULL,
+	id TEXT NOT NULL UNIQUE, actor TEXT NOT NULL, client_id TEXT NOT NULL, session_name TEXT NOT NULL, generation INTEGER NOT NULL,
+	token_hash TEXT NOT NULL, state TEXT NOT NULL, expires REAL NOT NULL, updated REAL NOT NULL,
+	PRIMARY KEY(serial,channel,generation))`
+
 // Each group is one historical user_version. Additive tables are also
 // installed on an already current database so older releases can reopen it.
 var registry = layout{application: 0x444c5247, root: "boards", revisions: [][]string{
@@ -92,6 +109,11 @@ var registry = layout{application: 0x444c5247, root: "boards", revisions: [][]st
 	`CREATE INDEX IF NOT EXISTS port_intervals_serial_time ON port_intervals(serial, from_ts DESC)`,
 	`CREATE INDEX IF NOT EXISTS port_intervals_port_time ON port_intervals(port, from_ts DESC)`,
 	`CREATE TABLE IF NOT EXISTS station_usb_enumeration(task_id TEXT PRIMARY KEY, mode TEXT NOT NULL CHECK (mode IN ('shared','exclusive')), created REAL NOT NULL)`,
+	CommandStepsTable,
+	ChannelOwnersTable,
+	`CREATE INDEX IF NOT EXISTS command_steps_time ON command_steps(kind,created)`,
+	`CREATE INDEX IF NOT EXISTS command_session_leases ON tasks(json_extract(result,'$.reservation_id')) WHERE kind='command-session' AND state='running'`,
+	`CREATE INDEX IF NOT EXISTS command_artifact_task ON transfer_artifacts(task_id) WHERE task_id IS NOT NULL`,
 }, columns: map[string]string{
 	"boards":                  "serial label info first_seen last_seen last_path last_dev",
 	"sessions":                "sid serial actor title ip started ended status completed exit_code",
@@ -99,6 +121,7 @@ var registry = layout{application: 0x444c5247, root: "boards", revisions: [][]st
 	"identity_conflicts":      "serial detected",
 	"commands":                "serial command first_used last_used use_count",
 	"tasks":                   "id kind actor client_id state progress result error created updated cancel_requested",
+	"command_steps":           "id session_id seq request_id kind created updated exit_code result progress document",
 	"managed_ports":           "path id connection_id",
 	"task_cancellations":      "task_id requested_at",
 	"task_targets":            "task_id serial connection_id",
@@ -116,6 +139,7 @@ var registry = layout{application: 0x444c5247, root: "boards", revisions: [][]st
 	"flash_targets":           "id generation serial document seen present",
 	"task_flash_targets":      "task_id target_id generation",
 	"board_input_owners":      "serial id actor client_id generation token_hash state expires updated",
+	"channel_input_owners":    "serial channel connection_id id actor client_id session_name generation token_hash state expires updated",
 	"fleet_claims":            "id serial connection_id actor generation",
 	"board_test_cases":        "id name script timeout revision commands",
 	"log_aliases":             "serial kind name alias",

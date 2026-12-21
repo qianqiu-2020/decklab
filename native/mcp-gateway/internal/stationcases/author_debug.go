@@ -36,7 +36,7 @@ func (a *Authoring) ByDebugger(ctx context.Context, p *Platform, w Workbench, ac
 	if actor == "" || !d.Allows("team-test-cases", q, body) {
 		return nil, invalidAuthorInput
 	}
-	if p == nil || !p.personal {
+	if p == nil || p.token == "" {
 		return nil, configError
 	}
 	if body != nil {

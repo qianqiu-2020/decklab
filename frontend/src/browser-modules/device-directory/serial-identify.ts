@@ -1,4 +1,6 @@
 import {createClient, taskError, taskRequestId} from '../tasks/client';
+import {phaseLabel} from '../tasks/presentation';
+import {loginSelector} from '../diagnostics/serial-login';
 import type {Task} from '../tasks/model';
 import type {Board} from './model';
 
@@ -24,6 +26,7 @@ interface Row {
   status?: string;
   detail?: string;
   taskId?: string;
+  loginOS?: string;
 }
 
 // A batch is a bounded queue of ordinary UART identifications. The collector
@@ -83,11 +86,13 @@ export function mountSerialIdentify({button, dialog, directory, fetch, details, 
     try {
       const result = await client.start<Task>({
         kind:'identify', actor:'web', request_id:request, key:port.key, serial:port.serial, connection_id:port.connection_id,
+        ...(row.loginOS && {login_os:row.loginOS}),
       }, task => {
         if (!matches(task) || task.kind !== 'identify' || task.request_id !== request) {
           throw new Error('任务回执与原请求不匹配。');
         }
         row.taskId = task.id;
+        row.detail = phaseLabel(task.progress?.phase, task.kind);
         draw();
       }, port, {query:new URLSearchParams({connection_id:port.connection_id}), matches, requireMatchingSubmission:true},
         () => allowed && rows.includes(row));
@@ -96,6 +101,7 @@ export function mountSerialIdentify({button, dialog, directory, fetch, details, 
         row.detail = result.serial;
       } else {
         row.status = '未确认板号';
+        row.detail = undefined;
       }
     } catch (error) {
       const failure = taskError(error);
@@ -157,7 +163,11 @@ export function mountSerialIdentify({button, dialog, directory, fetch, details, 
           row.status === '识别失败' || row.status === '未确认板号' ? 'error' : undefined},
           t(choosing ? reason || (row.port.serial ? '已识别' : '待识别') : row.status || '等待执行'),
           row.detail && h('small', raw, row.status === '识别成功' ? 'SN ' + row.detail :
-            row.status === '已跳过' ? t(row.detail) : row.detail)),
+            row.status === '已跳过' || row.status === '正在识别' ? t(row.detail) : row.detail)),
+        choosing && !reason && row.selected && loginSelector(row.port.dev + ' ' + t('本次登录系统'), row.loginOS || '', value => {
+          row.loginOS = value;
+          draw();
+        }),
         row.taskId && h('button', {type:'button', onClick:() => details(row.taskId!)}, t('任务详情')));
     });
     const selected = rows.filter(row => row.selected).length;

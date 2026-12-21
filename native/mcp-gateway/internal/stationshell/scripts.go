@@ -5,6 +5,12 @@ import (
 	"strings"
 )
 
+// LoginOS limits a single identification to known console login families.
+// No username, password or arbitrary profile name comes from this selector.
+func LoginOS(id string) bool {
+	return id == "bianbu" || id == "debian" || id == "ubuntu" || id == "buildroot"
+}
+
 // ReadOSID is the single read-only command used by plan OS checks. The
 // demo recognizes this exact request without interpreting arbitrary awk.
 const ReadOSID = `awk -F= '$1=="ID" {gsub(/["\047]/,"",$2); print $2; exit}' /etc/os-release`

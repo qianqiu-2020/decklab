@@ -6,20 +6,31 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationlease"
 )
 
 type operationKey struct {
 	caller   [32]byte
 	resource string
+	channel  string
+	name     string
+	terminal string // only for in-flight PTY operations, never a proof selector
+}
+
+func (key operationKey) crossesScope(other operationKey) bool {
+	return key.caller == other.caller && key.resource == other.resource && (key.channel == "") != (other.channel == "")
 }
 
 type heldLease struct {
-	proof     Object
-	expires   float64
-	uncertain bool
+	proof      Object
+	connection string
+	expires    float64
+	uncertain  bool
 }
 
 // Proofs are local to this server instance and the credential, never to a
@@ -27,13 +38,16 @@ type heldLease struct {
 // for a blocked side effect. Only the check and publish phases hold the mutex.
 type writes struct {
 	mu     sync.Mutex
-	busy   map[operationKey]bool
+	busy   map[operationKey]bool // present for a write, true for a lease mutation
 	leases map[operationKey]heldLease
 	now    func() time.Time
 }
 
 func (s *Session) operationKey(id string) operationKey {
-	return operationKey{sha256.Sum256([]byte(s.authorization)), id}
+	return s.leaseKey(id, "")
+}
+func (s *Session) leaseKey(serial, channel string) operationKey {
+	return operationKey{caller: sha256.Sum256([]byte(s.authorization)), resource: serial, channel: channel}
 }
 func (w *writes) clock() float64 {
 	t := time.Now()
@@ -61,14 +75,41 @@ func (w *writes) prune() {
 func (w *writes) try(key operationKey) (func(), error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.busy[key] {
+	return w.beginLocked(key, false)
+}
+func (w *writes) beginLease(key operationKey, recoverGeneration int64) (operationKey, func(), error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	// Resolve the generation and lock its cache entry together. A newer
+	// claim must never be invalidated by a late recovery response.
+	if recoverGeneration > 0 && stationlease.SharedChannel(key.channel) {
+		key = w.recoveryKeyLocked(key, recoverGeneration)
+	}
+	unlock, err := w.beginLocked(key, true)
+	return key, unlock, err
+}
+func (w *writes) beginLocked(key operationKey, lease bool) (func(), error) {
+	if _, busy := w.busy[key]; busy {
 		return nil, failure("busy", "Another MCP write is running on this device; wait for its result")
+	}
+	// A late board response must not replace a newer channel proof (or
+	// vice versa). Independent channel replies cannot replace each other.
+	for pending, mutating := range w.busy {
+		if lease && mutating && key.crossesScope(pending) {
+			return nil, failure("busy", "Wait for the pending lease response before changing scope")
+		}
+		// A command waiting for a PTY frame only blocks its own terminal
+		// and operations that affect the whole attachment (e.g. close-all).
+		if key.caller == pending.caller && key.resource == pending.resource && key.channel == "" && pending.channel == "" &&
+			(key.terminal == "" || pending.terminal == "") {
+			return nil, failure("busy", "Wait for the pending terminal or board operation")
+		}
 	}
 	if w.busy == nil {
 		w.busy = map[operationKey]bool{}
 		w.leases = map[operationKey]heldLease{}
 	}
-	w.busy[key] = true
+	w.busy[key] = lease
 	return sync.OnceFunc(func() { w.mu.Lock(); delete(w.busy, key); w.mu.Unlock() }), nil
 }
 func (w *writes) get(key operationKey) (heldLease, bool) {
@@ -78,34 +119,130 @@ func (w *writes) get(key operationKey) (heldLease, bool) {
 	v, ok := w.leases[key]
 	return v, ok
 }
+
+// A read can arrive after a later claim. Only retire the uncertain proof
+// named by the collector's release receipt, never infer release from absence.
+func (w *writes) confirmRelease(key operationKey, receipt Object) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	entry := w.leases[key]
+	if _, busy := w.busy[key]; busy || !entry.uncertain || entry.proof == nil ||
+		receipt["serial"] != key.resource || receipt["id"] != entry.proof["id"] ||
+		receipt["generation"] != entry.proof["generation"] {
+		return false
+	}
+	delete(w.leases, key)
+	return true
+}
+
 func (w *writes) save(key operationKey, v heldLease) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if v.proof == nil && v.expires == 0 && !v.uncertain {
 		delete(w.leases, key)
 	} else {
+		// A verified claim supersedes incompatible cache entries. In
+		// particular an expired channel must not shadow a new board lease.
+		if v.proof != nil && !v.uncertain {
+			for k := range w.leases {
+				if key.crossesScope(k) {
+					delete(w.leases, k)
+				}
+			}
+		}
 		w.leases[key] = v
 	}
 }
 
 func proofValid(m Object) bool {
 	n, valid := number64(m, "generation")
-	return len(m) == 3 && str(m, "id") != "" && str(m, "token") != "" && valid && n >= 1
+	return (len(m) == 3 && !has(m, "channel") || len(m) == 4 && stationlease.ValidChannel(str(m, "channel"))) &&
+		str(m, "id") != "" && str(m, "token") != "" && valid && n >= 1
+}
+func requestedChannel(args Object) (string, error) {
+	if !has(args, "channel") {
+		return "", nil
+	}
+	channel := str(args, "channel")
+	if !stationlease.ValidChannel(channel) {
+		return "", failure("invalid-argument", "Use serial, adb or ssh for channel, or omit it for the whole board")
+	}
+	return channel, nil
+}
+func requestedSession(args Object, channel string) (string, error) {
+	name := str(args, "session_name")
+	if has(args, "session_name") && !stationlease.ValidSessionName(channel, name) {
+		return "", failure("invalid-argument", "session_name requires adb or ssh and a public label of 1 to 64 letters, digits, dots, underscores or hyphens, beginning with a letter or digit")
+	}
+	return name, nil
+}
+
+// Recovery identifies a public generation, which can belong to another
+// caller. Never evict this caller's default session when recovering a peer.
+func (w *writes) recoveryKeyLocked(key operationKey, generation int64) operationKey {
+	for k, entry := range w.leases {
+		if k.caller == key.caller && k.resource == key.resource && k.channel == key.channel {
+			if n, ok := number64(entry.proof, "generation"); ok && n == generation {
+				return k
+			}
+		}
+	}
+	key.name = ":recovery" // outside the public name alphabet
+	return key
+}
+
+func channelContract(caps Object, channel string) error {
+	c := obj(obj(caps, "execution_lease"), "channel_lease")
+	if c["version"] != json.Number("1") || c["scope"] != "channel" || c["bound_to"] != "connection_id" ||
+		c["commands_only"] != true || !slices.Contains(list(c, "channels"), any(channel)) {
+		return failure("unsupported-contract", "Server does not advertise command leases for this channel")
+	}
+	if stationlease.SharedChannel(channel) && (c["session_parameter"] != "session_name" || !slices.Contains(list(c, "parallel_channels"), any(channel))) {
+		return failure("unsupported-contract", "Server does not advertise independent sessions on this channel")
+	}
+	return nil
+}
+
+func (s *Session) leaseContract(ctx context.Context, channel string) error {
+	cap, f := s.read(ctx, "/api/capabilities", nil)
+	if f != nil {
+		return f
+	}
+	if err := ValidateContract(cap, ""); err != nil {
+		return err
+	}
+	lease := obj(cap, "execution_lease")
+	if lease["supported"] != true || lease["resource"] != "board" || lease["scope"] != "collector" {
+		return failure("unsupported-contract", "Server does not advertise board execution leases")
+	}
+	if channel != "" {
+		return channelContract(cap, channel)
+	}
+	return nil
 }
 func leaseUnknown() error {
 	return failure("lease-unconfirmed", "Board lease receipt is unconfirmed; inspect public ownership before another write")
 }
-func leaseResult(result Object, a Attachment, prior Object, now float64) (heldLease, error) {
+func leaseResult(result Object, a Attachment, key operationKey, prior Object, now float64) (heldLease, error) {
+	channel := key.channel
 	owner, proof := obj(result, "input_owner"), obj(result, "execution_lease")
 	until, _ := owner["expires"].(json.Number)
 	expires, e := until.Float64()
-	if result["ok"] != true || owner["scope"] != "board" || owner["serial"] != a.Serial || owner["state"] != "active" ||
+	scope, connection := "board", ""
+	if channel != "" {
+		scope, connection = "channel", a.Connection
+		if connection == "" || owner["connection_id"] != connection || owner["channel"] != channel || result["channel"] != channel {
+			return heldLease{}, leaseUnknown()
+		}
+	}
+	if result["ok"] != true || owner["scope"] != scope || owner["serial"] != a.Serial || owner["state"] != "active" ||
+		str(proof, "channel") != channel || str(owner, "session_name") != key.name ||
 		!proofValid(proof) || owner["id"] != proof["id"] || owner["generation"] != proof["generation"] ||
 		prior != nil && (prior["id"] != proof["id"] || prior["generation"] != proof["generation"]) ||
 		e != nil || math.IsNaN(expires) || math.IsInf(expires, 0) || expires <= now {
 		return heldLease{}, leaseUnknown()
 	}
-	return heldLease{proof: proof, expires: expires}, nil
+	return heldLease{proof: proof, connection: connection, expires: expires}, nil
 }
 func recoveryReason(args Object) (string, error) {
 	reason := str(args, "reason")
@@ -121,8 +258,27 @@ func (s *Session) Lease(ctx context.Context, a Attachment, action string, args O
 	if a.Serial == "" || a.Key == "" {
 		return nil, errors.New("A board lease requires an identified board")
 	}
-	w, key := &s.server.writes, s.operationKey(a.Serial)
-	unlock, e := w.try(key)
+	channel, e := requestedChannel(args)
+	if e != nil {
+		return nil, e
+	}
+	w, key := &s.server.writes, s.leaseKey(a.Serial, channel)
+	key.name, e = requestedSession(args, channel)
+	if e != nil {
+		return nil, e
+	}
+	var recoverGeneration int64
+	if action == "recover_board_lease" {
+		if key.name != "" {
+			return nil, failure("invalid-argument", "Recover by channel and expected_generation only")
+		}
+		generation, ok := number64(args, "expected_generation")
+		if !ok || generation < 1 {
+			return nil, errors.New("Recovery requires the observed lease generation from get_input_owner")
+		}
+		recoverGeneration = generation
+	}
+	key, unlock, e := w.beginLease(key, recoverGeneration)
 	if e != nil {
 		return nil, e
 	}
@@ -134,6 +290,16 @@ func (s *Session) Lease(ctx context.Context, a Attachment, action string, args O
 	}
 	path := "/api/input-release"
 	data := Object{"scope": "board"}
+	if channel != "" {
+		data["scope"], data["channel"] = "channel", channel
+		// Never let an older server interpret a scoped operation as a
+		// whole-board release or a serial-input handoff.
+		if action != "claim_board" {
+			if err := s.leaseContract(ctx, channel); err != nil {
+				return nil, err
+			}
+		}
+	}
 	switch action {
 	case "claim_board":
 		if a.Connection == "" {
@@ -146,19 +312,12 @@ func (s *Session) Lease(ctx context.Context, a Attachment, action string, args O
 		if e != nil {
 			return nil, e
 		}
-		if owner["input_owner"] != nil {
+		others := obj(owner, "channel_owners")
+		if owner["input_owner"] != nil || channel == "" && len(others) > 0 || channel == "serial" && others[channel] != nil {
 			return nil, failure("lease-proof-unavailable", "Board already has input ownership; missing lease proof requires inspection or recovery")
 		}
-		cap, f := s.read(ctx, "/api/capabilities", nil)
-		if f != nil {
-			return nil, f
-		}
-		if e := ValidateContract(cap, ""); e != nil {
-			return nil, e
-		}
-		lease := obj(cap, "execution_lease")
-		if lease["supported"] != true || lease["resource"] != "board" || lease["scope"] != "collector" {
-			return nil, failure("unsupported-contract", "Server does not advertise board execution leases")
+		if err := s.leaseContract(ctx, channel); err != nil {
+			return nil, err
 		}
 		w.mu.Lock()
 		w.prune()
@@ -171,13 +330,23 @@ func (s *Session) Lease(ctx context.Context, a Attachment, action string, args O
 		w.mu.Unlock()
 		path = "/api/input-claim"
 		data["ttl"] = ttl
+		if key.name != "" {
+			data["session_name"] = key.name
+		}
 	case "release_board", "renew_board":
 		if prior.proof == nil {
 			return nil, failure("lease-proof-unavailable", "MCP has no usable lease proof; inspect public ownership and recover the original lease")
 		}
 		if action == "renew_board" {
 			path = "/api/input-renew"
-			data = Object{"ttl": ttl}
+			data["ttl"] = ttl
+			if channel == "" {
+				delete(data, "scope")
+			} else if prior.connection == "" || a.Connection != prior.connection {
+				return nil, errors.New(staleConnection)
+			} else {
+				data["connection_id"] = prior.connection
+			}
 		} else if args["process_stopped_confirmed"] == true {
 			reason := str(args, "reason")
 			if strings.TrimSpace(reason) == "" || len(reason) > 2048 {
@@ -187,15 +356,11 @@ func (s *Session) Lease(ctx context.Context, a Attachment, action string, args O
 		}
 		data["execution_lease"] = prior.proof
 	case "recover_board_lease":
-		generation, ok := number64(args, "expected_generation")
-		if !ok || generation < 1 {
-			return nil, errors.New("Recovery requires the observed lease generation from get_input_owner")
-		}
 		reason, e := recoveryReason(args)
 		if e != nil {
 			return nil, e
 		}
-		data["expected_generation"], data["process_stopped_confirmed"], data["reason"] = generation, true, reason
+		data["expected_generation"], data["process_stopped_confirmed"], data["reason"] = recoverGeneration, true, reason
 	default:
 		return nil, errors.New("invalid lease operation")
 	}
@@ -215,7 +380,7 @@ func (s *Session) Lease(ctx context.Context, a Attachment, action string, args O
 		return nil, leaseUnknown()
 	}
 	if path == "/api/input-release" {
-		if result["ok"] != true || !has(result, "input_owner") || result["input_owner"] != nil {
+		if result["ok"] != true || !has(result, "input_owner") || result["input_owner"] != nil || str(result, "channel") != channel {
 			if exists {
 				prior.uncertain = true
 				w.save(key, prior)
@@ -224,7 +389,7 @@ func (s *Session) Lease(ctx context.Context, a Attachment, action string, args O
 		}
 		w.save(key, heldLease{})
 	} else {
-		next, e := leaseResult(result, a, prior.proof, w.clock())
+		next, e := leaseResult(result, a, key, prior.proof, w.clock())
 		if e != nil {
 			if action != "claim_board" {
 				prior.uncertain = true
@@ -253,6 +418,14 @@ func (s *Session) hasCachedLease() bool {
 	return false
 }
 func (s *Session) Write(a Attachment, args Object) (*Session, func(), error) {
+	return s.write(a, args, "", "")
+}
+
+func (s *Session) write(a Attachment, args Object, channel, terminal string) (*Session, func(), error) {
+	name, err := requestedSession(args, channel)
+	if err != nil {
+		return nil, nil, err
+	}
 	if e := a.Current(args); e != nil {
 		return nil, nil, e
 	}
@@ -264,11 +437,23 @@ func (s *Session) Write(a Attachment, args Object) (*Session, func(), error) {
 		id = a.Connection
 	}
 	w, key := &s.server.writes, s.operationKey(id)
-	unlock, e := w.try(key)
+	if channel != "" && a.Serial != "" {
+		scoped := s.leaseKey(id, channel)
+		scoped.name = name
+		if _, ok := w.get(scoped); ok || name != "" || str(obj(args, "execution_lease"), "channel") != "" {
+			key = scoped
+		}
+	}
+	if name != "" && (key.name == "" || args["execution_lease"] != nil) {
+		return nil, nil, failure("invalid-argument", "A named session requires an identified board and its cached proof")
+	}
+	pending := key
+	pending.terminal = terminal
+	unlock, e := w.try(pending)
 	if e != nil {
 		return nil, nil, e
 	}
-	v, err := s.authorized(a, args, true)
+	v, err := s.authorizedKey(a, args, true, key)
 	if err != nil {
 		unlock()
 		return nil, nil, err
@@ -277,19 +462,26 @@ func (s *Session) Write(a Attachment, args Object) (*Session, func(), error) {
 }
 
 func (s *Session) authorized(a Attachment, args Object, requireActive bool) (*Session, error) {
+	return s.authorizedKey(a, args, requireActive, s.operationKey(a.Serial))
+}
+func (s *Session) authorizedKey(a Attachment, args Object, requireActive bool, key operationKey) (*Session, error) {
 	proof := obj(args, "execution_lease")
-	if args["execution_lease"] != nil && !proofValid(proof) {
+	if args["execution_lease"] != nil && (!proofValid(proof) || str(proof, "channel") != key.channel) {
 		return nil, failure("invalid-argument", "execution_lease requires id, generation and token")
 	}
 	if a.Serial != "" {
-		if lease, ok := s.server.writes.get(s.operationKey(a.Serial)); ok {
+		if lease, ok := s.server.writes.get(key); ok {
 			if lease.uncertain || lease.proof == nil {
 				if requireActive {
 					return nil, failure("lease-unconfirmed", "Board lease is unconfirmed or expired; inspect ownership and renew or recover it")
 				}
+			} else if key.channel != "" && (lease.connection == "" || lease.connection != a.Connection) {
+				return nil, errors.New(staleConnection)
 			} else if proof == nil {
 				proof = lease.proof
 			}
+		} else if key.name != "" {
+			return nil, failure("lease-proof-unavailable", "No cached proof for this session_name; inspect the original claim")
 		}
 	}
 	v := *s

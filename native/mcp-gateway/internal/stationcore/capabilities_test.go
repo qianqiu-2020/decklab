@@ -62,6 +62,9 @@ func TestCapabilitiesTasks(t *testing.T) {
 		m := s.executionContract(platform)
 		features, hardware, tasks := child(m, "features"), child(m, "hardware"), child(m, "tasks")
 		linux := platform == "linux"
+		if tasks["identify_login_os_parameter"] != "login_os" {
+			t.Fatal("missing serial login hint capability", platform)
+		}
 		if (features["serial_reconnect_task"] == true) != linux || (hardware["host_adapter"] == "linux-process-group") != linux {
 			t.Fatal(platform)
 		}

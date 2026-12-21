@@ -27,7 +27,16 @@ export function createSessionClient(fetch: typeof window.fetch) {
   }
 
   async function resize(view: Target, options: ResizeOptions): Promise<ResizeReceipt> {
-    return (await post(view, '/api/session-resize', options)).json();
+    if (view.sid !== 'serial' || options.presentation) return (await post(view, '/api/session-resize', options)).json();
+    // Keystrokes wait for this short exchange. A lost response must not
+    // block typing forever or trigger a second write.
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      return await (await post(view, '/api/session-resize', options, controller.signal)).json();
+    } finally {
+      window.clearTimeout(timer);
+    }
   }
 
   return {send, resize};

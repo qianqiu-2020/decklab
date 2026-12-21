@@ -80,6 +80,10 @@ func planRecovery(row recoverySnapshot) recoveryPlan {
 		}
 		for _, hold := range row.Holds {
 			board := strings.HasPrefix(hold.Resource, "board:")
+			channel := "channel:" + strings.TrimSuffix(row.Kind, "-command") + ":"
+			lease, serial, split := strings.Cut(strings.TrimPrefix(hold.Resource, channel), ":")
+			scoped := (remoteBoardCommand(row.Kind) || row.Kind == serialBoardTask) && strings.HasPrefix(hold.Resource, channel) &&
+				split && boardLeaseID.MatchString(lease) && serial != ""
 			download := row.Kind == controlDownloadKind && operation.Download &&
 				(strings.HasPrefix(hold.Resource, "flash-target:") || strings.HasPrefix(hold.Resource, "flash-usb:local:"))
 			slot := row.Kind == controlDownloadKind && operation.SlotControl &&
@@ -92,11 +96,13 @@ func planRecovery(row recoverySnapshot) recoveryPlan {
 			serialRescue := row.Kind == serialRescueKind && operation.SerialRescue &&
 				(strings.HasPrefix(hold.Resource, "control-uart:") || strings.HasPrefix(hold.Resource, "probe-uart:") ||
 					strings.HasPrefix(hold.Resource, "flash-usb:local:"))
-			if hold.State != "recovery" || !(board || (remote || row.Kind == sshEnableKind) && strings.HasPrefix(hold.Resource, "board-test-usb:") || download || slot || probe || slotReset || serialRescue) {
+			if hold.State != "recovery" || !(board || scoped || (remote || row.Kind == sshEnableKind) && strings.HasPrefix(hold.Resource, "board-test-usb:") || download || slot || probe || slotReset || serialRescue) {
 				return recoveryPlan{Action: "unready"}
 			}
 			if board {
 				plan.Audit = append(plan.Audit, strings.TrimPrefix(hold.Resource, "board:"))
+			} else if scoped {
+				plan.Audit = append(plan.Audit, serial)
 			}
 		}
 	case row.Flash != nil && row.Operation == nil:

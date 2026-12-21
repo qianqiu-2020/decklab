@@ -278,6 +278,24 @@ module.exports = async function checkFleetStation({address, fixture, evaluate, r
       select.value = ${JSON.stringify(board)};
       select.dispatchEvent(new Event('change', {bubbles:true}));
     })()`);
+    await click('#station-k1');
+    await wait('document.querySelector(".station-layer-strip").textContent.includes("K1 MUSE Pi Pro")',
+      'select the layout with a K1 in bay 4');
+    if (await evaluate('!!document.querySelector(".station-scene canvas")')) {
+      await click('.station-angles [data-angle="0"]');
+      await wait('document.querySelector(".station-port-note")?.textContent.includes("尺寸未经实测")',
+        'identify the K1 standoff lengths as estimates');
+    }
+    const downloads = () => evaluate('Array.from(document.querySelectorAll(".wiring-assembly a[download]"), a => a.download).sort()');
+    await click('[data-guide-step=rack]');
+    await wait('document.querySelector(".wiring-assembly .station-trays")?.textContent.includes("4 只相同的一体托盘")',
+      'show the same universal trays for the K1 layout');
+    const mixedDownloads = await downloads();
+    assert.deepEqual(mixedDownloads, ['DeckLab-U4F-Lite.3mf', 'DeckLab-U4F.3mf', 'DeckLab-U4F-Tray.3mf',
+      'DeckLab-U4F-Lite-Left.3mf', 'DeckLab-U4F-Left.3mf'].sort());
+    await click('[data-guide-step=overview]');
+    await wait('!!document.querySelector("#station-reset")', 'return to the layout picker');
+    await click('#station-reset');
     await selectBay(2,'Pico');
     await selectBay(3,'empty');
     await selectBay(4,'CoM260');
@@ -296,11 +314,27 @@ module.exports = async function checkFleetStation({address, fixture, evaluate, r
     await wait('Array.from(document.querySelectorAll("[data-bay]"))[0]?.value === "CoM260"', 'preserve the design on return');
     await click('[data-guide-step=rack]');
     await wait('!!document.querySelector(".wiring-assembly a[download]")', 'show the optional complete print kit');
-    await click('[data-assembly="6"]');
-    await wait('document.querySelector(".wiring-step-graphic img")?.naturalWidth === 2220 && document.querySelector(".wiring-assembly h3")?.textContent.includes("Pico")',
-      'show the illustrated Pico latch step');
-    assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".wiring-assembly a[download]"), a => a.download)'),
-      ['DeckLab-U4F-Lite.3mf', 'DeckLab-U4F.3mf']);
+    await wait('document.querySelector(".wiring-step-graphic img")?.naturalWidth === 2220 && document.querySelector(".wiring-step-graphic img").naturalHeight === 3140',
+      'load the ten-step assembly sheet');
+    for (const [step, model] of [[6, 'K1 MUSE Pi Pro'], [7, 'Pico'], [8, 'CoM260']]) {
+      await click(`[data-assembly="${step}"]`);
+      await wait(`document.querySelector(".wiring-assembly h3")?.textContent.includes("${model}")`,
+        `show the illustrated ${model} placement step`);
+      if (step === 6) {
+        assert.match(await evaluate('document.querySelector(".wiring-assembly").textContent'),
+          /平底或内螺纹.*裸板.*突出螺杆.*不适用.*保留原装上下铜柱.*下方四根短铜柱.*四个托位.*未装散热器.*尺寸未经实测/);
+      }
+    }
+    await click('[data-assembly="10"]');
+    await wait('document.querySelector(".wiring-assembly h3")?.textContent.includes("单独取出一层")', 'show the last assembly step');
+    assert.ok(await evaluate(`(() => {
+      const frame = document.querySelector(".wiring-step-graphic").getBoundingClientRect();
+      const image = document.querySelector(".wiring-step-graphic img").getBoundingClientRect();
+      const scale = image.width / 2220;
+      return Math.abs((frame.left - image.left) / scale - 1136) < 1 &&
+        Math.abs((frame.top - image.top) / scale - 2493) < 1;
+    })()`), 'keep the final illustration aligned with its cell');
+    assert.deepEqual(await downloads(), mixedDownloads);
     assert.equal(await evaluate(`!!document.querySelector('.wiring-assembly a[href$="u4f-lite-assembly.jpg"]')`), true);
     assert.equal(await evaluate('!!document.querySelector(".station-scene canvas")'), false);
     await click('[data-guide-step=connect]');

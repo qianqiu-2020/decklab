@@ -170,13 +170,10 @@ func retargetFlashSequence(ctx context.Context, tx *sql.Tx, req flashProbeReques
 		}
 	}
 	next := flashSequenceTarget{TargetID: row.ID, Generation: row.Generation, Endpoint: stored.Endpoint}
-	var busy bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM flash_resource_holds WHERE resource IN (?,?,?) AND task_id<>?)`,
-		"flash-target:"+next.TargetID, "flash-usb:local:"+next.Endpoint,
-		"board-test-usb:"+strings.Replace(next.Endpoint, ".", "-", 1), req.TaskID).Scan(&busy); err != nil {
+	query := usbHoldQuery{port: strings.Replace(next.Endpoint, ".", "-", 1), target: next.TargetID, except: req.TaskID}
+	if holder, err := query.holder(ctx, tx); err != nil {
 		return err
-	}
-	if busy {
+	} else if holder != "" {
 		return flashProbeHeld
 	}
 	samePort := stored.Endpoint == current.Endpoint

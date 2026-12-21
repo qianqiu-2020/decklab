@@ -35,24 +35,17 @@ export interface Entry {
   review_status?: number | null;
   projects?: {code:string; name:string}[];
   project?: string;
-  order?: number;
-  times?: number;
 }
 
 export function teamRoundLimit(item: Entry) {
   return item.personal && item.execution_mode === 'script' ? 1000 : 100;
 }
 
-export interface RetryReference {plan_id: string; job_id: string; record_id: string}
 export type ReceiptKind = 'serial-command' | 'ssh-command' | 'adb-command';
 export interface Receipt {id: string; round?: number; exit_code?: number; state: string; command_id?: string}
 export interface Details {
   case: Entry & {runnable?: boolean; prerequisite?: string; steps: {command?: string; expected?: string}[]};
   mapped?: boolean;
-  retry_of?: RetryReference & {round: number};
-  adb_receipts?: Receipt[];
-  ssh_receipts?: Receipt[];
-  serial_receipts?: Receipt[];
 }
 
 export interface VisualDefinition {
@@ -89,24 +82,17 @@ export function Definition({item}: {item: Details['case'] | VisualDefinition}) {
 const reviewStates = ['待评审', '评审中', '已评审', '评审未通过'];
 
 interface SearchProps {
-  group: string;
-  groups?: Entry[];
   draft: string;
-  changeGroup(group: string): void;
   changeDraft(query: string): void;
   search(query: string): void;
 }
 
-export function Search({group, groups, draft, changeGroup, changeDraft, search}: SearchProps) {
+export function Search({draft, changeDraft, search}: SearchProps) {
   return h('form', {id:'board-tests-team-search', class:'team-search',
     onSubmit:(event: import('preact').TargetedSubmitEvent<HTMLFormElement>) => {
       event.preventDefault();
       search(String(new FormData(event.currentTarget).get('name') || ''));
     }},
-  groups && h('label', {class:'ft-field'}, '用例组', h('select', {id:'board-tests-team-group', value:group,
-    onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => changeGroup(event.currentTarget.value)},
-    h('option', {value:''}, '全部用例'),
-    groups.map(entry => h('option', {key:entry.id, value:String(entry.id)}, entry.name)))),
   h('label', {class:'case-filter'}, icon('search'),
     h('input', {id:'board-tests-team-name', name:'name', type:'search', value:draft, maxLength:200,
       'aria-label':'搜索团队用例名称', placeholder:'输入用例名称', onInput:event => changeDraft(event.currentTarget.value)})),
@@ -114,7 +100,6 @@ export function Search({group, groups, draft, changeGroup, changeDraft, search}:
 }
 
 interface ResultsProps {
-  group: string;
   page: number;
   pages: number;
   items: Entry[];
@@ -125,13 +110,12 @@ interface ResultsProps {
   loadPage(page: number): void;
 }
 
-export function Results({group, page, pages, items, picked, busy, status, select, loadPage}: ResultsProps) {
+export function Results({page, pages, items, picked, busy, status, select, loadPage}: ResultsProps) {
   return h(Fragment, null,
     h('p', {id:'board-tests-team-status', role:'status'}, status),
     h('ul', {id:'board-tests-team-list', class:'case-list', 'aria-busy':busy}, items.map(item => {
-      const subtitle = group ? '顺序 ' + item.order + ' · ' + item.times + ' 次'
-        : item.execution_mode === 'ai_visual' ? '图形用例' : item.automated ? '已自动化' : '待自动化';
-      const review = !group && reviewStates[item.review_status ?? -1];
+      const subtitle = item.execution_mode === 'ai_visual' ? '图形用例' : item.automated ? '已自动化' : '待自动化';
+      const review = reviewStates[item.review_status ?? -1];
       return h('li', {key:item.id}, h('button', {type:'button',
         'aria-current':picked === item.id ? 'true' : undefined, onClick:() => select(item.id)},
         h('strong', {'data-i18n-ignore':''}, item.name),
@@ -163,9 +147,7 @@ interface DetailProps {
   data?: Details;
   status?: string;
   target: string;
-  retry: boolean;
   blocked: boolean;
-  taskStates: Record<string, string>;
   bind?(): void;
   hostPreview?: HostPreview;
   loadHostScript?(): void;
@@ -176,7 +158,6 @@ interface DetailProps {
   publish?(code: string): void;
   showLocalRun?(): void;
   prepareLocal?(item: VisualDefinition): void;
-  openReceipt?(id: string, kind: ReceiptKind, button: HTMLButtonElement): void;
 }
 
 function PublishedScript({item, target, hostPreview:preview, loadHostScript}:
@@ -217,13 +198,13 @@ export function Targets({choices:c}:{choices:BoardChoices}) {
       c.warning && h('p',{role:'alert'},c.warning));
 }
 
-function Execution({data, retry, blocked, bind, run, add, prepareLocal, target, hostPreview, loadHostScript, refreshScript, choices}:
+function Execution({data, blocked, bind, run, add, prepareLocal, target, hostPreview, loadHostScript, refreshScript, choices}:
   DetailProps & {data: Details}) {
   if (!choices && !data.mapped) {
     return h(Fragment, null, h('p', null, '此板尚未关联 TitanX 工位，可查看用例。'),
       bind && h('button', {type:'button', onClick:bind}, '接入当前板卡'));
   }
-  const visual = data.case.personal && data.case.execution_mode === 'ai_visual';
+  const visual = data.case.execution_mode === 'ai_visual';
   if (visual) {
     if (data.case.review_status !== 2) return h('p', null, '此图形用例尚未通过评审。');
     if (!data.case.visual_sha256) return h('p', null, '请在 TitanX 补齐图形用例的执行条件、操作步骤和每步预期结果。');
@@ -232,25 +213,25 @@ function Execution({data, retry, blocked, bind, run, add, prepareLocal, target, 
         ? '请先在本板的「远程桌面」中配置连接，并按需开启「允许 Agent 使用桌面」。'
         : '本板未向 Agent 开放桌面。可在本板的「远程桌面」中开启「允许 Agent 使用桌面」后重新查看用例。');
     }
-  } else if (data.case.personal && data.case.execution_mode !== 'script') {
+  } else if (data.case.execution_mode !== 'script') {
     return h('p', null, '个人工位无法识别此用例的执行方式。');
   }
-  const host = data.case.personal && data.case.target === 'pc';
+  const host = data.case.target === 'pc';
   if (host) {
     const issue = hostIssue(data.case, !!loadHostScript, !!choices);
     if (issue) return h('p', null, issue);
     blocked ||= !hostPreview || !('content' in hostPreview) || hostPreview.digest !== data.case.script_sha256;
   }
-  if (data.case.personal && data.case.script_engine === 'titan') {
+  if (data.case.script_engine === 'titan') {
     return h('p', null, '这是 Titan 引擎用例，请在 TitanX 平台维护和运行。');
   }
-  if (data.case.personal && data.case.target === 'unverified') {
+  if (data.case.target === 'unverified') {
     return h(Fragment, null,
       h('p', {role:'status'}, '暂时无法核对主分支脚本。刚合入的脚本可能还在同步，请稍后刷新。若仍不可用，请在 TitanX 检查脚本和权限。'),
       refreshScript && h('button', {type:'button', id:'team-refresh-script', disabled:blocked || choices?.checking,
         onClick:refreshScript}, icon('refresh'), '刷新脚本状态'));
   }
-  if (!choices && data.case.personal && data.case.device_state !== undefined && data.case.device_state !== 'idle')
+  if (!choices && data.case.device_state !== undefined && data.case.device_state !== 'idle')
     return h('p',null,'TitanX 板卡离线、未就绪或正被占用。');
   if (!data.case.runnable) {
     return h('p', null, !data.case.automated ? '此用例尚未自动化。'
@@ -271,7 +252,7 @@ function Execution({data, retry, blocked, bind, run, add, prepareLocal, target, 
     }},
     choices && h(Targets,{choices}),
     host ? h(PublishedScript,{item:data.case,target,hostPreview,loadHostScript}) :
-    data.case.personal && h('p', {class:'log-note'}, visual
+    h('p', {class:'log-note'}, visual
       ? 'TitanX 将操作本板桌面，可能完成首次启动、创建测试账户或修改桌面设置。请关闭现有桌面会话。可在 TitanX 取消计划并查看步骤回放。'
       : '板端 Shell 脚本。启动后请在 TitanX 上取消计划。'),
     projects && h('label', {class:'ft-field team-project',title:'选择计划归属的 TitanX 项目，执行板卡单独选择'}, '所属项目',
@@ -282,8 +263,7 @@ function Execution({data, retry, blocked, bind, run, add, prepareLocal, target, 
     h('label', {class:'ft-field'}, '轮数',
       h('input', {name:'rounds', type:'number', defaultValue:'1', min:'1', max:teamRoundLimit(data.case),disabled:choices?.checking})),
     h('div', {class:'team-run-buttons'},
-      h('button', {class:'pri', type:'submit', disabled:blocked}, choices && !local ? '核对并运行' : host ?
-        retry ? '在本工位复测' : '在本工位运行' : retry ? '在 TitanX 复测' : '在 TitanX 运行'),
+      h('button', {class:'pri', type:'submit', disabled:blocked}, choices && !local ? '核对并运行' : host ? '在本工位运行' : '在 TitanX 运行'),
       add && h('button',{id:'case-team-add-step',type:'button',disabled:choices?.checking || !!hostPreview && !('content' in hostPreview),
         onClick:(event:import('preact').TargetedMouseEvent<HTMLButtonElement>)=>{
           const form=event.currentTarget.form;
@@ -299,7 +279,8 @@ function Execution({data, retry, blocked, bind, run, add, prepareLocal, target, 
 }
 
 export function ReceiptList({rows, kind, taskStates, openReceipt}: {
-  rows?: Receipt[]; kind: ReceiptKind; taskStates: DetailProps['taskStates']; openReceipt: DetailProps['openReceipt'];
+  rows?: Receipt[]; kind: ReceiptKind; taskStates: Record<string, string>;
+  openReceipt?(id: string, kind: ReceiptKind, button: HTMLButtonElement): void;
 }) {
   if (!openReceipt || !Array.isArray(rows) || !rows.length) return null;
   const channel = {'serial-command':'串口','ssh-command':' SSH ','adb-command':' ADB '}[kind];
@@ -315,7 +296,7 @@ export function ReceiptList({rows, kind, taskStates, openReceipt}: {
 }
 
 export function Detail(props: DetailProps) {
-  const {open, data, status, target, taskStates, openReceipt} = props;
+  const {open, data, status, target} = props;
   const item = data?.case;
   return h(Fragment, null,
     h('div', {id:'team-detail-prompt', class:'case-empty', hidden:open}, icon('list-check'),
@@ -328,7 +309,6 @@ export function Detail(props: DetailProps) {
           h('span', null, item.steps.length + ' 步'), h(Version, {item}),
           props.publish && item.code && h('button', {type:'button', id:'board-tests-team-publish',
             onClick:() => props.publish?.(item.code!)}, item.execution_mode === 'ai_visual' ? '评审与发布' : '评审、脚本与发布')),
-        data.retry_of && h('p', null, '原 TitanX 计划 ' + data.retry_of.plan_id + ' · 第 ' + data.retry_of.round + ' 轮失败'),
         h(TeamRoute,{item}),
         item.personal && item.target==='board' && item.script_sha256 && item.code && props.loadHostScript &&
           h('details',{key:item.script_sha256,class:'case-published-script'},
@@ -338,9 +318,6 @@ export function Detail(props: DetailProps) {
           props.showLocalRun ? h(Fragment, null, h('p', null, '本板的本地图形任务尚未确认结束。'),
             h('button', {type:'button', onClick:props.showLocalRun}, '查看本地运行'))
             : h(Execution, {...props, data})),
-        h(Definition, {item}),
-        h(ReceiptList, {rows:data.adb_receipts, kind:'adb-command', taskStates, openReceipt}),
-        h(ReceiptList, {rows:data.ssh_receipts, kind:'ssh-command', taskStates, openReceipt}),
-        h(ReceiptList, {rows:data.serial_receipts, kind:'serial-command', taskStates, openReceipt}))
+        h(Definition, {item}))
       : open && h('p', {role:'status'}, status || '正在读取用例…')));
 }

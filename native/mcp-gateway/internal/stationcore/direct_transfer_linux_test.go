@@ -187,7 +187,11 @@ func TestSerialTransferDisconnect(t *testing.T) {
 		t.Fatal(e)
 	}
 	args := object{"serial": "BOARD-1", "connection_id": f.a.id, "client_id": "first", "direction": "download", "path": file}
+	other := f.channelClaim(t, "adb")
+	f.call(t, "file-transfer/start", args, 423)
+	f.call(t, "input-release", other, 200)
 	f.call(t, "file-transfer/start", args, 200)
+	f.call(t, "input-claim", object{"serial": f.a.serial(), "scope": "channel", "channel": "adb", "client_id": "peer", "connection_id": f.a.id}, 423)
 	if f.a.write.TryLock() {
 		f.a.write.Unlock()
 		t.Fatal("overlapping serial input")

@@ -240,7 +240,7 @@ func (s *Station) personalPCScript(r request) (object, error) {
 func (s *Station) publishedPCScript(r request, v view, lease stationtask.LeaseRequest, d stationcases.PCDispatch) (object, error) {
 	site, err := s.casePlatform(nil)
 	denied := problem(403, "当前执行器与个人工位或板卡不匹配")
-	if err != nil || site == nil || !site.Personal() || v.byPort() {
+	if err != nil || site == nil || v.byPort() {
 		return nil, denied
 	}
 	device := text(r.data, "device_code")

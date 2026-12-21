@@ -1,16 +1,15 @@
 [Unit]
-Description=Prepare TitanX station credentials
+Description=Prepare personal TitanX credentials and retire old worker grants
 After=decklab.service
 Requires=decklab.service
-ConditionPathExists=|/etc/decklab/titanx.json
-ConditionPathExists=|/var/lib/decklab-workbench/titanx.json
-ConditionPathExists=|/var/lib/decklab-workbench/titanx-personal.json
 
 [Service]
 Type=oneshot
 User=decklab
 Group=decklab
 EnvironmentFile=/etc/decklab/decklab.env
+# The gateway resolves the effective data directory and can retire grants
+# without a personal profile. The worker checks the profile after this step.
 ExecStart=/usr/lib/decklab/decklab-mcp-gateway station-titanx prepare
 RuntimeDirectory=decklab-titanx-config
 RuntimeDirectoryMode=0700

@@ -75,6 +75,13 @@ export function createClient(fetch: typeof window.fetch) {
       onUpdate?: ((task: T) => void) | null, stillWatching?: () => boolean, missingResult?: Result) {
     return new Promise<Result | null>(function (resolve, reject) {
       const id = task?.id || '';
+      // Wait briefly for the first probe progress instead of reading the
+      // same queued receipt twice. Then return to the normal polling rate.
+      const identifying = task?.kind === 'identify';
+      const initialDelays = identifying ? [120, 500] : [];
+      function schedule() {
+        setTimeout(monitor, initialDelays.shift() ?? 1000);
+      }
       function dismissed() {
         if (!stillWatching || stillWatching()) return false;
         resolve(null);
@@ -103,7 +110,7 @@ export function createClient(fetch: typeof window.fetch) {
         request<{task: T & {result?: Result}}>('/api/task?id=' + encodeURIComponent(id) + '&key=' + encodeURIComponent(ctx.key)
           + (ctx.serial ? '&serial=' + encodeURIComponent(ctx.serial) : '')
           + (ctx.targetId ? '&target_id=' + encodeURIComponent(ctx.targetId) : '')).then(function (data) {
-          if (!dismissed() && !inspect(data.task)) setTimeout(monitor, 1000);
+          if (!dismissed() && !inspect(data.task)) schedule();
         }).catch(function (error: unknown) {
           if (dismissed()) return;
           const failure = taskError(error);
@@ -112,7 +119,11 @@ export function createClient(fetch: typeof window.fetch) {
           setTimeout(monitor, 2000);
         });
       }
-      try { if (!dismissed() && !inspect(task)) monitor(); } catch (error) { reject(error); }
+      try {
+        if (dismissed() || inspect(task)) return;
+        if (identifying && task.state === 'queued') schedule();
+        else monitor();
+      } catch (error) { reject(error); }
     });
   }
   function watch(task: Task, ctx: TaskContext, onUpdate?: (task: Task) => void, stillWatching?: () => boolean) {

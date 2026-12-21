@@ -135,7 +135,7 @@ export function create(options: Options) {
     if (failures.length) showTerminalStatus('未能关闭 ' + failures.length + ' 个会话 · ' + failures[0]);
   }
 
-  function describeTab(view: View, session: Session) {
+  function describeTab(view: View, session: Session, multipleSSH: boolean) {
     const active = session.sid === view.sid;
     const controller = controllerOn(view, session);
     const remote = controller ? !owns(controller) : session.actor && session.actor !== 'web' && !takenOver.has(session.sid);
@@ -150,11 +150,13 @@ export function create(options: Options) {
       : session.kind === 'serial' ? '串口'
       : session.kind === 'log' ? session.label || ''
       : 'SSH ' + (sshCreator ? sshCreator + ' · ' : '') + (session.ip || session.sid);
+    if (session.kind === 'ssh' && session.ip && (multipleSSH || session.dedicated)) label += ' · ' + session.sid.slice(-6);
     if (readonly) label += ' · 只读';
     if (session.log_error) label += ' · 日志写入失败';
     const hint = session.kind === 'adb' ? 'USB ADB · ' + (session.ip || '')
       : session.kind === 'serial' ? '板子控制台（实时输出）'
       : session.kind === 'log' ? '归档日志快照，只读显示在终端中'
+      : session.dedicated ? '独立 SSH 终端，默认连接不会复用此标签'
       : session.persistent ? 'agent 持久 SSH 会话；同一 agent 后续命令复用此标签，直到手动关闭'
       : 'SSH 会话，独立记录到 ssh-*.log';
     const closeHint = session.kind === 'adb' ? '关闭 ADB 会话' : session.kind === 'log' ? '关闭这个归档标签'
@@ -171,10 +173,11 @@ export function create(options: Options) {
     // A port never inherits a board's remote sessions, even if the last
     // directory update and the session list arrive in different orders.
     const sessions = options.sessions().filter(session => !serialOnly || !shared(session.kind));
+    const multipleSSH = sessions.filter(session => session.kind === 'ssh').length > 1;
     const closable = sessions.filter(session => canClose(view, session));
     const adbEnabled = !!(view.serial && view.connectionId);
     render(h(Tabs, {
-      tabs:sessions.map(session => describeTab(view, session)), closing, closable:closable.length,
+      tabs:sessions.map(session => describeTab(view, session, multipleSSH)), closing, closable:closable.length,
       serialOnly,
       adbEnabled:adbEnabled || !!view.adbConnecting,
       adbAvailable:options.canConnectAdb?.(view) ?? (adbEnabled && !view.adbConnecting),

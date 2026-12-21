@@ -9,6 +9,15 @@ BROWSER = ('index.html', 'static', 'vendor/ace', 'vendor/addon-fit.js', 'vendor/
            'vendor/novnc', 'vendor/preact', 'vendor/terminal', 'vendor/xterm.css', 'vendor/xterm.js')
 SCRIPTS = ('ramboot/ramboot-root.sh', 'ramboot/ramboot-buildroot-init.sh')
 STATION_RESOURCES = (*SCRIPTS, 'mcp-catalog.json')
+# Both installers copy the whole static directory. Match the Web allowlist
+# so an extra design file cannot be bundled even if HTTP would reject it.
+WIRING_ASSETS = frozenset({
+    'com260-header.png', 'controller-slots.png', 'muse-pi-pro.jpg',
+    'pico-overview.png', 'pico-uart.png', 'u4-rack.glb', 'u4f-assembly.jpg',
+    'u4f-lite-assembly.jpg', 'u4f-lite-k1.jpg', 'u4f-ports.jpg', 'u4f-rack.jpg',
+    'u4f-kit.3mf', 'u4f-lite.3mf', 'u4f-tray.3mf',
+    'u4f-left.3mf', 'u4f-lite-left.3mf',
+})
 
 
 def reject_legacy_clients(root):
@@ -38,7 +47,11 @@ def copy_assets(source, internal):
             raise ValueError('Redirected station asset: ' + name)
         if path.is_dir():
             # Check nested reparse points before recursively copying.
-            bundle_manifest.files(path)
+            files = bundle_manifest.files(path)
+            if name == 'static':
+                for entry in files:
+                    if entry.startswith('wiring/') and entry.removeprefix('wiring/') not in WIRING_ASSETS:
+                        raise ValueError('Unapproved wiring asset: ' + entry)
             shutil.copytree(path, target)
         elif path.is_file() and name in SCRIPTS:
             target.write_bytes(path.read_bytes().replace(b'\r\n', b'\n'))

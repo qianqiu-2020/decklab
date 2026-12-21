@@ -153,13 +153,25 @@ func (c *invocation) perform(ctx context.Context, api *stationapi.Session, a, b 
 		}
 		return get("tasks", q)
 	case "task":
+		if o.has("commands_after") || o.has("commands_limit") {
+			args := fields{"task_id": o["id"]}
+			for _, k := range []string{"commands_after", "commands_limit"} {
+				if o.has(k) {
+					args[k] = json.Number(o[k])
+				}
+			}
+			return api.GetTask(ctx, a, args)
+		}
 		return get("task", o.values("id"))
 	case "task-request":
 		return api.Original(ctx, a, o["request_id"])
 	case "task-cancel", "operation-cancel", "input-release":
 		return post(c.action, o.values("id"))
 	case "task-start":
-		return submit(o["kind"], nil)
+		if o.has("new_session") {
+			return submit(o["kind"], fields{"new_session": true})
+		}
+		return submit(o["kind"], o.values("login_os"))
 	case "adb-command":
 		return submit("adb-command", fields{"command": o["command"], "timeout": o.integer("timeout")})
 	case "flash-upload", "flash-plan", "flash-start", "flash-selection", "flash-continue", "flash-recovery":
@@ -172,6 +184,8 @@ func (c *invocation) perform(ctx context.Context, api *stationapi.Session, a, b 
 		return post("label", o.values("label"))
 	case "input-claim":
 		return post("input-claim", nil)
+	case "input-owner":
+		return api.InputOwner(ctx, a, o.values("channel", "session_name"))
 	case "boot-log":
 		id := o["id"]
 		if o.has("latest") {
@@ -240,6 +254,13 @@ func (c *invocation) perform(ctx context.Context, api *stationapi.Session, a, b 
 		}
 		return post("session-close", o.values("sid"))
 	case "identify":
+		if o.has("login_os") {
+			reply, err := submit("identify", o.values("login_os"))
+			if err != nil {
+				return nil, err
+			}
+			return api.WaitComplete(ctx, a, reply)
+		}
 		p := fields{}
 		if o.has("init_boot_marker") {
 			p["init_boot_marker"] = true

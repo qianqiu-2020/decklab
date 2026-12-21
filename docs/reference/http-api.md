@@ -131,7 +131,7 @@ interface; clients must check it before using lease operations.
 
 `tasks.kinds` lists accepted `/api/task-start` submission kinds.
 `tasks.produced_kinds` also includes tasks produced by other endpoints:
-`desktop-input`, `image-download` and internal `flash-inspect` records.
+`desktop-input`, `image-download`, `command-session` and internal `flash-inspect` records.
 `nor-backup` is a submission kind whose durable task kind is `flash`; use its
 flash details to distinguish the NOR workspace. `tasks.submission` maps the
 submission endpoints. MCP has dedicated tools for some operations rather than
@@ -201,16 +201,12 @@ body of at most 2 MiB. Supported actions:
   change the endpoint, credentials or workstation registration. Other settings
   actions remain restricted to the owner.
 - `titanx-status` reads the standalone station, configured and applied board
-  assignments, the next slot, and platform registration. `titanx-labs` accepts
-  `use_saved:true` for the station's configured platform or the explicit
-  `api_url` and `api_token` used during first setup.
-- For a personal station, `titanx-status` offers `personal_supported` and optional
-  site and broker defaults. A configured lab offers the same fields in
-  `personal_setup` with a `replace_revision`. A primary Web client sends
-  `titanx-initialize` with `configuration.mode="personal"`, `api_url`, `broker`,
-  `mcp_token`, `agent_key` and a `slots` object mapping positive slot numbers
-  to confirmed board serials. For a switch, send `replace_revision` as the
-  top-level `revision`. Plain MQTT requires `allow_plain_mqtt:true`.
+  assignments, the next slot, and platform registration. Before setup it
+  offers `personal_supported` and optional site and broker defaults.
+- The owner sends `titanx-initialize` with `configuration.mode="personal"`,
+  `api_url`, `broker`, `mcp_token`, `agent_key` and a `slots` object mapping
+  positive slot numbers to confirmed board serials. Plain MQTT requires
+  `allow_plain_mqtt:true`. No automatic station or account switch is supported.
   Credentials are independent. One all-device maintainer grant is issued
   locally for the worker. A successful save still requires a status readback
   to check applied slots, reported slots and matching board serials.
@@ -228,14 +224,8 @@ body of at most 2 MiB. Supported actions:
   `serial` and `slot`. Maintenance supports pause, resume, individual
   credential rotation via `connection` and `operation:"disconnect"`.
   Disconnect revokes the worker grant and removes the local personal
-  profile. It restores any previous lab configuration, leaving platform
-  tokens and prior task history intact.
-- For lab mode, `titanx-initialize` takes the first station `configuration` including
-  the lab, broker, board slots and platform credential. `titanx-add-board`
-  takes the current `revision`, `node_id`, `lab_id`, `serial`, `project`,
-  `slot` and `com`. `titanx-maintain` takes the current `revision` and an
-  `operation` of `pause` or `resume` with `slot` and `serial`, `connection`
-  with a settings patch, or `retry` to reconcile the original registration.
+  profile. Platform tokens and task history remain intact. Earlier station
+  profiles and catalogue environment variables are no longer consulted.
   Installation requires local Web access. State and changes never echo stored credentials.
 
 `GET /api/settings-health` and `POST /api/settings-activate` are private
@@ -377,14 +367,15 @@ Maintainers use the credential that started the task.
 
 `POST /api/desktop/login-stage` lets the controller of an active Debian setup viewer check whether the greeter has finished. Send the session and active `connection_id`. Use the original Web client ID or single-board maintenance credential. It returns only the login stage.
 
-`GET /api/team-test-cases` lets the owner and all-device maintainers browse
-the team catalogue. Maintainers select a mapped board for case details. Use
-`view=cases` for the paginated list, `view=groups` for groups, and
-`view=members&id=…` or `view=detail&id=…` for group members or case steps.
+`GET /api/team-test-cases` lets the owner and authorized maintainers browse
+the signed-in account's catalogue. Use `view=cases` for a paginated list and
+`view=detail&id=…&case_code=…` for a definition. A matching case code avoids
+relying on a previous list query. Include the board and its current connection
+to verify eligibility and the actual execution target.
 An unconfigured collector returns `{"configured":false}`. To run one reviewed,
 automated case, send `kind:"board-test"`, `source:"titanx"`, its numeric `case`
 and `rounds` through the task API for the mapped board. Personal script plans
-accept 1–1000 rounds. Visual and lab plans accept 1–100. The seven-day timeout
+accept 1–1000 rounds. Visual plans accept 1–100. The seven-day timeout
 covers the whole plan. Individual command timeouts still apply.
 
 For plans over 100 rounds the final result includes `total_rounds`, the number
@@ -454,8 +445,8 @@ For a personal test plan, send the selected `case.projects[].code` as
 default for this case or board. Older servers omit the project fields.
 
 In [personal mode](../modules/titanx-workbench.md#接入个人设备) this API uses
-the station's MCP credential. Query `view=cases` before `view=detail` to
-resolve a numeric case ID to its platform code. Personal mode supports
+the station's MCP credential. If the code is unknown, query `view=cases`
+before `view=detail` to resolve the case ID to its platform code. Personal mode supports
 board Shell cases, reviewed PC Shell cases and reviewed `ai_visual` cases.
 For multiple boards, preflight each connection, then submit a separate request
 ID per board. The per-board details include `case.device_code` and
@@ -490,8 +481,6 @@ The local Edge uses `POST /api/team-pc-script`
 over loopback to redeem the approved version once for each round.
 The collector checks the worker's own grant, connection, execution lease,
 job, case, round and digest. Neither internal endpoint has an MCP tool.
-The three new optional MCP arguments keep the default room and board
-workflows and all existing tool visibility rules intact.
 
 For completed personal script runs, `view=round` reports the recorded
 `script_sha256` and execution `target` (`pc` or `board`) when available.
@@ -805,8 +794,9 @@ by base64 `pending` (unfinished UTF-8/control prefix), with its own `off` and
 geometry. Reset the local emulator before applying it. Otherwise `data_b64`
 contains ordered presentation bytes; their length can differ from raw captured
 bytes, so use the returned `off`, never compute the next cursor from that length.
-Apply metadata even at unchanged offsets. `terminal_writable` tells an SSH
-viewer whether its actor/client can input. Screen reads check quiet state at
+Apply metadata even at unchanged offsets. `terminal_writable` tells an SSH or
+ADB viewer whether its actor/client controls that specific terminal. Independent
+command sessions do not change its controller. Screen reads check quiet state at
 least once a second. Raw CLI reads without `screen=1` retain byte/gap semantics.
 Only the collector responds to live terminal protocol queries; viewers must
 suppress automatic replies, including DSR, DA and terminal-mode queries.
@@ -1016,6 +1006,39 @@ An owner or the board's scoped maintainer can submit `POST /api/log-alias` with 
 Copied web links carry the board identity, filename, and byte offset in the URL
 fragment and use existing web authentication.
 
+### Lease-scoped command history
+
+Check `GET /api/capabilities` for `tasks.command_session.version=1`,
+`scope=execution_lease`, `parameter=command_session` and the requested kind
+in `kinds`. Add `command_session:true` to an ordinary `POST /api/task-start`
+for `serial-command`, `adb-command` or `ssh-command` with a verified connection,
+an execution lease and a fresh `request_id`. All channel-specific checks still
+apply. Omit the flag for legacy one-off commands. An explicit session request
+requires a supporting collector. Never retry a lost response as a one-off
+command. Look up the original request under the same actor.
+
+The child keeps its own `task.id`, `request_id`, state, outcome and channel
+receipt. It also has `command_session_id` and a one-based `command_index`.
+Wait for that command to settle and check its exit code and cleanup before
+submitting the next one. Commands may use different channels and run in
+separate shells. A verified SSH connection may be reused with a fresh exec
+channel. The SSH receipt reports `transport_reused` when applicable.
+
+`GET /api/tasks` groups the commands by actor, client, board, attachment and
+lease generation. A command needing recovery stays visible on its own as
+well. The session needs no extra worker or reservation. Its progress phase
+is `executing` or `waiting` while the lease is active. Use the individual ID
+in `result.active_command_id` for `POST /api/task-cancel`. Returning the
+original lease closes the session. An unknown outcome remains unknown
+after recovery. A confirmed nonzero exit counts as a failure.
+
+Read the session with `GET /api/task?id=<session>&commands_after=0&commands_limit=20`.
+The optional `command_page` contains metadata in ascending order. Pass
+`next_after` as the next exclusive index while `has_more` is true. Page size
+defaults to 20 and ranges from 1 to 100. Omit both parameters for just the
+summary. Use `GET /api/task?id=<command>` for the original individual receipt.
+MCP exposes the same fields through `execute_session_command` and `get_task`.
+
 ### Durable serial command receipt
 
 On a DeckLab-managed Linux station, submit `kind=ssh-command` with the board serial, connection ID, request ID, active board lease and shell command. TitanX can supply an optional per-command `ssh_login` with `user` and `password` over the authenticated connection. The collector prefers the board's verified SSH key, then a saved password, then an applicable DeckLab profile. It uses the job login only when none of those are available. A rejected local login stops that SSH attempt without trying job credentials. The collector verifies the server host key over the bound ADB connection or the reserved serial console when ADB is unavailable.
@@ -1065,6 +1088,17 @@ look up the original request. A new connection cannot resume that task.
 POST device requests use `key`, expected `serial`, `actor` and optional human
 `client_id`. Use these operations only within the user's task authorization.
 
+To open a separate interactive SSH terminal, check that
+`tasks.ssh_new_session_parameter` is `new_session` in the capabilities.
+POST `/api/task-start` with `kind="ssh-connect"`, `new_session=true`, a
+unique `request_id` and the current `serial` and `connection_id`. The
+completed task returns `result.sid` and `result.already_connected=false`.
+The live session lists `dedicated=true`. Default agent connections never
+reuse a dedicated terminal. Each new `adb-connect` request opens a separate
+terminal. Look up the original request after a lost reply. Use the returned
+`sid` for input, output and closure. Each terminal has one input controller.
+The command lease selector `session_name` does not select an interactive terminal.
+
 | POST route | Main additional fields |
 | --- | --- |
 | `/api/send` | `data`; literal serial input |
@@ -1076,9 +1110,9 @@ POST device requests use `key`, expected `serial`, `actor` and optional human
 | `/api/session-result` | `sid`, `completed`, `exit_code`; records command outcome |
 | `/api/session-takeover` | `sid`; take control of shared SSH or ADB input and dimensions |
 | `/api/session-release` | `sid` and current `control_revision`; the current controller returns input to the recorded original operator, or frees it when no original operator was identified |
-| `/api/input-claim` | Default: optional human `takeover=true` for console ownership. `scope="board"`, optional `ttl=300` (30–3600) claims collector-scoped execution ownership |
-| `/api/input-renew` | `ttl` and `execution_lease={id,generation,token}` for an existing board lease |
-| `/api/input-release` | Console ownership `id`, or the original board `execution_lease`; recovery additionally requires `process_stopped_confirmed=true` and a reason |
+| `/api/input-claim` | Default console ownership supports an optional human `takeover=true`. Use `scope="board"` for exclusive work or `scope="channel"` with `channel` for command debugging. Optional `ttl=300` (30–3600) |
+| `/api/input-renew` | `ttl` and `execution_lease={id,generation,token}` for a board lease. For a command channel include its original scope, channel, connection and proof |
+| `/api/input-release` | Console ownership `id` or the original board or channel `execution_lease`. Recovery requires `process_stopped_confirmed=true` and a reason |
 | `/api/operation-cancel` | Active operation `id` |
 | `/api/identify` | Active serial shell probe, may log in. Optional `init_boot_marker=true` or `association={nonce,serial,reason}`. On Go-owned stations the primary operator's request is backed by an identify task and returns `task_id` and `request_id` after admission. To safely retry an explicit `request_id`, supply the original `serial` (empty for an unidentified connection) and `connection_id`. |
 | `/api/probe` | Sends CR to request a prompt; this writes to the shared console |
@@ -1086,6 +1120,8 @@ POST device requests use `key`, expected `serial`, `actor` and optional human
 | `/api/label` | `label`. The owner or the board's scoped maintainer can rename without moving archives. A maintainer must provide the confirmed board `serial` and its current `connection_id`. Owners can also rename pending serial attachments with expected `serial=""` and `connection_id`. The display label for a pending attachment leaves the API key and board registry intact. |
 | `/api/switch-mode` | Prepare this physical attachment for another board or change how this interface is managed |
 | `/api/rescue` | Explicit host USB recovery where supported |
+
+For the owner, `GET /api/devices?session_activity=1` includes `session_active` and `task_busy` per identified board. A pending or running job and unreleased resource holds also block worker retirement. Missing activity or a degraded directory cannot establish that a board is idle.
 
 Each `GET /api/devices` row has a `management_mode`. The default is `board`.
 In `port` mode an active UART has an empty `serial`, a stable key and a fresh
@@ -1104,6 +1140,18 @@ attachment and a unique request ID to `/api/task-start`. An unidentified UART
 needs all-device access. Marker creation and archive association require owner
 access. MCP [batch calls](../modules/mcp.md#向多个设备发送命令或运行用例)
 submit a separate request per target to these existing single-device routes.
+
+When capabilities list `tasks.identify_login_os_parameter` as `login_os`,
+the owner or an all-device maintainer may include `login_os` in an
+`identify` task with a current `connection_id` and a unique `request_id`.
+Choose `bianbu`, `debian`, `ubuntu` or `buildroot` only for a known system
+on a built-in Linux probe. Omit it to keep automatic login selection.
+This selects one console login profile for that request only. Dedicated
+board and port settings take priority. The field cannot be combined with
+marker creation or identity association. A conflicting banner stops login
+with `serial-login-os-mismatch`. Other diagnostics include
+`serial-prompt-missing` and `serial-login-refused`. If present, `result.os_id`
+comes from the board. Use the original request ID to reconcile a lost reply.
 
 The owner wiring inventory (`POST /api/control-slots` with `action="list"`)
 keeps `managed_ports` separate from `boards`. To bind a fixed port, use its
@@ -1138,6 +1186,73 @@ integer generation, state and expiry; it never returns the proof token. Board
 claim/renew additionally return `execution_lease={id,generation,token}` once to
 the caller. Keep that proof private and attach it to subsequent writes.
 
+#### Command channel leases
+
+Existing clients can omit `channel` and keep their current board or console
+ownership behavior. Check `execution_lease.channel_lease` in `/api/capabilities`
+before opting in. Version 1 advertises `scope="channel"`, `bound_to="connection_id"`,
+`commands_only=true`, `restart="recovery"` and the supported `channels`.
+Serial has one writer. For parallel requests on the same board check
+`parallel_channels=["adb","ssh"]` and `session_parameter="session_name"`.
+If the capability is absent, do not translate a channel request into a console
+claim, a board claim or a recovery of a different scope.
+
+1. Select a live, identified board. POST to `/api/input-claim` with `serial`,
+   `connection_id`, `scope="channel"`, one of `channel="serial"`, `"adb"` or
+   `"ssh"`, and an optional `ttl` of 30–3600 seconds. Retain the returned
+   `execution_lease={id,generation,token,channel}` privately. Its public
+   `input_owner` identifies the scope, channel and pinned connection.
+   On ADB or SSH each caller has one default session per channel and can
+   claim additional streams with distinct public `session_name` values
+   matching `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`. Keep secrets out of names.
+   Send the name on claim and lookup only. All subsequent writes use the
+   exact proof. Each session can run one command at a time. Commands on
+   separate ADB or SSH sessions may overlap, including on the same channel.
+2. Submit `serial-command`, `adb-command` or `ssh-command` on that same
+   transport and attachment with this proof and a unique `request_id`.
+   `command_session=true` groups repeated commands within the lease.
+   Scoped tasks and their session retain `lease_channel`, `lease_generation`
+   and the optional public `session_name`. Match the channel and generation
+   to the original claim when reconciling a lost response. Each request
+   has its own exit, cancellation and recovery record. SSH host verification
+   uses an independent ADB stream or an idle serial port. The SSH receipt
+   identifies which one was used in `result.ssh_receipt.identity_channel`
+   (`adb` or `uart`). No command is retried on a second transport.
+3. Repeat `scope`, `channel`, `serial` and the original proof when renewing
+   or releasing. Renewals also require the original `connection_id`. Releasing
+   one session leaves other sessions untouched. The proof cannot be used
+   for interactive input, power, files, flashing, formal tests or desktop work.
+4. GET `/api/input-owner` with `serial` to read the board `input_owner` and
+   optional `channel_owners` map. Each value is an array ordered by
+   generation. With `scope=channel&channel=ssh`, `channel_owners.ssh` lists
+   all SSH sessions, `input_owner` selects the caller's default session
+   and `board_owner` reports a conflicting board lease if present.
+   Add `session_name` to look up one of your named sessions, or `generation`
+   to inspect one exact reservation before recovery. A null `input_owner`
+   alone does not indicate an idle board. The original holder can add
+   `check_release=1` to verify a lost release reply. Match `released_lease`
+   against the original `serial`, `id` and `generation`. ADB and SSH keep
+   the last release per caller, client and session name within the most
+   recent 128 generations of that channel on the board. A new claim of
+   the same session replaces that receipt. Missing evidence is inconclusive.
+   On `/api/devices` and live serial reads, a serial command reservation
+   appears as `input_owner` ahead of console ownership. ADB and SSH leases
+   alone do not block console input. Passive reads require no lease.
+5. Claims expire into recovery and cannot move to a replacement connection.
+   A collector restart fences all command channels. For authorized recovery
+   select the exact entry in `channel_owners` and use its original
+   `scope="channel"`, `channel`, `serial`, `expected_generation`,
+   `process_stopped_confirmed=true` and a reason on `/api/input-release`.
+   An unknown command exit protects the board across channels until the
+   original task is reconciled. Do not resubmit.
+
+Channel leases isolate transport writes only. Use an exclusive board lease
+for a shell command that changes shared state, reboots or affects other users.
+The collector checks both claim scopes in the same transaction. A board
+claim conflicts with every reserved channel, including idle command sessions.
+
+#### Board lease release
+
 For a pending board release, the original holder can add
 `scope=board&check_release=1` to the same owner query. An active matching
 owner may report `input_owner.release_ready=true` when the collector finds no
@@ -1170,8 +1285,8 @@ Pass `scope=serial` to read the owner visible to the serial terminal, including
 any active board reservation that takes precedence over the terminal owner.
 
 MCP exposes `claim_board`, `renew_board`, `release_board` and `get_input_owner`.
-Its bounded in-memory credential cache is keyed by the authenticated Bearer and
-selected board serial; tools return only public ownership. Normal writes use
+Its bounded in-memory credential cache is keyed by the authenticated Bearer,
+selected board serial and optional command channel. Tools return only public ownership. Normal writes use
 the cached proof or a per-call `execution_lease`. Unconfirmed lease changes
 retain the proof but block subsequent writes pending explicit reconciliation.
 Expiry removes a known expired secret. Restarting MCP loses the cache: inspect
@@ -1348,17 +1463,10 @@ the staged input only after a confirmed zero exit code.
 
 A leased `adb-command` may also pass `titanx` with `job_id` and `command_id`,
 plus optional `case_code` and `round`. The DeckLab receipt stores those
-identifiers. The failed-round preview can then list recent matching receipts
-on the original board, including job-wide steps.
-
-In lab mode, owners and all-device maintainers can review and retry a failed
-round on the mapped board. A TitanX link may include `plan`, `job`, and `record` parameters
-after the board serial in the fragment. The board's case library can resolve
-the exact failed case through `GET /api/team-test-cases?view=retry` using
-`plan_id`, `job_id`, and `record_id`. Submitting a TitanX board test can include
-the same keys in `retry`. DeckLab checks the original board, completed plan,
-and failed round before starting a new plan. The new task and the TitanX plan
-remark carry the original round reference.
+identifiers. Use the original task, job and round to find
+matching command receipts. A missing or stale connection does not authorize
+replaying a command. For a new run, check that the original job has stopped,
+then confirm the current board and case again and use a fresh request ID.
 
 Low-level POST `/api/file-transfer/start`, `/api/file-transfer/chunk`,
 `/api/file-transfer/batch`, `/api/file-transfer/finish` and
@@ -1393,7 +1501,7 @@ partition bytes in `progress.stream.write`. The write sample includes
 | POST `/api/image-prepare` | Prepare a controller-cached image without a connected board. An owner can select a cached image. Single-board and all-device maintainers can prepare artifacts owned by their current grant. The `image-prepare` task reports extraction, payload checks and filesystem metadata. |
 | POST `/api/image-workspace` | Owner access to controller images. `directories` lists local sources. `import` with `path` and `request_id` queues a directory or an archive. Keep the original archive in place and unchanged. The station verifies and references it without making a second copy. For RAM boot, `import-archive` accepts only archives and skips flash preparation (`result.preparation_task` is null). Use `result.artifact.id` for subsequent operations. After a lost reply, call `import-status` with the original path and request ID. Add `archive_only=true` to this lookup if the original action was `import-archive`. |
 | POST `/api/flash-plan` | Supply `artifact_id`, `mode` (`full` or `partitions`), `binding_revision`, `verify`, and optional `reset_after`, `selections` or `target_storage`. Full mode can include `firmware_artifact_id` for an accompanying package or `firmware_table` for a NOR table in the main archive. A BootROM preview can take `loader_source` from the target capabilities. Go stations require owner access, `target_id`, `target_generation` and a stable `request_id`. The response is HTTP 202 with a durable `flash-preview` task. Poll the original `/api/task` for `result.plan` or cancel via `/api/task-cancel`. Identical submissions return the original task. Changed input with the same ID is rejected. Legacy fixed board bindings use `key` and `serial`, and can return a synchronous plan when the request ID is omitted |
-| GET `/api/flash-events` | Task `id` and nonnegative `after` event cursor. Optional `serial` or `target_id` filters the recorded task. Returns bounded events and flash details under the task's original access scope. |
+| GET `/api/flash-events` | Task `id` and nonnegative `after` event cursor. Optional `serial` or `target_id` filters the recorded task. Returns bounded events and flash details under the task's original access scope. Set `include_task=1` to include `task_id`, `state`, `outcome` and `error` from the same receipt. Continue with `after=next_after` and check `truncated_before` for gaps. |
 | POST `/api/flash-selection` | For the same task in `awaiting-selection`, `id`, `layout_digest` and `selections` with `preview=true` return a preview; optional boolean `reset_after` is sealed with this preview; a storage workspace can also choose `verify=none|if-supported|required`; submit its `plan_id` and unique `request_id` to continue |
 | POST `/api/flash-recovery` | Human-only recovery receipt: `key`, `serial`, task `id`, expected `attempt_id`, nonempty `reason` and `confirm_stopped=true`; releases recovery resources after the operator verifies the original executor stopped |
 | POST `/api/task-start`, `kind=flash` | `key`, `serial`, `plan_id`, `binding_revision` and unique `request_id`; creates or retrieves the same durable task |
@@ -1958,7 +2066,7 @@ and command examples; do not call the collector's internal revocation endpoint.
 
 | Control route | Payload / response |
 | --- | --- |
-| GET `/api/access` | `version` (application), `package_version` (installation package or `null`), `share_enabled`, `agent_share_enabled`, `board_recovery_authorized`, `open_access`, `loopback_open` (false), `lan_hosts`, `public_origin` (configured HTTPS address or empty), `local_origin` (station loopback listener), `share_host_allowed` (the presented Host is recognized), `default_language` (`en`, `zh-CN` or empty), `mcp_enabled`, `mcp_url`, `mcp_error`. For the primary user, `internal_image_catalog` indicates a configured organization catalog independently of network reachability. For an Agent grant, `grant_scope` is `all`, `device` or `connection` and `grant_expires` is its Unix expiry in seconds when set. Both are `null` for browser and owner access. |
+| GET `/api/access` | `version` (application), `package_version` (installation package or `null`), `share_enabled`, `agent_share_enabled`, `board_recovery_authorized`, `open_access`, `loopback_open` (false), `lan_hosts`, `public_origin` (configured HTTPS address or empty), `local_origin` (station loopback listener), `share_host_allowed` (the presented Host is recognized), `default_language` (`en`, `zh-CN` or empty), `mcp_enabled`, `mcp_url`, `mcp_error`. For the primary user, `internal_image_catalog` indicates a configured organization catalog independently of network reachability. For the primary user, `prefer_internal_images` is true when the internal edition has a configured catalog. An absent field keeps the public default. For an Agent grant, `grant_scope` is `all`, `device` or `connection` and `grant_expires` is its Unix expiry in seconds when set. Both are `null` for browser and owner access. |
 | GET / POST `/setup` | First-run password form and submission. Setup must use the station's direct loopback listener. |
 | GET / POST `/login` | Administrator sign-in from the station or over the network. The form submits `password` and starts a browser session. |
 | POST `/logout` | Ends the current administrator browser session. |

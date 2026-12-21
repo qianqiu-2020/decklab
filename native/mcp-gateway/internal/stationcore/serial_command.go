@@ -17,9 +17,9 @@ import (
 )
 
 var (
-	noShellResponse = problem(409, "serial shell not ready")
+	noShellResponse = problem(409, stationtask.SerialPromptMissing)
 	shellPrompt     = regexp.MustCompile(`[#$]\s*$`)
-	loginPrompt     = regexp.MustCompile(`(?:login|用户名)[:：]?\s*$`)
+	loginPrompt     = regexp.MustCompile(`(?i)(?:^|\s)(?:login|用户名)[:：]?\s*$`)
 	secretPrompt    = regexp.MustCompile(`(?:[Pp]assword|密码)[:：]\s*$`)
 	deniedPrompt    = regexp.MustCompile(`[Ll]ogin incorrect|登录错误|认证失败|Authentication failure`)
 )
@@ -31,7 +31,7 @@ func (j *job) serialCommand() (object, error) {
 	}
 	command := text(r.data, "command")
 	timeout, e := intField(r.data, "timeout", 60, 1, 604800)
-	if !r.only("command", "timeout", "titanx", "stdin_artifact") || e != nil || len(command) > 2048 || strings.TrimSpace(command) == "" || !utf8.ValidString(command) || strings.ContainsFunc(command, func(c rune) bool { return c != '\n' && c < 32 || c == 127 }) {
+	if !r.only("command", "timeout", "titanx", "stdin_artifact", "command_session") || e != nil || len(command) > 2048 || strings.TrimSpace(command) == "" || !utf8.ValidString(command) || strings.ContainsFunc(command, func(c rune) bool { return c != '\n' && c < 32 || c == 127 }) {
 		return nil, problem(400, "invalid serial command parameters")
 	}
 	if v.serial() == "" && !v.byPort() || text(r.data, "serial") != v.serial() {
@@ -321,6 +321,11 @@ func (c console) run(command string, timeout time.Duration, transfer bool, befor
 // admits a command. Wait only before the first byte, never retry the command.
 func (j *job) acquireConsole() error {
 	a := j.target.a
+	leave, err := a.prioritizeConsole(j.ctx)
+	if err != nil {
+		return err
+	}
+	defer leave()
 	if a.write.TryLock() {
 		return nil
 	}

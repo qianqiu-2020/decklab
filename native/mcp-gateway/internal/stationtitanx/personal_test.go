@@ -3,7 +3,6 @@
 package stationtitanx
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,19 +13,6 @@ import (
 
 	"decklab/mcp-gateway/internal/stationaccess"
 )
-
-func (f *platformFixture) PersonalDevices(context.Context) ([]object, error) {
-	if f.reject != 0 {
-		return nil, bad("MCP unavailable")
-	}
-	return f.reports, nil
-}
-
-func personalSetup(t *testing.T) (Station, *platformFixture, object) {
-	s, f, _ := setup(t)
-	return s, f, object{"mode": "personal", "api_url": "https://titanx.example.test", "broker": "ssl://mqtt.example.test:8883",
-		"mcp_token": "example-mcp", "agent_key": "example-agent", "slots": object{"1": "ONE"}}
-}
 
 func TestPersonalSetupAndRotation(t *testing.T) {
 	s, f, initial := personalSetup(t)
@@ -46,7 +32,7 @@ func TestPersonalSetupAndRotation(t *testing.T) {
 		len(machineIdentity()) != 0 && preview["personal_node_id"] != node {
 		t.Fatal("wrong node preview")
 	}
-	if !strings.HasPrefix(node, "pc-") || status["registered"] != nil || len(f.created) != 0 {
+	if !strings.HasPrefix(node, "pc-") || status["registered"] != nil {
 		t.Fatal("invented registration")
 	}
 	if info, err := os.Stat(s.PersonalPath()); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
@@ -102,7 +88,7 @@ func TestPersonalSetupAndRotation(t *testing.T) {
 	defer grants.Close()
 	var stationToken string
 	prepare := func(secret string) {
-		cfg, _, e := s.Read()
+		cfg, e := s.Read()
 		if e != nil || cfg["node_id"] != node {
 			t.Fatal(e)
 		}
@@ -123,7 +109,7 @@ func TestPersonalSetupAndRotation(t *testing.T) {
 		if err != nil || grant.Scope != "all" || grant.Role != "maintainer" || grant.Serial != "" || grant.Issuer != "" {
 			t.Fatal("expected one station-issued all-device maintainer grant", err)
 		}
-		site, err := s.Configured("")
+		site, err := s.Configured()
 		if err != nil || site == nil {
 			t.Fatal("personal site not available", err)
 		}
@@ -160,7 +146,7 @@ func TestPersonalSetupAndRotation(t *testing.T) {
 		t.Fatal("rotation")
 	}
 	prepare("next-agent")
-	status, e = s.Request(ctx, object{"action": "titanx-add-board", "node_id": node, "revision": status["revision"], "serial": "TWO", "slot": number(2), "com": number(2)})
+	status, e = s.Request(ctx, object{"action": "titanx-add-board", "node_id": node, "revision": status["revision"], "serial": "TWO", "slot": number(2)})
 	if e != nil || obj(status["slots"])["2"] != "TWO" {
 		t.Fatal(e)
 	}
@@ -210,7 +196,7 @@ func TestPersonalReadbackSeparatesLocalAndRemoteState(t *testing.T) {
 	f.reject = 401
 	check("", "adb_verified", "adb_unverified")
 	f.reject = 0
-	saved, _, err := s.Read()
+	saved, err := s.Read()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -334,101 +320,6 @@ func TestPersonalGrantLifetime(t *testing.T) {
 	}
 }
 
-func TestPersonalProfileSwitchAndCleanup(t *testing.T) {
-	for _, hasLab := range []bool{false, true} {
-		s, f, profile := personalSetup(t)
-		ctx := t.Context()
-		profile["api_url"] = "https://titanx.example.test/open/mcp"
-		original := ""
-		var labState []byte
-		activate := func(rev string) (object, error) {
-			raw, _ := json.Marshal(profile)
-			var cfg object
-			if err := json.Unmarshal(raw, &cfg); err != nil {
-				t.Fatal(err)
-			}
-			body := object{"action": "titanx-initialize", "configuration": cfg}
-			if rev != "" {
-				body["revision"] = rev
-			}
-			return s.Request(ctx, body)
-		}
-		if hasLab {
-			s, f, _ = initialized(t)
-			r, e := s.Request(ctx, object{"action": "titanx-status"})
-			if e != nil {
-				t.Fatal(e)
-			}
-			original = str(r["revision"])
-			if obj(r["personal_setup"])["replace_revision"] != original {
-				t.Fatal("no switch action")
-			}
-			labState, e = os.ReadFile(s.state())
-			if e != nil {
-				t.Fatal(e)
-			}
-			if _, e = activate(""); e == nil {
-				t.Fatal("silently replaced lab")
-			}
-			if _, e = activate("stale"); e == nil {
-				t.Fatal("accepted a stale profile change")
-			}
-			f.devices[0]["input_owner"] = object{"id": "held"}
-			if _, e = activate(original); e == nil {
-				t.Fatal("interrupted active worker")
-			}
-			delete(f.devices[0], "input_owner")
-		}
-		store, e := stationaccess.Open(ctx, filepath.Join(s.Base, "agent-grants.sqlite3"))
-		if e != nil {
-			t.Fatal(e)
-		}
-		defer store.Close()
-		s.RevokePersonal = func(ctx context.Context, node string) error { return s.RevokeWorker(ctx, store, node) }
-		result, e := activate(original)
-		if e != nil || result["personal"] != true || (result["has_lab"] == true) != hasLab || obj(result["connection"])["api_url"] != "https://titanx.example.test" {
-			t.Fatal("activate", e)
-		}
-		cfg, _, e := s.Read()
-		if e != nil {
-			t.Fatal(e)
-		}
-		if yes, e := s.Prepare(ctx, cfg, "http://127.0.0.1:12345", store, filepath.Join(s.GUI, "edge.yaml")); !yes || e != nil {
-			t.Fatal("prepare", e)
-		}
-		saved, _ := load(s.personalState())
-		key := str(saved["station_token"])
-		if key == "" {
-			t.Fatal("no worker grant")
-		}
-		req := object{"action": "titanx-maintain", "operation": "disconnect", "revision": result["revision"]}
-		f.devices[0]["operation"] = "held"
-		if _, e = s.Request(ctx, req); e == nil {
-			t.Fatal("cleared busy profile")
-		}
-		delete(f.devices[0], "operation")
-		if _, err := store.Lookup(ctx, key, "", nil); err != nil {
-			t.Fatal("premature revoke")
-		}
-		r, e := s.Request(ctx, req)
-		if e != nil || r["configured"] != hasLab || str(r["revision"]) != original {
-			t.Fatal("restore", e)
-		}
-		if _, err := store.Lookup(ctx, key, "", nil); err == nil {
-			t.Fatal("still authorized")
-		}
-		if _, err := os.Stat(s.PersonalPath()); !os.IsNotExist(err) {
-			t.Fatal("left credentials behind")
-		}
-		if hasLab {
-			got, err := os.ReadFile(s.state())
-			if err != nil || string(got) != string(labState) {
-				t.Fatal("lab worker state changed")
-			}
-		}
-	}
-}
-
 func TestPersonalWorkerCompatibility(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "edge")
 	for _, suffix := range []string{"decklab", "decklab-personal"} {
@@ -457,7 +348,13 @@ func TestPersonalRestartWaitsOnlyForParticipatingBoards(t *testing.T) {
 			t.Fatal("released board still blocked", field, err)
 		}
 	}
-	if err := s.profileIdle([]object{{"serial": "TWO", "busy": true}}, map[string]bool{"ONE": true}, object{"slots": object{"2": "TWO"}}); err == nil {
-		t.Fatal("old assignment was ignored during a profile change")
+	// A slot paused since the last worker start must still block a restart
+	// if the old worker had a lease on it.
+	cfg["node_id"] = "pc-fixture"
+	if err := save(s.personalState(), object{"slots": object{"2": "TWO"}, "node_id": cfg["node_id"], "station_token": "old-grant"}, configLimit); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Idle(t.Context(), cfg); err == nil {
+		t.Fatal("ignored old worker assignment")
 	}
 }

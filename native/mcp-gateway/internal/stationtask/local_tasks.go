@@ -83,7 +83,7 @@ func initKey(ctx context.Context, c *sql.Conn, base, path string) error {
 	err := c.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM flash_requests r JOIN tasks t ON t.id=r.task_id
  WHERE t.kind IN ('identify','ssh-enable','ssh-connect','adb-connect','file-copy','file-upload',
  'file-download','hardware-power-on','hardware-power-off','hardware-reset','hardware-enter-download',
- 'hardware-wake','hardware-flash','adb-command','ssh-command','serial-command','serial-rescue','board-test','case-plan'))`).Scan(&prior)
+ 'hardware-wake','hardware-flash','adb-command','ssh-command','serial-command','command-session','serial-rescue','board-test','case-plan'))`).Scan(&prior)
 	if err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ import {defined, type DeviceUsage} from '../device-directory/usage-model';
 import {ethernetSpeed, type NicChoices} from './station-runtime';
 import {markers} from './station-markers';
 import {layerNames, port} from './station-layout';
+import {musePiPro} from './station-plan';
 import {portTitle, problem, followController, rackStatus, samePort, type Inspection, type RackSnapshot, type BayStatus,
   type RackChoice, type WatchRack, type Signal, type Target, type Reading} from './station-status';
 import type {Plan} from './station-planner';
@@ -74,6 +75,7 @@ function portHint(target:Target, reading:Reading, row?:BayStatus) {
   if (target.kind === 'controller') return 'PCB1 后侧 USB-C';
   if (target.kind === 'control') {
     if (!row || row.bay.board === 'empty') return '';
+    if (row.bay.board === musePiPro) return row.bay.slot === 0 ? 'FDL 隔离触点 + PWR' : 'FDL 隔离触点 + RST';
     return row.bay.board === 'CoM260' ? row.bay.slot === 0 ? 'J14 · 1 / 2 / 3 / 4' : 'J14 · 3 / 4 / 5 / 6'
       : row.bay.slot === 0 ? 'FDL + PWR' : 'FDL + RST';
   }
@@ -85,7 +87,9 @@ function portHint(target:Target, reading:Reading, row?:BayStatus) {
     return row?.lan.ports && !row.lan.picked ? '选择实际接线的网口' : '需 ADB、SSH 或空闲串口采样';
   }
   if (target.kind === 'usb') return reading.tone === 'warn' ? '先核对板号和 USB 路径' :
+    row?.bay.board === musePiPro ? '左侧 USB-C · 供电与刷机共用' :
     row?.bay.board === 'CoM260' ? '网口右侧 USB-C' : '内侧 USB-C';
+  if (row?.bay.board === musePiPro) return 'J24 · 6 / 8 / 10';
   return row?.bay.board === 'CoM260' ? 'J14 · '+(row.bay.slot === 0 ? '6 / 9 / 10' : '2 / 9 / 10') :
     'TX ↔ RX · GND';
 }

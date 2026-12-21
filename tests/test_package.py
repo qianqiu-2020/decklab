@@ -19,7 +19,7 @@ from tools import build_desktop_worker as worker, build_terminal_worker as termi
 from tools import package_desktop_runtime as desktop_sdk
 from tools.check_native_install import inventory
 from tools.contract_snapshot import tool_catalog
-from tools.build_deb import stage_desktop_runtime, stage_launchers
+from tools.build_deb import TITANX_UNITS, stage_desktop_runtime, stage_launchers
 from tools.build_native_gateway import build as build_native_gateway
 from tools.build_native_gateway import verify_gateway
 from tools.native_station_assets import copy_assets
@@ -34,6 +34,50 @@ def gateway_inventory(extracted):
 
 @unittest.skipUnless(Path('/bin/sh').is_file(), 'requires a POSIX shell')
 class LauncherTests(unittest.TestCase):
+    def test_titanx_retire_only_old_helpers(self):
+        old_path = 'decklab-titanx.path'
+        old_enroll = 'decklab-titanx-enroll.service'
+        self.assertEqual(set(TITANX_UNITS), {'decklab-titanx.service', 'decklab-titanx-prepare.service',
+                                            'decklab-titanx-boards.service', 'decklab-titanx-boards.path'})
+        profile = '/var/lib/decklab-workbench/titanx-personal.json'
+        for name in TITANX_UNITS:
+            unit = (ROOT / 'packaging' / name).read_text()
+            self.assertNotIn(old_enroll, unit)
+            self.assertNotIn('titanx.json', unit)
+            self.assertNotIn('titanx-boards.json', unit)
+            if name.endswith('.path'):
+                self.assertEqual([line for line in unit.splitlines() if line.startswith('Path')], ['PathChanged=' + profile])
+            elif name == 'decklab-titanx.service':
+                self.assertIn('ConditionPathExists=' + profile, unit)
+                self.assertIn('Requires=decklab-titanx-prepare.service', unit)
+                self.assertIn('After=decklab-titanx-prepare.service', unit)
+                self.assertIn('ConditionFileNotEmpty=/run/decklab-titanx-config/edge.yaml', unit)
+            elif name == 'decklab-titanx-prepare.service':
+                self.assertNotIn('ConditionPathExists=', unit)
+                self.assertNotIn('ExecCondition=', unit)
+                self.assertIn('station-titanx prepare', unit)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            script = (ROOT / 'packaging/retire-titanx.sh').read_text().replace('/run/systemd/system', './manager')
+            mocks = {'systemctl': 'case "$4" in *.path) echo "$path_state" ;; *) echo "$enroll_state" ;; esac',
+                     'deb-systemd-invoke': 'echo "invoke $*" >> calls',
+                     'deb-systemd-helper': 'echo "helper $*" >> calls'}
+            for name, command in mocks.items():
+                (root / name).write_text('#!/bin/sh\n' + command + '\n')
+                (root / name).chmod(0o755)
+
+            def run(path_state, enroll_state):
+                (root / 'calls').unlink(missing_ok=True)
+                subprocess.run(['/bin/sh', '-ec', script], cwd=root, check=True, timeout=5,
+                               env={'PATH': folder, 'path_state': path_state, 'enroll_state': enroll_state})
+                return (root / 'calls').read_text().splitlines()
+
+            purge = 'helper purge ' + old_path
+            self.assertEqual(run('active', 'activating'), [purge])
+            (root / 'manager').mkdir()
+            self.assertEqual(run('inactive', 'failed'), [purge])
+            self.assertEqual(run('active', 'activating'), ['invoke stop ' + old_path, 'invoke stop ' + old_enroll, purge])
+
     def test_running_titanx_update_waits_outside_dpkg(self):
         worker = 'decklab-titanx.service'
         apply = 'decklab-titanx-boards.service'
@@ -44,9 +88,15 @@ class LauncherTests(unittest.TestCase):
             live.parent.mkdir(parents=True)
             edge = root / 'edge'
             edge.write_text('new')
+            profile = root / 'titanx-personal.json'
+            profile.write_text('{}')
+            config = root / 'proc/42/root/run/credentials' / worker / 'edge.yaml'
+            config.parent.mkdir(parents=True)
+            config.write_text('backend: decklab-personal\n')
             script = (ROOT / 'packaging/refresh-titanx.sh').read_text()
             script = (script.replace('/usr/libexec/decklab/titanx/edge', '$PWD/edge')
                       .replace('/var/lib/decklab-titanx-runtime/edge', '$PWD/retained')
+                      .replace('/var/lib/decklab-workbench/titanx-personal.json', '$PWD/titanx-personal.json')
                       .replace('/usr/sbin/policy-rc.d', './policy')
                       .replace('/proc/', './proc/'))
             policy = root / 'policy'
@@ -103,6 +153,17 @@ systemctl() {
                 self.assertIn('deferred', run(deny=unit))
             self.assertIn('deferred', run(allowed='102'))
             self.assertIn('could not queue', run(queued=True, queue_error='1'))
+            # A retained personal worker stays up. An obsolete worker, even
+            # running the very same binary, must go through the idle check.
+            edge.rename(root / 'retained')
+            self.assertIn('unchanged', run(content='new'))
+            config.write_text('backend: decklab\n')
+            self.assertIn('when idle', run(content='new', queued=True))
+            self.assertIn('deferred', run(content='new', deny=worker))
+            config.write_text('backend: decklab-personal\n')
+            profile.unlink()
+            self.assertIn('when idle', run(content='new', queued=True))
+            self.assertIn('changed during upgrade', run(content='new', next_pid='43'))
 
         unit = (ROOT / 'packaging' / apply).read_text()
         self.assertLess(unit.index('station-titanx wait-idle'), unit.index('systemctl restart ' + worker))
@@ -235,14 +296,26 @@ class PackageTests(unittest.TestCase):
             retention = build(root / 'upgrade', version, local_fast=True, **{**options, 'titanx_tools': None})
 
             addon = station.with_name(f'decklab-titanx_{version}_amd64.deb')
-            for package, ships_edge in [(complete, True), (addon, True), (station, False), (retention, False)]:
+            for package, manages_edge in [(complete, True), (addon, True), (station, False), (retention, True)]:
                 with self.subTest(package=package):
                     postinst = subprocess.check_output(['dpkg-deb', '-I', package, 'postinst'], text=True)
                     subprocess.run(['sh', '-n'], input=postinst, text=True, check=True)
                     self.assertNotIn('@TITANX_REFRESH@', postinst)
-                    self.assertEqual('cmp -s "$edge" "$running"' in postinst, ships_edge)
+                    self.assertNotIn('@TITANX_RETIRE@', postinst)
+                    self.assertEqual('cmp -s "$edge" "$running"' in postinst, manages_edge)
+                    self.assertEqual('purge decklab-titanx.path' in postinst, manages_edge)
                     self.assertNotIn('restart decklab-titanx.service', postinst)
-                    if ships_edge:
+                    if manages_edge:
+                        self.assertLess(postinst.index('purge decklab-titanx.path'), postinst.index('systemctl daemon-reload'))
+                        files = subprocess.check_output(['dpkg-deb', '-c', package], text=True)
+                        self.assertNotIn('decklab-titanx.path', files)
+                        self.assertNotIn('decklab-titanx-enroll.service', files)
+                        # Boot must start an already configured worker even
+                        # without a fresh change to the personal profile.
+                        self.assertIn('lib/systemd/system/decklab.service.wants/decklab-titanx.service '
+                                      '-> ../decklab-titanx.service', files)
+                        for unit in TITANX_UNITS:
+                            self.assertIn('lib/systemd/system/' + unit, files)
                         self.assertLess(postinst.index('decklab-titanx-boards.path'), postinst.index('cmp -s'))
                         if package == complete:
                             self.assertLess(postinst.index('if $deferred; then exit 0; fi'), postinst.index('cmp -s'))

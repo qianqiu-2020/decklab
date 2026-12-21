@@ -19,9 +19,9 @@ func TestTitanXMCP(t *testing.T) {
 		switch body["action"] {
 		case "titanx-status":
 			json.NewEncoder(w).Encode(Object{"component": Object{"local_install": true, "error": "private"}})
-		case "titanx-maintain":
-			if body["operation"] != "connection" || obj(body, "connection")["accept_dispatch"] != false || len(obj(body, "connection")) != 1 {
-				t.Error("wrong connection update")
+		case "titanx-add-board":
+			if body["node_id"] != "pc-test" || body["serial"] != "SAMPLE" || body["slot"] != float64(1) || len(body) != 6 {
+				t.Error("unexpected board update")
 			}
 			w.WriteHeader(503)
 		default:
@@ -37,13 +37,18 @@ func TestTitanXMCP(t *testing.T) {
 	if _, e = server.Session("Bearer sample", "shared-agent/test", "").TitanX(t.Context(), "get_titanx_station", nil); !errors.Is(e, errOwner) {
 		t.Fatal("shared user accessed settings")
 	}
-	if _, e = owner.TitanX(t.Context(), "list_titanx_labs", Object{"api_url": "https://example.test"}); e == nil {
-		t.Fatal("partial credentials allowed")
+	for _, name := range []string{"list_titanx_labs", "initialize_titanx_station", "configure_titanx_station", "retry_titanx_registration"} {
+		if TitanXTool(name) {
+			t.Fatal("legacy tool exposed", name)
+		}
+		if _, e = owner.TitanX(t.Context(), name, Object{"revision": rev}); e == nil {
+			t.Fatal("legacy tool accepted", name)
+		}
 	}
-	if _, e = owner.TitanX(t.Context(), "retry_titanx_registration", nil); e == nil {
-		t.Fatal("retry without revision")
+	if _, e = owner.TitanX(t.Context(), "add_titanx_board", Object{"revision": rev, "lab_id": 42}); e == nil {
+		t.Fatal("lab setting accepted")
 	}
-	_, e = owner.TitanX(t.Context(), "configure_titanx_station", Object{"revision": rev, "accept_dispatch": false, "node_id": "invalid"})
+	_, e = owner.TitanX(t.Context(), "add_titanx_board", Object{"revision": rev, "node_id": "pc-test", "serial": "SAMPLE", "slot": 1})
 	var f *Failure
 	if !errors.As(e, &f) || f.Detail["code"] != "titanx-change-unconfirmed" || calls != 2 {
 		t.Fatal("uncertain change repeated or hidden")

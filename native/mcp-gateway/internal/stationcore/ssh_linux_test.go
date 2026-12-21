@@ -34,7 +34,7 @@ func (f *apiFixture) ip() {
 	f.s.mu.Unlock()
 }
 func TestRemoteSSHProof(t *testing.T) {
-	for _, mode := range []string{"adb", "uart", "changed", "login", "denied", "saved", "profile", "profile-denied", "profile-only", "wrong-board", "unknown"} {
+	for _, mode := range []string{"adb", "uart", "scoped-adb", "scoped-uart", "changed", "login", "denied", "saved", "profile", "profile-denied", "profile-only", "wrong-board", "unknown"} {
 		t.Run(mode, func(t *testing.T) {
 			opts, port := prepareAPIStation(t, false, 0)
 			jobPassword, profilePassword := randomID(), randomID()
@@ -60,7 +60,7 @@ func TestRemoteSSHProof(t *testing.T) {
 			m := &simulatedCommand{}
 			adb := m.client()
 			var offers, sent atomic.Int32
-			if mode == "uart" {
+			if mode == "uart" || mode == "scoped-uart" {
 				adb.Listing = func(context.Context) (string, error) { return "", nil }
 			}
 			if mode == "unknown" {
@@ -114,7 +114,17 @@ func TestRemoteSSHProof(t *testing.T) {
 					return e
 				}, "native-ssh-exec"}, nil
 			}
-			args := f.serialArgs(t)
+			var args object
+			if strings.HasPrefix(mode, "scoped-") {
+				args = channelCommand(f.channelClaim(t, "ssh"))
+				if mode == "scoped-uart" {
+					f.channelClaim(t, "adb")
+				} else {
+					f.channelClaim(t, "serial")
+				}
+			} else {
+				args = f.serialArgs(t)
+			}
 			args["kind"] = "ssh-command"
 			login := object{"user": "fixture", "password": jobPassword}
 			if mode == "profile-denied" {
@@ -133,7 +143,7 @@ func TestRemoteSSHProof(t *testing.T) {
 				defer close(started)
 				started <- text(f.call(t, "task-start", args, 202)["task"].(object), "id")
 			}()
-			if mode == "uart" {
+			if mode == "uart" || mode == "scoped-uart" {
 				id := "probe"
 				f.readWire(t, id, "\r")
 				f.v.feed(t, "root@fixture:~# ")
@@ -149,6 +159,9 @@ func TestRemoteSSHProof(t *testing.T) {
 				return
 			}
 			task := f.waitJob(t, id)
+			if mode == "scoped-uart" && m.probes.Load() != 0 {
+				t.Fatal("used offline identity channel")
+			}
 			result, _ := task["result"].(object)
 			receipt, _ := result["ssh_receipt"].(object)
 			meta := f.call(t, "devices", nil, 200)
@@ -176,7 +189,11 @@ func TestRemoteSSHProof(t *testing.T) {
 					t.Fatal("unproven identity", offers.Load(), sent.Load())
 				}
 			default:
-				if task["state"] != "completed" || receipt["stdout"] != "answer" || receipt["identity_channel"] != "adb" && mode != "uart" || mode == "uart" && receipt["identity_channel"] != "uart" || sent.Load() != 1 {
+				wantIdentity := "adb"
+				if mode == "uart" || mode == "scoped-uart" {
+					wantIdentity = "uart"
+				}
+				if task["state"] != "completed" || receipt["stdout"] != "answer" || receipt["identity_channel"] != wantIdentity || sent.Load() != 1 {
 					t.Fatal(task["state"], task["error"], receipt["state"], sent.Load(), offers.Load())
 				}
 				login["password"] = randomID()

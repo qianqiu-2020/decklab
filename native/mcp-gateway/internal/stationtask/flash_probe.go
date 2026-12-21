@@ -205,13 +205,10 @@ func acceptFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, no
 			return err
 		}
 	}
-	var busy bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM flash_resource_holds WHERE resource IN (?,?,?))`,
-		"flash-target:"+req.TargetID, "flash-usb:local:"+endpoint,
-		"board-test-usb:"+strings.Replace(endpoint, ".", "-", 1)).Scan(&busy); err != nil {
+	query := usbHoldQuery{port: strings.Replace(endpoint, ".", "-", 1), target: req.TargetID}
+	if holder, err := query.holder(ctx, tx); err != nil {
 		return err
-	}
-	if busy {
+	} else if holder != "" {
 		return flashProbeHeld
 	}
 	details := flashProbeDetails{Marker: flashProbeMarker, TargetID: req.TargetID, Generation: req.Generation,

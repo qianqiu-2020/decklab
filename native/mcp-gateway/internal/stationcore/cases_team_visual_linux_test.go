@@ -4,6 +4,9 @@ package stationcore
 
 import (
 	"encoding/json"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -141,6 +144,44 @@ func TestTeamVisualRequiresAvailableAgentDesktop(t *testing.T) {
 		f.call(t, "desktop/close", base, 200)
 		if err := f.s.checkTeamDesktop(sn); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestTeamArchivedRoundSurvivesProfileLoss(t *testing.T) {
+	f := apiStation(t, false)
+	profile := f.s.config.workbench.PersonalPath()
+	if err := os.MkdirAll(filepath.Dir(profile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(profile, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	v := view{f.a, f.a.board}
+	task := &stationtask.TaskReceipt{ID: strings.Repeat("a", 24)}
+	r := request{ctx: t.Context(), owner: true, actor: "web"}
+	for _, personal := range []bool{true, false} {
+		result := object{"personal": personal, "case_code": "DEMO_1", "platform_task_id": json.Number("23")}
+		row := object{"round": 1, "status": "passed"}
+		if personal {
+			row["job_id"] = "23_1"
+		}
+		r.q = nil
+		got, err := f.s.teamRound(r, v, task, result, row, 1)
+		if err != nil || child(got, "round")["status"] != "passed" || got["case_code"] != "DEMO_1" || got["plan_url"] != nil || got["logs"] != nil {
+			t.Fatal("lost original receipt or used another account", got, err)
+		}
+		warnings, _ := got["warnings"].([]string)
+		if len(warnings) < 2 || !strings.Contains(warnings[0], "配置") || !strings.Contains(warnings[len(warnings)-1], "串口") {
+			t.Fatalf("missing local evidence checks: %v", warnings)
+		}
+		r.q = url.Values{"log_cursor": {"7"}}
+		if _, err := f.s.teamRound(r, v, task, result, row, 1); err == nil {
+			t.Fatal("resolved cursor with invalid profile")
+		}
+		r.q = nil
+		if _, err := f.s.teamRound(r, v, task, result, nil, 1); err == nil {
+			t.Fatal("resolved live round with invalid profile")
 		}
 	}
 }

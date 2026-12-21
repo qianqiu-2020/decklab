@@ -40,7 +40,7 @@ var ErrJournalConnection = errors.New("task journal connection must close")
 func actorStopped(ctx context.Context, conn *sql.Conn, actor string) (bool, error) {
 	var active bool
 	err := conn.QueryRowContext(ctx, `SELECT
-		EXISTS (SELECT 1 FROM tasks WHERE actor=? AND
+		EXISTS (SELECT 1 FROM tasks WHERE actor=? AND kind IS NOT 'command-session' AND
 			(state IN ('queued','running') OR (
 				json_extract(result,'$.cleanup_confirmed')=0 AND
 				COALESCE(json_extract(result,'$.recovery_confirmation.confirmed_stopped'),0)!=1)))
@@ -91,14 +91,18 @@ func Schedule(ctx context.Context, db *sql.Conn, request QueueRequest) (changedT
 	}
 	var saved sql.NullString
 	var cancelled int64
+	var kind string
 	err = tx.QueryRowContext(ctx,
-		"SELECT actor,state,result,cancel_requested FROM tasks WHERE id=?", request.TaskID).
-		Scan(&row.Actor, &row.State, &saved, &cancelled)
+		"SELECT actor,state,result,cancel_requested,kind FROM tasks WHERE id=?", request.TaskID).
+		Scan(&row.Actor, &row.State, &saved, &cancelled, &kind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, &QueueFailure{404, "task not found"}
 	}
 	if err != nil {
 		return false, fmt.Errorf("read task transition: %w", err)
+	}
+	if kind == commandSessionKind {
+		return false, &QueueFailure{409, "请用 active_command_id 取消当前命令。核对命令结果后归还板卡，命令会话将自动结束"}
 	}
 	result, err := readJournalResult(saved)
 	if err != nil {

@@ -124,7 +124,7 @@ func (slot slotControlAdmission) validateTarget(ctx context.Context, tx *sql.Tx,
 	var known, leased bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM boards WHERE serial=?
 		AND NOT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?)),
-		EXISTS(SELECT 1 FROM board_input_owners WHERE serial=? AND state!='released')`,
+		EXISTS(SELECT 1 FROM `+executionOwners+` WHERE serial=? AND state!='released')`,
 		slot.PriorSerial, slot.PriorSerial, slot.PriorSerial).Scan(&known, &leased)
 	if err != nil {
 		return err

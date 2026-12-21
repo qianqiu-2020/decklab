@@ -12,6 +12,8 @@ type command struct {
 	options     []option
 }
 
+var loginOS = option{"--login-os", "text", false, "", "bianbu debian ubuntu buildroot", "select a login profile for this Linux serial identification only"}
+
 var commands = map[string]command{
 	"": {"Operate a DeckLab station. Select a device with --device before the command.", []option{{"--url", "text", false, "http://127.0.0.1:8898", "", ""},
 		{"--http-timeout", "positive_timeout", false, "180", "", ""},
@@ -50,13 +52,17 @@ var commands = map[string]command{
 		{"--confirm-stopped", "flag", true, "", "", "explicit confirmation that no executor process remains active"}}},
 	"tasks": {"list durable tasks; optionally select a device", []option{{"--limit", "nonnegative", false, "20", "", ""},
 		{"--offset", "nonnegative", false, "0", "", ""}}},
-	"task":         {"read a durable task by ID", []option{{"id", "text", true, "", "", ""}}},
+	"task": {"read a durable task by ID", []option{{"id", "text", true, "", "", ""},
+		{"--commands-after", "nonnegative", false, "", "", "for a command session, read entries after this index (0 for the first page)"},
+		{"--commands-limit", "nonnegative", false, "", "", "command entries per page (1–100, default 20)"}}},
 	"task-request": {"query an original durable submission without resending it", []option{{"request_id", "text", true, "", "", ""}}},
 	"task-cancel":  {"request cancellation of a durable task", []option{{"id", "text", true, "", "", ""}}},
 	"file-fetch": {"save a completed download task with size/SHA-256 verification", []option{{"id", "text", true, "", "", "completed file-download task ID"},
 		{"--local", "text", true, "", "", ""},
 		{"--overwrite", "flag", false, "", "", ""}}},
 	"task-start": {"start a background device operation", []option{{"kind", "text", true, "", "identify ssh-enable ssh-connect adb-connect hardware-power-on hardware-power-off hardware-reset hardware-enter-download hardware-flash", ""},
+		loginOS,
+		{"--new-session", "flag", false, "", "", "open a separate SSH terminal (ssh-connect only)"},
 		{"--request-id", "text", false, "", "", "stable platform attempt ID; generated once if omitted"}}},
 	"adb-command": {"start an audited ADB shell task on an identified USB board", []option{{"command", "text", true, "", "", "board shell text, saved with its output in the task record"},
 		{"--timeout", "int", false, "60", "", "seconds to wait for the ADB receipt"},
@@ -64,7 +70,11 @@ var commands = map[string]command{
 	"operation":        {"show the active serial operation and cancellation ID", []option{}},
 	"operation-cancel": {"cancel your active serial operation by ID", []option{{"id", "text", true, "", "", "operation ID returned by operation"}}},
 	"input-claim":      {"reserve serial input for your actor; others can watch", []option{}},
-	"input-release":    {"release your serial input reservation", []option{{"id", "text", true, "", "", "reservation ID returned by input-claim or operation"}}},
+	"input-owner": {"show public board and channel leases", []option{
+		{"--channel", "text", false, "", "serial adb ssh", "show only this command channel"},
+		{"--session-name", "text", false, "", "", "select this caller's named ADB or SSH session"},
+	}},
+	"input-release": {"release your serial input reservation", []option{{"id", "text", true, "", "", "reservation ID returned by input-claim or operation"}}},
 	"read": {"read captured output; save off for the next call", []option{{"--sid", "text", false, "serial", "", ""},
 		{"--off", "nonnegative", false, "0", "", ""},
 		{"--tail", "nonnegative", false, "16384", "", "maximum bytes; 0 returns all"}}},
@@ -74,7 +84,7 @@ var commands = map[string]command{
 		{"--enter", "flag", false, "", "", "append CR (otherwise input is literal)"}}},
 	"exec": {"run a command in your persistent SSH session", []option{{"--command", "text", true, "", "", "quote for the LOCAL shell"},
 		{"--timeout", "positive_timeout", false, "60", "", "SSH login + command timeout, after session creation"}}},
-	"identify":  {"actively identify board; may log in on the serial console", []option{{"--init-boot-marker", "flag", false, "", "", "explicitly create /boot/decklab-id once as a software identity fallback"}}},
+	"identify":  {"actively identify board; may log in on the serial console", []option{loginOS, {"--init-boot-marker", "flag", false, "", "", "explicitly create /boot/decklab-id once as a software identity fallback"}}},
 	"sessions":  {"list serial, USB ADB and SSH sessions", []option{}},
 	"adb-open":  {"open an interactive USB ADB shell", []option{}},
 	"adb-close": {"close an interactive USB ADB shell", []option{{"--sid", "text", true, "", "", ""}}},

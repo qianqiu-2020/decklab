@@ -37,7 +37,7 @@ func (r planReader) read(tool string, args object) (object, error) {
 	return row, nil
 }
 
-func (p *Platform) Plans(ctx context.Context, paths Workbench, serial string, known []string, q url.Values) (object, error) {
+func (p *Platform) Plans(ctx context.Context, paths Workbench, serial string, q url.Values) (object, error) {
 	page := int64(1)
 	if q.Has("page") {
 		page = positive(q.Get("page"), 6)
@@ -47,16 +47,13 @@ func (p *Platform) Plans(ctx context.Context, paths Workbench, serial string, kn
 		return nil, &Error{400, "请检查计划编号、页码和状态"}
 	}
 	r := planReader{Platform: p, ctx: ctx, boards: map[string]string{}}
-	partial, err := r.assignedBoards(paths, serial, known)
+	partial, err := r.assignedBoards(paths, serial)
 	if err != nil {
 		return nil, err
 	}
-	out := object{"configured": true, "personal": p.personal, "page": page, "mapped": len(r.boards) > 0, "plans": []object{}, "has_more": false, "partial": partial}
+	out := object{"configured": true, "personal": true, "page": page, "mapped": len(r.boards) > 0, "plans": []object{}, "has_more": false, "partial": partial}
 	if len(r.boards) == 0 {
 		return out, nil
-	}
-	if !p.personal {
-		return out, r.page(out, page, id, q.Has("status"))
 	}
 	// One short-lived read-only MCP session per page, never one handshake
 	// per job. A broken detail need not hide the other boards' results.
@@ -72,101 +69,47 @@ func (p *Platform) Plans(ctx context.Context, paths Workbench, serial string, kn
 	return out, readErr
 }
 
-func (r planReader) assignedBoards(paths Workbench, serial string, known []string) (bool, error) {
-	w, _, err := paths.Read()
+func (r planReader) assignedBoards(paths Workbench, serial string) (bool, error) {
+	w, err := paths.Read()
 	if err != nil {
 		return false, err
 	}
-	if r.personal {
-		slots, err := r.personalSlots(w)
-		if err != nil {
-			return false, err
-		}
-		expected := map[string]string{}
-		for sn, m := range slots {
-			if m != nil && (serial == "" || sn == serial) {
-				expected[m.Code] = sn
-			}
-		}
-		if len(expected) == 0 {
-			return false, nil
-		}
-		devices, err := r.PersonalDevices(r.ctx)
-		if err != nil {
-			return false, err
-		}
-		for _, row := range devices {
-			code := str(row["deviceCode"])
-			if sn := expected[code]; sn != "" && row["boardSn"] == sn {
-				r.boards[code] = sn
-			}
-		}
-		return len(expected) != len(r.boards), nil
+	slots, err := r.personalSlots(w)
+	if err != nil {
+		return false, err
 	}
-	// Include commissioned slots even if their boards are currently offline.
-	// Old profiles may map local serials without an explicit slots section.
-	slots, _ := w["slots"].(object)
-	if len(slots) > 0 && w["lab_id"] != nil {
-		known = nil
-		for _, value := range slots {
-			known = append(known, str(value))
+	expected := map[string]string{}
+	for sn, m := range slots {
+		if m != nil && (serial == "" || sn == serial) {
+			expected[m.Code] = sn
 		}
 	}
-	if serial != "" {
-		known = []string{serial}
+	if len(expected) == 0 {
+		return false, nil
 	}
-	seen := map[string]bool{}
-	partial := false
-	for _, sn := range known {
-		if sn == "" || seen[sn] {
-			continue
-		}
-		seen[sn] = true
-		m, err := r.Mapping(r.ctx, paths, sn)
-		if err != nil {
-			if serial != "" {
-				return false, err
-			}
-			partial = true
-			continue
-		}
-		if m != nil {
-			if r.boards[m.Code] != "" {
-				return false, configError
-			}
-			r.boards[m.Code] = sn
+	devices, err := r.PersonalDevices(r.ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, row := range devices {
+		code := str(row["deviceCode"])
+		if sn := expected[code]; sn != "" && row["boardSn"] == sn {
+			r.boards[code] = sn
 		}
 	}
-	return partial, nil
+	return len(expected) != len(r.boards), nil
 }
 
 func (r planReader) page(out object, page, id int64, running bool) error {
 	var rows []object
 	if id > 0 {
-		if r.personal {
-			rows = []object{{"taskId": id}}
-		} else {
-			row, err := r.one(r.ctx, fmt.Sprintf("/taskInfo/%d", id), nil)
-			if err != nil {
-				return err
-			}
-			if number(row["id"]) != id {
-				return invalid
-			}
-			rows = []object{row}
-		}
+		rows = []object{{"taskId": id}}
 	} else {
 		args := object{"pageNo": page, "pageSize": planPageSize}
 		if running {
 			args["status"] = 1
 		}
-		var data object
-		var err error
-		if r.personal {
-			data, err = r.read("listTestPlans", args)
-		} else {
-			data, err = r.one(r.ctx, "/taskInfo/page", args)
-		}
+		data, err := r.read("listTestPlans", args)
 		if err != nil {
 			return err
 		}
@@ -184,16 +127,13 @@ func (r planReader) page(out object, page, id int64, running bool) error {
 		}
 		tid := id
 		if tid == 0 {
-			tid = number(row["id"])
-			if r.personal {
-				tid = number(row["taskId"])
-			}
+			tid = number(row["taskId"])
 		}
 		if tid <= 0 || seen[tid] {
 			return invalid
 		}
 		seen[tid] = true
-		summary, err := r.summary(tid, row)
+		summary, err := r.summary(tid)
 		if err != nil {
 			if id > 0 {
 				return err
@@ -243,18 +183,11 @@ func readPlanJobs(tid int64, page func(int64) (object, error)) (object, []object
 	}
 }
 
-func (r planReader) summary(tid int64, row object) (object, error) {
+func (r planReader) summary(tid int64) (object, error) {
 	key := strconv.FormatInt(tid, 10)
-	var detail object
-	var jobs []object
-	var err error
-	if r.personal {
-		detail, jobs, err = readPlanJobs(tid, func(page int64) (object, error) {
-			return r.read("getTaskOverview", object{"taskId": tid, "pageNo": page, "pageSize": 100})
-		})
-	} else {
-		detail, jobs, err = r.labJobs(tid, row)
-	}
+	detail, jobs, err := readPlanJobs(tid, func(page int64) (object, error) {
+		return r.read("getTaskOverview", object{"taskId": tid, "pageNo": page, "pageSize": 100})
+	})
 	if err != nil {
 		return nil, err
 	}

@@ -249,10 +249,30 @@ func flashEndpointAvailable(ctx context.Context, tx *sql.Tx, endpoint, taskID st
 }
 
 func flashEndpointHolder(ctx context.Context, tx *sql.Tx, endpoint, taskID string) (string, error) {
+	return usbHoldQuery{port: strings.Replace(endpoint, ".", "-", 1), except: taskID}.holder(ctx, tx)
+}
+
+// Only independent command sessions on the same verified attachment can
+// share USB. A flash, an unverified target or a recovery hold always conflicts.
+type usbHoldQuery struct {
+	port, target, except string
+	serial, connection   string
+}
+
+func (q usbHoldQuery) holder(ctx context.Context, tx *sql.Tx) (string, error) {
 	var holder string
-	err := tx.QueryRowContext(ctx, `SELECT task_id FROM flash_resource_holds
-		WHERE task_id<>? AND resource IN (?,?) ORDER BY state='recovery' DESC,task_id LIMIT 1`, taskID,
-		"flash-usb:local:"+endpoint, "board-test-usb:"+strings.Replace(endpoint, ".", "-", 1)).Scan(&holder)
+	port := "board-test-usb:" + q.port
+	prefix := port + ":"
+	query := `SELECT h.task_id FROM flash_resource_holds h WHERE h.task_id<>?
+		AND (h.resource IN (?,?,?) OR substr(h.resource,1,length(?))=?`
+	args := []any{q.except, "flash-target:" + q.target, "flash-usb:local:" + strings.Replace(q.port, "-", ".", 1), port, prefix, prefix}
+	if q.serial != "" && q.connection != "" {
+		query += ` AND NOT (h.state='active' AND EXISTS(SELECT 1 FROM channel_input_owners o
+			WHERE o.serial=? AND o.connection_id=? AND o.state='active' AND o.channel IN ('ssh','adb')
+			AND h.resource=?||o.id))`
+		args = append(args, q.serial, q.connection, prefix)
+	}
+	err := tx.QueryRowContext(ctx, query+`) ORDER BY h.state='recovery' DESC,h.task_id LIMIT 1`, args...).Scan(&holder)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

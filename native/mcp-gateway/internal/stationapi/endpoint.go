@@ -46,7 +46,7 @@ func boardScoped(path string, p Object) bool {
 	case "/api/task-start":
 		return p["kind"] == "flash" || p["kind"] == "nor-backup"
 	case "/api/input-release":
-		return p["scope"] == "board"
+		return p["scope"] == "board" || p["scope"] == "channel"
 	}
 	return strings.HasPrefix(path, "/api/desktop/")
 }
@@ -162,6 +162,13 @@ func unconfirmed(request, id string, cause error) error {
 // Submit never dispatches twice. Reconcile transport failure only by looking
 // up the original, actor-scoped identifier. Never invent an ID during recovery.
 func (s *Session) Submit(ctx context.Context, a Attachment, kind, request string, fields Object) (Object, error) {
+	return s.submit(ctx, a, kind, request, fields, false)
+}
+
+// Local multi-command cases may use the old per-command contract when the
+// advertised capability is absent. An explicit session never downgrades.
+// Choose before the only POST, never as a retry.
+func (s *Session) submit(ctx context.Context, a Attachment, kind, request string, fields Object, preferSession bool) (Object, error) {
 	if !requestID.MatchString(request) {
 		return nil, errors.New(invalidRequest)
 	}
@@ -172,12 +179,36 @@ func (s *Session) Submit(ctx context.Context, a Attachment, kind, request string
 	if err := ValidateContract(caps, kind); err != nil {
 		return nil, err
 	}
+	channel := str(s.proof, "channel")
+	if channel != "" {
+		if kind != channel+"-command" {
+			return nil, failure("invalid-argument", "This channel lease only covers commands on the reserved transport")
+		}
+		if err := channelContract(caps, channel); err != nil {
+			return nil, err
+		}
+	}
 	if fields["resolve_flash_target"] == true && obj(caps, "flashing")["download_target_resolution_field"] != "resolve_flash_target" {
 		return nil, failure("unsupported-contract", "Server does not advertise verified USB download target resolution")
+	}
+	if fields["new_session"] == true && (kind != "ssh-connect" || obj(caps, "tasks")["ssh_new_session_parameter"] != "new_session") {
+		return nil, failure("unsupported-contract", "Server does not advertise independent SSH terminals")
+	}
+	if _, selected := fields["login_os"]; selected && (kind != "identify" || a.Connection == "" || obj(caps, "tasks")["identify_login_os_parameter"] != "login_os") {
+		return nil, failure("unsupported-contract", "Server does not advertise per-request serial login selection on this connection")
 	}
 	p := Object{}
 	for k, v := range fields {
 		p[k] = v
+	}
+	if fields["command_session"] == true || preferSession {
+		session := obj(obj(caps, "tasks"), "command_session")
+		if session["version"] == json.Number("1") && session["scope"] == "execution_lease" &&
+			session["parameter"] == "command_session" && slices.Contains(list(session, "kinds"), any(kind)) {
+			p["command_session"] = true
+		} else if fields["command_session"] == true {
+			return nil, failure("unsupported-contract", "This workstation does not advertise command sessions for this channel")
+		}
 	}
 	p["kind"], p["request_id"] = kind, request
 	reply, err := s.Post(ctx, a, "/api/task-start", p)
@@ -196,6 +227,22 @@ func (s *Session) Submit(ctx context.Context, a Attachment, kind, request string
 	}
 	if !optional(r.task, "kind", kind) && !(kind == "board-test" && fields["source"] == "titanx" && r.task["kind"] == "team-plan") {
 		return nil, unconfirmed(request, r.id, errReceipt)
+	}
+	if _, selected := fields["login_os"]; selected && (r.task["kind"] != kind || !matchedAttachment(r.task, a)) {
+		return nil, unconfirmed(request, r.id, errReceipt)
+	}
+	// A lost reply can resolve to an older request on the same channel.
+	// Match the original generation before accepting a sibling's receipt.
+	if channel != "" && (r.task["lease_channel"] != channel || r.task["lease_generation"] != s.proof["generation"] ||
+		!matchedAttachment(r.task, a) || r.task["kind"] != kind) {
+		return nil, unconfirmed(request, r.id, errReceipt)
+	}
+	if p["command_session"] == true {
+		index, valid := number64(r.task, "command_index")
+		if !valid || index < 1 || !receiptID.MatchString(str(r.task, "command_session_id")) ||
+			!receiptID.MatchString(r.id) || r.id == r.task["command_session_id"] || r.task["kind"] != kind || !matchedAttachment(r.task, a) {
+			return nil, unconfirmed(request, r.id, errReceipt)
+		}
 	}
 	return reply, nil
 }

@@ -156,6 +156,22 @@ class ContractSnapshotTest(unittest.TestCase):
         self.assertNotIn('project', run['required'])
         self.assertEqual(run['properties']['project']['pattern'], '^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$')
 
+    def test_long_run_receipt_options_are_explicit_and_read_only(self):
+        tools = {tool['name']: tool for tool in tool_catalog()['tools']}
+        for name in ('list_tasks', 'get_task', 'get_team_test_round', 'get_flash_events'):
+            tool = tools[name]
+            self.assertTrue(tool['annotations']['readOnlyHint'])
+            schema = tool['inputSchema']
+            flag = 'compact' if name == 'get_flash_events' else 'status_only'
+            self.assertNotIn(flag, schema.get('required', []))
+            self.assertEqual(schema['properties'][flag]['type'], 'boolean')
+            self.assertIs(schema['properties'][flag]['default'], False)
+        for name, field in (('get_flash_events', 'limit'), ('get_team_test_round', 'page_size')):
+            schema = tools[name]['inputSchema']
+            self.assertNotIn(field, schema.get('required', []))
+            page = schema['properties'][field]
+            self.assertEqual((page['type'], page['minimum'], page['maximum']), ('integer', 1, 100))
+
     def test_flash_guide_hints_are_optional_and_limited_to_planning_tools(self):
         catalog = tool_catalog()
         uri = 'decklab://guides/flash'

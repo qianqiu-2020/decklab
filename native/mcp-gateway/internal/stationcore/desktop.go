@@ -717,6 +717,9 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	detach := context.AfterFunc(d.ctx, stop)
 	defer detach()
 	r.ctx = openCtx
+	if e := s.checkChannelReservations(r.ctx, v); e != nil {
+		return nil, e
+	}
 	check := func() error {
 		if e := s.checkReserved(r, v); e != nil {
 			return e

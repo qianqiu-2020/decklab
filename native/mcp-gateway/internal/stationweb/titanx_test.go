@@ -21,7 +21,11 @@ func TestTitanXSettingsBoundaries(t *testing.T) {
 		c.Password = "fixture-owner"
 		c.ServiceTokens = map[string]string{"worker": "fixture-worker"}
 	})
-	for _, action := range []string{"titanx-status", "titanx-labs", "titanx-initialize", "titanx-maintain", "titanx-add-board"} {
+	for _, action := range []string{"titanx-labs", "titanx-enroll", "titanx-archive"} {
+		body := `{"action":"` + action + `"}`
+		call(t, s, bearer(request("/api/settings", body), s.admin()), 400)
+	}
+	for _, action := range []string{"titanx-status", "titanx-initialize", "titanx-maintain", "titanx-add-board"} {
 		body := `{"action":"` + action + `"}`
 		call(t, s, bearer(request("/api/settings", body), "fixture-worker"), 403)
 		call(t, s, bearer(request("/api/settings?target=backend", body), s.admin()), 400)
@@ -55,19 +59,22 @@ func TestTitanXDelegatedOperationsDoNotGrantSettingsAccess(t *testing.T) {
 		"", "{}", `{"action":"export"}`, `{"action":"titanx-status","actor":"web"}`,
 		`{"action":"titanx-initialize"}`, `{"action":"titanx-labs"}`,
 		`{"action":"titanx-add-board","configuration":{}}`,
+		`{"action":"titanx-add-board","lab_id":42,"com":1}`,
 		`{"action":"titanx-maintain","operation":"pause","connection":{}}`,
 		`{"action":"titanx-maintain","operation":"connection"}`,
 		`{"action":"titanx-maintain","operation":"disconnect"}`,
 	} {
 		call(t, s, bearer(request("/api/settings", body), maint), 403)
 	}
-	private := object{"connection": "private", "platform_error": "private", "personal_setup": "private", "boards": "private", "slots": object{"1": "ok"}, "revision": "rev"}
+	private := object{"connection": "private", "platform_error": "private", "lab_id": "private", "first_com": "private", "boards": "private", "slots": object{"1": "ok"}, "revision": "rev"}
 	private["available_boards"] = []object{{"serial": "candidate"}}
 	private["applied_slots"] = object{"1": "ok"}
+	private["worker_warning"] = "private"
+	private["personal_supported"] = false
 	view := titanxBoardStatus(private)
 	raw, _ := json.Marshal(view)
 	if strings.Contains(string(raw), "private") || view["revision"] != "rev" || view["slots"] == nil || view["platform_error"] == nil ||
-		view["applied_slots"] == nil || view["available_boards"] == nil {
+		view["applied_slots"] == nil || view["available_boards"] == nil || view["personal_supported"] != false {
 		t.Errorf("unexpected status: %s", raw)
 	}
 }
@@ -82,19 +89,12 @@ func TestTitanXCollectorLink(t *testing.T) {
 				t.Error("missing desktop policy or session activity query")
 			}
 			reply(w, 200, object{"devices": []object{{"key": "demo", "serial": "ONE", "connection_id": "live", "desktop_access": "disabled", "info": object{"identity_status": "confirmed"}}}})
-		case "/api/hardware":
-			q := r.URL.Query()
-			if q.Get("adb_binding") != "1" || q.Get("key") != "demo" || q.Get("connection_id") != "live" || q.Get("serial") != "ONE" {
-				t.Error("incorrect identity handoff")
-			}
-			reply(w, 200, object{"adb_binding": object{"usb_port": "2-1"}})
 		default:
 			t.Error("unexpected path")
 		}
 	}, nil)
 	d := t.TempDir()
 	station := titanXStation(d, s.cfg.Backend)
-	station.System = ""
 	station.GUI = d
 	out, e := station.Request(t.Context(), object{"action": "titanx-status"})
 	if e != nil || out["configured"] != false || len(out["boards"].([]object)) != 1 || out["boards"].([]object)[0]["desktop_access"] != "disabled" {
@@ -103,10 +103,6 @@ func TestTitanXCollectorLink(t *testing.T) {
 	items, e := station.Devices(t.Context())
 	if e != nil || len(items) != 1 {
 		t.Fatal(e)
-	}
-	b, e := station.Binding(t.Context(), items[0])
-	if e != nil || b["usb_port"] != "2-1" {
-		t.Fatal("missing wiring", e)
 	}
 	worker := NewTitanXWorker(d, d, "1.2.3", s.cfg.Backend)
 	defer worker.Close()

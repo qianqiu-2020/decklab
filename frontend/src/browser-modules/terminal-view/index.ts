@@ -40,7 +40,7 @@ function create(options: Options) {
     showTaskStatus: options.showTaskStatus,
     prepare(ctx, text, paste) {
       if (!paste && ctx.screenManaged && ctx.sid === 'serial' && !ctx.serialConfigured
-          && /[^\r\n]/.test(text) && idleSerialPrompt(ctx)) {
+          && /[^\r\n]/.test(text) && idleSerialPrompt(ctx) && preferredGrid(ctx)) {
         ctx.serialStartupPending = true;
         requestSerialSize(ctx, false);
       }
@@ -124,8 +124,9 @@ function create(options: Options) {
     var sharedReadonly = hasController
       ? !options.ownsInput(control?.controller)
       : isAgentSession;
-    const readonly = selectedSession.kind === 'log' || sharedReadonly
-      || (sid === 'serial' && (!!board.registry_degraded || !!board.input_owner && !options.ownsInput(board.input_owner)));
+    const degraded = !!board.registry_degraded;
+    const readonly = selectedSession.kind === 'log' || sharedReadonly || degraded
+      || (sid === 'serial' && !!board.input_owner && !options.ownsInput(board.input_owner));
     const term = new global.Terminal({
       // Archives permit bare LF. Live UART and PTY keep the original CR/LF semantics.
       convertEol: selectedSession.kind === 'log',
@@ -143,11 +144,12 @@ function create(options: Options) {
                 byPath: board.by_path || board.last_path,
                 readonly, registryDegraded:!!board.registry_degraded,
                 inputOwner: board.input_owner || null,
-                canTakeover: sharedReadonly, kind: selectedSession.kind || 'serial',
+                channelOwners: board.channel_owners,
+                canTakeover: sharedReadonly && !degraded, kind: selectedSession.kind || 'serial',
                 sessionController: hasController ? control?.controller : undefined,
                 returnController: hasController ? control?.return_controller : undefined,
                 controllerRevision: control?.control_revision || 0,
-                releaseSupported: control?.release_supported === true,
+                releaseSupported: !degraded && control?.release_supported === true,
                 sid: sid, gen: loopGen, off: 0, sessionsSeq: 0, activitySeq: 0,
                 logsSeq: 0,
                 inputQueue: [], inputSending: false, inputTimer: 0,
@@ -221,6 +223,7 @@ function create(options: Options) {
     ctx.navRendered = false;
     options.renderCommandNav(ctx);
     ctx.off = 0; ctx.initialRendered = false; ctx.geometryGen++;
+    ctx.serialViewport = undefined; ctx.serialViewportChanged = false;
     ctx.renderEpoch++; ctx.renderQueue = []; ctx.renderBusy = true; ctx.lastRenderedOff = null;
     var epoch = ctx.renderEpoch;
     // A reset must finish parsing after old queued writes before replay can
@@ -245,7 +248,10 @@ function create(options: Options) {
 
   function idleSerialPrompt(ctx?: View | null) {
     if (!isCurrent(ctx) || ctx.sid !== 'serial' || ctx.readonly || ctx.inputSending
-        || ctx.internalOutput
+        || ctx.internalOutput || ctx.registryDegraded || ctx.channelOwners?.serial?.length
+        || ctx.inputOwner && (ctx.inputOwner.scope === 'board' || !options.ownsInput(ctx.inputOwner))
+        || ctx.screenManaged && (ctx.serialReady === false || ctx.screenPhase === 'application' || ctx.screenPhase === 'firmware')
+        || !ctx.screenManaged && ctx.serialMode === 'firmware'
         || ctx.inputQueue.length && !ctx.serialStartupPending || (ctx.progress && ctx.progress.active())) return false;
     var b = ctx.term.buffer.active;
     if (b.type === 'alternate') return false;
@@ -273,9 +279,8 @@ function create(options: Options) {
   }
   function requestSerialSize(ctx: View | null, automatic: boolean) {
     if (!terminalVisible(ctx) || ctx.serialSizePending) return;
-    // Once configured, a UART has one shared shell grid. A browser can
-    // refit locally, but only the manual control can change the board grid.
-    if (automatic && ctx.serialConfigured) return;
+    if (automatic && (document.visibilityState === 'hidden' && !ctx.serialStartupPending ||
+        ctx.serialConfigured && !ctx.serialViewportChanged)) return;
     if (!idleSerialPrompt(ctx)) {
       if (!automatic) {
         ctx.serialSizeRequest = null;
@@ -283,11 +288,17 @@ function create(options: Options) {
       }
       return;
     }
-    var dimensions = preferredGrid(ctx);
+    // If the user switched browser tabs after typing the first command,
+    // finish the second half of setup at the original size before releasing
+    // the keys. A passive hidden tab must never initiate a resize.
+    const completingStartup = automatic && ctx.serialStartupPending && ctx.serialSizeRequest;
+    var dimensions = completingStartup || preferredGrid(ctx);
     if (!dimensions) return;
     var rows = dimensions.rows, cols = dimensions.cols;
     var signature = ctx.off + ':' + cols + ':' + rows;
     if (automatic && signature === ctx.autoSizeAttempt) return;
+    if (!completingStartup) ctx.serialViewportChanged = false;
+    if (automatic && ctx.serialConfigured && rows === ctx.screenGeometry?.rows && cols === ctx.screenGeometry.cols) return;
     ctx.autoSizeAttempt = signature; ctx.serialSizePending = true;
     var sizeGeometryGen = ctx.geometryGen;
     var request: SizeRequest = ctx.serialSizeRequest = {cols, rows, off:ctx.off};
@@ -297,6 +308,7 @@ function create(options: Options) {
       if (ctx.geometryGen !== sizeGeometryGen) return;
       if (request.completed) return; // A fresh stream state can arrive before this HTTP result.
       if (d.geometry && !ctx.screenManaged) applySerialGeometry(ctx, d.geometry);
+      if (automatic && ctx.serialConfigured && !d.ok && d.code === 'not-idle') ctx.serialViewportChanged = true;
       if (ctx.serialStartupPending && (!d.ok || d.skipped)) {
         ctx.serialStartupPending = false; void flushInput(ctx);
       }
@@ -311,13 +323,33 @@ function create(options: Options) {
       if (!isCurrent(ctx) || ctx.geometryGen !== sizeGeometryGen || request.completed) return;
       if (ctx.serialStartupPending) { ctx.serialStartupPending = false; void flushInput(ctx); }
       if (!automatic) serialSizeStatus(ctx, ' 尺寸同步失败：' + (e instanceof Error ? e.message : String(e)));
-    }).finally(function () { ctx.serialSizePending = false; });
+    }).finally(function () {
+      ctx.serialSizePending = false;
+      if (!isCurrent(ctx)) return;
+      void flushInput(ctx);
+      // A prompt can arrive while we are still waiting for the HTTP reply.
+      if (ctx.serialViewportChanged || (ctx.serialStartupPending && ctx.off > request.off)) scheduleSerialSize(ctx);
+    });
   }
   function syncSerialSize() { requestSerialSize(view, false); }
-  function scheduleSerialSize(ctx: View) {
+  function scheduleSerialSize(ctx: View, layoutChange = false) {
     clearTimeout(ctx.serialSizeTimer);
-    if (!terminalVisible(ctx) || ctx.serialConfigured || !idleSerialPrompt(ctx)) return;
-    ctx.serialSizeTimer = browser.setTimeout(function () { requestSerialSize(ctx, true); }, 400);
+    ctx.serialSizeTimer = undefined;
+    if (!terminalVisible(ctx) || ctx.sid !== 'serial' || document.visibilityState === 'hidden' && !ctx.serialStartupPending) return;
+    // Record the first visible grid without taking it over. Screen updates
+    // from another viewer and redraws are not local resize events.
+    if (ctx.initialRendered && (layoutChange || !ctx.serialViewport)) {
+      const grid = preferredGrid(ctx);
+      if (!grid) return;
+      const next = grid.cols + ':' + grid.rows;
+      if (ctx.serialViewport && ctx.serialViewport !== next) ctx.serialViewportChanged = true;
+      ctx.serialViewport = next;
+    }
+    if (ctx.serialConfigured && !ctx.serialViewportChanged || !idleSerialPrompt(ctx)) return;
+    ctx.serialSizeTimer = browser.setTimeout(function () {
+      ctx.serialSizeTimer = undefined;
+      requestSerialSize(ctx, true);
+    }, 400);
   }
   function applySerialGeometry(ctx: View, geometry?: Geometry | null) {
     if (ctx.sid !== 'serial' || !geometry || geometry.rows < 2 || geometry.rows > 200
@@ -348,9 +380,11 @@ function create(options: Options) {
       }
     }
     ctx.serialConfigured = state.serial_configured && !(state.geometry && state.geometry.rows < 5);
+    ctx.serialReady = state.serial_ready;
     if (ctx.sid === 'serial' && state.serial_ready && state.serial_configured
         && !state.internal_output && !state.error) {
       completeSerialSize(ctx, state.geometry, payload.off);
+      if (metadataOnly && ctx.serialViewportChanged && !ctx.serialSizeTimer) scheduleSerialSize(ctx);
     }
     if (ctx.serialStartupPending && state.serial_configured && state.serial_ready) {
       ctx.serialStartupPending = false; flushInput(ctx);
@@ -360,10 +394,12 @@ function create(options: Options) {
       ctx.controllerRevision = state.control_revision || 0;
       if (Object.prototype.hasOwnProperty.call(state, 'controller')) ctx.sessionController = state.controller;
       if (Object.prototype.hasOwnProperty.call(state, 'return_controller')) ctx.returnController = state.return_controller;
-      ctx.releaseSupported = state.release_supported === true;
-      if (ctx.readonly && payload.terminal_writable) ctx.lastSizeRequest = null;
-      var controlChanged = ctx.readonly === payload.terminal_writable;
-      ctx.readonly = !payload.terminal_writable; ctx.canTakeover = ctx.readonly;
+      const degraded = !!(ctx.registryDegraded || payload.registry_degraded);
+      ctx.releaseSupported = !degraded && state.release_supported === true;
+      const writable = payload.terminal_writable && !degraded;
+      if (ctx.readonly && writable) ctx.lastSizeRequest = null;
+      var controlChanged = ctx.readonly === writable;
+      ctx.readonly = !writable; ctx.canTakeover = ctx.readonly && !degraded;
       if (ctx.readonly) {
         ctx.inputQueue = []; clearTimeout(ctx.inputTimer); ctx.inputTimer = 0;
         clearTimeout(ctx.sizeTimer); ctx.sizeTimer = 0;
@@ -383,10 +419,10 @@ function create(options: Options) {
     if (window.requestAnimationFrame) window.requestAnimationFrame(function () {
       if (!terminalVisible(ctx)) return;
       try { fitTerminal(ctx); syncTerminalLayers(ctx); ctx.term.refresh(0, ctx.term.rows - 1); } catch (e) {}
-      pushSize(ctx); syncSerialPresentation(ctx);
+      pushSize(ctx); syncSerialPresentation(ctx); scheduleSerialSize(ctx, true);
     });
     pushSize(ctx);
-    scheduleSerialSize(ctx);
+    scheduleSerialSize(ctx, true);
     options.scheduleCommandNav(ctx);
   }
   function setFontSize(value: string | number) {

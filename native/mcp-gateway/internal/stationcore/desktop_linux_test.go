@@ -5,6 +5,7 @@ package stationcore
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"io"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationtask"
 	"github.com/gorilla/websocket"
 )
 
@@ -109,12 +111,70 @@ func TestTitanXDesktopAccessUsesActiveSettings(t *testing.T) {
 		}
 		raw, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if err != nil || resp.StatusCode != 200 || !bytes.Contains(raw, []byte(sn)) || bytes.Contains(raw, []byte("desktop_access")) || bytes.Contains(raw, []byte("session_active")) {
+		if err != nil || resp.StatusCode != 200 || !bytes.Contains(raw, []byte(sn)) ||
+			bytes.Contains(raw, []byte("desktop_access")) || bytes.Contains(raw, []byte("session_active")) || bytes.Contains(raw, []byte("task_busy")) {
 			t.Fatalf("unexpected directory for non-owner %s, status %d", actor, resp.StatusCode)
 		}
 	}
 	if f.s.desktops.get(sn) != nil {
 		t.Fatal("reading the policy opened a desktop")
+	}
+}
+
+func TestTitanXTaskActivityTracksDelegatedRecovery(t *testing.T) {
+	f := desktopFixture(t)
+	id, sn := randomID(), f.a.serial()
+	origin := strings.Repeat("a", 64)
+	advance := func(q stationtask.TeamRun) {
+		t.Helper()
+		q.Actor, q.TaskID = "web", id
+		if _, err := f.s.registry.Team(t.Context(), q); err != nil {
+			t.Fatal(q.Action, err)
+		}
+	}
+	check := func(path string, want any) {
+		t.Helper()
+		res := f.call(t, path, nil, 200)
+		raw, _ := json.Marshal(res)
+		if bytes.Contains(raw, []byte(id)) || bytes.Contains(raw, []byte(origin)) {
+			t.Fatal("task details in device directory")
+		}
+		for _, entry := range res["devices"].([]any) {
+			row := entry.(object)
+			if row["serial"] == sn {
+				if row["busy"] != false || row["session_active"] == true || row["task_busy"] != want {
+					t.Fatalf("operation %v, session %v, task %v (want %v)", row["busy"], row["session_active"], row["task_busy"], want)
+				}
+				return
+			}
+		}
+		t.Fatal("board missing")
+	}
+	const endpoint = "devices?session_activity=1"
+	check(endpoint, false)
+	advance(stationtask.TeamRun{Action: "accept", Serial: sn, ConnectionID: f.a.id,
+		RequestID: "fixture-plan", InputDigest: strings.Repeat("b", 64), CaseID: 1, Rounds: 1,
+		PlatformDevice: "remote", PlatformOrigin: origin, Delegated: new(true), Limit: 1})
+	check(endpoint, true)
+	advance(stationtask.TeamRun{Action: "claim"})
+	result, _ := json.Marshal(object{"source": "titanx", "case_id": 1, "platform_device": "remote", "platform_plan": "DeckLab-" + id})
+	advance(stationtask.TeamRun{Action: "creating", Result: result})
+	advance(stationtask.TeamRun{Action: "created", PlatformID: 42})
+	advance(stationtask.TeamRun{Action: "issue", PlatformID: 42})
+	check(endpoint, true)
+	advance(stationtask.TeamRun{Action: "finish", Error: "lost response"})
+	check(endpoint, true)
+	check("devices", nil)
+	advance(stationtask.TeamRun{Action: "recover", AttemptID: "fixture-plan", Reason: "platform stopped",
+		PlatformID: 42, PlatformStatus: new(2), PlatformOrigin: origin, WorkerActive: new(false)})
+	check(endpoint, false)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	row := object{"serial": sn}
+	f.s.describeSessionActivity(ctx, []object{row})
+	if _, ok := row["task_busy"]; ok {
+		t.Fatal("cancelled registry read reported task activity")
 	}
 }
 

@@ -106,7 +106,7 @@ func (a *Authoring) read(ctx context.Context, p *Platform, w Workbench, q url.Va
 }
 
 func (a *Authoring) readScoped(ctx context.Context, p *Platform, w Workbench, q url.Values, actor, serial string) (object, error) {
-	if p == nil || !p.personal {
+	if p == nil || p.token == "" {
 		return nil, configError
 	}
 	action := q.Get("action")
@@ -222,7 +222,7 @@ func (a *Authoring) Submit(ctx context.Context, p *Platform, w Workbench, body o
 	return a.submit(ctx, p, w, body, after, "")
 }
 func (a *Authoring) submit(ctx context.Context, p *Platform, w Workbench, body object, after func(object), actor string) (object, error) {
-	if p == nil || !p.personal {
+	if p == nil || p.token == "" {
 		return nil, configError
 	}
 	d := maps.Clone(body)

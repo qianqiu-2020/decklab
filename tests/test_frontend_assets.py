@@ -1,11 +1,12 @@
 import os
 from pathlib import Path
+import re
 import subprocess
 import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tools import frontend_assets
+from tools import frontend_assets, native_station_assets
 
 
 def checkout(root):
@@ -20,6 +21,26 @@ def checkout(root):
 
 
 class PrepareFrontendTests(unittest.TestCase):
+    def test_only_public_wiring_assets_ship(self):
+        root = Path(__file__).resolve().parents[1]
+        wiring = root / 'static/wiring'
+        allowed = native_station_assets.WIRING_ASSETS
+        self.assertEqual({item.name for item in wiring.iterdir()}, allowed)
+        self.assertEqual({name for name in allowed if name.endswith('.3mf')}, {
+            'u4f-kit.3mf', 'u4f-lite.3mf', 'u4f-tray.3mf', 'u4f-left.3mf', 'u4f-lite-left.3mf',
+        })
+        web = (root / 'native/mcp-gateway/internal/stationweb/assets.go').read_text(encoding='utf-8')
+        self.assertEqual(set(re.findall(r'"/static/wiring/([^"]+)"\s*:', web)), allowed)
+        with TemporaryDirectory() as folder:
+            source = Path(folder) / 'checkout'
+            private = source / 'static/wiring/extra.3mf'
+            private.parent.mkdir(parents=True)
+            private.write_bytes(b'sample')
+            (source / 'index.html').touch()
+            with self.assertRaisesRegex(ValueError, 'Unapproved wiring asset'):
+                native_station_assets.copy_assets(source, Path(folder) / 'bundle')
+            self.assertFalse((Path(folder) / 'bundle/static').exists())
+
     def test_refuses_to_reinstall_through_a_linked_node_modules(self):
         with TemporaryDirectory() as folder:
             root = Path(folder) / 'checkout'

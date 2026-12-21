@@ -133,11 +133,6 @@ func (s *Service) patch(before *stationconfig.Snapshot, incoming Object, policy 
 	if has(rawEnv, "PUBLIC_ORIGIN") && rawEnv["PUBLIC_ORIGIN"] != current["PUBLIC_ORIGIN"] && !policy.Private {
 		return nil, &Failure{Status: 403, Message: "请从工位本机或使用主访问凭证设置工位对外地址"}
 	}
-	if has(rawEnv, "TEAM_CATALOGUE_URL") && rawEnv["TEAM_CATALOGUE_URL"] != current["TEAM_CATALOGUE_URL"] && current["TEAM_CATALOGUE_TOKEN"] != "" {
-		if _, ok := rawEnv["TEAM_CATALOGUE_TOKEN"].(string); !ok {
-			return nil, invalid("更换团队用例平台地址时，请重新填写令牌")
-		}
-	}
 	proposed := stationconfig.Clone(before.Saved)
 	for name, value := range rawEnv {
 		prior, known := current[name]

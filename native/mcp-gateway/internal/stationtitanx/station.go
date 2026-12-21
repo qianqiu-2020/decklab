@@ -31,36 +31,17 @@ func conflict(message string) error { return &Error{Status: 409, Message: messag
 
 var (
 	unavailable  = &Error{Status: 503, Message: "无法读取本机板卡，请稍后刷新"}
-	invalidState = conflict("无法读取 TitanX 工位配置或登记记录，请检查私有文件")
+	invalidState = conflict("无法读取 TitanX 工位配置或运行记录，请检查私有文件")
 	changed      = conflict("工位配置已变化，请刷新后重新确认")
-	ErrPending   = errors.New("等待采集器或唯一已确认的板号")
-	malformed    = &Error{Status: 502, Message: "TitanX 返回的实验室或节点资料无效"}
 	nodeID       = regexp.MustCompile("^[A-Za-z0-9_-][A-Za-z0-9._-]{0,79}$")
-	socID        = regexp.MustCompile(`(?i)^(K[0-9]+)\b`)
 )
 
-type api interface {
-	Rows(context.Context, string, object) ([]object, error)
-	Register(context.Context, string, object) error
-}
 type Station struct {
 	stationcases.Workbench
 	Devices        func(context.Context) ([]object, error)
-	Binding        func(context.Context, object) (object, error)
 	State          func(context.Context) string
-	client         api // tests only
+	client         personalAPI // tests only
 	RevokePersonal func(context.Context, string) error
-}
-
-func (s Station) platform(settings object) (api, error) {
-	p, e := stationcases.NewPlatform(str(settings["api_url"]), str(settings["api_token"]))
-	if e != nil {
-		return nil, bad(e.Error())
-	}
-	if s.client != nil {
-		return s.client, nil
-	}
-	return p, nil
 }
 
 // systemd may start preparation immediately after the private config is
@@ -68,6 +49,9 @@ func (s Station) platform(settings object) (api, error) {
 func (s Station) lock(ctx context.Context) (*stationowner.Lock, error) {
 	path := filepath.Join(s.GUI, "titanx-boards.lock")
 	for i := 0; i < 40; i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		lock, e := stationowner.AcquireFile(path)
 		if !errors.Is(e, stationowner.ErrBusy) {
 			if e != nil {
@@ -84,14 +68,6 @@ func (s Station) lock(ctx context.Context) (*stationowner.Lock, error) {
 	return nil, conflict("工位正在应用更改，请稍后刷新")
 }
 func (s Station) personalState() string { return filepath.Join(s.Base, "titanx-personal-worker.json") }
-func (s Station) stateFor(cfg object) string {
-	if personal(cfg) {
-		return s.personalState()
-	}
-	return s.state()
-}
-func (s Station) state() string   { return filepath.Join(s.Base, "titanx-worker.json") }
-func (s Station) journal() string { return filepath.Join(s.Base, "titanx-enroll-pending.json") }
 func load(path string) (object, error) {
 	raw, e := stationowner.ReadPrivate(path, 2<<20)
 	if errors.Is(e, os.ErrNotExist) {
@@ -131,11 +107,13 @@ func filter(src object, fields ...string) object {
 	return out
 }
 func connection(settings object) (object, error) {
-	if personal(settings) {
-		if e := personalConfig(settings); e != nil {
-			return nil, e
-		}
+	if e := personalConfig(settings); e != nil {
+		return nil, e
 	}
+	return mqttConfig(settings)
+}
+
+func mqttConfig(settings object) (object, error) {
 	fail := bad("请检查节点 ID、MQTT 地址（含端口）和认证信息")
 	node := str(settings["node_id"])
 	broker := str(settings["broker"])
@@ -170,13 +148,6 @@ func intKey(k string) int64 {
 	}
 	return n
 }
-func first(cfg object) int64 {
-	if v, ok := cfg["first_com"]; ok {
-		return num(v)
-	}
-	return 1
-}
-func com(cfg object, key string) int64   { return first(cfg) + intKey(key) - 1 }
 func code(cfg object, key string) string { return str(cfg["node_id"]) + ":" + key }
 func ordered(slots object) []string {
 	keys := slices.Collect(maps.Keys(slots))
@@ -191,39 +162,33 @@ func contains(slots object, sn string) bool {
 	}
 	return false
 }
-func validSlots(cfg, slots object) error {
+func validSlots(slots object) error {
 	seen := map[string]bool{}
-	if first(cfg) < 1 || first(cfg) > 65535 {
-		return bad("分配的 COM 超出 1 至 65535")
-	}
 	for key, v := range slots {
 		if intKey(key) < 1 || !text(v, 128) || seen[str(v)] {
 			return bad("请选择板卡，并为每块板分配唯一槽位")
-		}
-		if com(cfg, key) > 65535 {
-			return bad("分配的 COM 超出 1 至 65535")
 		}
 		seen[str(v)] = true
 	}
 	return nil
 }
+
 func current(cfg, state object) (slots, applied object, err error) {
+	// Only the owner's explicit assignments can authorize a new worker.
+	// The previous worker's slots matter for idle checks, never for discovery.
+	slots = obj(cfg["slots"])
+	if !personal(cfg) || len(slots) == 0 {
+		return nil, nil, bad("请明确选择接入个人工位的板卡")
+	}
+	if err = validSlots(slots); err != nil {
+		return nil, nil, err
+	}
 	applied = obj(state["slots"])
 	if state == nil {
 		applied = object{}
 	}
-	if applied == nil || validSlots(nil, applied) != nil {
+	if applied == nil || validSlots(applied) != nil || len(applied) != 0 && state["node_id"] != cfg["node_id"] {
 		return nil, nil, invalidState
-	}
-	slots = applied
-	if v, ok := cfg["slots"]; ok {
-		slots = obj(v)
-		if len(slots) == 0 {
-			return nil, nil, bad("请选择板卡，并为每块板分配唯一槽位")
-		}
-	}
-	if err = validSlots(cfg, slots); err != nil {
-		return nil, nil, err
 	}
 	paused, _ := cfg["paused_slots"].([]any)
 	for _, v := range paused {
@@ -278,9 +243,8 @@ func (s Station) inventory(ctx context.Context) ([]object, error) {
 		if label == "" {
 			label = sn
 		}
-		project := strings.ToUpper(socID.FindString(str(obj(row["info"])["soc_id"])))
 		inUse := busy(row["busy"]) || busy(row["input_owner"]) || busy(row["operation"]) || row["session_active"] == true
-		board := object{"serial": sn, "label": label, "online": row["alive"] == true, "project": project, "busy": inUse}
+		board := object{"serial": sn, "label": label, "online": row["alive"] == true, "busy": inUse}
 		if current, ok := obj(obj(row["usb_wiring"])["adb"])["current"].(bool); ok {
 			board["adb_current"] = current
 		}
@@ -296,26 +260,29 @@ func (s Station) inventory(ctx context.Context) ([]object, error) {
 	slices.SortFunc(out, func(a, b object) int { return strings.Compare(str(a["serial"]), str(b["serial"])) })
 	return out, nil
 }
-func (s Station) usb(ctx context.Context, sn string) string {
-	devices, e := s.Devices(ctx)
-	if e != nil {
-		return ""
-	}
-	var item object
-	for _, r := range devices {
-		if r["serial"] == sn && confirmed(r) && r["alive"] == true {
-			if item != nil {
-				return ""
-			}
-			item = r
+
+func localIdle(boards []object, set map[string]bool) error {
+	for _, b := range boards {
+		if set[str(b["serial"])] && b["busy"] == true {
+			return conflict("板卡正在使用中，请在作业释放后再应用")
 		}
 	}
-	if str(item["connection_id"]) == "" || str(item["key"]) == "" {
-		return ""
+	return nil
+}
+
+// A restart affects the slots in use by the old worker and the new selection.
+func (s Station) Idle(ctx context.Context, cfg object) error {
+	state, err := load(s.personalState())
+	if err != nil {
+		return err
 	}
-	binding, e := s.Binding(ctx, item)
-	if e != nil || binding["serial"] != sn || binding["connection_id"] != item["connection_id"] || str(binding["usb_port"]) == "" {
-		return ""
+	slots, applied, err := current(cfg, state)
+	if err != nil {
+		return err
 	}
-	return "usb:" + str(binding["usb_port"])
+	boards, err := s.inventory(ctx)
+	if err != nil {
+		return err
+	}
+	return localIdle(boards, affected(cfg, slots, applied))
 }

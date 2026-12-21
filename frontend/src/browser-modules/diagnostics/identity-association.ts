@@ -11,7 +11,7 @@ interface Options {
   current(): View | null;
   currentConnection(view: View, connectionId?: string): boolean;
   board(key: string): Board | undefined;
-  run(view: View, association?: Proof): Promise<Receipt | null>;
+  run(view: View, association: Proof | undefined, loginOS: string | undefined, progress: (phase: string) => void): Promise<Receipt | null>;
   adopt(view: View, key: string, serial?: string): void;
   showInfo(receipt: Receipt): void;
   refreshDevices(): void;
@@ -100,15 +100,17 @@ function create(options: Options) {
     return true;
   }
 
-  async function identify(view: View | null, proof?: Proof) {
+  async function identify(view: View | null, proof?: Proof, loginOS?: string) {
     if (!view || !options.currentConnection(view, view.connectionId) || request || active) return;
     const selection: IdentifyRequest = {view, connectionId:view.connectionId, expectedSerial:proof?.serial};
     request = selection;
     const live = () => request === selection && options.currentConnection(selection.view, selection.connectionId);
     const label = proof ? '确认关联并重新识别' : '识别设备';
-    showTerminalStatus(' ' + label + '…（要往板子控制台打字，最多可能等一两分钟）');
+    showTerminalStatus(' ' + label + ' · 正在提交串口识别任务…');
     try {
-      const receipt = await options.run(view, proof);
+      const receipt = await options.run(view, proof, loginOS, phase => {
+        if (phase && live()) showTerminalStatus(' ' + label + ' · ' + phase);
+      });
       if (!live()) return;
       if (selection.promotedSerial && (receipt?.serial !== selection.promotedSerial || receipt.device_key !== selection.view.key)) return;
       if (!receipt?.ok) { showTerminalStatus(' 失败：' + (receipt?.error || '')); return; }
@@ -182,7 +184,7 @@ function create(options: Options) {
       request = submitted;
     }
   }
-  return {close, followArchive, identifyCurrent() { void identify(options.current()); }, check() {
+  return {close, followArchive, identifyCurrent(loginOS?: string) { void identify(options.current(), undefined, loginOS); }, check() {
     if (active && !current(active)) closePrompt();
     if (request && !options.currentConnection(request.view, request.connectionId)) request = null;
   }};

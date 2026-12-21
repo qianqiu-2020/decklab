@@ -3,7 +3,6 @@ package stationcases
 import (
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -50,7 +49,7 @@ func TestAssignedPlanHistory(t *testing.T) {
 	})
 	paths := authorWorkbench(t, p)
 	for _, serial := range []string{"", "SAMPLE", "OTHER"} {
-		data, err := p.Plans(t.Context(), paths, serial, nil, url.Values{"status": {"running"}, "page": {"2"}})
+		data, err := p.Plans(t.Context(), paths, serial, url.Values{"status": {"running"}, "page": {"2"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,13 +64,13 @@ func TestAssignedPlanHistory(t *testing.T) {
 		}
 	}
 	for _, serial := range []string{"PAUSED", "REPLACED", "UNKNOWN"} {
-		data, err := p.Plans(t.Context(), paths, serial, nil, url.Values{"plan_id": {"91"}})
+		data, err := p.Plans(t.Context(), paths, serial, url.Values{"plan_id": {"91"}})
 		if err != nil || data["mapped"] != false || len(data["plans"].([]object)) != 0 {
 			t.Fatal(serial, data, err)
 		}
 	}
 	for _, query := range []url.Values{{"plan_id": {"bad"}}, {"page": {"0"}}, {"plan_id": {"91"}, "status": {"running"}}} {
-		if _, err := p.Plans(t.Context(), paths, "SAMPLE", nil, query); err == nil {
+		if _, err := p.Plans(t.Context(), paths, "SAMPLE", query); err == nil {
 			t.Fatal(query)
 		}
 	}
@@ -113,31 +112,6 @@ func TestPlanLogBindsJobAcrossPages(t *testing.T) {
 	repeat = true
 	if _, e := p.PersonalHistory(t.Context(), m, query); e == nil {
 		t.Fatal("repeated job page")
-	}
-}
-
-func TestLabPlanHistory(t *testing.T) {
-	p := fixturePlatform(t, func(r *http.Request, body object) any {
-		switch strings.TrimPrefix(r.URL.Path, "/api") {
-		case "/deviceBoard/listVO":
-			return object{"total": 1, "list": []object{{"code": "ABC", "deviceId": "lab:1", "decklabSerial": "BOARD", "decklabSlot": 1}}}
-		case "/taskInfo/page":
-			return object{"total": 1, "list": []object{{"id": 7, "name": "demo", "status": 2, "isPass": false}}}
-		case "/taskInfo/taskDevice/list/7":
-			return []object{}
-		case "/taskInfo/listJob/page":
-			return object{"total": 2, "list": []object{{"taskId": 7, "id": "7_1", "deviceId": "ABC", "status": 2}, {"taskId": 7, "id": "7_2", "deviceId": "foreign"}}}
-		case "/taskInfo/job/taskCase/list/7_1":
-			return []object{{"id": remoteCase, "taskId": 7, "caseName": "Example", "times": 1, "status": -4}}
-		default:
-			t.Error("unexpected read", r.URL.Path)
-			return nil
-		}
-	})
-	data, err := p.Plans(t.Context(), LocalPaths(t.TempDir()), "", []string{"BOARD"}, url.Values{})
-	raw, _ := json.Marshal(data)
-	if err != nil || !strings.Contains(string(raw), "Example") || strings.Contains(string(raw), "7_2") || !strings.Contains(string(raw), "执行失败") {
-		t.Fatal(err, string(raw))
 	}
 }
 
@@ -189,12 +163,12 @@ func TestPlanRoundLogRequiresCompleteEvidence(t *testing.T) {
 func TestReceiptLinksRequireMatchingPlatform(t *testing.T) {
 	p := &Platform{origin: "https://example.test", fingerprint: "example"}
 	result := object{"platform_origin": "example", "platform_task_id": json.Number("91")}
-	if p.ReceiptPlanURL(result) != p.origin+"/task/taskdetail?id=91" || p.PersonalPlanURL(result) != "" {
-		t.Fatal("lab plan link")
+	if p.ReceiptPlanURL(result) != "" {
+		t.Fatal("lab receipt linked to a personal site")
 	}
 	result["personal"] = true
-	if p.ReceiptPlanURL(result) != "" {
-		t.Fatal("wrong edition")
+	if p.ReceiptPlanURL(result) != p.origin+"/task/taskdetail?id=91" {
+		t.Fatal("missing personal link")
 	}
 	delete(result, "personal")
 	delete(result, "platform_origin")

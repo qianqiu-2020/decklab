@@ -47,7 +47,7 @@ func failureDetails(err error) (stationapi.Object, string) {
 		}
 		switch code {
 		case "lease-proof-unavailable":
-			hint = "Check get_input_owner. Only an authorized maintainer or owner, after the operator confirms the original process stopped, may use recover_board_lease with expected_generation=input_owner.generation, process_stopped_confirmed=true and a reason. Never take over active or center-managed work."
+			hint = "Check get_input_owner. For board recovery use expected_generation=input_owner.generation. For a command session select the exact entry in channel_owners and use its channel and generation. Only an authorized maintainer or owner, after the operator confirms the original process stopped, may use recover_board_lease with process_stopped_confirmed=true and a reason. Never take over active or center-managed work."
 		case "stream-prepare-required":
 			hint = "Check flash_capabilities, then use prepare_stream_flash with binding_revision. Review result.stream_preparation and its new USB generation before confirmation."
 		case "storage-not-found", "storage-default-unavailable":

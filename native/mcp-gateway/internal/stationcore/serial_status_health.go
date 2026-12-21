@@ -130,7 +130,15 @@ func (s *Station) checkSerialHealth(v view) {
 	r := request{actor: "decklab/health", ctx: ctx}
 	// A scheduled probe must not take the writer from a reserved board
 	// while finding out that it is ineligible. Recheck at the actual write.
-	if a.transfer.Load() != nil || a.operation.Load() != nil || s.serialAllowed(ctx, r, v, true) != nil || !a.write.TryLock() {
+	if a.transfer.Load() != nil || a.operation.Load() != nil || s.serialAllowed(ctx, r, v, true) != nil {
+		return
+	}
+	finish := a.consoleTurns.tryMaintenance()
+	if finish == nil {
+		return
+	}
+	defer finish()
+	if !a.write.TryLock() {
 		return
 	}
 	defer a.write.Unlock()

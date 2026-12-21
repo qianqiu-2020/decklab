@@ -15,13 +15,11 @@ import (
 )
 
 type progressPlan struct {
-	personal                    bool
-	startErr                    error
-	status                      int
-	started, queried, cancelled []int64
+	startErr         error
+	status           int
+	started, queried []int64
 }
 
-func (p *progressPlan) Personal() bool { return p.personal }
 func (p *progressPlan) Start(ctx context.Context, id int64) error {
 	p.started = append(p.started, id)
 	return errors.Join(ctx.Err(), p.startErr)
@@ -29,10 +27,6 @@ func (p *progressPlan) Start(ctx context.Context, id int64) error {
 func (p *progressPlan) State(ctx context.Context, id int64) (int, error) {
 	p.queried = append(p.queried, id)
 	return p.status, ctx.Err()
-}
-func (p *progressPlan) Cancel(ctx context.Context, id int64) error {
-	p.cancelled = append(p.cancelled, id)
-	return ctx.Err()
 }
 
 type agingPlan struct {
@@ -67,18 +61,15 @@ func (p *agingPlan) State(ctx context.Context, id int64) (int, error) {
 func TestTeamAgingPlanWindow(t *testing.T) {
 	const week = 7 * 24 * time.Hour
 	for _, tc := range []struct {
-		name     string
-		personal bool
-		end      time.Duration
+		name string
+		end  time.Duration
 	}{
-		{"personal-late-receipt", true, week + time.Minute},
-		{"lab-late-receipt", false, week + time.Minute},
-		{"personal-unconfirmed", true, week + 6*time.Minute},
-		{"lab-unconfirmed", false, week + 6*time.Minute},
+		{"personal-late-receipt", week + time.Minute},
+		{"personal-unconfirmed", week + 6*time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				platform := &agingPlan{progressPlan: progressPlan{personal: tc.personal}, start: time.Now(), end: tc.end}
+				platform := &agingPlan{start: time.Now(), end: tc.end}
 				var terminal []int64
 				p := teamProgress{total: 50, write: func(q stationtask.TeamRun) error {
 					if q.Action == "terminal" {
@@ -88,7 +79,7 @@ func TestTeamAgingPlanWindow(t *testing.T) {
 				}}
 				err := p.startAndWait(t.Context(), t.Context(), platform, 42)
 				elapsed := time.Since(platform.start)
-				if !slices.Equal(platform.started, []int64{42}) || !slices.Equal(platform.queried, []int64{42, 42, 42}) || len(platform.cancelled) != 0 {
+				if !slices.Equal(platform.started, []int64{42}) || !slices.Equal(platform.queried, []int64{42, 42, 42}) {
 					t.Fatalf("lost or replayed original plan: %+v", platform)
 				}
 				if tc.end > week+5*time.Minute {
@@ -106,7 +97,7 @@ func TestTeamAgingPlanWindow(t *testing.T) {
 func TestTeamProgressLossDoesNotReissueOrStopTracking(t *testing.T) {
 	request, cancel := context.WithCancel(t.Context())
 	cancel()
-	platform := &progressPlan{personal: true, status: 2}
+	platform := &progressPlan{status: 2}
 	var phases []string
 	var terminal int64
 	p := teamProgress{total: 2, write: func(q stationtask.TeamRun) error {
@@ -145,7 +136,7 @@ func TestTeamProgressLossDoesNotReissueOrStopTracking(t *testing.T) {
 	}
 	if !slices.Equal(phases, []string{"starting-team-plan", "waiting-team-plan"}) ||
 		!slices.Equal(platform.started, []int64{42}) || !slices.Equal(platform.queried, []int64{42}) ||
-		len(platform.cancelled) != 0 || terminal != 42 {
+		terminal != 42 {
 		t.Fatalf("lost original plan: phases=%v calls=%+v terminal=%d", phases, platform, terminal)
 	}
 }
@@ -158,7 +149,7 @@ func TestTeamProgressRequiresAcknowledgement(t *testing.T) {
 		want     []string
 	}{
 		{"unconfirmed", errors.New("no start receipt"), false, []string{"starting-team-plan", "team-plan-unconfirmed"}},
-		{"cancelled", nil, true, []string{"starting-team-plan", "waiting-team-plan", "cancel-sent", "terminal", "team-plan-stopped"}},
+		{"cancelled", nil, true, []string{"starting-team-plan", "waiting-team-plan", "terminal", "team-plan-stopped"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			request, cancel := context.WithCancel(t.Context())
@@ -185,7 +176,7 @@ func TestTeamProgressRequiresAcknowledgement(t *testing.T) {
 			}
 			p.failed()
 			if !slices.Equal(changes, tc.want) || !slices.Equal(platform.started, []int64{51}) ||
-				(tc.cancel && !slices.Equal(platform.cancelled, []int64{51})) || (!tc.cancel && len(platform.queried) != 0) {
+				(tc.cancel && !slices.Equal(platform.queried, []int64{51})) || (!tc.cancel && len(platform.queried) != 0) {
 				t.Fatalf("changes=%v calls=%+v", changes, platform)
 			}
 		})
@@ -194,7 +185,7 @@ func TestTeamProgressRequiresAcknowledgement(t *testing.T) {
 
 func TestPersonalLongPlanStoppedOnPlatform(t *testing.T) {
 	for _, status := range []int{-2, -3} {
-		platform := &progressPlan{personal: true, status: status}
+		platform := &progressPlan{status: status}
 		terminal := 0
 		p := teamProgress{total: 1000, write: func(q stationtask.TeamRun) error {
 			switch q.Action {
@@ -211,7 +202,7 @@ func TestPersonalLongPlanStoppedOnPlatform(t *testing.T) {
 		}}
 		err := p.startAndWait(t.Context(), t.Context(), platform, 42)
 		if err == nil || errors.Is(err, context.Canceled) != (status == -2) || p.terminal != status || terminal != 1 ||
-			len(platform.cancelled) != 0 || !slices.Equal(platform.started, []int64{42}) {
+			!slices.Equal(platform.started, []int64{42}) {
 			t.Fatal("wrong outcome for a plan stopped in TitanX", status, err, terminal, platform)
 		}
 	}

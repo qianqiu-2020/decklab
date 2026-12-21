@@ -3,42 +3,35 @@
 package stationtitanx
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
-	"os"
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationowner"
+	"gopkg.in/yaml.v3"
 )
 
-func (s Station) discover(ctx context.Context) (object, error) {
-	rows, e := s.Devices(ctx)
-	if e != nil {
-		return nil, ErrPending
-	}
-	var board object
-	for _, r := range rows {
-		if r["alive"] == true {
-			if board != nil {
-				return nil, conflict("多块板卡在线，请明确分配 TitanX 槽位")
-			}
-			board = r
-		}
-	}
-	if !confirmed(board) {
-		return nil, ErrPending
-	}
-	return object{"1": board["serial"]}, nil
-}
-func (s Station) Prepare(ctx context.Context, cfg object, origin string, grants *stationaccess.Store, path string) (bool, error) {
+func localOrigin(origin string) bool {
 	u, e := url.Parse(origin)
-	if e != nil || (u.Scheme != "http" && u.Scheme != "https") || !net.ParseIP(u.Hostname()).IsLoopback() || u.Path != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	return e == nil && (u.Scheme == "http" || u.Scheme == "https") && net.ParseIP(u.Hostname()).IsLoopback() &&
+		u.Path == "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
+}
+
+// A worker credential is issued directly here. A delegated fleet ticket is
+// also recognized by IsAgent but can never identify this worker.
+func workerToken(token string) bool {
+	return stationaccess.IsAgent(token) && (strings.HasPrefix(token, "decklab-ag-") || strings.HasPrefix(token, "seriald-ag-"))
+}
+
+func (s Station) Prepare(ctx context.Context, cfg object, origin string, grants *stationaccess.Store, path string) (bool, error) {
+	if !localOrigin(origin) {
 		return false, bad("工位执行器需要回环地址")
 	}
 	mqtt, e := connection(cfg)
@@ -50,100 +43,61 @@ func (s Station) Prepare(ctx context.Context, cfg object, origin string, grants 
 		return false, e
 	}
 	defer lock.Close()
-	settings, _, e := s.Read()
+	settings, e := s.Read()
 	if e != nil || revision(cfg) != revision(settings) {
 		return false, changed
 	}
-	state, e := load(s.stateFor(cfg))
+	state, e := load(s.personalState())
 	if e != nil {
 		return false, e
 	}
-	slots, applied, e := current(cfg, state)
+	slots, _, e := current(cfg, state)
 	if e != nil {
 		return false, e
-	}
-	if len(slots) == 0 {
-		slots, e = s.discover(ctx)
-		if e != nil {
-			return false, e
-		}
-		if e = validSlots(cfg, slots); e != nil {
-			return false, e
-		}
 	}
 	slots = active(cfg, slots)
-	if personal(cfg) {
-		token, err := s.personalGrant(ctx, grants, str(cfg["node_id"]), slots, state)
-		if err != nil {
-			return false, err
-		}
-		return writeEdge(cfg, mqtt, slots, nil, token, origin, path)
-	}
-	if prior, err := load(s.personalState()); err != nil {
+	token, err := s.personalGrant(ctx, grants, str(cfg["node_id"]), slots, state)
+	if err != nil {
 		return false, err
-	} else if prior != nil {
-		if prior["station_token"] != "" || len(obj(prior["slots"])) != 0 {
-			return false, invalidState
-		}
-		if err = os.Remove(s.personalState()); err != nil {
-			return false, err
+	}
+	content := edgeConfig(cfg, mqtt, slots, token, origin)
+	return len(content) > 0, stationowner.ReplacePrivate(path, content, nil)
+}
+
+// PersonalConfig guards the process boundary, where a previous installation
+// may have left a worker credential behind. Accept only the exact format we
+// generate, including the slot list. No extra YAML document or legacy fields.
+func PersonalConfig(path string) bool {
+	raw := readRegular(path, 2<<20)
+	var c struct {
+		AgentKey string `yaml:"agent_key"`
+		Node     struct{ ID string }
+		MQTT     object
+		Decklab  struct {
+			BaseURL      string `yaml:"base_url"`
+			StationToken string `yaml:"station_token"`
+			DesktopRelay string `yaml:"desktop_relay"`
+			Slots        object
 		}
 	}
-	tokens := obj(state["tokens"])
-	if state == nil {
-		tokens = object{}
+	if !bytes.HasPrefix(raw, []byte("backend: decklab-personal\n")) || yaml.Unmarshal(raw, &c) != nil {
+		return false
 	}
-	if tokens == nil {
-		return false, invalidState
+	link := c.Decklab
+	if c.MQTT == nil || !strings.HasPrefix(c.Node.ID, "pc-") || len(c.Node.ID) <= 3 || !text(c.AgentKey, 4096) ||
+		!localOrigin(link.BaseURL) || !workerToken(link.StationToken) ||
+		len(link.Slots) == 0 || validSlots(link.Slots) != nil {
+		return false
 	}
-	// A revoked or misdirected grant requires a human authorization decision.
-	// Never replace it silently with a new one for the same board.
-	removed := map[string]string{}
-	for sn, v := range tokens {
-		grant, err := grants.Lookup(ctx, str(v), "", nil)
-		if errors.Is(err, stationaccess.ErrDenied) && !contains(slots, sn) {
-			removed[sn] = ""
-			continue
-		}
-		if err != nil || grant.Scope != "device" || grant.Serial != sn || grant.Issuer != "" {
-			return false, conflict("TitanX 板卡授权已撤销或板号不符，请先核对原授权")
-		}
-		if !contains(slots, sn) {
-			removed[sn] = grant.ID
-		}
-	}
-	persist := func(current object) error { return save(s.state(), object{"slots": current, "tokens": tokens}, 2<<20) }
-	for _, key := range ordered(slots) {
-		sn := str(slots[key])
-		if tokens[sn] != nil {
-			continue
-		}
-		token, grant, err := grants.Issue(ctx, stationaccess.GrantRequest{Scope: "device", Serial: sn})
-		if err != nil {
-			return false, err
-		}
-		tokens[sn] = token
-		if e = persist(applied); e != nil {
-			_, _ = grants.Revoke(context.WithoutCancel(ctx), grant.ID, false, nil)
-			return false, e
-		}
-	}
-	for sn, id := range removed {
-		if id != "" {
-			if _, e = grants.Revoke(ctx, id, false, nil); e != nil {
-				return false, e
-			}
-		}
-		delete(tokens, sn)
-	}
-	if e = persist(slots); e != nil {
-		return false, e
-	}
-	return writeEdge(cfg, mqtt, slots, tokens, "", origin, path)
+	cfg := c.MQTT
+	cfg["node_id"], cfg["agent_key"] = c.Node.ID, c.AgentKey
+	cfg["api_url"] = strings.Replace(link.DesktopRelay, "wss://", "https://", 1)
+	mqtt, err := mqttConfig(cfg)
+	return err == nil && bytes.Equal(raw, edgeConfig(cfg, mqtt, link.Slots, link.StationToken, link.BaseURL))
 }
 
 // RevokeWorker is called under the configuration lock, before the owner
-// removes the override. A failed revocation must not lose the grant handle.
+// disconnects the worker. A failed revocation must not lose the grant handle.
 func (s Station) RevokeWorker(ctx context.Context, grants *stationaccess.Store, node string) error {
 	state, e := load(s.personalState())
 	if e != nil {
@@ -165,7 +119,7 @@ func (s Station) WorkerProfile(ctx context.Context, grants *stationaccess.Store,
 	if grants == nil || actor == "" {
 		return nil
 	}
-	cfg, _, err := s.Read()
+	cfg, err := s.Read()
 	if err != nil || !personal(cfg) {
 		return nil
 	}
@@ -217,7 +171,7 @@ func (s Station) personalGrant(ctx context.Context, grants *stationaccess.Store,
 		switch {
 		case errors.Is(err, stationaccess.ErrDenied) && len(slots) == 0:
 			token = ""
-		case err != nil || grant.Scope != "all" || grant.Role != "maintainer" || grant.Issuer != "" || grant.Serial != "":
+		case err != nil || grant.Scope != "all" || grant.Role != "maintainer" || grant.Issuer != "" || grant.Serial != "" || grant.Fleet != nil:
 			return "", conflict("TitanX 工位维护者授权已撤销或不匹配，请检查授权后重新接入")
 		case len(slots) == 0:
 			if _, err = grants.Revoke(ctx, grant.ID, false, nil); err != nil {
@@ -241,14 +195,9 @@ func (s Station) personalGrant(ctx context.Context, grants *stationaccess.Store,
 	return token, nil
 }
 
-func writeEdge(cfg, mqtt, slots, tokens object, stationToken, origin, path string) (bool, error) {
-	content := edgeConfig(cfg, mqtt, slots, tokens, stationToken, origin)
-	return len(content) > 0, stationowner.ReplacePrivate(path, content, nil)
-}
-
 // Edge requires YAML integer keys and quoted data. JSON strings and compact
 // flow collections keep all free-form inputs out of YAML syntax.
-func edgeConfig(cfg, mqtt, slots, tokens object, stationToken, origin string) []byte {
+func edgeConfig(cfg, mqtt, slots object, stationToken, origin string) []byte {
 	if len(slots) == 0 {
 		return nil
 	}
@@ -259,35 +208,18 @@ func edgeConfig(cfg, mqtt, slots, tokens object, stationToken, origin string) []
 	}
 	encode := func(v any) string { b, _ := json.Marshal(v); return string(b) }
 	var w strings.Builder
-	fields := []string{"slots", "slot_tokens", "remote_uart_com"}
-	if personal(cfg) {
-		fmt.Fprintf(&w, "backend: decklab-personal\nagent_key: %s\n", encode(cfg["agent_key"]))
-		fields = fields[:1]
-	} else {
-		w.WriteString("backend: decklab\n")
-	}
+	fmt.Fprintf(&w, "backend: decklab-personal\nagent_key: %s\n", encode(cfg["agent_key"]))
 	fmt.Fprintf(&w, "node: %s\nmqtt: %s\ndts: {topic_prefix: dts}\nslots: %s\ndecklab:\n  base_url: %s\n", encode(object{"id": cfg["node_id"], "name": cfg["node_id"]}), encode(mqtt), encode(devices), encode(origin))
-	if personal(cfg) {
-		fmt.Fprintf(&w, "  station_token: %s\n", encode(stationToken))
-		// Pin the outgoing desktop relay to the configured platform. No
-		// API token or remote-selected destination is needed by the worker.
-		if site, err := url.Parse(str(cfg["api_url"])); err == nil && site.Scheme == "https" && site.Host != "" && site.User == nil {
-			relay := url.URL{Scheme: "wss", Host: site.Host, Path: "/ws/vnc-relay"}
-			fmt.Fprintf(&w, "  desktop_relay: %s\n", encode(relay.String()))
-		}
+	fmt.Fprintf(&w, "  station_token: %s\n", encode(stationToken))
+	// Pin the outgoing desktop relay to the configured platform. No
+	// API token or remote-selected destination is needed by the worker.
+	if site, err := url.Parse(str(cfg["api_url"])); err == nil && site.Scheme == "https" && site.Host != "" && site.User == nil {
+		relay := url.URL{Scheme: "wss", Host: site.Host, Path: "/ws/vnc-relay"}
+		fmt.Fprintf(&w, "  desktop_relay: %s\n", encode(relay.String()))
 	}
-	for _, field := range fields {
-		fmt.Fprintf(&w, "  %s:\n", field)
-		for _, k := range keys {
-			value := slots[k]
-			switch field {
-			case "slot_tokens":
-				value = tokens[str(value)]
-			case "remote_uart_com":
-				value = com(cfg, k)
-			}
-			fmt.Fprintf(&w, "    %s: %s\n", k, encode(value))
-		}
+	w.WriteString("  slots:\n")
+	for _, k := range keys {
+		fmt.Fprintf(&w, "    %s: %s\n", k, encode(slots[k]))
 	}
 	return []byte(w.String())
 }

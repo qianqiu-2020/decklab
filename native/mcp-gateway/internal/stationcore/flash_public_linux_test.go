@@ -114,6 +114,19 @@ func TestFlashPublicReceipts(t *testing.T) {
 		t.Fatal(e)
 	}
 	check(child(reply, "details"))
+	if _, exists := reply["task_id"]; exists {
+		t.Fatal("the original event response changed")
+	}
+	page, e := session.Flash(t.Context(), "get_flash_events", object{"task_id": id, "compact": true, "limit": json.Number("1")})
+	if e != nil || page["task_id"] != id || page["state"] != row["state"] || page["outcome"] != row["outcome"] ||
+		page["error"] != row["error"] || child(page, "details")["request_id"] != requestID || child(page, "details")["preview_progress"] != nil {
+		t.Fatal("compact events lost task identity or repeated preview details", page, e)
+	}
+	withTask := f.call(t, "flash-events?id="+id+"&include_task=1", nil, 200)
+	if withTask["task_id"] != id || withTask["state"] != row["state"] || withTask["outcome"] != row["outcome"] || withTask["error"] != row["error"] {
+		t.Fatal("HTTP page did not include the original task status")
+	}
+	check(child(withTask, "details"))
 
 	t.Run("serial-bound capability query keeps the original role", func(t *testing.T) {
 		// An older all-devices grant has no maintainer role. Only the caller

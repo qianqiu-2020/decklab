@@ -398,6 +398,10 @@ func (r *planRun) wait(attempt, reply Object, err error, usb Object, step *CaseS
 			return nil, r.unknown(attempt)
 		}
 		task := result.task
+		if attempt["command_session_id"] != nil && (task["command_session_id"] != attempt["command_session_id"] ||
+			task["command_index"] != attempt["command_index"]) {
+			return nil, r.unknown(attempt)
+		}
 		if usb == nil {
 			if !matchedAttachment(task, r.board) {
 				return nil, r.unknown(attempt)

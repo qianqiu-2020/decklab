@@ -8,7 +8,7 @@ import (
 )
 
 func TestProbePayloadRoundTrip(t *testing.T) {
-	value := "中文 '$()\\n'\nline two\n" + strings.Repeat("%s", 600)
+	value := "中文 '$()\\n'\nline two\n" + strings.Repeat("%s", 600) + " 0 '1\"2$3!4%5&6(7 8 9\\042\t123\r456"
 	encoded := ProbePayload("printf '%s' "+Quote(value), "fixture")
 	if !regexp.MustCompile(`^[a-zA-Z0-9_=/.:\\-]+$`).MatchString(encoded) {
 		t.Fatal("payload contains shell syntax")
@@ -22,7 +22,7 @@ func TestProbePayloadRoundTrip(t *testing.T) {
 			c.Stdin = strings.NewReader("__decklab_command='" + encoded + "'\n" + RunProbe + "\n")
 			got, err := c.Output()
 			raw, ok := Response(got, "fixture")
-			if err != nil || !ok || raw != value+"\n" {
+			if err != nil || !ok || !strings.Contains(string(got), value) || raw != Clean([]byte(value))+"\n" {
 				t.Fatal("probe did not round trip", err, len(raw))
 			}
 		})

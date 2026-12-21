@@ -19,7 +19,8 @@ export interface Route {
   stock: number;
 }
 
-export const boardTypes = ['Pico', 'CoM260', 'empty'] as const;
+export const musePiPro = 'K1 MUSE Pi Pro';
+export const boardTypes = ['Pico', 'CoM260', musePiPro, 'empty'] as const;
 export type BoardType = typeof boardTypes[number];
 
 export interface RackLayout {
@@ -50,8 +51,9 @@ export function rackBoards({bays, acrylic, slot0}: RackLayout) {
   return rails.map((rail,i) => {
     const board = bays[i];
     const slot = i === target ? 0 : i === 1 ? controlPorts[target] : controlPorts[i];
-    // The acrylic variant stands on a different surface, 5.4 mm higher.
-    const z = rail + (board === 'CoM260' ? 11.3 : acrylic[i] ? 18.6 : 13.2);
+    // K1 sits on its existing short brass posts (nominal 6 mm). The acrylic
+    // lifts Pico by 5.4 mm. Heights here refer to the USB-C centre.
+    const z = rail + (board === 'CoM260' ? 19.5 : board === musePiPro ? 19.8 : acrylic[i] ? 23.2 : 17.8);
     return {board, slot, rail, z, layer:i+1, switched:slot === 0 && board === 'CoM260'};
   });
 }
@@ -114,7 +116,7 @@ function j14(end: Point3, leads: [number, Conductor['color'], string][]): Conduc
 
 // Installed Pico is component-side down. Mirror the photo in X. Both switch
 // pairs exit through the gap between the back of the PCB and the cooler.
-// z is the OTG centre for that specific tray (with or without the acrylic).
+// z is the OTG centre for that board (with or without the acrylic).
 function picoKeys(z: number, end: Point3, power: boolean): Conductor[] {
   const pads: [number, Conductor['color'], string][] = [
     [32.42,'red','FDL REC'], [35.42,'white','FDL GND'],
@@ -124,6 +126,29 @@ function picoKeys(z: number, end: Point3, power: boolean): Conductor[] {
   return pads.map(([x, color, pin]) => ({
     color, pin, points:rounded([[x,94.35,z+7.21],[x,94.35,z+8.1],[x,101,z+8.1],end]),
   }));
+}
+
+// K1 MUSE Pi Pro V1.1, components up, RJ45 toward the front. The side
+// Type-C port supplies both power and USB. Its centre is the rack Z datum.
+// J24's outside row starts at pin 2. Do not confuse FDL with a ground pair.
+function museContacts(z: number, serial: Point3, button: Point3, power: boolean) {
+  const pins: [number, Conductor['color'], string][] = [
+    [6,'black','GND'], [8,'white','DEBUG_TX'], [10,'green','DEBUG_RX'],
+  ];
+  const uart: Conductor[] = pins.map(([id,color,name]) => {
+    const y = 86.634 - (id/2-1)*2.54;
+    return {color, pin:'J24.'+id+' '+name, points:rounded([[25.732,y,z+5.7],[25.732,y,z+16],serial])};
+  });
+  const x = power ? 18.53 : 21.88;
+  const pads: [number, number, Conductor['color'], string][] = [
+    [25.25,25.74,'red','FDL 隔离触点'], [25.25,29.74,'white','FDL 隔离触点'],
+    [x,29.74,'green',power ? 'PWR POWERKEY' : 'RST RESET'], [x,25.74,'black','GND'],
+  ];
+  const control: Conductor[] = pads.map(([a,b,color,pin]) => {
+    const h = z + (a === x ? 10 : 5);
+    return {color, pin, points:rounded([[a,b,z-1.3],[a,b,h],[39,b,h],button])};
+  });
+  return {uart,control};
 }
 
 export const usbLengths = [20, 50, 100, 150, 200, 300, 500];
@@ -154,32 +179,40 @@ export function stationPlan(layout: Layout) {
   boards.forEach(({z, slot, board, layer, rail, switched}, i) => {
     if (board === 'empty') return;
     const com = board === 'CoM260';
+    const muse = board === musePiPro;
     const powerKey = slot === 0;
-    const header = rail + 11.74;
+    const header = rail + 19.94;
     const x = com ? 42 : 33.94;
     const y = -87 - 9*i;
     const port = 2*i;
     const lane = 102 + 10*i;
     const row = ports[port][1];
     const level = 67 + 10*i;
-    add('usb', layer, port + 1, [[x,com ? 10.6 : 8.4,z],[x,y,z],[lane,y,z],
+    const start: Point3[] = muse
+      ? [[-29.66,83.79,z],[-118,83.79,z],[-118,y,z-8]]
+      : [[x,com ? 10.6 : 8.4,z],[x,y,z]];
+    add('usb', layer, port + 1, [...start,[lane,y,z],
       [lane,row,level],[hub+10,row,level],ports[port]]);
     const [lanX] = lanPorts[i];
-    const jack = com ? 26.95 : -16.03;
-    const jackZ = com ? rail + 17.2 : z - 2.5;
+    const jack = com ? 26.95 : muse ? -17.8 : -16.03;
+    const jackZ = com || muse ? rail + 25.4 : z - 2.5;
     const bend = -80 - i*17;
-    add('lan', layer, layer, [[jack,com ? 10.45 : 8.4,jackZ], [jack,bend,jackZ],
+    add('lan', layer, layer, [[jack,com ? 10.45 : muse ? 3.35 : 8.4,jackZ], [jack,bend,jackZ],
       [lanX,bend,jackZ],[lanX,-42,14],lanPorts[i]]);
     const uartY = row + 20;
-    const serial: Point3 = com ? [-8.77,112,header] : [55,30,z-4];
+    const serial: Point3 = com ? [-8.77,112,header] : muse ? [42,79,z+16] : [55,30,z-4];
+    const button: Point3 = com ? [powerKey ? -24.43 : -19.35,111,header]
+      : muse ? [45,47,z+7] : [powerKey ? 36.92 : 30.92,110,z+8.1];
+    const contacts = muse && museContacts(z,serial,button,powerKey);
     const exit: Point3[] = com
       ? [serial,[-8.77,124,header],[110,124,header],[i === 3 ? 165 : 154,99,header]]
+      : muse ? [serial,[95,79,z+16],[99,26,z+7]]
       : [serial,[64,28,z],[99,26,z+7.6]];
     const debug: [number, Conductor['color'], string][] = [
       [47.45,'white','TX'], [44.91,'green','RX'], [42.37,'black','GND'],
     ];
     add('uart', layer, port + 2, [...exit,[157,uartY,level+25],[hub+10,uartY,level+25],ports[port+1]],
-      com ? j14(serial, [[powerKey ? 6 : 2,'black','GND'],[9,'white','TX'],[10,'green','RX']])
+      contacts ? contacts.uart : com ? j14(serial, [[powerKey ? 6 : 2,'black','GND'],[9,'white','TX'],[10,'green','RX']])
         : debug.map(([x,color,pin],index) => {
           // The gap by the ATX housing fits individual leads. Bundle them
           // only outside the tray wall, with the inner pin running lowest.
@@ -188,7 +221,6 @@ export function stationPlan(layout: Layout) {
         }));
 
     // The four orange button leads are independent of both TTL and hub port 09.
-    const button: Point3 = com ? [powerKey ? -24.43 : -19.35,111,header] : [powerKey ? 36.92 : 30.92,110,z+8.1];
     const socket = pcb1.slots[slot];
     const front = [-37,-60,-35,-52][slot];
     const side = [107,119,-91,-79][slot];
@@ -199,14 +231,15 @@ export function stationPlan(layout: Layout) {
     const fall: Point3[] = powerKey ? [[35,front,low]] : [];
     add('control', layer, slot, [socket,[socket[0],front,socket[2]],...fall,[side,front,low],
       [side,rear,low],[side,rear,button[2]],[button[0],rear,button[2]],button],
-      com ? j14(button, [[3,'red','FC_REC'],[4,'white','GND'],
+      contacts ? contacts.control : com ? j14(button, [[3,'red','FC_REC'],[4,'white','GND'],
         powerKey ? [1,'green','PWR_BTN'] : [5,'green','SYS_RST'],[powerKey ? 2 : 6,'black','GND']])
         : picoKeys(z, button, powerKey));
 
+    if (muse) return;
     const supplyX = -225 + 62*i;
     const adapter: Point3 = [supplyX,206,17];
     if (com) {
-      const h = Number((rail + 16.96).toFixed(2));
+      const h = Number((rail + 25.16).toFixed(2));
       const dc: Point3[] = [[-44,10.75,h],[-44,switched ? -43 : -62,h]];
       if (switched) {
         // Only one DC-to-DC jumper, below the controller leads.
@@ -222,7 +255,7 @@ export function stationPlan(layout: Layout) {
       const atx: Point3 = [43.9,28.88,z-7.79];
       // Reference the DC socket to the rail. A fixed drop from the PCB
       // would put it in the path of the cooler on the tray below.
-      const low = rail-6;
+      const low = rail-2;
       const around = 91 + 3*i;
       const back = 157 + 9*i;
       add('power', layer, 0, [atx,[43.9,28.88,low-4],[43.9,16,low-4],[43.9,-4,low],
@@ -250,7 +283,8 @@ export function cableList(plan: ReturnType<typeof stationPlan>) {
     const hub = 'USB '+String(port).padStart(2,'0');
     const pins = r.conductors.map(c => c.pin).join(' / ');
     const ends = {
-      usb:['刷机',hub,pico ? '内侧 USB-C OTG' : '网口右侧 USB-C OTG'],
+      usb:bay?.board === musePiPro ? ['刷机及供电',hub+'（核对供电能力）','左侧 USB-C PD / OTG']
+        : ['刷机',hub,pico ? '内侧 USB-C OTG' : '网口右侧 USB-C OTG'],
       uart:['日志串口',hub+' TTL',pins],
       control:['板控','PCB1 Board'+port,pins],
       controller:['控制器',hub,'PCB1 USB-C'],

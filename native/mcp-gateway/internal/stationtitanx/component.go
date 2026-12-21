@@ -203,6 +203,9 @@ func readRegular(path string, limit int64) []byte {
 		return nil
 	}
 	defer file.Close()
+	if current, err := file.Stat(); err != nil || !os.SameFile(info, current) {
+		return nil
+	}
 	raw, e := io.ReadAll(io.LimitReader(file, limit+1))
 	if e != nil || int64(len(raw)) > limit {
 		return nil

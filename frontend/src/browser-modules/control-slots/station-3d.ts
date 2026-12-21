@@ -5,7 +5,7 @@ import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {MeshoptDecoder} from 'meshoptimizer/meshopt_decoder.module.js';
 import {build, disposeObjects, position, prepareRack} from './station-geometry';
 import type {Plan, StationView} from './station-planner';
-import type {LineKind, Point3} from './station-plan';
+import {musePiPro, type LineKind, type Point3} from './station-plan';
 
 export interface ViewOptions extends StationView {
   kind: LineKind | 'all';
@@ -28,6 +28,13 @@ function closeUp({focus, angle, kind, plan}: ViewOptions) {
     return target([0,36,23],kind === 'power' ? [370,660,225] : [330,410,560],146,125);
   }
   const line = plan.routes.find(r => r.layer === focus && r.kind === kind);
+  const bay = plan.boards[focus-1];
+  if (bay?.board === musePiPro) {
+    if (kind === 'control') return target([22,28,bay.z],[10,540,158],42,32);
+    if (kind === 'uart') return target([25,79,bay.z+5],[40,515,175],43,33);
+    if (kind === 'usb' || kind === 'power') return target([-31,83.79,bay.z],[-480,285,96],65,48);
+    if (kind !== 'lan') return target([0,50,bay.z],[-195,490,240],152,136);
+  }
   if (line && (kind === 'control' || kind === 'uart')) {
     if (com) return target([-14,92,line.conductors[0].points[0][2]],[45,310,-520],87,57);
     if (kind === 'control') return target([line.port === 0 ? 37 : 31,97,line.conductors[0].points[0][2]],[60,540,190],58,43);
@@ -43,8 +50,11 @@ export async function loadRack(signal: AbortSignal) {
   const response = await fetch('/static/wiring/u4-rack.glb', {signal});
   if (!response.ok) throw new Error('Rack model HTTP ' + response.status);
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-  const {scene} = await loader.parseAsync(await response.arrayBuffer(), '');
+  const {scene, scenes} = await loader.parseAsync(await response.arrayBuffer(), '');
   signal.throwIfAborted();
+  // The K1 board lives in its own scene so a standalone GLB viewer does
+  // not draw a second board on top of the default Pico.
+  if (scenes[1]) scene.add(...scenes[1].children);
   prepareRack(scene);
   return scene;
 }
@@ -108,7 +118,8 @@ export function mount(canvas: HTMLCanvasElement, rack: T.Group, failed: () => vo
             if (part) {
               obj.visible = peripheral ? false : board ? layer === focus && part !== 'tray' && !(kind === 'control' && part === 'cooler')
                 : !pcb || part === 'pcb1';
-              if ((obj.userData.board && obj.userData.board !== plan.boards[layer-1].board) ||
+              if ((part === 'tray' && plan.boards[layer-1].board === 'empty') ||
+                  (obj.userData.board && obj.userData.board !== plan.boards[layer-1].board) ||
                   (obj.userData.acrylic !== undefined && obj.userData.acrylic !== plan.acrylic[layer-1])) {
                 obj.visible = false;
               }
@@ -135,8 +146,9 @@ export function mount(canvas: HTMLCanvasElement, rack: T.Group, failed: () => vo
               obj.visible = !disconnected && !peripheral;
               geo.setDrawRange(end ? count*(tubularSegments-keep) : 0,count*keep);
             } else if (obj.name === 'Board-end') {
-              // Leave the ATX tail and soldered switch pigtail on the Pico.
-              const tail = selected?.board === 'Pico' && (lead?.kind === 'power' || lead?.kind === 'control');
+              // Leave only the short soldered tails on the board.
+              const tail = selected?.board === 'Pico' && (lead?.kind === 'power' || lead?.kind === 'control') ||
+                selected?.board === musePiPro && lead?.kind === 'control';
               obj.visible = !pcb && !peripheral && (!disconnected || tail);
               obj.position.z = disconnected ? travel : 0;
               for (const child of obj.children) {
@@ -154,10 +166,12 @@ export function mount(canvas: HTMLCanvasElement, rack: T.Group, failed: () => vo
                 return;
               }
               const matches = kind === 'all' || kind === wire ||
-                (kind === 'power' && (wire === 'dcIn' || wire === 'hubPower'));
+                (kind === 'power' && (wire === 'dcIn' || wire === 'hubPower' ||
+                  wire === 'usb' && plan.boards[layer-1].board === musePiPro));
               const onController = wire === 'control' || wire === 'controller' || wire === 'dcIn' ||
                 (wire === 'power' && plan.boards[layer-1].switched);
-              obj.visible = matches && (!pcb || onController) && (!board || (layer && wire !== 'dcIn')) &&
+              // Three.js only hides objects when visible is exactly false.
+              obj.visible = matches && (!pcb || onController) && (!board || (layer > 0 && wire !== 'dcIn')) &&
                 (pulling || !focus || !layer || layer === focus || (pcb && wire !== 'control'));
             }
           });

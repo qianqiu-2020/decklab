@@ -55,10 +55,23 @@ class Handler(BaseHTTPRequestHandler):
             result['devices'] = BOARDS
         elif route == 'capabilities':
             result.update(station.capabilities)
+        elif route == 'input-owner':
+            owner = dict(scope='channel', channel='adb', serial=BOARDS[0]['serial'],
+                         connection_id=BOARDS[0]['connection_id'], generation=2, state='active')
+            if 'channel' in args:
+                result.update(channel=args['channel'], input_owner=owner if args['channel'] == 'adb' else None)
+            else:
+                result.update(input_owner=None, channel_owners={'adb': [owner]})
         elif route == 'logs':
             result['boots'] = [{'id': 'first'}]
         elif route.startswith('artifact-') and route != 'artifact-download':
             result['artifact'] = dict(id=ARTIFACT, size=len(FILE), sha256=HASH, received=station.received)
+        elif route == 'task' and 'commands_after' in args:
+            result['task'] = dict(id=TASK, kind='command-session', state='failed', outcome='unknown',
+                                  result=dict(command_count=3, successful_commands=2, unknown_commands=1))
+            result['command_page'] = dict(commands=[dict(id='3' * 24, request_id=REQUEST, index=3,
+                                                         outcome='unknown', exit_code=None, cleanup_confirmed=False)],
+                                          next_after=3, has_more=False)
         elif route in ('task-start', 'task'):
             req = station.request_id or args.get('request_id') or REQUEST
             result['task'] = dict(id=TASK, kind=station.kind, request_id=req, state='completed',
@@ -135,9 +148,11 @@ class ClientParity(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
         env['NO_PROXY'] = env['no_proxy'] = '127.0.0.1'
         help_text = subprocess.check_output([GATEWAY, 'station-cli', '--help'], text=True, env=env)
-        # The original snapshot contains only one-shot JSON commands.
-        streams = {'pty'} if sys.platform == 'linux' else set()
-        self.assertEqual(set(command_set) | streams, set(re.findall(r'^  ([a-z][a-z-]*) +', help_text, re.M)))
+        # Cover additions separately without rewriting the standalone snapshot.
+        additions = {'input-owner'}
+        if sys.platform == 'linux':
+            additions.add('pty')
+        self.assertEqual(set(command_set) | additions, set(re.findall(r'^  ([a-z][a-z-]*) +', help_text, re.M)))
         for command in command_set:
             with self.subTest(command=command):
                 request = base + [command] + args.get(command, [])
@@ -150,6 +165,38 @@ class ClientParity(unittest.TestCase):
                 if command in ('file-fetch', 'file-get'):
                     self.assertEqual(dest.read_bytes(), FILE)
                     dest.unlink()
+
+        for channel in ('', 'adb', 'serial'):
+            with self.subTest(command='input-owner', channel=channel):
+                server.calls = []
+                options = ['--channel', channel] if channel else []
+                raw = subprocess.check_output([GATEWAY, 'station-cli', *base, 'input-owner', *options],
+                                              env=env, timeout=10, text=True)
+                self.assertEqual([call[:2] for call in server.calls], [['GET', 'devices'], ['GET', 'input-owner']])
+                expected = dict(key=BOARDS[0]['key'], serial=BOARDS[0]['serial'])
+                if channel:
+                    expected.update(scope='channel', channel=channel)
+                self.assertEqual(server.calls[-1][2], expected)
+                receipt = json.loads(raw)
+                if channel:
+                    self.assertEqual(receipt['channel'], channel)
+                    self.assertEqual(receipt['input_owner'] is not None, channel == 'adb')
+                else:
+                    self.assertIsNone(receipt['input_owner'])
+                    self.assertEqual(receipt['channel_owners']['adb'][0]['generation'], 2)
+
+        with self.subTest(command='task command history'):
+            server.calls = []
+            out = subprocess.check_output([GATEWAY, 'station-cli', *base, 'task', TASK, '--commands-after', '2',
+                                          '--commands-limit', '1'], env=env, timeout=10, text=True)
+            self.assertEqual([call[:2] for call in server.calls], [['GET', 'devices'], ['GET', 'task']])
+            query = server.calls[-1][2]
+            self.assertEqual((query['id'], query['commands_after'], query['commands_limit']), (TASK, '2', '1'))
+            page = json.loads(out)['command_page']
+            self.assertEqual((page['next_after'], page['has_more']), (3, False))
+            row = page['commands'][0]
+            self.assertEqual((row['request_id'], row['outcome'], row['exit_code'], row['cleanup_confirmed']),
+                             (REQUEST, 'unknown', None, False))
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux pseudo-terminal')
     def test_pty_stream_keeps_the_selected_connection(self):

@@ -163,7 +163,7 @@ python3 tools/test_deb_container.py --package "$CANDIDATE_DEB" \
 
 内部 Ubuntu 包可用 `--station-defaults <JSON>` 注入与 Windows `-StationDefaults` 相同的默认值。JSON 允许图形助手地址 `DECKLAB_DEVICE_AGENT_URL`、镜像浏览地址 `DECKLAB_IMAGE_INTERNAL_BROWSE`、TitanX 站点 `DECKLAB_TITANX_API_URL` 和消息服务器 `DECKLAB_TITANX_BROKER`。前三项使用 HTTPS，最后一项使用带端口的 `ssl://` 或 `tcp://` 地址。所有地址均不含凭据。已有用户设置及显式环境设置优先。
 
-[个人设备接入](../modules/titanx-workbench.md#接入个人设备)需要支持 `decklab-personal` 的 Edge。升级保留的实验室组件若不支持该模式，网页将提示更新。组装时只提供组件、摘要与站点默认值。MCP 密钥和节点令牌由用户在工位接入时填写。
+[个人设备接入](../modules/titanx-workbench.md#接入个人设备)需要支持 `decklab-personal` 的 Edge。旧组件若不支持该模式，网页将提示更新。组装时只提供组件、摘要与站点默认值。MCP 密钥和节点令牌由用户在工位接入时填写。
 
 ## Windows x64
 

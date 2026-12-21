@@ -184,13 +184,17 @@ func (f *apiFixture) serialFrame(t *testing.T, task, dir string, transfer bool) 
 }
 
 func TestSerialCommandWithFile(t *testing.T) {
-	for _, mode := range []string{"ok", "cancel", "lost-cleanup", "lost-exit"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, scenario := range []string{"ok", "cancel", "lost-cleanup", "lost-exit", "session-ok", "session-cancel"} {
+		t.Run(scenario, func(t *testing.T) {
+			mode, session := strings.CutPrefix(scenario, "session-")
 			f := apiStation(t, false)
 			data := []byte("line one\nline two\n")
 			source := f.stageFile(t, data)
 			args := f.serialArgs(t)
 			args["command"], args["stdin_artifact"] = "cat; exit 7", source["id"]
+			if session {
+				args["command_session"] = true
+			}
 			args["titanx"] = object{"job_id": "job", "command_id": "step", "round": 1}
 			dir := t.TempDir()
 			task := f.submitFile(t, args)
@@ -225,6 +229,9 @@ func TestSerialCommandWithFile(t *testing.T) {
 				}
 			}
 			row := f.waitJob(t, task)
+			if session {
+				f.checkOnlySessionCommand(t, task, row)
+			}
 			result := row["result"].(object)
 			receipt := result["serial_receipt"].(object)
 			want := map[string]string{"ok": "exited", "cancel": "input-discarded", "lost-exit": "unconfirmed", "lost-cleanup": "input-unconfirmed"}[mode]

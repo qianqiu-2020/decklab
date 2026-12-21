@@ -55,12 +55,7 @@ func TestCaseBatchNativeMCP(t *testing.T) {
 			io.WriteString(w, caseTaskCapabilities)
 		case "/api/team-test-cases":
 			q := r.URL.Query()
-			if q.Get("view") == "retry" {
-				if q.Get("key") != "a" || q.Get("serial") != "sn-a" || q.Get("connection_id") != "link-a" ||
-					q.Get("plan_id") != "5" || q.Get("job_id") != "job" || q.Get("record_id") != "23" {
-					t.Error("incorrect original round", q)
-				}
-			} else if r.Method != "GET" || q.Has("key") || q.Has("serial") || q.Get("view") == "members" && q.Get("id") != "7" {
+			if r.Method != "GET" || q.Has("key") || q.Has("serial") || q.Get("view") != "cases" {
 				t.Error("unexpected catalogue request", q)
 			}
 			json.NewEncoder(w).Encode(object{"configured": true, "view": q.Get("view")})
@@ -96,11 +91,8 @@ func TestCaseBatchNativeMCP(t *testing.T) {
 				t.Error("incorrect local case")
 			}
 			wantID, rounds := kind+"-"+key, float64(3)
-			if ref, ok := body["retry"].(object); ok {
-				if kind != "team-plan" || key != "a" || ref["plan_id"] != "5" || ref["job_id"] != "job" || ref["record_id"] != "23" {
-					t.Error("incorrect retry", ref)
-				}
-				wantID, rounds = "failed-round-a", 1
+			if body["retry"] != nil {
+				t.Error("legacy failure retry submitted")
 			}
 			if (key != "a" && key != "b") || body["kind"] != "board-test" || body["actor"] != grant.Actor ||
 				body["connection_id"] != "link-"+key || body["serial"] != "sn-"+key ||
@@ -130,14 +122,8 @@ func TestCaseBatchNativeMCP(t *testing.T) {
 	}
 	defer web.CloseAgent()
 	call := checkedMCP(t, web, owner, stationagent.NewID())
-	for tool, view := range map[string]string{"list_team_test_cases": "cases", "list_team_test_groups": "groups", "list_team_test_group_members": "members"} {
-		args := object{}
-		if view == "members" {
-			args["group_id"] = 7
-		}
-		if !strings.Contains(call(token, tool, args, true), view) {
-			t.Error("missing catalogue view", view)
-		}
+	if !strings.Contains(call(token, "list_team_test_cases", object{}, true), "cases") {
+		t.Error("missing catalogue view")
 	}
 	for tool, kind := range map[string]string{"run_local_test_case": "board-test", "run_team_test_case": "team-plan"} {
 		targets := []object{
@@ -249,17 +235,10 @@ func TestCaseBatchNativeMCP(t *testing.T) {
 			}
 		}
 	})
-	ref := object{"device": "sn-a", "connection_id": "link-a", "plan_id": "5", "job_id": "job", "record_id": "23"}
-	if !strings.Contains(call(token, "inspect_team_test_failure", ref, true), "retry") {
-		t.Error("original failure not returned")
+	if writes.Load() != 4 {
+		t.Fatalf("wanted four submissions, got %d", writes.Load())
 	}
-	ref["case_id"], ref["request_id"], ref["rounds"] = 42, "failed-round-a", 1
-	call(token, "retry_team_test_case", ref, true)
-	ref["connection_id"] = "stale"
-	call(token, "retry_team_test_case", ref, false)
-	if writes.Load() != 5 {
-		t.Fatalf("wanted four submissions and one confirmed retry, got %d", writes.Load())
-	}
+
 }
 
 func TestCaseBatchDistinctPreviews(t *testing.T) {

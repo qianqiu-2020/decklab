@@ -76,8 +76,9 @@ func TestWirelessWindowsFollowOriginalSerialAndFinishTime(t *testing.T) {
 }
 
 func TestWirelessCommandReceipts(t *testing.T) {
-	for _, channel := range []string{"adb", "ssh", "serial"} {
-		t.Run(channel, func(t *testing.T) {
+	for _, mode := range []string{"adb", "ssh", "serial", "session-adb", "session-ssh", "session-serial"} {
+		t.Run(mode, func(t *testing.T) {
+			channel, grouped := strings.CutPrefix(mode, "session-")
 			f := apiStation(t, false)
 			secret := randomID() + " sample"
 			command := "nmcli device wifi connect sample password \"" + secret + "\""
@@ -90,6 +91,9 @@ func TestWirelessCommandReceipts(t *testing.T) {
 			}
 			args := f.serialArgs(t)
 			args["kind"], args["command"], args["timeout"] = channel+"-command", command, 10
+			if grouped {
+				args["command_session"] = true
+			}
 			args["titanx"] = object{"job_id": "job-1", "command_id": "step", "round": 1, "case_code": "TC-1"}
 			issued, finish := make(chan string, 1), make(chan struct{})
 			remote := remoteSample{func(script string, out io.Writer) error {
@@ -189,7 +193,13 @@ func TestWirelessCommandReceipts(t *testing.T) {
 			}
 			defer db.Close()
 			var stored string
-			if err := db.QueryRow("SELECT result FROM tasks WHERE id=?", id).Scan(&stored); err != nil || strings.Contains(stored, secret) {
+			query := "SELECT result FROM tasks WHERE id=?"
+			if grouped {
+				query = "SELECT result FROM command_steps WHERE id=?"
+				parent := text(child(reply, "task"), "command_session_id")
+				checked(f.call(t, "task?id="+parent+"&commands_after=0", nil, 200))
+			}
+			if err := db.QueryRow(query, id).Scan(&stored); err != nil || strings.Contains(stored, secret) {
 				t.Fatal("private data in journal", err)
 			}
 			// An echoed argument can occupy its own UART line, outside the

@@ -40,7 +40,7 @@ func (r *request) parseFleet(h http.Header) error {
 	if delegated || h.Get("X-DeckLab-Fleet-Delegate") != "" {
 		if !slices.Equal(h.Values("X-DeckLab-Fleet-Delegate"), []string{"1"}) || !slices.Equal(h.Values("X-DeckLab-Actor"), []string{r.actor}) ||
 			!slices.Equal(h.Values("X-DeckLab-Grant-Generation"), []string{"0"}) || !fleetAgent.MatchString(r.actor) || text(p, "delegate") != r.actor ||
-			r.path == "input-renew" || (r.path == "input-claim" || r.path == "input-release") && r.data["scope"] == "board" {
+			r.path == "input-renew" || (r.path == "input-claim" || r.path == "input-release") && (r.data["scope"] == "board" || r.data["scope"] == "channel") || p["channel"] != nil {
 			return problem(403, "center delegation requires a verified maintenance grant")
 		}
 		delete(p, "delegate")

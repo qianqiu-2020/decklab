@@ -36,6 +36,8 @@ func TestBatchValidationPrecedesIO(t *testing.T) {
 	_, targets := batchTargets(2, true)
 	_, repeated := batchTargets(2, true)
 	repeated[1].(Object)["request_id"] = repeated[0].(Object)["request_id"]
+	_, invalidLogin := batchTargets(2, true)
+	invalidLogin[1].(Object)["login_os"] = "guess"
 	for _, tc := range []struct {
 		name string
 		args Object
@@ -45,12 +47,16 @@ func TestBatchValidationPrecedesIO(t *testing.T) {
 		{"send_input", Object{"targets": []any{Object{"device": "key"}}}},
 		{"send_input", Object{"targets": []any{Object{"device": "key", "connection_id": "live", "data": "override"}}}},
 		{"execute_adb_command", Object{"targets": repeated}},
+		{"execute_session_command", Object{"targets": repeated, "channel": "serial", "command": "true"}},
+		{"execute_session_command", Object{"targets": tooMany, "channel": "adb", "command": "true"}},
 		{"execute_adb_command", Object{"targets": []any{targets[0], targets[0]}}},
 		{"execute_adb_command", Object{"targets": targets, "execution_lease": Object{}}},
 		{"run_local_test_case", Object{"device": "mixed", "targets": targets}},
 		{"run_team_test_case", Object{"targets": targets, "script_sha256": strings.Repeat("a", 64)}},
 		{"start_task", Object{"targets": targets, "kind": "hardware-reset"}},
 		{"start_task", Object{"targets": targets, "kind": "identify", "resolve_flash_target": true}},
+		{"start_task", Object{"targets": targets, "kind": "identify", "login_os": "ubuntu"}},
+		{"start_task", Object{"targets": invalidLogin, "kind": "identify"}},
 		{"start_flash", Object{"targets": targets}},
 	} {
 		if _, err := s.Batch(t.Context(), tc.name, tc.args); err == nil {

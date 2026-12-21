@@ -39,7 +39,7 @@ func (p *Platform) verifyDevices(ctx context.Context, w Workbench, d object, ser
 // Delegated submissions pass the per-board checks in ByDebugger first.
 // Submission starts a real verification and can cause an automatic merge.
 func (p *Platform) authorScript(ctx context.Context, w Workbench, action string, d object) (object, error) {
-	if p == nil || !p.personal {
+	if p == nil || p.token == "" {
 		return nil, &Error{409, "请先配置 TitanX 个人 MCP 接入"}
 	}
 	switch action {
@@ -107,7 +107,7 @@ func (p *Platform) currentScript(ctx context.Context, code string) (object, erro
 // PCScript re-reads the published script and requires the approved host
 // revision. A changed script, a board target or a legacy engine cannot run.
 func (p *Platform) PCScript(ctx context.Context, code, digest string) (string, error) {
-	if p == nil || !p.personal || !validDefinitionCode(code) || len(digest) != 64 {
+	if p == nil || p.token == "" || !validDefinitionCode(code) || len(digest) != 64 {
 		return "", invalidAuthorInput
 	}
 	script, err := p.authorResponse(p.currentScript(ctx, code))

@@ -1,5 +1,6 @@
 import {active, createClient, errorMessage, opensTerminal, stateLabel, taskError, taskRequestId} from './client';
 import {adbRecoverable} from './recovery';
+import {createCommandHistory, sessionSummary} from './command-history';
 import type {ConnectionOptions, Task, TaskContext, TaskStart} from './model';
 import {phaseLabel, fileTransferName, fileTransferRoute, taskTransportRoute, taskName} from './presentation';
 
@@ -27,7 +28,7 @@ export function createTaskDrawer(options: TaskUIOptions) {
   function scope(ctx: TaskContext | null) { return ctx ? ctx.serial ? 'serial:' + ctx.serial
     : 'connection:' + (ctx.connectionId || ctx.key) : ''; }
   function sameSelection(selected: string) { return !!selected && scope(options.getView()) === selected; }
-  function run(kind: string, ctx: TaskContext, extra?: ConnectionOptions) {
+  function run(kind: string, ctx: TaskContext, extra?: ConnectionOptions, progress?: (phase: string) => void) {
     var refreshed = false;
     var payload: TaskStart = { key: ctx.key, serial: ctx.serial, connection_id: ctx.connectionId,
       kind: kind, actor: 'web' };
@@ -58,6 +59,29 @@ export function createTaskDrawer(options: TaskUIOptions) {
         });
     }
     if (extra && Object.prototype.hasOwnProperty.call(extra, 'association')) payload.association = extra.association;
+    if (kind === 'identify' && !payload.association && ctx.connectionId) {
+      const connection = ctx.connectionId;
+      payload.request_id = taskRequestId();
+      if (extra?.login_os) payload.login_os = extra.login_os;
+      const matches = (task: Task) => task.targets?.length === 1 && task.targets[0].connection_id === connection;
+      return client.start<Task>(payload, task => {
+        // Older direct responses may omit context. Never display another
+        // connection's result, even if a later poll used the original ID.
+        if (task.kind && task.kind !== kind || task.request_id && task.request_id !== payload.request_id ||
+            task.targets && !matches(task)) throw new Error('任务回执与原请求不匹配。');
+        if (!refreshed) { refreshed = true; refresh(); }
+        if (active(task) && task.progress?.phase) progress?.(phaseLabel(task.progress.phase, kind));
+      }, undefined, {
+        query:new URLSearchParams({connection_id:connection}),
+        matches, requireMatchingSubmission:!!payload.login_os,
+      }).catch((cause: unknown) => {
+        const failure = taskError(cause);
+        if (failure.submissionUnknown || !failure.task && (refreshed || failure.permanent)) {
+          throw new Error('识别结果未知，请按原请求编号核对 ' + payload.request_id);
+        }
+        throw failure;
+      });
+    }
     if (kind === 'adb-connect' && extra?.recover_from) {
       payload.recover_from = extra.recover_from;
       payload.request_id = 'adb-recovery-' + extra.recover_from;
@@ -85,6 +109,8 @@ export function createTaskDrawer(options: TaskUIOptions) {
   }
   let drawer: Drawer | null = null;
   const pendingCancels = new Set<string>();
+  const history = createCommandHistory({fetch:options.fetch, current:options.getView, paint:paintDrawer,
+    open:task => options.openCommandReceipt?.(task)});
 
   function paintDrawer() {
     const current = drawer, page = current?.page;
@@ -109,7 +135,7 @@ export function createTaskDrawer(options: TaskUIOptions) {
           onClick:() => { if (page?.more) refresh(page.offset + pageSize); }}, '更早'))), host);
   }
 
-  async function cancelTask(task: Task, ctx: TaskContext, selected: string) {
+  async function cancelTask(task: Pick<Task, 'id' | 'cancel_requested'>, ctx: TaskContext, selected: string) {
     const current = drawer;
     if (!current || current.selected !== selected || !sameSelection(selected)
         || pendingCancels.has(task.id) || task.cancel_requested) return;
@@ -129,13 +155,15 @@ export function createTaskDrawer(options: TaskUIOptions) {
 
   function TaskCard({task, ctx, selected}: TaskCardProps) {
     const transferName = fileTransferName(task);
-    const title = (task.result?.serial_receipt?.local_case?.name || taskName(task)) + ' · ' + (stateLabel(task.state) || task.state);
+    const session = task.kind === 'command-session';
+    const state = session && task.progress?.phase === 'waiting' ? '等待下一条命令' : stateLabel(task.state) || task.state;
+    const title = (task.result?.serial_receipt?.local_case?.name || taskName(task)) + ' · ' + state;
     const reported = task.progress || {};
     const result = task.result || {};
     const route = taskTransportRoute(task);
     const detail = (result.collaborator?.name || task.actor) + ' · ' + options.age(task.created)
       + (route ? ' · ' + route : '') + (task.cancel_requested ? ' · 已请求取消' : '');
-    const output = errorMessage(task.error) || (result.artifact ? result.artifact.name + ' · ' + result.artifact.size + ' B'
+    const output = session ? sessionSummary(task) : errorMessage(task.error) || (result.artifact ? result.artifact.name + ' · ' + result.artifact.size + ' B'
       : result.sid ? '会话 ' + result.sid : result.serial ? 'SN ' + result.serial
       : result.path ? result.path + ' · ' + result.size + ' B' : '') || phaseLabel(reported.phase, task.kind) || reported.phase || '';
     const running = active(task);
@@ -157,6 +185,12 @@ export function createTaskDrawer(options: TaskUIOptions) {
     }
 
     function primaryAction() {
+      if (session) {
+        const id = result.active_command_id;
+        const requested = result.active_cancel_requested;
+        return id ? action(requested ? '已请求取消' : '取消当前命令',
+          () => { void cancelTask({id, cancel_requested:requested}, ctx, selected); }, requested || pendingCancels.has(id)) : null;
+      }
       if (running && result.personal && result.platform_task_id && ['issued', 'observed'].includes(task.outcome || '')) {
         return h('span', null, '请在 TitanX 停止计划 ' + result.platform_task_id);
       }
@@ -181,10 +215,11 @@ export function createTaskDrawer(options: TaskUIOptions) {
 
     return h('div', {className:'activity-row task-card'},
       h('div', {className:'activity-main'}, h('strong', null, title), h('div', {className:'log-note'}, detail),
-        running && h('progress', {className:'task-progress', 'aria-label':'任务进度',
+        running && !session && h('progress', {className:'task-progress', 'aria-label':'任务进度',
           max:measurable ? total : undefined, value:measurable ? (reported.done || 0) : undefined}),
-        h('code', null, output)),
+        session ? h('div', {className:'task-command-summary'}, output) : h('code', null, output)),
       h('div', {className:'task-card-actions'},
+        session && action(history.expanded(task.id) ? '收起命令' : '查看命令', () => history.toggle(task, ctx)),
         (task.kind === 'board-test' || task.kind === 'team-plan') && options.openBoardTest &&
           action('查看轮次', () => options.openBoardTest?.(task)),
         commandReceipt && action(task.kind === 'serial-command' ? '串口回执' : task.kind === 'ssh-command' ? 'SSH 回执' : 'ADB 回执',
@@ -196,12 +231,14 @@ export function createTaskDrawer(options: TaskUIOptions) {
           if (!sameSelection(selected)) return;
           if (review) review(ctx, task);
           else options.openDetails?.(ctx, task.id);
-        }}, review ? '查看传输记录' : '任务详情')));
+        }}, review ? '查看传输记录' : '任务详情')),
+      session && history.render(task));
   }
   async function refresh(target?: number, immediately = false) {
     const ctx = options.getView(), selected = scope(ctx);
     if (!ctx) return;
     if (drawer?.selected !== selected) {
+      history.reset();
       drawer?.loading?.controller.abort();
       drawer = {selected, wanted:0};
       target = 0;
@@ -225,6 +262,7 @@ export function createTaskDrawer(options: TaskUIOptions) {
       if (!isCurrent()) return;
       const tasks = data.tasks || [];
       current.page = {tasks:tasks.slice(0, pageSize), ctx, offset, more:tasks.length > pageSize};
+      history.sync(current.page.tasks);
     } catch (error) {
       if (isCurrent()) current.error = taskError(error).message;
     } finally {

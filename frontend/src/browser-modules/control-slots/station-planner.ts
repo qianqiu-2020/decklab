@@ -1,5 +1,6 @@
-import {defaults, usbLengths, lineColor, stationPlan, cableList, rackBoards, type Layout, type RackLayout, type Route} from './station-plan';
-import {bayPorts, diagramLayer, initialRackPlan, layerNames, port as label, RackDiagram, RackSetup, saveRack, trayNote} from './station-layout';
+import {defaults, musePiPro, usbLengths, lineColor, stationPlan, cableList, type Layout, type RackLayout, type Route} from './station-plan';
+import {bayPorts, baySupply, diagramLayer, initialRackPlan, layerNames, mixedBays, museModel, port as label, RackDiagram, RackSetup, saveRack,
+  trayDownload, trayNote, trayPlacement} from './station-layout';
 
 import {StationMonitor, type Example} from './station-monitor';
 import {StationMarkers, placeMarkers} from './station-markers';
@@ -16,6 +17,8 @@ type SceneProps = StationView & {selectLayer: (focus: number) => void; inspect?:
 export type PlanSettings = Layout & {focus: number; detail: boolean; chosen: number};
 type Props = {guide: import('./model').WiringGuide; example?:Example; locate?: (target:Target,peer:boolean) => void};
 type State = PlanSettings & {estimating: boolean; monitor:boolean};
+
+const museSupply = 'K1 共用左侧 USB-C 口供电和刷机。使用可传数据且供电足够的接口和线缆，先核对坞口供电能力。';
 
 function lengthCell(r: Route, detail: boolean) {
   return h('td', {'data-port':r.port || undefined},
@@ -59,6 +62,7 @@ export class StationPlanner extends Component<Props, State> {
     const layer = plan.boards[focus-1];
     const occupied = plan.boards.filter(b => b.board !== 'empty');
     const switched = occupied.find(b => b.switched);
+    const hasMuse = occupied.some(b => b.board === musePiPro);
     const selectLayer = (focus: number) => this.setState({focus});
     const count = occupied.length;
     return h('section', {className:'wiring-guide station-planner'},
@@ -82,7 +86,7 @@ export class StationPlanner extends Component<Props, State> {
           h('p', {'aria-live':'polite'}, layer ? [
             h('strong', null, layerNames[focus]+' · '+layer.board+' · Board'+layer.slot),
             ' · '+bayPorts(focus)+' · ',
-            layer.switched ? 'PCB1 DC OUT' : layer.board === 'Pico' ? 'DC 转 ATX' : '独立供电',
+            baySupply(layer),
           ] : '机架为空，请先选择板型。')),
         h('div', {className:'station-endpoints'},
           layer?.board === 'Pico' && h('label', {className:'station-mount'}, '本层 Pico',
@@ -99,9 +103,10 @@ export class StationPlanner extends Component<Props, State> {
             h('span',null,h('small',null,'PCB1'),'09'), h('span',null,h('small',null,'备用'),'10')),
           h('details',{className:'station-help'},h('summary',null,'接口对照'),
             h('p',null,'01–08 按层配对，奇数接刷机 OTG，偶数接 USB 转串口。09 接 PCB1，10 备用。电脑接坞的独立上行口。'),
+            hasMuse && h('p',null,museSupply),
             h('p',null,'PCB1 四个 USB 口对面是 DC IN，侧边是 DC OUT。'),
             h('a', {href:'/static/wiring/u4f-ports.jpg', target:'_blank', rel:'noopener noreferrer'}, '电源与板控接线图（默认示例）'))),
-        trayNote(plan.boards)),
+        trayNote()),
       state.estimating && h('div', {className:'station-estimate'},
         h('div', {className:'station-measures'},
           h('div', {className:'station-sliders'},
@@ -126,12 +131,13 @@ export class StationPlanner extends Component<Props, State> {
               h('p', null, '12 V / 6 A → PCB1 DC IN ', line('dcIn', switched.layer).needed+' cm',
                 ' → DC OUT → CoM260 DC IN ', line('power', switched.layer).needed+' cm'),
               h('small', null, '供电列只计该层的 DC 转 DC 输出线。开关供电与按电源键是两个动作。'))
-              : h('strong', null, count ? '各层独立供电，PCB1 的 DC IN 和 DC OUT 留空。' : '机架为空，请先选择板型。')),
+              : h('strong', null, count ? 'PCB1 的 DC IN 和 DC OUT 留空。' : '机架为空，请先选择板型。'),
+            hasMuse && h('p',null,museSupply)),
           h('details', {className:'station-help'},
             h('summary', null, '供电与换板说明'),
-            h('p', null, '每板各用一只 12 V / 6 A 适配器。Pico 使用 DC 转 ATX 线。核对圆头尺寸、极性及板控通路额定值。交换机和拓展坞另用配套电源。'),
+            h('p', null, 'Pico 和 CoM260 各用一只 12 V / 6 A 适配器。Pico 使用 DC 转 ATX 线。核对圆头尺寸、极性及板控通路额定值。交换机和拓展坞另用配套电源。'),
             h('p', null, 'PCB1 的 Board0–3 接板上按键，和串口分开。换板前断开目标层供电、网线、OTG、串口和板控接头，长线留在机架两侧。'),
-            h('p', null, '试抽假设 Pico 焊线带可拔接头。若实物是一整根线，请先从 PCB1 端拔下并理出整根线。'))),
+            h('p', null, '试抽假设按键焊线带可拔接头。若实物是一整根线，请先从 PCB1 端拔下并理出整根线。'))),
         h('div', {className:'station-results'},
           h('div', {className:'station-choice'},
             !!count && h('label', null, '试选刷机线', h('select', {value:state.chosen, id:'station-usb-length',
@@ -150,7 +156,8 @@ export class StationPlanner extends Component<Props, State> {
             h('tbody', null, occupied.map(({board, slot, layer:n}) => h('tr', {key:n, 'data-active':focus === n},
               h('th', {scope:'row'}, n+' · '+board, h('small', null, 'Board'+slot)),
               h('td', null, label(n*2-1)+' / '+label(n*2)),
-              ...(['usb','uart','control','power'] as const).map(kind => lengthCell(line(kind, n), detail)),
+              ...(['usb','uart','control'] as const).map(kind => lengthCell(line(kind, n), detail)),
+              board === musePiPro ? h('td', null, '同 OTG') : lengthCell(line('power', n), detail),
               h('td', {'data-margin':state.chosen-line('usb', n).needed},
                 state.chosen >= line('usb', n).needed ? '+'+(state.chosen-line('usb', n).needed)
                   : '−'+(line('usb', n).needed-state.chosen)))))),
@@ -171,14 +178,24 @@ function portNote(angle: number, kind: Display['kind'], {focus, plan}: StationVi
   const layer = plan.boards[focus-1];
   const switched = plan.boards.find(b => b.switched);
   const source = switched ? layerNames[switched.layer]+' CoM260' : '';
-  if (angle === 6 && layer) return layer.board === 'CoM260'
-    ? '先停任务、断电，拔下本层五组线并拨到两侧，再按住左扣托底抽出。图中隐藏已拔长线。'
-    : '先停任务、断电，拔下本层五组线并拨到两侧。仅保留 ATX 短线和带接头的按键尾线，按住左扣托底抽出。';
+  if (angle === 6 && layer) return layer.board === musePiPro
+    ? '先停任务、关机，拔下 USB-C、网线、串口和板控接头。理开长线后按住左前弹扣，托底水平抽出。'
+    : layer.board === 'CoM260'
+    ? '先停任务、断电，拔下本层五组线并拨到两侧。按住左前弹扣，托底水平抽出。图中隐藏已拔长线。'
+    : '先停任务、断电，拔下本层五组线并拨到两侧。仅保留 ATX 短线和带接头的按键尾线。按住左前弹扣，托底水平抽出。';
   if (angle === 5) {
     if (kind === 'power') return switched ? '适配器接四个 USB 口对面的 DC IN，侧边 DC OUT 接'+source+'。'
       : 'PCB1 的 DC IN 和 DC OUT 留空。';
     if (kind === 'controller') return 'PCB1 后面的 USB-C 接拓展坞 09。';
     return '正对四个口，左上 Board2、左下 Board3、右上 Board0、右下 Board1。';
+  }
+  if (layer?.board === musePiPro) {
+    if (kind === 'power' || kind === 'usb') return museSupply;
+    if (kind === 'control') return layer.slot === 0
+      ? 'FDL 红白线接隔离常开触点，白线不能接地。绿黑线接 PWR 电源键。'
+      : 'FDL 红白线接隔离常开触点，白线不能接地。绿黑线接 RST 复位键。';
+    if (kind === 'uart') return 'J24 靠外侧偶数排。第 6 针接地，第 8 针接转接器 RX，第 10 针接 TX，VCC 留空。';
+    if (kind === 'all') return ['网口与 USB-A 朝前，左侧 USB-C 供电及刷机，右侧 J24 接串口。', museModel];
   }
   if (angle === 4 && focus) {
     if (kind === 'lan') return '正对接口，把网线插入 RJ45 口。交换机端口号与层号一致。';
@@ -312,8 +329,11 @@ class RackPreview extends Component<SceneProps & {failed: () => void}, Pick<Disp
 }
 
 function StationPoster({plan, focus}: StationView) {
-  if (plan.slot0 || plan.bays.some((b,i) => b !== defaults.bays[i])) return h(RackDiagram, {boards:plan.boards, focus});
-  return h('img', {className:'station-poster', src:'/static/wiring/u4f-rack.jpg', alt:'装好四块开发板与底部控制板的 U4-F 机架'});
+  const matches = (bays: RackLayout['bays']) => !plan.slot0 && plan.bays.every((board, i) =>
+    board === bays[i] && (board !== 'Pico' || plan.acrylic[i] === defaults.acrylic[i]));
+  if (matches(mixedBays)) return h('img', {className:'station-poster', src:'/static/wiring/u4f-lite-k1.jpg', alt:'第 4 层放置 K1 MUSE Pi Pro 的 U4-F 机架'});
+  if (matches(defaults.bays)) return h('img', {className:'station-poster', src:'/static/wiring/u4f-rack.jpg', alt:'装好四块开发板与底部控制板的 U4-F 机架'});
+  return h(RackDiagram, {boards:plan.boards, focus});
 }
 
 class StationDisplay extends Component<SceneProps, {failed:boolean}> {
@@ -350,23 +370,32 @@ function ModelHelp() {
 // Render one photo at a time and let the user open the whole sheet at full size.
 const assemblySheet = '/static/wiring/u4f-lite-assembly.jpg';
 const assembly = [
-  ['清点零件','侧板 × 2 · 底架 × 1 · 横梁 × 2 · 滑片 × 2 · 楔销 × 10 · 托盘 × 4'],
+  ['清点零件','侧板 × 2 · 底架 × 1 · 横梁 × 2 · 滑片 × 2 · 楔销 × 10 · 通用托盘 × 4'],
   ['辨认左侧板','开口朝前，锁槽在左。导轨向上，垫高侧板，留出四个榫孔。'],
   ['对齐底架与横梁','梁拱朝上。装上底架和两根横梁，合上右板，夹稳后立正。'],
   ['插入八枚楔销','小头朝下，平面贴板。对角轻按，确认空架不晃。'],
-  ['固定控制板','PCB1 四口朝前。滑片短指朝左后、右前，各插一枚销，检查滑片能否退出。'],
-  ['打开 Pico 卡扣','先开后扣，再开前两扣。拨开窄片，撑开宽片，先松窄片。'],
-  ['竖直放入 Pico','四脚落槽。仅铜柱用下齿，带底板用上齿，三扣同档。保留散热器紧固件。'],
-  ['平推装入 CoM260','保留黑底座。按下前舌，推到后挡。松手后轻拉确认。'],
-  ['推入抽屉','从下往上，对准同层导轨。按左键推到底，松手后轻拉检查。'],
-  ['单独取出一层','停任务、断电、拔线。理开五组线，按左键托底抽出。前端无防坠挡块。'],
+  ['固定控制板 PCB1','PCB1 四口朝前。滑片短指朝左后、右前，各插一枚销，检查滑片能否退出。'],
+  ['放入 K1 MUSE Pi Pro',trayPlacement['muse-pi-pro'],museModel],
+  ['放入 Pico 高版或低版',trayPlacement.pico],
+  ['放入 CoM260',trayPlacement.com260],
+  ['推入抽屉并检查回弹','从下往上，对准同层导轨。托底保持水平，按住左前弹扣推到底。松手后轻拉抽屉，只检查弹扣是否回位。'],
+  ['单独取出一层','停任务、断电拔线，理开线束。按住左前弹扣，托底水平抽出，平放后向上取板。前端无防坠挡块。'],
 ];
+
+function SpareParts() {
+  return h('details', {className:'station-help'},
+    h('summary', null, '补打通用托盘或加强左板'),
+    h('p', null, trayDownload(), ' · ', '单件试切约 34 g，预计打印 1 小时 12 分钟。'),
+    h('p', null, '托盘左前侧下沉时，只需按机架版本补打加强左板。量前缘到前上榫孔中心的距离，左右板须同版。'),
+    h('a', {href:'/static/wiring/u4f-lite-left.3mf',download:'DeckLab-U4F-Lite-Left.3mf'},'轻量版左板 · 54.5 mm'),
+    ' · ',h('a', {href:'/static/wiring/u4f-left.3mf',download:'DeckLab-U4F-Left.3mf'},'原版左板 · 28.5 mm'));
+}
 
 export class RackAssembly extends Component<Props, {step:number}> {
   state = {step:0};
 
-  render({guide}:Props, {step}: {step:number}) {
-    const [title,note] = assembly[step];
+  render(_:Props, {step}: {step:number}) {
+    const [title,note,detail] = assembly[step];
     const left = 88 + (step%2)*1048, top = 421 + Math.floor(step/2)*518;
     const go = (step:number) => this.setState({step});
     return h('section', {className:'wiring-guide wiring-assembly'},
@@ -378,18 +407,20 @@ export class RackAssembly extends Component<Props, {step:number}> {
         h('div',{className:'wiring-steps',role:'group','aria-label':'装配步骤'},
           assembly.map(([name],i) => h('button',{key:i,type:'button','data-assembly':i+1,title:name,
             'aria-pressed':i === step,onClick:() => go(i)},i+1))),
-        h('div',{'aria-live':'polite'},h('h3',null,title),h('p',null,note)),
+        h('div',{'aria-live':'polite'},h('h3',null,title),h('p',null,note),
+          detail && h('p', {className:'log-note'}, detail)),
         h('div', {className:'wiring-step-nav'},
           h('button',{type:'button',disabled:step === 0,onClick:() => go(step-1)},'上一步'),
           h('button',{type:'button',disabled:step === assembly.length-1,onClick:() => go(step+1)},'下一步'),
           h('a', {href:assemblySheet,target:'_blank',rel:'noopener noreferrer'},'轻量版十步装配图')),
-        guide.plan && trayNote(rackBoards(guide.plan)),
+        trayNote(),
         h('a', {className:'wiring-download', href:'/static/wiring/u4f-lite.3mf', download:'DeckLab-U4F-Lite.3mf'}, '下载轻量版 3MF · 4 盘 21 件'),
-        h('p', {className:'log-note'}, '试切约 295 g', ' · ', '轻量版尚待实物试装。'),
+        h('p', {className:'log-note'}, '轻量版试切约 331 g，尚待实物试装。换板前断电拔线，托盘平放，检查板底和线束有无干涉。'),
+        h(SpareParts, {}),
         h('details', {className:'station-help'},
           h('summary', null, '分盘与原版对照'),
-          h('p', null, '前两盘是 3 只 Pico 托盘和 1 只 CoM260 托盘。第三盘是底架、横梁、滑片和 10 枚楔销。第四盘是两块侧板。'),
-          h('p', null, '原版约 411 g。轻量版前横梁后移 26 mm，两块侧板要用同一版本。'),
+          h('p', null, '前两盘各有 2 只通用托盘。第三盘是底架、横梁、滑片和 10 枚楔销。第四盘是两块侧板。'),
+          h('p', null, '原版试切约 456 g。轻量版前横梁后移 26 mm，两块侧板要用同一版本。'),
           h('a', {href:'/static/wiring/u4f-kit.3mf', download:'DeckLab-U4F.3mf'}, '下载原版 3MF'),
           ' · ', h('a', {href:'/static/wiring/u4f-assembly.jpg', target:'_blank', rel:'noopener noreferrer'}, '查看原版十步装配图')),
         h(ModelHelp, {})));

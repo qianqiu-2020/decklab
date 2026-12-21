@@ -49,17 +49,16 @@ export const boardTestsUI = (function (browser: Window) {
     test_cases_reason?: string;
     test_case_connection?: {usb_port: string; uart: string};
   }
-  type RetryTarget = teamCatalogue.RetryReference;
   type ReceiptKind = teamCatalogue.ReceiptKind;
   type TeamEntry = teamCatalogue.Entry;
   type TeamDetails = teamCatalogue.Details;
-  interface TeamCases {personal?: boolean; configured?: boolean; page: number; total: number; page_size: number; cases: TeamEntry[]; members?: TeamEntry[]}
+  interface TeamCases {personal?: boolean; configured?: boolean; page: number; total: number; page_size: number; cases: TeamEntry[]}
   interface TeamBrowserView {
-    group: string; groups: TeamEntry[] | null; draft: string; query: string;
+    draft: string; query: string;
     page: number; pages: number; items: TeamEntry[]; picked: number | null; busy: boolean; status: string;
   }
   interface TeamCaseView {
-    request: number; generation: number; retry?: RetryTarget; data?: TeamDetails; status: string;
+    generation: number; data?: TeamDetails; status: string;
     hostPreview?: teamCatalogue.HostPreview;
   }
   type ButtonClick = import('preact').TargetedMouseEvent<HTMLButtonElement>;
@@ -102,8 +101,6 @@ export const boardTestsUI = (function (browser: Window) {
       openTitanX?.(station ? undefined : selected, () => {
         if (!current(gen) || !editorBoardCurrent()) return;
         logs.reset();
-        team.groups = null;
-        team.group = '';
         if (teamView()) void loadTeam(1);
       });
     };
@@ -287,15 +284,12 @@ export const boardTestsUI = (function (browser: Window) {
     });
     let teamRequest = 0, detailRequest = 0, personal = false;
     const team: TeamBrowserView = {
-      group:'', groups:null, draft:'', query:'', page:1, pages:0, items:[], picked:null, busy:false, status:'',
+      draft:'', query:'', page:1, pages:0, items:[], picked:null, busy:false, status:'',
     };
     let teamCase: TeamCaseView | null = null;
-    function linkedRetry(serial: string): RetryTarget | null {
+    function legacyRetryLink(serial: string) {
       const params = new URLSearchParams((browser.location?.hash || '').slice(1));
-      const plan = params.get('plan'), job = params.get('job'), record = params.get('record');
-      if (params.get('device') !== serial || !/^[1-9][0-9]{0,17}$/.test(plan || '')
-          || !/^[A-Za-z0-9_-]{1,100}$/.test(job || '') || !/^[1-9][0-9]{0,17}$/.test(record || '')) return null;
-      return plan && job && record ? {plan_id:plan, job_id:job, record_id:record} : null;
+      return params.get('device') === serial && params.has('plan') && params.has('job') && params.has('record');
     }
     async function openOriginalReceipt(id: string, kind: ReceiptKind, button: HTMLButtonElement,
         gen: number, request: number, board?:Target) {
@@ -344,14 +338,14 @@ export const boardTestsUI = (function (browser: Window) {
       }
       if (active()) renderTeamCase();
     }
-    async function startTeamCase(item: TeamDetails['case'], rounds: number, gen: number, retry?: RetryTarget, project?: string) {
+    async function startTeamCase(item: TeamDetails['case'], rounds: number, gen: number, project?: string) {
       if (!current(gen) || !editorBoardCurrent() || !teamView() || results) return;
       if (!station && (taskSubmissionBlocked() || visual.teamPending())) return;
-      const action = retry ? '复测' : '执行';
-      const nativeVisual = item.personal && item.execution_mode === 'ai_visual';
+      if (!item.personal) return;
+      const nativeVisual = item.execution_mode === 'ai_visual';
       const warning = nativeVisual ? 'TitanX 将操作桌面，可能完成首次启动并创建测试账户。\n' : '';
       const projectName = item.projects?.find(p => p.code === project)?.name || project;
-      const host = item.personal && item.target === 'pc';
+      const host = item.target === 'pc';
       if (host) {
         const preview = teamCase?.hostPreview;
         if (!manager() || teamCase?.data?.case !== item || !station && !teamCase.data.mapped || teamCatalogue.hostIssue(item,manager(),station) ||
@@ -368,13 +362,13 @@ export const boardTestsUI = (function (browser: Window) {
           'SHA-256 ' + item.script_sha256,
         ].join('\n'))) return;
       } else if (!browser.confirm(warning + (projectName ? '项目 ' + projectName + '\n' : '') +
-          '在 ' + selected.key + ' 上' + action + ' ' + item.name + '，共 ' + rounds + ' 轮？')) return;
+          '在 ' + selected.key + ' 上执行 ' + item.name + '，共 ' + rounds + ' 轮？')) return;
       const rid = requestID();
       pending = true;
       trackRequest(rid);
       showReceipt();
       try {
-        const receipt = await client.request<TaskReply>('/api/task-start',{...scope(),...teamRunPayload(item,rounds,rid,project,retry)});
+        const receipt = await client.request<TaskReply>('/api/task-start',{...scope(),...teamRunPayload(item,rounds,rid,project)});
         if (current(gen)) await acknowledgeRun(receipt.task);
       } catch (cause) {
         if (!current(gen)) return;
@@ -390,49 +384,48 @@ export const boardTestsUI = (function (browser: Window) {
       mount(h(teamCatalogue.Detail, {
         open:!!view, data:view?.data, status:view?.status, target:station ? '' : view?.data?.case.target === 'pc'
           ? selected.key + ' · ' + selected.serial : selected?.label || selected?.key || selected?.serial || '',
-        retry:!!view?.retry, blocked:station ? !stationActive() : taskSubmissionBlocked(), taskStates:states,
+        blocked:station ? !stationActive() : taskSubmissionBlocked(),
         choices:station ? runs.choices : undefined,
         hostPreview:view?.hostPreview, loadHostScript:manager() && view ? () => loadHostScript(view) : undefined,
         bind:configure() ? setupTitanX : undefined,
         refreshScript:() => {
           if (!view?.data || view !== teamCase || !current(view.generation) || !editorBoardCurrent() ||
               !teamView() || runs.choices?.checking || view.data.case.target !== 'unverified') return;
-          void showTeamCase(view.retry ? null : view.data.case.id,view.retry);
+          void showTeamCase(view.data.case.id);
         },
-        publish:manager() && !runs.choices?.checking && !view?.retry && view?.data?.case.personal ? code => {
+        publish:manager() && !runs.choices?.checking && view?.data?.case.personal ? code => {
           if (view === teamCase) author.open(code);
         } : undefined,
-        add:manager() && !view?.retry ? (count,project)=>{
+        add:manager() ? (count,project)=>{
           if (view?.data && teamCase===view && teamView() && !results && manager() && editorBoardCurrent())
             plans.add(teamStep(view.data.case,count,project),view.data.case.name);
         } : undefined,
         run(rounds, project) {
-          if (view?.data && teamCase === view) startTeamCase(view.data.case, rounds, view.generation, view.retry, project);
+          if (view?.data && teamCase === view) startTeamCase(view.data.case, rounds, view.generation, project);
         },
         showLocalRun:!station && visual.teamPending() ? () => selectSource('visual') : undefined,
-        prepareLocal:manager() && view && !view.retry ? item => {
+        prepareLocal:manager() && view ? item => {
           if (teamCase !== view || !manager() || !current(view.generation) || !editorBoardCurrent() || !teamView() ||
               view.data?.case !== item || !station && taskSubmissionBlocked()) return;
           if (station) void prepareStationVisual(view, item);
           else selectSource('visual', {teamCase:item});
         } : undefined,
-        openReceipt: openCommandReceipt && view ? (id, kind, button) =>
-          openOriginalReceipt(id, kind, button, view.generation, view.request) : undefined,
       }), teamCaseHost);
     }
 
-    async function showTeamCase(id: number | null, retry?: RetryTarget) {
-      const view: TeamCaseView = {generation:sequence, request:++detailRequest, retry, status:''};
+    async function showTeamCase(id: number) {
+      detailRequest++;
+      const view: TeamCaseView = {generation:sequence, status:''};
       teamCase = view;
       runs.clearSelection();
       renderTeamCase();
       try {
-        const code = !retry && team.items.find(item => item.id === id)?.code;
-        const query = retry ? {...scope(), view:'retry', ...retry} : {...(!station && scope()), view:'detail',
-          id:id === null ? '' : String(id), ...(code && {case_code:code})};
+        const code = team.items.find(item => item.id === id)?.code;
+        const query = {...(!station && scope()), view:'detail', id:String(id), ...(code && {case_code:code})};
         const data = await client.request<TeamDetails>('/api/team-test-cases?' + new URLSearchParams(query));
         if (!current(view.generation) || view !== teamCase) return;
-        if (!retry && (data.case?.id !== id || code && data.case.code !== code)) throw new Error('用例编号不匹配，请重新查询。');
+        if (data.case?.id !== id || code && data.case.code !== code) throw new Error('用例编号不匹配，请重新查询。');
+        if (!data.case.personal) throw new Error('请更新工位服务并重新读取个人接入状态。');
         if (station) {
           if (!stationActive()) return;
           runs.select();
@@ -458,7 +451,6 @@ export const boardTestsUI = (function (browser: Window) {
       dialog, host:$('team-author'), request:catalog.request, copyText,
       allowed:canAuthor, boardScope:() => scoped ? selected.serial : undefined,
       changed(name, code) {
-        team.group = '';
         team.query = team.draft = name;
         if (!teamView()) { source = 'team'; visual.hide(); renderLibrary(); }
         void loadTeam(1,code);
@@ -584,8 +576,7 @@ export const boardTestsUI = (function (browser: Window) {
     function renderTeamBrowser() {
       renderTeamActions();
       mount(h(teamCatalogue.Search, {
-        group:team.group, groups:!manager() || personal ? undefined : team.groups || [], draft:team.draft,
-        changeGroup(group) { team.group = group; loadTeam(1); },
+        draft:team.draft,
         changeDraft(draft) { team.draft = draft; },
         search(draft) { team.draft = draft; team.query = draft.trim(); loadTeam(1); },
       }), teamControlsHost);
@@ -615,31 +606,21 @@ export const boardTestsUI = (function (browser: Window) {
       renderTeamBrowser();
       renderTeamCase();
       try {
-        if (manager() && team.groups === null) {
-          const groups = await client.request<{personal?: boolean; groups?: TeamEntry[]}>('/api/team-test-cases?view=groups');
-          if (!actual()) return;
-          personal = !!groups.personal;
-          renderTeamBrowser();
-          team.groups = groups.groups || [];
-          if (team.group && !team.groups.some(group => String(group.id) === team.group)) team.group = '';
-        }
-        const group = team.group;
-        const params: Record<string, string> = scoped && (!manager() || !group) ? {...scope(), view:'cases', page:String(page), name:query}
-          : group ? {view:'members', id:group} : {page:String(page), name:query};
+        const params = {...(scoped && {...scope(), view:'cases'}), page:String(page), name:query};
         const data = await client.request<TeamCases>('/api/team-test-cases?' + new URLSearchParams(params));
         if (!actual()) return;
-        if (!data.configured) {
+        if (!data.configured || !data.personal) {
           personal = false;
           logs.reset();
-          team.status = scoped ? '请联系工位管理员接入 TitanX。' : '请在系统设置中配置团队用例平台地址和令牌。';
+          team.status = data.configured ? '请更新工位服务并重新读取个人接入状态。' :
+            configure() ? '请打开「工位接入」连接 TitanX 个人设备空间。' : '请联系工位管理员接入 TitanX。';
           return;
         }
-        personal = !!data.personal && manager();
-        const members = group && (data.members || []).filter(item => item.name.toLowerCase().includes(query.toLowerCase()));
-        const total = members ? members.length : data.total;
-        team.page = members ? page : data.page;
-        team.pages = Math.ceil(total / (members ? 20 : data.page_size));
-        team.items = members ? members.slice((page - 1) * 20, page * 20) : data.cases;
+        personal = manager();
+        const total = data.total;
+        team.page = data.page;
+        team.pages = Math.ceil(total / data.page_size);
+        team.items = data.cases;
         team.status = total ? '第 ' + team.page + ' / ' + team.pages + ' 页 · ' + total + ' 项用例' : '没有匹配的团队用例';
         const selectedCase = focusCode && team.items.find(item => item.code === focusCode);
         if (selectedCase) {
@@ -939,10 +920,9 @@ export const boardTestsUI = (function (browser: Window) {
       runs.clearSelection();
       definition.hide();
       source = 'team';
-      team.groups = null;
       personal = false;
       if (!focus) {
-        team.group = team.query = team.draft = '';
+        team.query = team.draft = '';
         team.page = 1;
       }
       if (!dialog.open) dialog.showModal();
@@ -963,8 +943,7 @@ export const boardTestsUI = (function (browser: Window) {
         logs.reset();
         personal = false;
         team.items = [];
-        team.groups = null;
-        team.query = team.draft = team.group = team.status = '';
+        team.query = team.draft = team.status = '';
         renderTeamBrowser();
         teamCase = null;
         renderTeamCase();
@@ -986,10 +965,8 @@ export const boardTestsUI = (function (browser: Window) {
       const gen=++sequence;
       monitor.stop();
       visual.reset(board);
-      const retry = existing || !manager() ? null : linkedRetry(selected.serial);
-      team.groups = null;
+      const oldLink = !existing && legacyRetryLink(selected.serial);
       personal = false;
-      if (scoped) team.group = '';
       stopFollow();
       task=null; pending=false; lookingUp=false; requestId=null; blockingRun=undefined;
       cases=[];allowedBuiltins=[];canCreate=false;
@@ -1003,23 +980,26 @@ export const boardTestsUI = (function (browser: Window) {
       try { requestId=browser.sessionStorage.getItem('decklab-board-test:'+selected.serial); } catch (_) {}
       runHistory.clear();
       if (!dialog.open) dialog.showModal();
-      selectSource(retry || scoped && !existing ? 'team' : 'local');
+      selectSource(oldLink || scoped && !existing ? 'team' : 'local');
       const initialView = detailRequest;
-      if (retry) void showTeamCase(null, retry);
+      if (oldLink) {
+        teamCase = {generation:gen, status:'旧复测链接已停用。请在执行记录中核对原计划，确认任务结束后再选择用例发起新计划。'};
+        renderTeamCase();
+      }
       if (existing || requestId) showReceipt();
       // Read receipts independently of ADB and catalogue availability.
       // A missing test connection cannot invalidate an archived result.
       const history = client.request<{tasks:BoardTask[]}>('/api/tasks?limit=20&history=cases&summary=1&target_serial='+encodeURIComponent(selected.serial));
       // For board-only grants the scoped catalogue also checks the
       // test connection. Defer it until local debugging is requested.
-      const catalogue = scoped ? undefined : loadDefinitions(gen,initialView,!!retry);
+      const catalogue = scoped ? undefined : loadDefinitions(gen,initialView);
       try {
         const data = await history;
         if (!current(gen)) return;
         const recent=data.tasks.filter(t => t.kind === 'board-test' || t.kind === 'team-plan');
         for (const run of recent) rememberObservedRun(run);
         if (!selectedRun) selectedRun = (existing || blockingRun || recent[0])?.id || '';
-        if (requestId || blockingRun && !results && !retry) showReceipt();
+        if (requestId || blockingRun && !results) showReceipt();
         render();
         if (requestId) await lookupLocal();
         else if (selectedRun && (viewingRuns || blockingRun)) await follow(selectedRun);
@@ -1031,7 +1011,7 @@ export const boardTestsUI = (function (browser: Window) {
       }
       await catalogue;
     }
-    async function loadDefinitions(gen:number, initial:number, retry:boolean) {
+    async function loadDefinitions(gen:number, initial:number) {
       try {
         const definitions = await catalog.request<{cases:LocalCase[]} & HardwareReply>('/api/board-test-cases');
         if (!current(gen)) return;
@@ -1039,7 +1019,7 @@ export const boardTestsUI = (function (browser: Window) {
         canCreate = manager();
         personal ||= !!definitions.prefer_team;
         populateCases();
-        if (!scoped && !retry && !results && definitions.prefer_team && initial === detailRequest &&
+        if (!scoped && !results && definitions.prefer_team && initial === detailRequest &&
             source === 'local' && !localFilter && !dialog.querySelector('.case-split :focus')) {
           selectSource('team');
         }

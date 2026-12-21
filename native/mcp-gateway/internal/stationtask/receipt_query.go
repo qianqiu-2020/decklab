@@ -28,6 +28,8 @@ type ReceiptQuery struct {
 	HideBatches         bool    `json:"hide_batches,omitempty"`
 	FlashHistory        bool    `json:"flash_history"`
 	FlashEventsAfter    *int64  `json:"flash_events_after"`
+	CommandsAfter       *int64  `json:"commands_after,omitempty"`
+	CommandsLimit       int     `json:"commands_limit,omitempty"`
 	CaseHistory         bool    `json:"case_history,omitempty"`
 	ActiveCases         bool    `json:"active_cases,omitempty"`
 	FileTransferHistory bool    `json:"file_transfer_history"`
@@ -46,6 +48,11 @@ type flashTarget struct {
 }
 
 type TaskReceipt struct {
+	LeaseChannel      string          `json:"lease_channel,omitempty"`
+	LeaseGeneration   int64           `json:"lease_generation,omitempty"`
+	SessionName       string          `json:"session_name,omitempty"`
+	CommandSessionID  string          `json:"command_session_id,omitempty"`
+	CommandIndex      int64           `json:"command_index,omitempty"`
 	ID                string          `json:"id"`
 	Kind              string          `json:"kind"`
 	Actor             string          `json:"actor"`
@@ -77,6 +84,7 @@ type ReceiptReply struct {
 	Task          *TaskReceipt       `json:"task,omitempty"`
 	Tasks         *[]json.RawMessage `json:"tasks,omitempty"`
 	FlashEvents   *flashEventsPage   `json:"flash_events,omitempty"`
+	CommandPage   *commandPage       `json:"command_page,omitempty"`
 }
 
 const MaxReceiptBytes = 20 << 20
@@ -115,6 +123,10 @@ func ReadReceipt(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptR
 	if req.FlashEventsAfter != nil && (req.TaskID == nil || *req.FlashEventsAfter < 0) {
 		return readFailure(400, "invalid flash event cursor")
 	}
+	if req.CommandsAfter != nil && (req.TaskID == nil || req.FlashEventsAfter != nil || *req.CommandsAfter < 0 ||
+		req.CommandsLimit < 1 || req.CommandsLimit > 100) {
+		return readFailure(400, "invalid command cursor")
+	}
 	if req.RequestID != nil {
 		if req.TaskID != nil {
 			return readFailure(400, "select a task ID or request ID, not both")
@@ -122,10 +134,8 @@ func ReadReceipt(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptR
 		if !requestIDPattern.MatchString(*req.RequestID) {
 			return readFailure(400, "invalid flash request ID")
 		}
-		var taskID string
-		err := conn.QueryRowContext(ctx,
-			"SELECT task_id FROM flash_requests WHERE actor=? AND request_id=?",
-			req.Actor, *req.RequestID).Scan(&taskID)
+		var taskID, digest, kind string
+		err := conn.QueryRowContext(ctx, boardSavedRequest, req.Actor, *req.RequestID).Scan(&taskID, &digest, &kind)
 		if errors.Is(err, sql.ErrNoRows) {
 			return readFailure(404, "task not found")
 		}
@@ -161,6 +171,15 @@ func queryOne(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRepl
 		record.RequestID = req.RequestID
 	}
 	reply := ReceiptReply{Status: 200, Task: &record}
+	if req.CommandsAfter != nil {
+		if record.Kind != commandSessionKind {
+			return readFailure(404, "command session not found")
+		}
+		reply.CommandPage, err = readCommandPage(ctx, conn, record.ID, *req.CommandsAfter, req.CommandsLimit)
+		if err != nil {
+			return receiptUnavailable(err, "command session unavailable")
+		}
+	}
 	if req.FlashEventsAfter != nil {
 		if (record.Kind != "flash" && record.Kind != "flash-inspect" && record.Kind != "ram-boot" && record.Kind != flashPreviewKind) ||
 			len(record.Flash) == 0 || req.ConnectionID != nil || req.ConnectionScope {
@@ -285,6 +304,9 @@ func queryList(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRep
 	}
 	var clauses []string
 	var args []any
+	// A command requiring recovery remains directly visible to its operator.
+	clauses = append(clauses, `(NOT EXISTS(SELECT 1 FROM command_steps c WHERE c.id=tasks.id)
+		OR EXISTS(SELECT 1 FROM flash_resource_holds h WHERE h.task_id=tasks.id AND h.state='recovery'))`)
 	// Apply the same scope before pagination as for individual receipts.
 	if req.HideBatches {
 		clauses = append(clauses, outsideIdentificationBatch)
@@ -399,7 +421,7 @@ const outsideIdentificationBatch = `(kind!='hardware-enter-download' OR (
 
 func readTask(ctx context.Context, conn *sql.Conn, id, actor string, hideBatches, teamArchive bool) (TaskReceipt, error) {
 	const detailQuery = "SELECT id,kind,actor,client_id,state,progress,result,error,created,updated,cancel_requested," +
-		"(SELECT request_id FROM flash_requests r WHERE r.task_id=tasks.id)," +
+		"CASE WHEN kind<>'command-session' THEN (SELECT request_id FROM flash_requests r WHERE r.task_id=tasks.id) END," +
 		"(SELECT CASE WHEN tasks.kind='team-plan' AND NOT ? THEN json_remove(document,'$.round_archive') ELSE document END FROM flash_details d WHERE d.task_id=tasks.id) " +
 		"FROM tasks WHERE id=?"
 	statement := detailQuery
@@ -417,6 +439,19 @@ func readTask(ctx context.Context, conn *sql.Conn, id, actor string, hideBatches
 	err := conn.QueryRowContext(ctx, statement, args...).Scan(&record.ID, &record.Kind, &record.Actor,
 		&record.ClientID, &record.State, &progress, &result, &record.Error, &record.Created,
 		&record.Updated, &record.CancelRequested, &record.RequestID, &flash)
+	targetID := id
+	if errors.Is(err, sql.ErrNoRows) {
+		err = conn.QueryRowContext(ctx, `SELECT c.id,c.kind,t.actor,t.client_id,c.progress,c.result,c.created,c.updated,c.request_id,
+			json_set(c.document,'$.command_session_id',c.session_id,'$.command_index',c.seq,'$.attempt_id',c.request_id,
+				'$.board_lease_id',json_extract(t.result,'$.reservation_id'),'$.board_lease_generation',json_extract(t.result,'$.lease_generation')),
+			c.session_id,c.seq
+			FROM command_steps c JOIN tasks t ON t.id=c.session_id
+			WHERE c.id=? AND c.result IS NOT NULL AND t.kind='command-session' AND (?='web' OR t.actor=?)`,
+			id, actor, actor).Scan(&record.ID, &record.Kind, &record.Actor, &record.ClientID, &progress, &result, &record.Created,
+			&record.Updated, &record.RequestID, &flash, &record.CommandSessionID, &record.CommandIndex)
+		record.State = "completed"
+		targetID = record.CommandSessionID
+	}
 	if err != nil {
 		return record, err
 	}
@@ -428,17 +463,32 @@ func readTask(ctx context.Context, conn *sql.Conn, id, actor string, hideBatches
 			return record, err
 		}
 	}
-	record.setTiming(desktopJournalTime())
 	record.Progress = json.RawMessage(progress)
 	if flash.Valid && !transferTaskKind(record.Kind) {
 		record.Flash = json.RawMessage(flash.String)
+		if record.Kind == serialBoardTask || remoteBoardCommand(record.Kind) {
+			var binding boardTaskBinding
+			if json.Unmarshal(record.Flash, &binding) == nil {
+				record.LeaseChannel = binding.LeaseChannel
+				if binding.LeaseChannel != "" {
+					record.LeaseGeneration, record.SessionName = binding.LeaseRevision, binding.SessionName
+				}
+				record.CommandSessionID, record.CommandIndex = binding.CommandSessionID, binding.CommandIndex
+			}
+		}
 	}
 	if err := attachOutcome(&record, result); err != nil {
 		return record, err
 	}
-	if err := readTargets(ctx, conn, &record); err != nil {
+	if err := readTargets(ctx, conn, &record, targetID); err != nil {
 		return record, err
 	}
+	if record.Kind == commandSessionKind {
+		if err := sessionSummary(ctx, conn, &record); err != nil {
+			return record, err
+		}
+	}
+	record.setTiming(desktopJournalTime())
 	return record, nil
 }
 
@@ -536,11 +586,11 @@ func hideWirelessEvidence(fields map[string]json.RawMessage) bool {
 	return hidden
 }
 
-func readTargets(ctx context.Context, conn *sql.Conn, record *TaskReceipt) error {
+func readTargets(ctx context.Context, conn *sql.Conn, record *TaskReceipt, targetID string) error {
 	rows, err := conn.QueryContext(ctx,
 		"SELECT t.serial,t.connection_id,c.serial FROM task_targets t "+
 			"LEFT JOIN connection_identities c ON c.connection_id=t.connection_id "+
-			"WHERE task_id=? ORDER BY t.serial,t.connection_id", record.ID)
+			"WHERE task_id=? ORDER BY t.serial,t.connection_id", targetID)
 	if err != nil {
 		return err
 	}
@@ -557,12 +607,12 @@ func readTargets(ctx context.Context, conn *sql.Conn, record *TaskReceipt) error
 		return err
 	}
 	record.BoardTargets, err = readStrings(ctx, conn,
-		"SELECT serial FROM task_board_targets WHERE task_id=? ORDER BY serial", record.ID)
+		"SELECT serial FROM task_board_targets WHERE task_id=? ORDER BY serial", targetID)
 	if err != nil {
 		return err
 	}
 	flash, err := conn.QueryContext(ctx,
-		"SELECT target_id,generation FROM task_flash_targets WHERE task_id=? ORDER BY target_id", record.ID)
+		"SELECT target_id,generation FROM task_flash_targets WHERE task_id=? ORDER BY target_id", targetID)
 	if err != nil {
 		return err
 	}

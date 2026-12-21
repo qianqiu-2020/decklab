@@ -106,7 +106,7 @@
     '在运行采集器的工位下载此文件，核对 SHA-256 后运行安装器。':'On the collector workstation, download the file, verify its SHA-256, and run the installer.',
     '在工位把 ZIP 下载到 DeckLab 安装目录，在该目录执行。':'Download the ZIP into the DeckLab installation folder on the workstation. In that folder, run the command below.',
     '在工位下载组件，核对 SHA-256 后，在下载目录执行。':'Download the component on the workstation and verify its SHA-256. In the download folder, run the command below.',
-    '当前板卡 · ':'Selected board · ', '尚未分配 TitanX 槽位和 COM':'No TitanX slot or COM assigned',
+    '当前板卡 · ':'Selected board · ',
     '本工位已配置板卡数 · ':'Boards configured on this station · ',
     '刷机记录':'Flash history', '控制机刷机记录':'Controller flash history', '正在读取刷机记录…':'Loading flash history…',
     '暂无刷机记录':'No flash history', '更多命令':'More events', '暂无执行事件':'No execution events',
@@ -683,6 +683,18 @@
     '执行经过':'Execution timeline', '检查探测设置':'Checking probe settings',
     '获取串口输入权限':'Acquiring serial input', '确认 shell 提示符或自动登录':'Checking the shell prompt or signing in',
     '发送探测命令':'Sending probe command', '等待探测命令完整响应':'Waiting for the complete probe response',
+    '正在分片发送探测命令并回读校验':'Sending probe in chunks and verifying readback',
+    '正在提交串口识别任务…':'Submitting serial identification…',
+    '识别结果未知，请按原请求编号核对':'Identification outcome unknown. Check the original request ID',
+    '自动判断系统':'Detect automatically', '本次登录系统':'Login OS for this attempt', '立即识别':'Identify now',
+    '错过开机信息时，可选择已知系统再点「立即识别」。只用于本次串口登录，保存设置不会记住该选择。':
+      'If the boot messages were missed, choose the known OS and select Identify now. This choice only applies to this serial login and will not be saved.',
+    '板卡拒绝串口登录。请在「设备 → 探测设置」核对账号来源或选择本次登录系统，也可手动登录后再识别。':
+      'Serial login was rejected. Check the account source or select the OS in Device → Probe settings. You can also sign in manually before identification.',
+    '本次选择与串口显示的系统不一致，未发送账号。请核对系统或手动登录后再识别。':
+      'Selected OS differs from the serial banner. No login was sent. Check the OS or sign in manually before identification.',
+    '未看到登录或 Shell 提示符。请核对串口输出，看到空闲提示符后再识别。':
+      'No login or shell prompt detected. Check serial output and retry identification at an idle prompt.',
     '解析探测结果':'Parsing the probe response', '核对身份并保存结果':'Checking identity and saving the result',
     '探测结束':'Probe finished',
     '核对当前板卡和会话目标':'Checking the board and session target',
@@ -1489,6 +1501,12 @@
     'ADB 命令': 'ADB command', '运行并保存 ADB 回执': 'Run ADB command with receipt',
     '通过 USB ADB 运行一次命令，并在任务中保存输出和退出状态': 'Run a command over USB ADB and save its output and exit status in Tasks',
     'ADB 命令回执': 'ADB command receipt', 'SSH 命令回执': 'SSH command receipt',
+    '命令会话': 'Command session', '等待下一条命令': 'Waiting for the next command',
+    '查看回执': 'View receipt', '已归还': 'Released', '待确认恢复': 'Recovery required', '已确认停止': 'Stop confirmed',
+    '取消当前命令': 'Cancel current command', '命令明细': 'Command history',
+    '查看命令': 'View commands', '收起命令': 'Hide commands', '正在读取命令…': 'Loading commands…',
+    '已复用 SSH 连接': 'SSH connection reused', '命令列表与会话不匹配': 'Commands do not match the session',
+    '命令回执与请求不匹配': 'Receipt does not match the command request', '预约已变化': 'Reservation changed',
     'ADB 回执': 'ADB receipt', 'SSH 回执': 'SSH receipt', '串口回执': 'Serial receipt',
     '串口命令回执': 'Serial command receipt', '板端命令': 'Board command', '例如 uname -a': 'For example, uname -a',
     '命令和输出会进入任务记录。请勿填入密码或密钥。': 'Commands and output are saved in task history. Keep passwords and keys out of this field.',
@@ -1634,6 +1652,14 @@
     '可选占用串口输入，其他人仍可查看输出': 'Reserve serial input; others can still view output',
     '占用输入': 'Reserve input', '释放输入': 'Release input', '接管输入': 'Take over input',
     '恢复执行占用': 'Recover execution reservation',
+    '串口已预约执行命令，仍可查看输出': 'Serial is reserved for commands. Output remains visible.',
+    '恢复串口预约': 'Recover serial lease',
+    '串口已预约': 'Serial reserved',
+    '仅预约串口': 'Serial-only reservation',
+    'ADB 命令会话': 'ADB command session',
+    'SSH 命令会话': 'SSH command session',
+    '身份核对通路': 'Identity check channel',
+    '核实后恢复': 'Verify and recover',
     '中心租约': 'Center lease',
     '当前页面使用中心租约': 'This page uses the center lease',
     '在中心续租或释放板卡': 'Renew or release the board in the center',
@@ -1897,6 +1923,7 @@
     '执行服务升级后可用板端命令': 'Board commands are available after the execution service is updated',
     '板子控制台（实时输出）': 'Board console (live output)', '归档日志快照，只读显示在终端中': 'Archive snapshot (read-only)',
     'SSH 会话，独立记录到 ssh-*.log': 'SSH session, recorded in ssh-*.log',
+    '独立 SSH 终端，默认连接不会复用此标签': 'Separate SSH terminal. Default connections do not reuse this tab.',
     'agent 持久 SSH 会话；同一 agent 后续命令复用此标签，直到手动关闭': 'Persistent agent SSH session; reused until closed manually',
     '当前会话只读；请切换可输入的终端会话，或先介入该会话': 'Read-only session; switch to an editable terminal or take over this session',
     '当前是只读归档日志': 'Read-only archived log', '当前会话由另一客户端控制，可介入后输入': 'Another client controls this session; take over to type',
@@ -2333,21 +2360,24 @@
     "TitanX 工位设置": "TitanX station settings", "已配置板卡": "Configured boards",
     "板卡管理": "Manage boards", "板卡与本机连接": "Board and local connection",
     "已启用": "Enabled",
-    "槽位与远程访问": "Slot and remote access", "槽位与 COM": "Slot and COM", "TitanX 状态": "TitanX status",
+    "槽位与远程访问": "Slot and remote access", "TitanX 状态": "TitanX status",
     "本机在线": "Online locally", "本机离线": "Offline locally", "本机占用中": "Busy locally",
     "本机未确认板号": "Serial number unverified", "未接入": "Not connected", "取消添加": "Cancel",
     "请在 DeckLab 确认硬件板号后刷新。仅凭串口名称无法接入或恢复板卡。": "Verify the hardware serial number in DeckLab and refresh. A port name alone cannot identify a board to connect or resume.",
     "暂无可用槽位，请刷新工位状态。": "No slot is available. Refresh the station status.",
     "板卡或槽位已变化，请重新选择。": "The board or slot changed. Select a board again.",
-    "重新读取工位": "Retry station status", "接入当前板卡": "Connect this board", "请调整起始 COM": "Adjust the starting COM",
+    "重新读取工位": "Retry station status", "接入当前板卡": "Connect this board",
     "TitanX 工位接入": "TitanX station setup",
+    "工位请求失败": "Station request failed",
     "接入方式": "Connection type",
     "个人设备": "Personal devices",
-    "实验室工位": "Lab station",
-    "原实验室配置将保留": "Your lab settings will be kept",
-    "返回实验室工位": "Back to lab station",
-    "当前 TitanX 组件只支持实验室。接入个人设备前请先更新组件。": "This TitanX component only supports labs. Update it before connecting personal devices.",
+    "请更新工位服务并重新读取个人接入状态。": "Update the station service and check the personal connection again.",
     "接入个人设备前请先更新 TitanX 组件。": "Update the TitanX component before connecting personal devices.",
+    "需更新组件": "Update required",
+    "请先更新 TitanX 组件。当前只能暂停接入或断开个人节点。": "Update the TitanX component. For now you can only pause a board or disconnect the personal node.",
+    "旧执行器授权记录无法核实。请由工位主用户核对旧记录，暂勿手动删除。": "The previous worker grant could not be verified. Ask the station owner to check the record. Do not delete it manually.",
+    "旧执行器授权尚未收回。请先确认原板卡空闲并等待复查。": "The previous worker grant is still active. Confirm that the original boards are idle and wait for the next check.",
+    "旧版工位断开后会恢复其他接入配置。请先升级工位服务。": "Disconnecting on this older station would reactivate another profile. Update the station service first.",
     "个人设备空间": "Personal device space",
     "在同一账号的 ": "Using the same account, open ",
     "MCP 服务": "MCP service",
@@ -2362,7 +2392,6 @@
     "允许远程操作的板卡": "Boards available for remote control",
     "DeckLab 为本机组件签发一份全部设备的维护者授权。仅勾选的板卡接收 TitanX 用例和远程操作。关闭网页后仍会持续上报新增串口输出，暂停接入后停止上报。": "DeckLab grants the local component maintainer access to all devices. Only selected boards accept TitanX test cases and remote commands. New serial output continues to stream after you close this page. Pause the connection to stop streaming.",
     "接入个人设备": "Connect personal devices",
-    "切换到个人设备": "Switch to personal devices",
     "断开并清空个人接入": "Disconnect and clear personal settings",
     "接入后可远程操作这块板，关闭网页后仍会持续上报新增串口输出。": "Connecting enables remote control of this board. New serial output continues to stream after you close this page.",
     " · 尚未接入": " · Not connected",
@@ -2390,14 +2419,12 @@
     "从当前账号的 TitanX 计划下发已评审、已发布的上位机脚本时，脚本会直接在这台电脑上运行，可访问执行器账号的文件。": "Reviewed and published host scripts dispatched by this account’s TitanX plans run directly on this computer with the worker account’s file access.",
     "工位配置已变化，请刷新状态。": "The station settings have changed. Refresh the status.",
     "请先接入板卡并在 DeckLab 确认硬件身份。": "Connect a board and verify its hardware identity in DeckLab first.",
-    "切换后本机将停止实验室接单，保留原配置和历史。确认接入个人设备？": "This station will stop accepting lab jobs and keep its existing settings and history. Switch to personal devices?",
     "正在初始化工位…": "Initializing station…",
     "配置已保存，正在核对平台上的板卡。": "Settings saved. Checking boards on TitanX.",
     "正在核对工位并应用配置…": "Checking the station and applying settings…",
     "连接配置没有改动。": "Connection settings are unchanged.",
     "连接配置已保存。": "Connection settings saved.",
     "断开本机个人节点，清空本机的两个 TitanX 令牌和板卡分配，并撤销内部授权？": "Disconnect this personal node, remove both TitanX tokens and board assignments from this station, and revoke internal access? ",
-    "原实验室配置将恢复。": "Your previous lab settings will be restored. ",
     "TitanX 保留节点绑定、令牌和历史记录。再次接入时，节点 ID 一致请沿用原节点令牌，节点 ID 改变请生成新令牌。": "TitanX keeps the node binding, tokens and history. When reconnecting, reuse the original node token if the node ID matches. Generate a new token if the node ID changes.",
     "本机个人接入已清空，工位正在应用变更。": "Local personal settings cleared. The station is applying the changes.",
     " 的 TitanX 接入？档案和测试历史将保留。": " on TitanX? The board record and test history will be kept.",
@@ -2408,33 +2435,14 @@
     "请在控制机本机打开 DeckLab 安装 TitanX 组件。": "Open DeckLab on the station to install the TitanX component.",
     "TitanX 组件安装失败，请重试。": "TitanX component installation failed. Try again.",
     "工位接入": "Station setup",
-    "目标实验室": "Target lab",
-    "TitanX 平台地址": "TitanX platform URL",
-    "平台访问令牌": "Platform access token",
-    "请先读取实验室": "Load labs first",
-    "读取实验室": "Load labs",
-    "选择实验室": "Select a lab",
-    "该账号没有可访问的实验室。": "This account has no accessible labs.",
-    "工位连接": "Station connection",
-    "TitanX 节点 ID（可沿用已有节点）": "TitanX node ID (existing nodes are supported)",
     "MQTT 地址": "MQTT broker URL",
-    "默认项目类型": "Default project type",
-    "登记板卡": "Register boards",
     "全选已确认板卡": "Select all verified boards",
-    "起始 COM（服务器 100）": "First COM (server 100)",
-    "所有勾选的板卡登记到同一实验室。离线板保留槽位，待上线并核对身份后建档。": "Selected boards join the same lab. Offline boards keep their slots and register after identity verification.",
-    "允许 TitanX 自动调度新登记的板卡": "Allow TitanX to schedule newly registered boards",
-    "初始化并登记": "Initialize and register",
     "工位概况": "Station overview",
     "刷新状态": "Refresh status",
-    "实验室编号": "Lab ID",
-    "实验室": "Lab",
     "节点 ID": "Node ID",
     "本机执行器": "Local worker",
-    "TitanX 节点": "TitanX node",
     "板卡接入": "Connected boards",
     "已登记": "Registered",
-    "待登记": "Pending registration",
     "待回查": "Unconfirmed",
     "槽位 ": "Slot ",
     "状态未知": "Unknown",
@@ -2443,10 +2451,6 @@
     "启动中": "Starting",
     "空闲": "Idle",
     "添加板卡": "Add a board",
-    "平台 HTTPS 地址": "Platform HTTPS URL",
-    "项目类型": "Project type",
-    "沿用默认项目": "Use default project",
-    "服务器 100": "Server 100",
     "正在读取工位…": "Loading station\u2026",
     "用例库": "Case library",
     "用例来源": "Case source",
@@ -2529,7 +2533,6 @@
     "仅可送验到授权板卡": "Verification is limited to the authorized board",
     "请重新核对板卡连接、桌面权限和图形用例版本。": "Check the board connection, desktop permissions and visual case revision again.",
     "同一份图形步骤。TitanX 按所选轮数执行并回传平台，DeckLab 在一块板上运行一轮，记录保存在本机。": "Both engines use the same steps. TitanX reports the selected rounds to the platform. DeckLab runs once on one board and saves the result locally.",
-    "在 TitanX 复测": "Retest on TitanX",
     "在 TitanX 运行": "Run on TitanX",
     "此图形用例尚未通过评审。": "This graphical case has not passed review.",
     "打开 TitanX 计划详情": "View TitanX plan",
@@ -2809,6 +2812,8 @@
     "当前没有在线且已登记的板卡。仍可浏览或创建用例。": "No registered boards online. You can still browse or create cases.",
     "正在逐板核对连接、用例版本和任务状态…": "Checking board connections, case versions and task status…",
     "尚未接入 TitanX，请先配置工位接入。": "Connect this board to TitanX in workstation settings first.",
+    "未接入 TitanX，仍可查看本机记录。": "TitanX is not connected. Local run history is still available.",
+    "个人工位无法识别此用例的执行方式。": "This personal station cannot identify the execution method for this case.",
     "用例版本已变化，请重新打开用例。": "The case has changed. Reopen it first.",
     "无法核对用例版本。": "Cannot verify the case version.",
     "请在本板的远程桌面设置中开启「允许 Agent 使用桌面」。": "Enable agent desktop access in this board’s remote desktop settings.",
@@ -2827,7 +2832,6 @@
     "查看主分支脚本": "View script on main",
     "主分支脚本与用例版本不符，请重新打开用例并核对。": "The script on main differs from this case version. Reopen the case to review it.",
     "在本工位运行": "Run on this host",
-    "在本工位复测": "Retest on this host",
     "这是 Titan 引擎用例，请在 TitanX 平台维护和运行。": "Manage and run this Titan engine case in TitanX.",
     "按编号查询": "Find by ID",
     "用例编号": "Case code",
@@ -2991,8 +2995,6 @@
     "用例列表": "Case list",
     "用例名称": "Case name",
     "输入用例名称": "Enter a case name",
-    "用例组": "Case group",
-    "全部用例": "All cases",
     "用例详情": "Case details",
     "选择用例查看步骤和执行条件。": "Select a case to see its steps and execution requirements.",
     "执行条件": "Prerequisites",
@@ -3000,7 +3002,6 @@
     "执行板卡": "Target board",
     "轮数": "Rounds",
     "在当前板上执行": "Run on this board",
-    "在当前板上复测": "Retest on this board",
     "此用例尚未自动化。": "This case is not automated yet.",
     "暂时无法核对主分支脚本。刚合入的脚本可能还在同步，请稍后刷新。若仍不可用，请在 TitanX 检查脚本和权限。": "Unable to verify the main branch script. Recently merged scripts may still be syncing. Refresh shortly, then check the script and permissions in TitanX if needed.",
     "刷新脚本状态": "Refresh script status",
@@ -3014,21 +3015,22 @@
     "预期结果 · ": "Expected result \u00b7 ",
     " 项用例": " cases",
     "没有匹配的团队用例": "No matching team cases",
-    "请在系统设置中配置团队用例平台地址和令牌。": "Set the team case platform URL and token in System settings.",
+    "旧复测链接已停用。请在执行记录中核对原计划，确认任务结束后再选择用例发起新计划。": "This retest link has expired. Check the original plan in Run history and confirm it has ended before starting a new plan.",
+    "复测 TitanX 原计划 ": "Retest of TitanX plan ",
+    " · 失败记录 ": " · Failed run ",
+    "请打开「工位接入」连接 TitanX 个人设备空间。": "Open Station setup to connect your TitanX personal devices.",
     "请联系工位管理员接入 TitanX。": "Ask the station administrator to connect TitanX.",
     "运行记录": "Run history",
     "正在读取运行记录…": "Loading run history…",
     "正在读取团队用例…": "Loading team cases\u2026",
     "正在读取用例…": "Loading case\u2026",
     "该用例尚未填写步骤。": "No steps have been provided.",
-    '添加到当前实验室': 'Add a board to this lab', '接入当前实验室': 'Connect to this lab',
-    '选择要接入的板卡': 'Select a board', '自定义 COM': 'Customize COM', '服务器 100 的 COM': 'COM on server 100',
     '添加时会重新连接工位执行器。请在工位空闲时操作。': 'Adding a board reconnects the station worker. Apply while the station is idle.',
     '维护工位连接': 'Manage station connection', '保存连接配置': 'Save connection settings',
-    '重新连接并核对登记': 'Reconnect and verify registration', '暂停接入': 'Pause connection', '恢复接入': 'Resume connection',
+    '暂停接入': 'Pause connection', '恢复接入': 'Resume connection',
     '等待执行器应用': 'Waiting for the worker', '正在暂停': 'Pausing', '已暂停': 'Paused',
     'MQTT 认证（仅在消息服务器要求登录时填写）': 'MQTT credentials (only if the broker requires sign-in)',
-    '允许匿名连接时留空。需要登录时，请向实验室管理员索取该工位的 MQTT 用户名和密码。': 'Leave blank for anonymous connections. If sign-in is required, ask your lab administrator for this station’s MQTT username and password.',
+    '允许匿名连接时留空。需要登录时，请填写消息服务器的用户名和密码。': 'Leave blank for anonymous connections. If sign-in is required, enter your MQTT broker username and password.',
     '沿用当前连接时无需填写。更换需要登录的消息服务器时，请填写新服务器的工位凭据。': 'Leave the current connection as configured. When switching to a broker that requires sign-in, enter the station credentials for the new broker.',
     'MQTT 用户名': 'MQTT username', 'MQTT 密码': 'MQTT password',
     '清除已保存的 MQTT 用户名和密码': 'Clear saved MQTT credentials', '留空保留现有值': 'Leave blank to keep the current value',
@@ -3140,8 +3142,6 @@
     '身份已绑定，保存结果尚未记录': 'Identity bound; save result not recorded',
     '已记录板卡身份，串口日志归档冲突，请核对串口连接和槽位保存状态': 'Board identity recorded. A serial log archive conflict stopped the batch. Check the serial connection and slot save status.',
     '身份已绑定，保存结果未记录': 'Identity bound; save result not recorded',
-    '已保存。执行器启动后会逐板登记，可刷新查看结果。':
-      'Saved. The executor registers each board after it starts; refresh to see the result.',
     '已保存暂停设置，档案和历史已保留。': 'Pause setting saved. Profiles and history were kept.',
     '服务端已保存的 SSH 账号；如需更改，请重新填写账号和密码。密码不会回传到页面。':
       'This board’s SSH credentials are saved on the server; enter the account and password again to change them. Passwords are never sent back to the page.',
@@ -3254,19 +3254,46 @@
       'Label each serial cable. Check the diagram for each model, then select the connected ports.',
     '断电后按图接线。这里仅切换示意图，识别时再选择实际串口和槽位。':
       'Disconnect power before wiring. The diagram is a guide. Select the actual port and slot during identification.',
-    '用高卡扣托盘。打开三个卡扣，接口朝前，四脚落稳后逐个扣回。线材避开风扇。':
-      'Open the three tall clips. Face ports forward, seat all four feet and close the clips. Keep cables clear of the fan.',
-    '保留原装黑底座。按住矮托盘前舌，沿两侧夹口推到底，松开前舌再轻拉检查。':
-      'Keep the black base. Press the low tray’s front tab, slide the base between both clips, then release and gently pull to check.',
-    '示例机架没有 MUSE Pi Pro 托盘。请用适配的支架或在桌面接线。':
-      'This kit has no MUSE Pi Pro tray. Use a compatible mount or connect the board on a desk.',
-    '从最下层开始，按住左侧锁舌，把托盘沿同一层的导轨推到底。松开后轻拉检查。':
-      'Start at the bottom. Hold the left latch, slide the tray fully in, then release and tug gently.',
+    '先断电拔线，平放通用托盘，左前弹扣朝自己。从正上方放入板卡。':
+      'Disconnect power and cables. Lay the universal tray flat with the front left latch facing you. Lower the board straight down.',
+    '短铜柱下端须为平底或内螺纹。裸板或铜柱下端有突出螺杆的板卡不适用。保留原装上下铜柱，长柱朝上。网口和 USB-A 朝前，USB-C 在左，J24 在右。将下方四根短铜柱放在托盘内侧的四个托位上，避开板底元件和按键焊点。':
+      'The short standoffs need flat or internally threaded ends. Bare boards and standoffs with protruding studs are unsupported. Keep both sets of brass standoffs in place, with the long ones facing up. Face Ethernet and USB-A forward, USB-C left and J24 right. Rest the four short standoffs on the inner tray supports. Keep underside components and switch pads clear.',
+    'K1 样板未装散热器。模型中短铜柱约 6 mm，长铜柱约 13 mm。尺寸未经实测，请以实物为准。':
+      'The K1 shown has no heatsink. The model assumes standoffs of about 6 mm below and 13 mm above the board. The actual lengths have not been measured. Check your board.',
+    '接口朝前，四脚对准外圈杯座。低版铜柱落到杯底。高版螺钉头入杯，亚克力底板落在杯口。线材避开风扇。':
+      'Face the ports forward and align all four feet with the outer cups. The low version rests on its posts inside the cups. On the tall version the screw heads fit inside and the acrylic base rests on the rims. Keep cables clear of the fan.',
+    '保留原装黑底座，接口朝前。对准四周的浅挡边，垂直放到外圈托面上。':
+      'Keep the black base with the ports facing forward. Align it within the low edges and lower it onto the outer supports.',
+    '检查板底和线束，托底水平推入导轨。':
+      'Check clearance under the board and around the cables. Support the tray from below and slide it in level. ',
+    '使用支持供电和数据的 USB-C 接口，先核对供电能力。': 'Use a USB-C port that supports data and supplies enough power.',
+    '补打通用托盘 · 1 件': 'Print a universal tray · 1 part',
+    '单件试切约 34 g，预计打印 1 小时 12 分钟。': 'Slicer estimate per tray ≈ 34 g and 1 h 12 min.',
+    'K1 混搭': 'K1 mix',
+    'USB-C 供电与刷机共用': 'USB-C for power and flashing',
+    '电源键，USB-C 供电': 'Power button, USB-C power',
+    '同 OTG': 'Via OTG',
+    'FDL 隔离触点 + PWR': 'Isolated FDL contacts + PWR', 'FDL 隔离触点 + RST': 'Isolated FDL contacts + RST',
+    '左侧 USB-C · 供电与刷机共用': 'Left USB-C · Power and flashing',
+    'K1 共用左侧 USB-C 口供电和刷机。使用可传数据且供电足够的接口和线缆，先核对坞口供电能力。':
+      'K1 uses the left USB-C port for power and flashing. Check the hub output and choose a cable rated for both data and the required power.',
+    '先停任务、关机，拔下 USB-C、网线、串口和板控接头。理开长线后按住左前弹扣，托底水平抽出。':
+      'Stop tasks and shut down. Unplug USB-C, Ethernet, UART and the switch lead. Move the cables aside and press the front left latch. Support the tray and pull it out level.',
+    'FDL 红白线接隔离常开触点，白线不能接地。绿黑线接 PWR 电源键。':
+      'Use isolated normally open contacts for the red and white FDL leads. Never ground white. Green and black go to PWR.',
+    'FDL 红白线接隔离常开触点，白线不能接地。绿黑线接 RST 复位键。':
+      'Use isolated normally open contacts for the red and white FDL leads. Never ground white. Green and black go to RST.',
+    'J24 靠外侧偶数排。第 6 针接地，第 8 针接转接器 RX，第 10 针接 TX，VCC 留空。':
+      'Use the outer row on J24. Connect pin 6 to ground, 8 to adapter RX and 10 to TX. Leave VCC disconnected.',
+    '网口与 USB-A 朝前，左侧 USB-C 供电及刷机，右侧 J24 接串口。':
+      'Ethernet and USB-A face forward. Use USB-C on the left for power and flashing, and J24 on the right for UART. ',
     '每层放什么板': 'Board layout', '恢复示例': 'Reset layout', '空层': 'Empty',
     '按机架层查看': 'Use rack layout', '手动选板': 'Manual selection', '按层接线表': 'Connections by bay',
     'Board0 对应层': 'Bay for Board0', '自动': 'Auto',
-    '所需托盘': 'Trays needed', '。整套 3MF 固定为 3 只 Pico 和 1 只 CoM260。':
-      '. The full 3MF includes three Pico trays and one CoM260 tray.',
+    '两版机架各含 4 只相同的一体托盘。三种板都从正上方放入，无需另加螺钉、插框或锁板卡扣。':
+      'Both kits include four identical one-piece trays. Lower any of the three boards straight in. No extra screws, inserts or board clips are needed. ',
+    '仅供静置试装。左前弹扣只锁抽屉，板卡未固定。':
+      'For stationary fit checks only. The front left latch holds the drawer. The board rests loose.',
     'DC 转 DC 受控供电': 'Switched DC to DC', '电源键，供电直连': 'Power button, direct DC',
     '独立供电': 'Direct DC', 'DC 转 ATX': 'DC to ATX', 'Board0 空闲，DC OUT 未接。': 'Board0 and DC OUT are unused.',
     '自动优先选 CoM260。仅用于模拟。': 'Auto prefers a CoM260. Preview only.',
@@ -3351,33 +3378,30 @@
     '接口对照': 'Port guide',
     '装配步骤': 'Assembly steps',
     '清点零件': 'Check the parts',
-    '侧板 × 2 · 底架 × 1 · 横梁 × 2 · 滑片 × 2 · 楔销 × 10 · 托盘 × 4': '2 sides · 1 base · 2 crossbars · 2 slides · 10 wedges · 4 trays',
+    '侧板 × 2 · 底架 × 1 · 横梁 × 2 · 滑片 × 2 · 楔销 × 10 · 通用托盘 × 4': '2 sides · 1 base · 2 crossbars · 2 slides · 10 wedges · 4 universal trays',
     '辨认左侧板': 'Find the left panel',
     '开口朝前，锁槽在左。导轨向上，垫高侧板，留出四个榫孔。': 'Face the opening forward with the latch on the left. Prop up the panel with rails facing up and all four mortises clear.',
     '对齐底架与横梁': 'Align the base and crossbars',
     '梁拱朝上。装上底架和两根横梁，合上右板，夹稳后立正。': 'Arch the bars upward. Fit the base and both bars, seat the right panel, then hold both sides and lift upright.',
     '插入八枚楔销': 'Insert eight wedges',
     '小头朝下，平面贴板。对角轻按，确认空架不晃。': 'Narrow end down, flat face against the panel. Press gently in diagonal pairs. Check for wobble.',
-    '固定控制板': 'Secure PCB1',
+    '固定控制板 PCB1': 'Secure the PCB1 controller',
     'PCB1 四口朝前。滑片短指朝左后、右前，各插一枚销，检查滑片能否退出。': 'Face the four ports forward. Point the short tabs to the rear left and front right. Insert one wedge per slide and check that both stay in place.',
-    '打开 Pico 卡扣': 'Open the Pico latches',
-    '先开后扣，再开前两扣。拨开窄片，撑开宽片，先松窄片。': 'Open the rear latch, then both front latches. Move the narrow tab, spread the wide tab and release the narrow tab first.',
-    '竖直放入 Pico': 'Lower the Pico straight down',
-    '四脚落槽。仅铜柱用下齿，带底板用上齿，三扣同档。保留散热器紧固件。': 'Seat all four feet. Use the lower teeth for posts, upper teeth for acrylic. Match all three latches. Keep the cooler fasteners.',
-    '平推装入 CoM260': 'Slide the CoM260 in flat',
-    '保留黑底座。按下前舌，推到后挡。松手后轻拉确认。': 'Keep the black base. Press the front tab and slide to the rear stop. Release and tug gently.',
-    '推入抽屉': 'Insert the tray',
-    '从下往上，对准同层导轨。按左键推到底，松手后轻拉检查。': 'Work upwards from the bottom. Align both rails, press the left tab and push in fully. Release and tug gently.',
+    '放入 K1 MUSE Pi Pro': 'Place the K1 MUSE Pi Pro',
+    '放入 Pico 高版或低版': 'Place either Pico version',
+    '放入 CoM260': 'Place the CoM260',
+    '推入抽屉并检查回弹': 'Insert the drawer and check the latch',
+    '从下往上，对准同层导轨。托底保持水平，按住左前弹扣推到底。松手后轻拉抽屉，只检查弹扣是否回位。':
+      'Start at the bottom and align both rails. Support the drawer and hold it level. Press the front left latch and slide fully in. Release and pull gently to check the latch only.',
     '单独取出一层': 'Remove a single tray',
-    '停任务、断电、拔线。理开五组线，按左键托底抽出。前端无防坠挡块。': 'Stop tasks, disconnect power and clear all five leads. Press the left tab and support the tray as you pull. There is no front stop.',
-    '试切约 295 g': 'Test slice ≈ 295 g',
+    '停任务、断电拔线，理开线束。按住左前弹扣，托底水平抽出，平放后向上取板。前端无防坠挡块。':
+      'Stop tasks, unplug power and move the cables aside. Press the front left latch. Support the drawer and pull it out level. Lay it flat before lifting the board out. There is no front stop.',
     '分盘与原版对照': 'Plate contents and original kit',
-    '原版约 411 g。轻量版前横梁后移 26 mm，两块侧板要用同一版本。': 'The original uses about 411 g. The Lite front bar sits 26 mm farther back. Use matching panels.',
+    '原版试切约 456 g。轻量版前横梁后移 26 mm，两块侧板要用同一版本。':
+      'The slicer estimates about 456 g for the original kit. The Lite front bar sits 26 mm farther back. Use matching side panels.',
     '断电接线，每块板标好串口。': 'Power off before wiring. Label each UART.',
     '日志串口可看日志、登录终端。': 'Use UART for logs and terminal access.',
     '断电接线 · 识别时再选实际槽位': 'Power off to wire · Choose the slot during identification',
-    '用高卡扣托盘。接口朝前，四脚落槽，三扣同档。线材避开风扇。': 'Use the tall-latch tray. Face ports forward, seat all feet and match the three latches. Keep wires clear of the fan.',
-    '按住左扣 → 沿导轨推到底 → 松手轻拉检查': 'Press left tab → Slide fully in → Release and tug gently',
     '按 J14 丝印核对 TX、RX，黑线接空闲 GND。': 'Check TX and RX on J14. Connect black to a free GND.',
     '以转接器丝印为准，VCC 留空。': 'Follow the adapter markings. Leave VCC open.',
     '按控制板出线端辨色，红白接 REC。': 'Check colors at PCB1. Red and white go to REC.',
@@ -3394,6 +3418,7 @@
     '3D 预览不可用。仍可调整板型、查看接线并估算线长。':
       '3D unavailable. You can still arrange boards, view wiring and calculate cable lengths.',
     '重试 3D': 'Retry 3D', '装好四块开发板与底部控制板的 U4-F 机架': 'U4-F with four boards and a controller at the bottom',
+    '第 4 层放置 K1 MUSE Pi Pro 的 U4-F 机架': 'U4-F with a K1 MUSE Pi Pro in bay 4',
     'U4-F 机架的抽屉开口朝前，控制板在底部': 'U4-F with trays opening to the front and the controller at the bottom',
     '打印并组装 U4-F 免螺丝机架': 'Build the screwless U4-F rack',
     '已有机架或直接在桌面接线，可以跳过这一步。': 'Skip this step if you have a rack or are wiring on a desk.',
@@ -3402,9 +3427,8 @@
     '查看原版十步装配图': 'Original ten-step assembly sheet',
     '轻量版十步装配图': 'Lite ten-step assembly sheet',
     '电源与板控接线图（默认示例）': 'Power and button wiring (default layout)',
-    '轻量版试切约 295 g，原版约 411 g。两块侧板请用同一版本。轻量版前横梁后移 26 mm，给板底电源线留空间。':
-      'The Lite test slice used about 295 g, compared with 411 g for the original. Use two matching side panels. The front beam moves back 26 mm to clear the power leads underneath.',
-    '轻量版尚待实物试装。': 'The Lite frame still needs a physical fit check.',
+    '轻量版试切约 331 g，尚待实物试装。换板前断电拔线，托盘平放，检查板底和线束有无干涉。':
+      'The slicer estimates about 331 g for the Lite kit. Physical fit is unverified. Disconnect power and cables before swapping boards. Lay the tray flat and check clearance under the board and around the cables.',
     '本层 Pico': 'Pico in this bay', '本层 Pico 底部安装方式': 'Pico mounting option for this bay',
     '保留亚克力底板': 'With acrylic base', '仅铜柱': 'Posts only',
     'PCB1 四个 USB 口对面是 DC IN，侧边是 DC OUT。': 'On PCB1, DC IN is opposite the four USB ports. DC OUT is on the side.',
@@ -3412,12 +3436,12 @@
     '板端特写': 'Board ports',
     '试抽': 'Slide out',
     '托盘拉出距离': 'Tray travel',
-    '先停任务、断电，拔下本层五组线并拨到两侧，再按住左扣托底抽出。图中隐藏已拔长线。':
-      'Stop the task and disconnect power. Unplug all five leads and move them aside. Press the left tab and support the tray as you pull. Unplugged leads are hidden.',
-    '先停任务、断电，拔下本层五组线并拨到两侧。仅保留 ATX 短线和带接头的按键尾线，按住左扣托底抽出。':
-      'Stop the task and disconnect power. Unplug all five leads and move them aside. Only the short ATX and switch tails stay on the board. Press the left tab and support the tray as you pull.',
-    '试抽假设 Pico 焊线带可拔接头。若实物是一整根线，请先从 PCB1 端拔下并理出整根线。':
-      'The simulation assumes a detachable joint on the soldered Pico switch wires. For a continuous lead, unplug it at PCB1 and free the entire cable first.',
+    '先停任务、断电，拔下本层五组线并拨到两侧。按住左前弹扣，托底水平抽出。图中隐藏已拔长线。':
+      'Stop the task and disconnect power. Unplug all five leads and move them aside. Press the front left latch. Support the tray and pull it out level. Unplugged leads are hidden.',
+    '先停任务、断电，拔下本层五组线并拨到两侧。仅保留 ATX 短线和带接头的按键尾线。按住左前弹扣，托底水平抽出。':
+      'Stop the task and disconnect power. Unplug all five leads and move them aside. Only the short ATX and switch tails stay on the board. Press the front left latch. Support the tray and pull it out level.',
+    '试抽假设按键焊线带可拔接头。若实物是一整根线，请先从 PCB1 端拔下并理出整根线。':
+      'The simulation assumes a detachable joint on the soldered switch wires. For a continuous lead, unplug it at PCB1 and free the entire cable first.',
     'PCB1 后面的 USB-C 接拓展坞 09。': 'Connect the rear USB-C on PCB1 to hub port 09.',
     '正对四个口，左上 Board2、左下 Board3、右上 Board0、右下 Board1。':
       'Facing the ports, Board2 and Board3 are on the left and Board0 and Board1 on the right, top to bottom.',
@@ -3436,8 +3460,13 @@
       'Use the white two-pin socket on the underside of the Pico. Keep the DC-to-ATX coupling at the front, clear of the tray below.',
     '橙色线接按键。点「板端特写」查看焊脚或排针。':
       'Orange cables go to the switches. Select Board ports to see the solder pads or pins.',
-    '前两盘是 3 只 Pico 托盘和 1 只 CoM260 托盘。第三盘是底架、横梁、滑片和 10 枚楔销。第四盘是两块侧板。':
-      'Plates 1–2 contain three Pico trays and one CoM260 tray. Plate 3 has the base, beams, slides and ten wedges. Plate 4 has both sides.',
+    '前两盘各有 2 只通用托盘。第三盘是底架、横梁、滑片和 10 枚楔销。第四盘是两块侧板。':
+      'Plates 1 and 2 each hold two universal trays. Plate 3 holds the base, crossbars, slides and ten wedges. Plate 4 holds both side panels.',
+    '补打通用托盘或加强左板': 'Print a universal tray or reinforced left panel',
+    '托盘左前侧下沉时，只需按机架版本补打加强左板。量前缘到前上榫孔中心的距离，左右板须同版。':
+      'For front left sag, print just the reinforced left panel. Measure from the front edge to the center of the upper front mortise. Both panels must match.',
+    '轻量版左板 · 54.5 mm': 'Lite left panel · 54.5 mm',
+    '原版左板 · 28.5 mm': 'Original left panel · 28.5 mm',
     '导轨开口朝前，有凹槽的侧板在左。合好底架与两根横梁，对角交替插入 8 枚楔销。':
       'Rails face forward, notch on the left. Fit the base and both beams. Insert eight wedges in diagonal pairs.',
     '确认架体平稳。把 PCB1 放到底架上，四个接口朝前。推入两侧滑片，用余下两枚楔销锁紧。':
@@ -3469,8 +3498,8 @@
     'slot0（Board0）可切断供电': 'slot0 (Board0) switches DC power',
     '供电列只计该层的 DC 转 DC 输出线。开关供电与按电源键是两个动作。':
       'For this bay the power column covers only the DC output cable. Switching DC power is separate from pressing the power button.',
-    '每板各用一只 12 V / 6 A 适配器。Pico 使用 DC 转 ATX 线。核对圆头尺寸、极性及板控通路额定值。交换机和拓展坞另用配套电源。':
-      'Each board has a separate 12 V / 6 A adapter. Each Pico uses a DC-to-ATX lead. Check plug dimensions, polarity and controller ratings. Power the switch and hub with their supplied adapters.',
+    'Pico 和 CoM260 各用一只 12 V / 6 A 适配器。Pico 使用 DC 转 ATX 线。核对圆头尺寸、极性及板控通路额定值。交换机和拓展坞另用配套电源。':
+      'Each Pico and CoM260 uses a separate 12 V / 6 A adapter. Each Pico uses a DC-to-ATX lead. Check plug dimensions, polarity and controller ratings. Power the switch and hub with their supplied adapters.',
     'PCB1 的 Board0–3 接板上按键，和串口分开。换板前断开目标层供电、网线、OTG、串口和板控接头，长线留在机架两侧。':
       'Board0–3 on PCB1 control the board buttons separately from the serial lines. Before removing a drawer, unplug its power, Ethernet, OTG, serial and control leads. Keep the long cables at the sides.',
     '接线图板型': 'Board model', '接线方式': 'Wiring mode',
@@ -3678,6 +3707,11 @@
   } catch (_) {}
   function translate(text: string): string {
     if (locale !== 'en') return text;
+    if (/^共 \d+ 条命令 · 成功 \d+/.test(text)) {
+      text = text.replace(/^共 (\d+) 条命令/, (_, count) => count + (count === '1' ? ' command' : ' commands'))
+        .replace('成功 ', 'Succeeded ').replace('失败 ', 'Failed ').replace('取消 ', 'Cancelled ').replace('结果未知 ', 'Unknown ');
+    }
+    if (/^退出码 \d+$/.test(text)) return text.replace('退出码 ', 'Exit code ');
     if (/^第 \d+ 步$/.test(text)) return text.replace(/^第 (\d+) 步$/, 'Step $1');
     if (/^第 \d+ 次输入$/.test(text)) return text.replace(/^第 (\d+) 次输入$/, 'Input $1');
     if (/^第 \d+ 次输入前$/.test(text)) return text.replace(/^第 (\d+) 次输入前$/, 'Before input $1');

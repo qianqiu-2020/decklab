@@ -134,6 +134,11 @@ func (s *Station) transferFile(r request) (object, error) {
 	defer cancel()
 	detach := context.AfterFunc(r.ctx, cancel)
 	defer detach()
+	if start {
+		if e = s.checkChannelReservations(ctx, v); e != nil {
+			return nil, e
+		}
+	}
 	if e = s.checkUART(ctx, r, v, true, ""); e != nil {
 		return nil, e
 	}

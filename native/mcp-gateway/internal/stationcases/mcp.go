@@ -18,23 +18,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Personal stations use the public MCP surface exclusively. A rejected MCP
-// request must never fall through to the lab API with the same credential.
-func NewPersonal(origin, token string) (*Platform, error) {
-	p, e := NewPlatform(origin, token)
-	if e != nil {
-		return nil, e
-	}
-	if strings.Contains(token, " ") {
-		return nil, configError
-	}
-	p.personal = true
-	p.fingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte("personal/"+p.fingerprint)))
-	return p, nil
-}
-
-func (p *Platform) Personal() bool { return p.personal }
-
 type bearerTransport struct {
 	base            http.RoundTripper
 	endpoint, token string
@@ -60,7 +43,7 @@ func (t *bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // Use a short-lived session per operation. No server-initiated tools, redirects,
 // stream resumption or reissuing a write after an ambiguous disconnect.
 func (p *Platform) withMCPSession(ctx context.Context, run func(*mcp.ClientSession) error) error {
-	if !p.personal {
+	if p == nil || p.token == "" {
 		return configError
 	}
 	client := p.client

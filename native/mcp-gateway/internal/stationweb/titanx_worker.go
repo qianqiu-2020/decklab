@@ -26,6 +26,7 @@ type TitanXWorker struct {
 	cancel                context.CancelFunc
 	done                  chan struct{}
 	state                 atomic.Value
+	retired               atomic.Bool
 }
 
 func NewTitanXWorker(root, base, version string, link *Link) *TitanXWorker {
@@ -46,6 +47,9 @@ func (w *TitanXWorker) Tick(origin string) string {
 		select {
 		case <-w.done:
 			w.stop()
+			if w.state.Load() == "inactive" {
+				return "inactive"
+			}
 			return "failed"
 		default:
 		}
@@ -54,12 +58,21 @@ func (w *TitanXWorker) Tick(origin string) string {
 		}
 		w.stop()
 	}
-	if origin == "" {
-		return "inactive"
+	var path string
+	if origin != "" {
+		path = stationtitanx.WindowsWorker(w.root, w.version)
 	}
-	path := stationtitanx.WindowsWorker(w.root, w.version)
-	if path == "" {
-		return "inactive"
+	if path == "" || !stationtitanx.SupportsPersonal(path) {
+		// Retirement only needs the collector, even if no personal
+		// component or usable loopback listener is available.
+		if w.retired.Load() {
+			return "inactive"
+		}
+		if _, err := os.Lstat(filepath.Join(w.station.Base, "titanx-worker.json")); os.IsNotExist(err) {
+			w.retired.Store(true)
+			return "inactive"
+		}
+		path = ""
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	w.cancel, w.done, w.origin = cancel, make(chan struct{}), origin
@@ -106,24 +119,33 @@ func (w *TitanXWorker) run(ctx context.Context, path, origin string) {
 	defer process.close()
 	config := filepath.Join(s.GUI, "edge.yaml")
 	var applied object
-	var enabled, registered bool
+	var enabled bool
 	reconcile := func() string {
-		cfg, _, e := s.Read()
+		if !w.retired.Load() {
+			if s.RetireLab(ctx, grants) != nil {
+				return "failed"
+			}
+			if err := os.Remove(config); err != nil && !os.IsNotExist(err) {
+				return "failed"
+			}
+			w.retired.Store(true)
+		}
+		if path == "" {
+			return "inactive"
+		}
+		cfg, e := s.Read()
 		if e != nil {
 			return "failed"
 		}
 		if cfg == nil {
-			if applied["mode"] == "personal" {
+			if applied != nil {
 				process.close()
 				if err := os.Remove(config); err != nil && !os.IsNotExist(err) {
 					return "failed"
 				}
 				applied = nil
 			}
-			if applied == nil {
-				return "inactive"
-			}
-			return "failed"
+			return "inactive"
 		}
 		if !reflect.DeepEqual(applied, cfg) {
 			if applied != nil && s.Idle(ctx, cfg) != nil {
@@ -138,7 +160,7 @@ func (w *TitanXWorker) run(ctx context.Context, path, origin string) {
 			if e != nil {
 				return "failed"
 			}
-			applied, registered = cfg, false
+			applied = cfg
 		}
 		if !enabled {
 			return "inactive"
@@ -155,20 +177,19 @@ func (w *TitanXWorker) run(ctx context.Context, path, origin string) {
 			return "inactive"
 		}
 		if process.stop == nil {
-			if process.start(path, config) != nil {
+			if !stationtitanx.PersonalConfig(config) || process.start(path, config) != nil {
 				return "failed"
 			}
-			registered = false
 		}
 		w.state.Store("active")
-		if !registered {
-			registered, _ = s.Enroll(ctx, cfg)
-		}
 		return "active"
 	}
 	for ctx.Err() == nil {
 		state := reconcile()
 		w.state.Store(state)
+		if path == "" && state == "inactive" {
+			return
+		}
 		delay := 5 * time.Second
 		if state == "failed" {
 			delay = 20 * time.Second

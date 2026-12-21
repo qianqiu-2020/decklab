@@ -106,7 +106,7 @@ func (r *planRun) runShell(step CaseStep, check bool) (err error) {
 				return errors.New("等待用例执行通路超时")
 			}
 			var output string
-			output, last = r.tryCommand(a, lane, command, min(int(timeout), left))
+			output, last = r.tryCommand(a, lane, command, min(int(timeout), left), len(commands) > 1)
 			if errors.Is(last, errUnavailableLane) {
 				continue
 			}
@@ -137,7 +137,7 @@ func (r *planRun) runShell(step CaseStep, check bool) (err error) {
 	return nil
 }
 
-func (r *planRun) tryCommand(a Object, lane string, command Object, timeout int) (string, error) {
+func (r *planRun) tryCommand(a Object, lane string, command Object, timeout int, group bool) (string, error) {
 	writer, unlock, err := r.session.Write(r.board, Object{"connection_id": r.board.Connection})
 	if err == nil {
 		defer unlock()
@@ -146,7 +146,10 @@ func (r *planRun) tryCommand(a Object, lane string, command Object, timeout int)
 		a["status"], a["outcome"], a["finished"] = "not-issued", "not-issued", time.Now().UnixMilli()
 		return "", errors.New("无法确认当前板卡占用，命令未下发")
 	}
-	reply, e := writer.Submit(r.ctx, r.board, lane+"-command", str(a, "request_id"), Object{"command": command["command"], "timeout": timeout})
+	reply, e := writer.submit(r.ctx, r.board, lane+"-command", str(a, "request_id"), Object{"command": command["command"], "timeout": timeout}, group)
+	if task := obj(reply, "task"); task["command_session_id"] != nil {
+		a["command_session_id"], a["command_index"] = task["command_session_id"], task["command_index"]
+	}
 	task, e := r.wait(a, reply, e, nil, nil)
 	if e != nil {
 		return "", e

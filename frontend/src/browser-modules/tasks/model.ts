@@ -52,6 +52,8 @@ export interface SerialStep {
   exit_code?:number; expected_matched?:boolean; stdout?:string; stdout_truncated_bytes?:number;
 }
 export interface CommandReceipt {
+  identity_channel?: 'adb' | 'uart';
+  transport_reused?: boolean;
   wait_rx_bytes?: number;
   command_redacted?: boolean;
   output_redacted?: boolean;
@@ -75,6 +77,14 @@ export interface CommandReceipt {
   serial_window?: SerialWindow;
 }
 export interface TaskResult extends TransferRoute {
+  command_count?: number;
+  successful_commands?: number;
+  failed_commands?: number;
+  cancelled_commands?: number;
+  unknown_commands?: number;
+  active_command_id?: string;
+  active_cancel_requested?: boolean;
+  lease_state?: string;
   personal?: boolean;
   platform_task_id?: number;
   collaborator?: {id: string; name: string};
@@ -121,6 +131,11 @@ interface TaskProgress extends TransferProgress {
 }
 export interface Task {
   id: string;
+  command_session_id?: string;
+  lease_channel?: CommandChannel;
+  lease_generation?: number;
+  session_name?: string;
+  command_index?: number;
   kind: string;
   state: string;
   outcome?: string;
@@ -143,7 +158,7 @@ export interface TaskFailure extends Error {
   permanent?: boolean;
   submissionUnknown?: boolean;
 }
-export interface ConnectionOptions extends Partial<SshKeyRequest> {association?: object; recover_from?: string; ssh_password?: string}
+export interface ConnectionOptions extends Partial<SshKeyRequest> {association?: object; login_os?: string; recover_from?: string; ssh_password?: string}
 export interface TaskStart extends ConnectionOptions {
   key?: string;
   kind: string;

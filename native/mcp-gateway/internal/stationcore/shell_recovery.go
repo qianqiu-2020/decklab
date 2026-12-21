@@ -73,6 +73,13 @@ func (t *terminalJob) checkRecovery(j *job) error {
 func (j *job) idleCommand(command string, before func() error) (string, error) {
 	a := j.target.a
 	busy := problem(409, "串口暂时无法自动取证")
+	if j.kind == "board-usage" {
+		finish := a.consoleTurns.tryMaintenance()
+		if finish == nil {
+			return "", busy
+		}
+		defer finish()
+	}
 	if !a.write.TryLock() {
 		return "", busy
 	}
@@ -155,6 +162,16 @@ func (j *job) diagnoseADB() error {
 }
 func (t *terminalJob) recoverADB(j *job) (stationadb.Device, error) {
 	var none stationadb.Device
+	// Restarting the daemon affects every ADB stream. The connection task
+	// hold prevents new reservations while this check and the restart run.
+	if err := j.s.checkChannelReservations(j.ctx, j.target); err != nil {
+		return none, err
+	}
+	for _, h := range j.target.a.shells.all() {
+		if h.kind == "adb" && h.alive() {
+			return none, problem(423, "已有 ADB 终端，请先核实并关闭原会话")
+		}
+	}
 	// Require live proof of both the previous board and previous boot inside
 	// the command shell. A missing acknowledgment cannot authorize a retry.
 	d := stationadb.Device{Serial: j.target.serial(), BootID: t.boot}

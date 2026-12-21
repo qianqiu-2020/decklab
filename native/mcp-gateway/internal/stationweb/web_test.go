@@ -27,6 +27,31 @@ import (
 	"decklab/mcp-gateway/internal/stationupdate"
 )
 
+func TestIdentifyLoginProfilePermissions(t *testing.T) {
+	s := fixture(t, nil, nil)
+	for _, tc := range []struct {
+		scope, role   string
+		hint, allowed bool
+	}{
+		{"device", "maintainer", false, true},
+		{"device", "maintainer", true, false},
+		{"connection", "maintainer", true, false},
+		{"all", "maintainer", true, true},
+		{"all", "viewer", true, false},
+	} {
+		grant := &stationaccess.Grant{Scope: tc.scope, Role: tc.role, Serial: "BOARD-A"}
+		c := &invocation{principal: principal{grant: grant, actor: "shared-agent/1234567890abcdef"}, name: "task-start", headers: make(http.Header),
+			payload: object{"kind": "identify", "key": "fixture", "connection_id": "original", "request_id": "identify-demo"}}
+		if tc.hint {
+			c.payload["login_os"] = "debian"
+		}
+		issue := s.bindAction(httptest.NewRequest(http.MethodPost, "/api/task-start", nil), c, false)
+		if (issue == nil) != tc.allowed || issue != nil && issue.status != 403 {
+			t.Errorf("%+v: unexpected decision %+v", tc, issue)
+		}
+	}
+}
+
 type backendFn func(*http.Request) (*http.Response, error)
 
 func (b backendFn) RoundTrip(r *http.Request) (*http.Response, error) { return b(r) }

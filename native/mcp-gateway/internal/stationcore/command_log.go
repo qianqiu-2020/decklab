@@ -186,7 +186,8 @@ func (s *Station) savedCommandPage(r request, t *stationtask.TaskReceipt, receip
 			return missing
 		}
 		defer file.Close()
-		if !caseArtifact(rec, t.ID, serial) || rec.Actor != t.Actor || rec.Name != t.ID+"-"+name+".log" || rec.Size > commandLogLimit || offset > rec.Size {
+		bound := caseArtifact(rec, t.ID, serial) || t.CommandSessionID != "" && caseArtifact(rec, t.CommandSessionID, serial)
+		if !bound || rec.Actor != t.Actor || rec.Name != t.ID+"-"+name+".log" || rec.Size > commandLogLimit || offset > rec.Size {
 			return missing
 		}
 		b := make([]byte, min(rec.Size-offset, commandPageSize))

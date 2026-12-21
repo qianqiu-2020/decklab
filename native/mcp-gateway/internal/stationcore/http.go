@@ -649,6 +649,7 @@ func (s *Station) revoke(r request) (object, error) {
 	for _, v := range rows {
 		if v.a != nil {
 			v.a.input.drop(r.actor)
+			v.a.commandSSH.Drop(r.actor)
 			if d := v.a.transfer.Load(); d != nil && d.actor == r.actor {
 				d.cancel()
 				stopped = false
@@ -688,6 +689,14 @@ func (s *Station) tasks(r request) (object, error) {
 	} else if r.path == "task" {
 		q.TaskID = optional(p("id"))
 		q.RequestID = optional(p("request_id"))
+		if r.q.Has("commands_after") || r.q.Has("commands_limit") {
+			after, e := number(p("commands_after"), 0, 0, 1<<63-1)
+			limit, f := number(p("commands_limit"), 20, 1, 100)
+			if e != nil || f != nil || q.TaskID == nil || r.q.Has("stdout_offset") || r.q.Has("stderr_offset") {
+				return nil, problem(400, "use a session task ID and valid command pagination")
+			}
+			q.CommandsAfter, q.CommandsLimit = &after, int(limit)
+		}
 		if (q.TaskID == nil) == (q.RequestID == nil) {
 			return nil, problem(400, "choose a task ID or a request ID")
 		}
@@ -741,10 +750,21 @@ func (s *Station) tasks(r request) (object, error) {
 		if e != nil || err != nil {
 			return nil, problem(503, "invalid flash task details")
 		}
-		return object{"events": page.Events, "next_cursor": page.Next, "has_more": page.More, "gap": page.Gap, "details": details, "next_after": page.Next, "truncated_before": page.Gap}, nil
+		reply := object{"events": page.Events, "next_cursor": page.Next, "has_more": page.More, "gap": page.Gap, "details": details, "next_after": page.Next, "truncated_before": page.Gap}
+		// The journal already checked the task and attachment for this page.
+		// Avoid a second poll that could observe a later task state.
+		if p("include_task") == "1" {
+			task := result.Task
+			reply["task_id"], reply["state"] = task.ID, task.State
+			reply["outcome"], reply["error"] = task.Outcome, task.Error
+		}
+		return reply, nil
 	}
 	if q.TaskID != nil || q.RequestID != nil {
 		reply := object{"task": result.Task}
+		if result.CommandPage != nil {
+			reply["command_page"] = result.CommandPage
+		}
 		if (result.Task.Kind == "team-plan" || result.Task.Kind == "board-test") && (r.managesCases() || r.boardMaintainer() || r.actor == "web") {
 			if site, err := s.casePlatform(nil); err == nil && site != nil {
 				if link := site.ReceiptPlanURL(decodeCase(result.Task.Result)); link != "" {

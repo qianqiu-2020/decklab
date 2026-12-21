@@ -117,6 +117,7 @@ case "$1" in
       udevadm control --reload-rules || true
       udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor=361c || true
     fi
+    # @TITANX_RETIRE@
     if [ -d /run/systemd/system ]; then
       restart_marker=/run/decklab-collector-restart-required
       agent_marker=/run/decklab-agent-restart-required
@@ -205,15 +206,14 @@ case "$1" in
         service_action start decklab-collector.service
         $deferred || echo "decklab: collector started (was not running)"
       fi
-      if $titanx && [ -e /lib/systemd/system/decklab-titanx.path ]; then
-        deb-systemd-helper enable decklab-titanx.path decklab-titanx-boards.path >/dev/null
+      if $titanx && [ -e /lib/systemd/system/decklab-titanx-boards.path ]; then
+        deb-systemd-helper enable decklab-titanx-boards.path >/dev/null
       fi
       deb-systemd-helper enable decklab-update.socket >/dev/null
       service_action start decklab-update.socket
       refresh_agent decklab.service
       service_action restart decklab.service
-      if $titanx && [ -e /lib/systemd/system/decklab-titanx.path ]; then
-        service_action restart decklab-titanx.path
+      if $titanx && [ -e /lib/systemd/system/decklab-titanx-boards.path ]; then
         service_action restart decklab-titanx-boards.path
       fi
       if $deferred; then exit 0; fi

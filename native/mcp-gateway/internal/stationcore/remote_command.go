@@ -66,7 +66,7 @@ func (j *job) remoteCommand() (object, error) {
 	r, v := j.r, j.target
 	command := text(r.data, "command")
 	timeout, e := intField(r.data, "timeout", 60, 1, 604800)
-	allowed := []string{"command", "timeout", "stdin_artifact", "titanx"}
+	allowed := []string{"command", "timeout", "stdin_artifact", "titanx", "command_session"}
 	if j.kind == "ssh-command" {
 		allowed = append(allowed, "ssh_login")
 	}
@@ -107,7 +107,14 @@ func (j *job) requireExecution() error {
 	if q.Proof == nil {
 		return problem(423, "此命令需要当前板卡执行占用")
 	}
-	_, err := j.s.registry.Lease(j.r.ctx, stationtask.LeaseRequest{Actor: q.Actor, ClientID: q.ClientID, Action: "check", Required: true, Proof: q.Proof, Serial: q.Serial})
+	lease, err := j.s.registry.Lease(j.r.ctx, stationtask.LeaseRequest{
+		Actor: q.Actor, ClientID: q.ClientID, Action: "check", Required: true, Proof: q.Proof,
+		Serial: q.Serial, ConnectionID: q.ConnectionID, Channel: q.Proof.Channel,
+		BeforeCommand: j.id == "" && q.Proof.Channel != "",
+	})
+	if err == nil && lease.InputOwner != nil {
+		j.leaseExpires = time.Unix(0, int64(lease.InputOwner.Expires*1e9))
+	}
 	return err
 }
 
@@ -123,15 +130,16 @@ func (c *remoteCommand) prepare(j *job) error {
 		return problem(409, "命令输入文件未就绪")
 	}
 	c.registered = j.s.adbPort(j.target.serial())
+	// ADB opens a separate stream for host-key verification. It never
+	// borrows a PTY or another session's stdin.
 	d, e := j.s.findADB(j.r.ctx, j.target, false, nil)
 	if c.transport == "ssh" && adbUnavailable(e) {
 		if sshAddress(j.target.sshInfo()) == "" {
 			j.transportUnavailable = true
 			return problem(409, "本板暂无可用的 SSH 地址")
 		}
-		// The SSH job holds the board exclusively once admitted. As on the
-		// legacy path, read only its host keys under the existing lease
-		// before admission. No SSH command gets a serial-write exemption.
+		// Host keys only, before admission. The serial writer and the
+		// original SSH authorization are checked for every probe write.
 		c.uart = true
 		probe := *j
 		probe.ctx, probe.stop = context.WithTimeout(j.r.ctx, 30*time.Second)
@@ -279,6 +287,9 @@ func (c *remoteCommand) run(j *job) (err error) {
 		return e
 	}
 	defer channel.Close()
+	if c.transport == "ssh" && j.admission.CommandSession {
+		receipt["transport_reused"] = stationadb.ReusedSSH(channel)
+	}
 	var input io.Reader
 	claimed := false
 	if item := c.input.file; item != nil {
@@ -337,7 +348,10 @@ func (c *remoteCommand) run(j *job) (err error) {
 			return e
 		}
 	}
-	return j.change("complete", result, "")
+	if e = j.change("complete", result, ""); e == nil && j.ctx.Err() == nil {
+		stationadb.KeepSSH(channel)
+	}
+	return e
 }
 
 func (c *remoteCommand) dispatch(j *job, channel stationadb.Channel, input io.Reader, receipt, result object, reject func(error) error) error {

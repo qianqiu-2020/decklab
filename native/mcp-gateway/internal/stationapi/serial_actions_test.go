@@ -9,6 +9,53 @@ import (
 	"testing"
 )
 
+func TestIdentifyWithOneLoginProfile(t *testing.T) {
+	var posted atomic.Int32
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/capabilities":
+			d := strings.Replace(durable, "adb-command", "identify", 1)
+			io.WriteString(w, strings.Replace(d, `"tasks":{`, `"tasks":{"identify_login_os_parameter":"login_os",`, 1))
+		case "/api/task-start":
+			posted.Add(1)
+			var d Object
+			if r.Method != "POST" || json.NewDecoder(r.Body).Decode(&d) != nil || d["kind"] != "identify" || d["login_os"] != "debian" || d["connection_id"] != generation || d["request_id"] != request {
+				t.Error("unexpected identification parameters")
+			}
+			json.NewEncoder(w).Encode(Object{"task": Object{"id": taskID, "request_id": request, "actor": "web", "kind": "identify", "state": "running", "targets": []any{Object{"connection_id": generation}}}})
+		default:
+			t.Error("unexpected request", r.URL.Path)
+		}
+	})
+	a := Attachment{Key: "pending", Connection: generation}
+	args := Object{"kind": "identify", "connection_id": generation, "request_id": request, "login_os": "debian"}
+	if _, err := s.Action(t.Context(), a, "start_task", args); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []Object{
+		{"kind": "identify", "connection_id": generation, "login_os": "debian"},
+		{"kind": "identify", "request_id": request, "login_os": "debian"},
+		{"kind": "identify", "connection_id": generation, "request_id": request, "login_os": "guess"},
+		{"kind": "adb-connect", "connection_id": generation, "request_id": request, "login_os": "debian"},
+	} {
+		if _, err := s.Action(t.Context(), a, "start_task", bad); err == nil {
+			t.Fatal("invalid login hint accepted")
+		}
+	}
+	if posted.Load() != 1 {
+		t.Fatal("unexpected serial writes", posted.Load())
+	}
+	legacy := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/capabilities" {
+			t.Error("unsupported profile must not issue a task")
+		}
+		io.WriteString(w, strings.Replace(durable, "adb-command", "identify", 1))
+	})
+	if _, err := legacy.Action(t.Context(), a, "start_task", args); err == nil {
+		t.Fatal("silently dropped profile")
+	}
+}
+
 func TestReconnectSerialUnknownResponse(t *testing.T) {
 	for _, mode := range []string{"ok", "lost", "mismatch", "rejected", "unsupported"} {
 		t.Run(mode, func(t *testing.T) {

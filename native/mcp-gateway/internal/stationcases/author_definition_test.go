@@ -131,8 +131,8 @@ func TestAuthorDefinitionValidation(t *testing.T) {
 			t.Error("accepted invalid fields", changes)
 		}
 	}
-	lab := &Platform{}
-	_, err := lab.authorDefinition(t.Context(), "create", definitionForm())
+	unconfigured := &Platform{}
+	_, err := unconfigured.authorDefinition(t.Context(), "create", definitionForm())
 	assertDefinitionFailure(t, err, 409)
 }
 

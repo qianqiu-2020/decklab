@@ -281,7 +281,7 @@ func TestPersonalPCWorkerFallback(t *testing.T) {
 				t.Fatal("unexpected initial readiness", err)
 			}
 			if m != nil {
-				if _, _, err = p.Match(ctx, m, "SAMPLE", "1-1", true); (err == nil) != tc.plan {
+				if err = p.Match(ctx, m, "SAMPLE", "1-1", true); (err == nil) != tc.plan {
 					t.Fatal("unexpected plan recheck", err)
 				}
 			}
@@ -300,10 +300,10 @@ func TestPersonalPCWorkerFallback(t *testing.T) {
 			}
 			if tc.plan {
 				active = false
-				if _, _, err = p.Match(ctx, m, "SAMPLE", "1-1", true); err == nil {
+				if err = p.Match(ctx, m, "SAMPLE", "1-1", true); err == nil {
 					t.Fatal("PC plan used an expired report")
 				}
-				if _, _, err = p.Match(ctx, m, "SAMPLE", "1-1", false); err != nil {
+				if err = p.Match(ctx, m, "SAMPLE", "1-1", false); err != nil {
 					t.Fatal("PC capability affected board plans", err)
 				}
 			}
@@ -328,11 +328,11 @@ func TestPersonalPCPlanKeepsCapabilitySource(t *testing.T) {
 		if err != nil || !m.SupportsPCShell() {
 			t.Fatal("missing PC confirmation", err)
 		}
-		if _, _, err = p.Match(ctx, m, "SAMPLE", "1-1", true); err != nil {
+		if err = p.Match(ctx, m, "SAMPLE", "1-1", true); err != nil {
 			t.Fatal("unchanged capability source", err)
 		}
 		native.Store(!initial)
-		if _, _, err = p.Match(ctx, m, "SAMPLE", "1-1", true); err == nil {
+		if err = p.Match(ctx, m, "SAMPLE", "1-1", true); err == nil {
 			t.Fatal("switched PC capability source after confirmation")
 		}
 	}

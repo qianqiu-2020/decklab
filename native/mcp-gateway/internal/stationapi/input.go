@@ -190,7 +190,7 @@ func (s *Session) handoff(ctx context.Context, a Attachment, args Object) (Objec
 		if sid == "serial" {
 			receipt, err := s.Get(ctx, a, "/api/input-owner", Object{"connection_id": a.Connection, "scope": "serial"})
 			owner := obj(receipt, "input_owner")
-			if err == nil && owns(owner) && owner["scope"] != "board" && receiptID.MatchString(str(owner, "id")) {
+			if err == nil && owns(owner) && owner["scope"] != "board" && owner["scope"] != "channel" && receiptID.MatchString(str(owner, "id")) {
 				receipt, err = publicOwner(receipt)
 				if err == nil {
 					receipt["confirmation"] = "observed"

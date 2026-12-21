@@ -59,7 +59,7 @@ export function mountBatchInput(options: Options) {
     if (board.busy || board.capture_paused || board.input_owner && !ownsInput(board.input_owner)) return '串口已占用或暂停采集';
     const view = terminal.current;
     if (view?.connectionId === row.connectionId && view.sid === row.sid &&
-        (view.readonly || view.inputSending || view.inputQueue.length || view.serialStartupPending)) return '当前终端只读或正在发送';
+        (view.readonly || view.inputSending || view.inputQueue.length || view.serialStartupPending || view.serialSizePending)) return '当前终端只读或正在发送';
     return row.unavailable || (!row.sid ? '请选择会话' : '');
   }
 

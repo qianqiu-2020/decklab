@@ -21,8 +21,13 @@ func TestAccessReportsConfiguredCatalogWithoutFetchingIt(t *testing.T) {
 		if got := s.access(r, principal{owner: true})["internal_image_catalog"]; got != want {
 			t.Fatalf("configured flag = %v, want %v", got, want)
 		}
-		if _, found := s.access(r, principal{})["internal_image_catalog"]; found {
-			t.Fatal("published station catalog configuration to a non-owner")
+		if s.access(r, principal{owner: true})["prefer_internal_images"] != false {
+			t.Fatal("a configured address alone should not change the community default")
+		}
+		for _, field := range []string{"internal_image_catalog", "prefer_internal_images"} {
+			if _, found := s.access(r, principal{})[field]; found {
+				t.Fatal("published station catalog configuration to a non-owner")
+			}
 		}
 	}
 }

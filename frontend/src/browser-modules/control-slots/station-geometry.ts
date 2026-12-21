@@ -1,7 +1,7 @@
 // U4 uses millimetres, +Y toward the back of the desk, +Z up.
 import * as T from 'three';
 import {RoundedBoxGeometry} from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import {defaults, rails, lineColor, pcb1, type BoardType, type LineKind, type Point3, type Route} from './station-plan';
+import {rails, lineColor, musePiPro, pcb1, type BoardType, type LineKind, type Point3, type Route} from './station-plan';
 import type {Plan} from './station-planner';
 
 export const position = ([x, y, z]: Point3) => new T.Vector3(x, z, -y);
@@ -99,11 +99,16 @@ function splitEnd(g: T.Group, r: Route) {
       box(g, [x, y+4.6, z], [2.3, 9.4, 2.4], dark, .24, pin+' sleeve');
       box(g, [x, y+8.8, z], [2.3, 1.1, 2.45], insulation[color], .18);
       textPlate(g, pin.split(' ')[0].slice(4), [x,y+4.5,z+1.22], 2.2, 3, 'white', dark).rotateZ(Math.PI);
+    } else if (pin.startsWith('J24.')) {
+      box(g, [x, y, z+.76], [2.4, 2.35, 8.3], dark, .22, pin+' sleeve');
+      box(g, [x, y, z+4.25], [2.43, 2.38, 1], insulation[color], .15);
+      // Put the pin number beside the header so the vertical lead cannot hide it.
+      textPlate(g, pin.split(' ')[0].slice(4), [x-6.8,y,z-7.15], 3, 2.2, 'white', dark);
     } else if (r.kind === 'uart') {
       box(g, [x, y, z-.9], [2.3, 2.4, 8.3], dark, .22, pin+' sleeve');
       box(g, [x, y, z-4.7], [2.3, 2.4, 1], insulation[color], .15);
     } else {
-      // Exposed tails of the two Pico switches, on the cooler side of the PCB.
+      // Soldered switch tails.
       disk(g, [x, y, z-.22], .77, 1.02, silver);
     }
   }
@@ -220,7 +225,7 @@ export function build(root: T.Group, plan: Plan, inspect = false) {
     box(lap, [cx + 10, 139, 103 - 14 * i], [169, 1, 4], ['#47abff', '#49ddbe', '#47abff', '#47abff'][i]);
   }
   for (let i = 0; i < 4; i++) {
-    if (boards[i].board === 'empty') continue;
+    if (boards[i].board === 'empty' || boards[i].board === musePiPro) continue;
     const x = -225 + i * 62;
     const brick = group(hardware, 'Supply-' + (i + 1), 'supply', i + 1);
     box(brick, [x, 391, 15], [24, 23, 25], dark, 4);
@@ -262,6 +267,7 @@ export function build(root: T.Group, plan: Plan, inspect = false) {
   routes.forEach((r) => {
     const bay = boards[r.layer-1];
     const pico = bay?.board === 'Pico';
+    const muse = bay?.board === musePiPro;
     const c = lineColor[r.kind],
       g = group(root, r.kind + '-' + r.layer, r.kind, r.layer);
     const [x, y, z] = r.points[0];
@@ -295,13 +301,19 @@ export function build(root: T.Group, plan: Plan, inspect = false) {
     if (r.kind === 'control') {
       box(controller, [x,y-11,z], [15.4,22,7.4], c, 1.1, 'Board'+r.port);
       textPlate(controller, String(r.port), [x-Math.sign(x)*4.55,y-22.04,z], 4.9, 5.6, 'white', c, true);
-      if (pico) {
-        // Optional inline joint. Only the short soldered tail moves with a Pico tray.
+      if (pico || muse) {
+        // Only the short soldered tail moves with the tray.
         const [cx, cy, cz] = r.points[r.points.length-1];
         box(device, [cx,cy-2.5,cz], [11.4,5,4.8], dark, .45, 'Pigtail');
         box(device, [cx,cy+2.5,cz], [11.4,5,4.8], metal, .45, 'Fixed-half');
-        textPlate(device, 'FDL', [33.92,91,cz-.82], 5.3, 2.5, 'white', '#155d4b');
-        textPlate(device, r.port === 0 ? 'PWR' : 'RST', [r.port === 0 ? 39.92 : 27.92,91,cz-.82], 5.3, 2.5, 'white', '#155d4b');
+        const key = r.port === 0 ? 'PWR' : 'RST';
+        if (muse) {
+          textPlate(device, 'FDL', [25.25,23.6,cz-8.5], 3.2, 1.9, 'white', '#155d4b');
+          textPlate(device, key, [r.port === 0 ? 18.53 : 21.88,23.6,cz-8.5], 3.2, 1.9, 'white', '#155d4b');
+        } else {
+          textPlate(device, 'FDL', [33.92,91,cz-.82], 5.3, 2.5, 'white', '#155d4b');
+          textPlate(device, key, [r.port === 0 ? 39.92 : 27.92,91,cz-.82], 5.3, 2.5, 'white', '#155d4b');
+        }
       }
     } else if (r.kind === 'lan') {
       const [lx, ly, lz] = lanPorts[r.port - 1];
@@ -322,7 +334,10 @@ export function build(root: T.Group, plan: Plan, inspect = false) {
       if (r.kind === 'uart') textPlate(desktop, 'TTL', [px, py - 4.6, 38], 13, 8, 'white', c, true);
     }
     if (r.kind === 'usb') {
-      box(device, [x,y-12,z], pico ? [6,24,10] : [10,24,6], c, 1.5, 'OTG');
+      if (muse) {
+        box(device,[x-12,y,z],[24,10,6],c,1.5,'PD-OTG');
+        textPlate(device,'PD / OTG',[x-12,y,z+3.1],19,5,'white',c);
+      } else box(device, [x,y-12,z], pico ? [6,24,10] : [10,24,6], c, 1.5, 'OTG');
     }
     if (r.kind === 'power' && !pico) {
       barrel(device, [x,y-11,z], 5.3, 22, c, 'CoM260-DC');
@@ -353,8 +368,8 @@ function addButtonMotion(mesh: T.Mesh) {
   mesh.updateMorphTargets();
 }
 
-// The GLB stores one example assembly. Share the original meshes across
-// bays, including both tray shapes. Only the parent transforms are in metres.
+// Each layer already has its own universal tray. Only the boards and their
+// attached parts need alternatives. Parent transforms use metres.
 function addBayOptions(root: T.Group) {
   const add = (part: string, source: number, index: number, board: BoardType, acrylic?: boolean) => {
     const original = root.getObjectByName(part+'-'+(source+1))!;
@@ -369,9 +384,8 @@ function addBayOptions(root: T.Group) {
     });
   };
   rails.forEach((_,i) => {
+    add('muse',0,i,musePiPro);
     add('com260',1,i,'CoM260');
-    add('tray',1,i,'CoM260');
-    add('tray',defaults.bays[i] === 'Pico' ? i : 0,i,'Pico');
     for (const part of ['pico','cooler','drive','module']) {
       add(part,i === 3 ? 3 : 0,i,'Pico',true);
       add(part,2,i,'Pico',false);

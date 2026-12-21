@@ -51,6 +51,7 @@ export interface Picker {
 export interface ScrollPosition {dialog?: number; list?: number}
 export interface SavedView {
   source?: Source;
+  sourceSelected?: boolean;
   path?: string;
   platform?: Chip;
   os?: string;
@@ -87,14 +88,22 @@ export function supported(item: StoreImage) { return !/\.(?:img|raw)(?:\.|$)/i.t
 export function firmwareItem(item: StoreImage) {
   return item.kind === 'package' && /(?:^|[-_])firmware(?:[-_.]|$)/i.test(item.name || '');
 }
+// Both release directories and direct packages ("v4.0rc2 · 20261201")
+// use the same ordering. A missing patch component means zero.
+const versionLabel = /^v?(\d+(?:\.\d+)*)(?:[-._]?(alpha|beta|rc)[-._]?(\d*))?(?: · (\d{8}))?$/i;
+const stages = ['alpha', 'beta', 'rc', ''];
+const natural = new Intl.Collator(undefined, {numeric:true, sensitivity:'base'});
 export function newest(a: {name: string}, b: {name: string}) {
-  // Natural numeric order, with final releases ahead of the same rc/beta/alpha.
-  var x = a.name.replace(/^v(?=\d)/i, ''), y = b.name.replace(/^v(?=\d)/i, '');
-  var prerelease = /^(\d+(?:\.\d+)*)(alpha|beta|rc)(\d*)$/i;
-  var px = x.match(prerelease), py = y.match(prerelease);
-  if (px && px[1] === y) return 1;
-  if (py && py[1] === x) return -1;
-  return y.localeCompare(x, undefined, {numeric:true, sensitivity:'base'});
+  const x = versionLabel.exec(a.name), y = versionLabel.exec(b.name);
+  if (!x || !y) return Number(!!y) - Number(!!x) || natural.compare(b.name, a.name);
+  const left = x[1].split('.'), right = y[1].split('.');
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const order = natural.compare(right[i] || '0', left[i] || '0');
+    if (order) return order;
+  }
+  return stages.indexOf((y[2] || '').toLowerCase()) - stages.indexOf((x[2] || '').toLowerCase())
+    || natural.compare(y[3] || '0', x[3] || '0') || natural.compare(y[4] || '', x[4] || '')
+    || right.length - left.length;
 }
 export function packageFile(item: StoreImage) { return /\.(tar(?:\.(?:gz|xz|bz2|zst))?|tgz|zip|7z|directory)$/i.test(item.name || ''); }
 export function isSource(value: unknown): value is Source {

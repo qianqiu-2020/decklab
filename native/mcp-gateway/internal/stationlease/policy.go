@@ -20,6 +20,23 @@ type proof struct {
 	Generation int64  `json:"generation"`
 	Token      string `json:"token"`
 	Delegate   string `json:"delegate,omitempty"`
+	Channel    string `json:"channel,omitempty"`
+}
+
+// A blank channel is the historical board scope. Only the three managed
+// command transports can be reserved separately on an identified board.
+func ValidChannel(channel string) bool {
+	return channel == "serial" || SharedChannel(channel)
+}
+
+// A remote transport can open a fresh stream for each independent session.
+// The UART has only one input stream, regardless of the number of viewers.
+func SharedChannel(channel string) bool { return channel == "adb" || channel == "ssh" }
+
+var sessionName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+func ValidSessionName(channel, name string) bool {
+	return SharedChannel(channel) && sessionName.MatchString(name)
 }
 
 type owner struct {

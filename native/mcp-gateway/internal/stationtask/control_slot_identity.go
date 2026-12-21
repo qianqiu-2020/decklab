@@ -304,7 +304,7 @@ func bindSlotControl(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, 
 	}
 	var busy bool
 	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM connection_identities WHERE connection_id=?)
-		OR EXISTS(SELECT 1 FROM board_input_owners WHERE serial=? AND state!='released')
+		OR EXISTS(SELECT 1 FROM `+executionOwners+` WHERE serial=? AND state!='released')
 		OR EXISTS(SELECT 1 FROM flash_resource_holds WHERE resource=? AND task_id<>?)
 		OR EXISTS(SELECT 1 FROM tasks t WHERE t.id<>? AND t.state IN ('queued','running')
 			AND (EXISTS(SELECT 1 FROM task_board_targets b WHERE b.task_id=t.id AND b.serial=?)

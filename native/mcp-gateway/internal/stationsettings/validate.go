@@ -10,7 +10,6 @@ import (
 	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/hostnetwork"
-	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationdesktop"
 	"decklab/mcp-gateway/internal/stationimage"
@@ -78,7 +77,10 @@ func shape(record Object, absolute bool) error {
 		if previous, ok := retiredDefaults[k]; ok && v == previous {
 			continue
 		}
-		if !slices.ContainsFunc(fields, func(f struct{ name, fallback string }) bool { return f.name == k }) {
+		// Retain earlier saved credentials in place without exposing,
+		// importing or using them for new connections.
+		retired := k == "TEAM_CATALOGUE_URL" || k == "TEAM_CATALOGUE_TOKEN"
+		if !retired && !slices.ContainsFunc(fields, func(f struct{ name, fallback string }) bool { return f.name == k }) {
 			return invalid("存在未知配置项")
 		}
 		value, ok := v.(string)
@@ -214,11 +216,6 @@ func (s *Service) validate(snapshot *stationconfig.Snapshot) error {
 	}
 	if e := checkListeners(env); e != nil {
 		return e
-	}
-	if origin, token := env["TEAM_CATALOGUE_URL"], env["TEAM_CATALOGUE_TOKEN"]; origin != "" || token != "" {
-		if _, e := stationcases.NewPlatform(origin, token); e != nil {
-			return invalid("团队用例平台地址或令牌无效")
-		}
 	}
 	if _, e := stationimage.Sources(env["IMAGE_INTERNAL_BROWSE"], env["IMAGE_INTERNAL_DOWNLOAD"]); e != nil {
 		return invalid("内部镜像地址无效")

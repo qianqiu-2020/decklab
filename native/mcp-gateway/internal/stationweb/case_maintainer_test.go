@@ -52,7 +52,7 @@ func TestCaseLibraryManagersAndBoardBoundary(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want = tc.scope
-			for _, item := range [][2]string{{intro, ""}, {team + "?view=groups", ""}, {team, body}, {local, ""}, {local, `{"name":"demo","script":"true"}`}} {
+			for _, item := range [][2]string{{intro, ""}, {team + "?view=cases", ""}, {team, body}, {local, ""}, {local, `{"name":"demo","script":"true"}`}} {
 				r := request(item[0], item[1])
 				tc.auth(r)
 				r.Header.Set("X-DeckLab-Case-Maintainer", `{"serial":"other"}`)

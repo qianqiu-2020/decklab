@@ -18,7 +18,10 @@ import (
 )
 
 func pendingStation(t *testing.T) *apiFixture {
-	opts := Options{Base: t.TempDir(), Directory: t.TempDir()}
+	return pendingStationWithProfiles(t, nil)
+}
+func pendingStationWithProfiles(t *testing.T, profiles *Profiles) *apiFixture {
+	opts := Options{Base: t.TempDir(), Directory: t.TempDir(), Profiles: profiles}
 	v := virtualPort(t, opts.Directory, "demo")
 	s := newTestStation(t, opts)
 	if err := s.Scan(t.Context()); err != nil {
@@ -109,7 +112,11 @@ func (f *apiFixture) sendProbe(t *testing.T, id, serial string) {
 }
 func (f *apiFixture) answerIdentityProbe(t *testing.T, id, serial string) {
 	t.Helper()
-	wire := f.stagedProbe(t, id, false)
+	f.returnIdentity(t, f.stagedProbe(t, id, false), serial)
+}
+
+func (f *apiFixture) returnIdentity(t *testing.T, wire, serial string) {
+	t.Helper()
 	m := regexp.MustCompile(`[0-9a-f]{24}__`).FindString(wire)
 	if m == "" || !strings.Contains(wire, "HOST=") || strings.Contains(wire, "BOOT_MARKER_STATUS=") {
 		t.Fatal("unexpected identification script")

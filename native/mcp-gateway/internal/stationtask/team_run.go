@@ -275,11 +275,11 @@ func checkTeamAttachment(ctx context.Context, tx *sql.Tx, p teamRunPlan) error {
 func requireTeamBoardIdle(ctx context.Context, tx *sql.Tx, serial, originalTask string) error {
 	var busy bool
 	err := tx.QueryRowContext(ctx, `SELECT
-		EXISTS(SELECT 1 FROM board_input_owners WHERE serial=? AND state<>'released')
+		EXISTS(SELECT 1 FROM `+executionOwners+` WHERE serial=? AND state<>'released')
 		OR EXISTS(SELECT 1 FROM flash_resource_holds h WHERE h.task_id<>? AND (h.resource=? OR EXISTS (
 			SELECT 1 FROM task_flash_targets t JOIN flash_targets f ON f.id=t.target_id
 			WHERE t.task_id=h.task_id AND (f.serial=? OR f.serial IS NULL OR f.serial=''))))
-		OR EXISTS(SELECT 1 FROM tasks t WHERE t.id<>? AND t.state IN ('queued','running') AND t.kind NOT IN ('team-plan','case-plan')
+		OR EXISTS(SELECT 1 FROM tasks t WHERE t.id<>? AND t.state IN ('queued','running') AND t.kind NOT IN ('team-plan','case-plan','command-session')
 			AND (EXISTS (SELECT 1 FROM task_targets x LEFT JOIN connection_identities c ON x.connection_id=c.connection_id
 				WHERE x.task_id=t.id AND (x.serial=? OR c.serial=?))
 				OR EXISTS (SELECT 1 FROM task_board_targets x WHERE x.task_id=t.id AND x.serial=?)

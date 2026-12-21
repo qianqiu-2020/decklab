@@ -26,7 +26,12 @@ func TestTeamLibraryMaintenanceScope(t *testing.T) {
 	t.Setenv("DECKLAB_TEST_PLATFORM_URL", "")
 	t.Setenv("DECKLAB_TEST_PLATFORM_TOKEN_FILE", "")
 	f := apiStation(t, false)
-	for _, view := range []string{"cases", "groups", "members&id=1", "detail&id=1", "authoring", "plans"} {
+	for _, retired := range []string{"groups", "members", "retry"} {
+		if _, err := f.s.teamCatalogue(request{ctx: t.Context(), owner: true, q: map[string][]string{"view": {retired}}}); err == nil {
+			t.Fatalf("accepted removed view %s without a platform", retired)
+		}
+	}
+	for _, view := range []string{"cases", "detail&id=1", "authoring", "plans"} {
 		req := httptest.NewRequest("GET", "/api/team-test-cases?view="+view, nil)
 		req.Header.Set("X-DeckLab-Actor", "shared-agent/1234567890abcdef")
 		req.Header.Set("X-DeckLab-Owner", "0")
@@ -70,7 +75,7 @@ func TestCaseLibraryScopeBoundToActorAndBoard(t *testing.T) {
 		r.Header.Set("X-DeckLab-Case-Maintainer", `{"serial":"DEMO"}`)
 		return r
 	}
-	const groups = "team-test-cases?view=groups"
+	const catalogue = "team-test-cases?view=cases"
 	const plans = "team-test-cases?view=plans"
 	for _, path := range []string{plans, plans + "&key=demo&serial=DEMO&connection_id=c1"} {
 		got, err := parseRequest(makeRequest(path))
@@ -78,7 +83,7 @@ func TestCaseLibraryScopeBoundToActorAndBoard(t *testing.T) {
 			t.Fatalf("board grant cannot enumerate workstation plans: %s %v", path, err)
 		}
 	}
-	for _, path := range []string{groups, "board-test-cases", "team-test-cases?view=detail&key=demo&serial=DEMO"} {
+	for _, path := range []string{catalogue, "board-test-cases", "team-test-cases?view=detail&key=demo&serial=DEMO"} {
 		got, err := parseRequest(makeRequest(path))
 		if err != nil || !got.managesCases() || got.caseSerial != "DEMO" || got.owner {
 			t.Fatal(path, err)
@@ -90,13 +95,13 @@ func TestCaseLibraryScopeBoundToActorAndBoard(t *testing.T) {
 		}
 	}
 	for _, h := range []string{"Actor", "Device-Maintainer", "Grant-Generation"} {
-		r := makeRequest(groups)
+		r := makeRequest(catalogue)
 		r.Header.Del("X-DeckLab-" + h)
 		if _, e := parseRequest(r); e == nil {
 			t.Fatal("accepted without", h)
 		}
 	}
-	r := makeRequest(groups)
+	r := makeRequest(catalogue)
 	r.Header.Set("X-DeckLab-Actor", "web")
 	r.Header.Del("X-DeckLab-Grant-Generation")
 	r.Header.Del("X-DeckLab-Device-Maintainer")

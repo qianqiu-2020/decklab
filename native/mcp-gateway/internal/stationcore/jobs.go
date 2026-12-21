@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/stationtask"
 )
 
@@ -49,6 +50,7 @@ type job struct {
 	download             *controlledDownload
 	transfer             *stationtask.TransferAdmission
 	commandLog           *commandLog
+	leaseExpires         time.Time
 	transportUnavailable bool // positively known before command dispatch
 	automatic            bool
 	teamMonitor          bool
@@ -160,6 +162,32 @@ func (r request) only(allowed ...string) bool {
 }
 func (s *Station) submit(r request) (object, error) {
 	id, kind := text(r.data, "request_id"), text(r.data, "kind")
+	if value, set := r.data["login_os"]; set {
+		hint, ok := value.(string)
+		if kind != "identify" || !ok || !stationshell.LoginOS(hint) || id == "" || text(r.data, "connection_id") == "" || !r.only("login_os") {
+			return nil, problem(400, "login_os requires a standard identification on the current serial connection and a request ID")
+		}
+		if !r.owner && r.maintainerScope != "all" {
+			return nil, problem(403, "selecting a serial login system requires the owner or an all-device maintainer")
+		}
+	}
+	// Reject a mismatched channel before any specialized task can resolve
+	// hardware, stage an artifact or probe another transport.
+	if proof, ok := r.data["execution_lease"].(object); ok && proof["channel"] != nil {
+		if _, err := r.proof(); err != nil {
+			return nil, err
+		}
+	}
+	if value, present := r.data["command_session"]; present {
+		if _, valid := value.(bool); !valid || (kind != "serial-command" && kind != "adb-command" && kind != "ssh-command") || r.data["serial_case"] != nil {
+			return nil, problem(400, "command_session requires a serial, ADB or SSH command")
+		}
+	}
+	if value, present := r.data["new_session"]; present {
+		if _, valid := value.(bool); !valid || kind != "ssh-connect" || id == "" || text(r.data, "connection_id") == "" || text(r.data, "serial") == "" {
+			return nil, problem(400, "new_session requires ssh-connect, a request ID and an identified attachment")
+		}
+	}
 	if kind == "board-test" {
 		return s.submitCase(r)
 	}
@@ -192,10 +220,10 @@ func (s *Station) submit(r request) (object, error) {
 	}
 	if kind == "identify" {
 		if !(r.owner && r.actor == "web") && !(r.boardMaintainer() && caseAgent.MatchString(r.actor) && r.connection == "" &&
-			text(r.data, "connection_id") != "" && r.only() && (r.maintainerScope == "all" || text(r.data, "serial") != "")) {
+			text(r.data, "connection_id") != "" && r.only("login_os") && (r.maintainerScope == "all" || text(r.data, "serial") != "")) {
 			return nil, problem(403, "Identification requires the owner or a board maintainer on the current connection")
 		}
-		if !r.only("init_boot_marker", "association") {
+		if !r.only("init_boot_marker", "association", "login_os") {
 			return nil, problem(400, "invalid identification parameters")
 		}
 		if _, exists := r.data["request_id"]; !exists {
@@ -243,6 +271,10 @@ func (s *Station) submit(r request) (object, error) {
 	if e != nil {
 		return nil, e
 	}
+	channel := ""
+	if a.Proof != nil {
+		channel = a.Proof.Channel
+	}
 	var doc object
 	switch kind {
 	case "serial-command":
@@ -280,6 +312,17 @@ func (s *Station) submit(r request) (object, error) {
 	if e != nil {
 		return nil, e
 	}
+	if r.data["command_session"] == true {
+		if a.Proof == nil || a.Serial == "" || a.ConnectionID == "" || v.byPort() {
+			return nil, problem(423, "命令会话需要当前已识别板卡的执行占用")
+		}
+		a.CommandSession = true
+		// Pin the idempotency key to this reservation, never its token.
+		doc["command_session"] = object{"id": a.Proof.ID, "generation": a.Proof.Generation}
+	}
+	if channel != "" {
+		doc["channel_lease"] = object{"channel": channel, "id": a.Proof.ID, "generation": a.Proof.Generation}
+	}
 	a.InputDigest = digest
 	if digest == "" {
 		a.InputDigest, e = s.registry.Digest(r.ctx, doc)
@@ -304,7 +347,8 @@ func (s *Station) submit(r request) (object, error) {
 	if v.a.transfer.Load() != nil {
 		return nil, problem(423, "file transfer in progress")
 	}
-	if own := v.a.input.owner(); own != nil && !r.owns(own) {
+	remoteTerminal := v.b != nil && (kind == "ssh-connect" || kind == "adb-connect")
+	if own := v.a.input.owner(); !remoteTerminal && (channel == "" || channel == "serial") && own != nil && !r.owns(own) {
 		return nil, problem(423, "serial input already owned")
 	}
 	// Reserve before discovering the identity channel, without blocking the
@@ -320,6 +364,15 @@ func (s *Station) submit(r request) (object, error) {
 		}()
 	}
 	if j.prepare != nil {
+		if channel == "ssh" || channel == "adb" {
+			// A release must not invalidate the proof midway through the
+			// pre-admission identity probe. Renewal takes no input gate.
+			unlock, err := v.a.prepareRemote(channel, a.Proof.Generation)
+			if err != nil {
+				return nil, err
+			}
+			defer unlock()
+		}
 		if e = j.prepare(j); e != nil {
 			if j.transportUnavailable {
 				return object{"code": "transport-unavailable", "outcome": "not-issued"}, e
@@ -391,11 +444,22 @@ func (s *Station) cancelTask(r request) (object, error) {
 	if id == "" {
 		return nil, problem(400, "missing task ID")
 	}
-	if _, e := s.readJob(r, id); e != nil {
+	current, e := s.readJob(r, id)
+	if e != nil {
 		return nil, e
+	}
+	task := current["task"].(*stationtask.TaskReceipt)
+	if task.CommandSessionID != "" && task.State != "running" && task.State != "queued" {
+		return current, nil
 	}
 	changed, e := s.registry.Queue(r.ctx, stationtask.QueueRequest{Operation: "cancel", TaskID: id, Requester: r.actor})
 	if e != nil {
+		// The command may have finished and been archived between the read
+		// and cancellation. Re-read that ID, never the next active command.
+		var failure *stationtask.QueueFailure
+		if task.CommandSessionID != "" && errors.As(e, &failure) && failure.Status == 404 {
+			return s.readJob(r, id)
+		}
 		return nil, e
 	}
 	if changed {
@@ -471,7 +535,7 @@ func (j *job) configure(q *stationtask.Transition) {
 	if j.kind == "identify" || q.Event == "slot-binding" {
 		q.TerminalOpen = false
 		q.Identify = true
-		if q.Event != "fail" || q.Error != stationtask.SerialLoginRefused && q.Error != stationtask.ProbeDisabled {
+		if q.Event != "fail" || !stationtask.IdentifyError(q.Error) {
 			q.Error = ""
 		}
 	}

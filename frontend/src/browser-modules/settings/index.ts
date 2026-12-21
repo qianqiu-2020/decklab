@@ -357,7 +357,7 @@ function createView(api: View['api'], snapshot: SettingsSnapshot,
   for (const group of groups) {
     const [id, title] = group;
     if (id === 'advanced') titles.push(['devices', '设备偏好']);
-    if (groupParts(group, available).length) {
+    if (groupParts(group, available).length || (id === 'access' && actions.openTitanX)) {
       visibleGroups.push(group);
       titles.push([id, title]);
     }

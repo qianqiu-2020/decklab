@@ -1,6 +1,5 @@
-# Only packages shipping Edge include this block in their configure step.
-# Compare the running image, even on reinstall. dpkg may already have replaced
-# its directory entry on a previous upgrade while the old process kept working.
+# Compare the running image, including on reinstall or when retaining Edge.
+# dpkg may have replaced its directory entry while the old process kept working.
 (
   worker=decklab-titanx.service
   apply=decklab-titanx-boards.service
@@ -16,12 +15,20 @@
     "$edge"|"$edge (deleted)"|"$retained"|"$retained (deleted)") ;;
     *) echo "decklab: unrecognized TitanX process, leaving it unchanged" >&2; exit 0 ;;
   esac
-  if cmp -s "$edge" "$running"; then
-    echo "decklab: TitanX Edge kept running (code unchanged)"
-    exit 0
-  elif [ "$?" != 1 ]; then
-    echo "decklab: cannot compare TitanX Edge binaries, leaving it unchanged" >&2
-    exit 0
+  # A personal profile can be created while the old worker is still running.
+  # Check the running unit's credential, not the next prepared settings.
+  profile=/var/lib/decklab-workbench/titanx-personal.json
+  config=/proc/$pid/root/run/credentials/$worker/edge.yaml
+  if [ -f "$profile" ] && [ ! -L "$profile" ] && [ -f "$config" ] && [ ! -L "$config" ] &&
+     grep -Fxq 'backend: decklab-personal' "$config"; then
+    if [ ! -f "$edge" ]; then edge=$retained; fi
+    if cmp -s "$edge" "$running"; then
+      echo "decklab: TitanX Edge kept running (code unchanged)"
+      exit 0
+    elif [ "$?" != 1 ]; then
+      echo "decklab: cannot compare TitanX Edge binaries, leaving it unchanged" >&2
+      exit 0
+    fi
   fi
 
   # The existing one-shot can wait indefinitely. Respect service policy for
@@ -47,5 +54,5 @@
     echo "decklab: could not queue TitanX Edge update, check $apply" >&2
     exit 1
   fi
-  echo "decklab: TitanX Edge changed, queued $apply to restart it when idle"
+  echo "decklab: queued $apply to apply TitanX station changes when idle"
 )

@@ -6,9 +6,26 @@
 
 ## [Unreleased]
 
+## [1.19.204] - 2026-12-22
+
+### Added
+
+- 直连调试可单独预约串口、ADB 或 SSH。串口同一时间只允许一个写入者，ADB 和 SSH 可分别打开多个会话。刷机和 TitanX 计划继续独占整板。
+- 同一预约下的连续命令可归入一条会话记录。网页和 MCP 可逐条核对命令序号、退出状态和输出。长测可分页查询轮次摘要，按任务号等待状态变化，按游标读取新增刷机事件。
+- 接线指引支持 K1 MUSE Pi Pro 混搭预览。新增一体式通用托盘，加宽左前导轨。标准版和轻量版均可单独补打托盘和加强左侧板。
+
+### Changed
+
+- TitanX 工位统一使用个人设备接入，移除旧实验室注册、用例组和复测入口。已有个人绑定继续使用，旧任务保留本机回执。仅有实验室配置的工位请先处理完旧作业，再按[升级说明](docs/modules/titanx-workbench.md#从旧版升级)绑定个人设备。
+- 个人执行器发现连接失效时会刷新设备映射，重新核对板号后恢复订阅和能力上报。已经下发的操作不会自动重放。
+- 内网版配置组织镜像后，镜像商店默认显示组织镜像，并记住用户手动选择的来源。
+
 ### Fixed
 
 - 修复部分 Linux 工位升级后无法「重新连接串口」的问题。安装时会将旧包遗留的 `/usr/libexec/decklab` 目录从 `0775` 收紧到 `0755`，保留管理员指定的权限和更严格的设置。
+- 串口在系统启动后才接入时，可根据当前提示符继续识别，必要时为本次识别指定登录系统。缩短探测指令，加快显示下发进度。
+- 调整窗口大小后，空闲的串口 Shell 会同步行列数。自动识别、尺寸同步和后台采样会给前台用例及命令让行。
+- 修正 Bianbu 镜像版本排序，同系列的正式版和补丁版本排在候选版之前。
 
 ## [1.19.203] - 2026-12-21
 
@@ -1324,7 +1341,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.203...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.204...HEAD
+[1.19.204]: https://github.com/qianqiu-2020/decklab/compare/v1.19.203...v1.19.204
 [1.19.203]: https://github.com/qianqiu-2020/decklab/compare/v1.19.202...v1.19.203
 [1.19.202]: https://github.com/qianqiu-2020/decklab/compare/v1.19.201...v1.19.202
 [1.19.201]: https://github.com/qianqiu-2020/decklab/compare/v1.19.200...v1.19.201

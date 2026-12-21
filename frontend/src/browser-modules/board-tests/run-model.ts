@@ -1,4 +1,3 @@
-import type {RetryReference} from './team-catalogue';
 import type {Attempt, Confirmation} from '../tasks/recovery';
 
 export interface Round {
@@ -30,7 +29,7 @@ export interface BoardResult {
   platform_device?: string;
   platform_task_id?: number;
   platform_plan?: string;
-  retry_of?: RetryReference & {round: number};
+  retry_of?: {plan_id: string; job_id: string; record_id: string; round: number};
   completed_rounds?: number;
   total_rounds?: number;
   in_flight?: number;

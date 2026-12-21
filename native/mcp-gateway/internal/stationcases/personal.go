@@ -9,14 +9,6 @@ import (
 )
 
 func checkMode(cfg object) error {
-	if _, ok := cfg["mode"]; !ok {
-		for _, k := range []string{"mcp_token", "agent_key", "allow_plain_mqtt"} {
-			if _, has := cfg[k]; has {
-				return configError
-			}
-		}
-		return nil
-	}
 	if cfg["mode"] != "personal" || !strings.HasPrefix(str(cfg["node_id"]), "pc-") || len(str(cfg["node_id"])) <= 3 || len(stationconfig.ObjectAt(cfg, "slots")) == 0 {
 		return configError
 	}
@@ -55,7 +47,7 @@ func checkMode(cfg object) error {
 // LocalPersonalMapping checks the current private profile without contacting
 // TitanX. An Edge can claim a local script only for its matching active slot.
 func (p *Platform) LocalPersonalMapping(paths Workbench, serial string) (*Mapping, error) {
-	w, e := paths.readPersonal()
+	w, e := paths.Read()
 	if e != nil {
 		return nil, e
 	}
@@ -80,7 +72,7 @@ func (p *Platform) localPersonalMapping(w object, serial string) (*Mapping, erro
 // Index by physical serial. A paused slot remains in the index with a nil
 // mapping, so duplicate assignments cannot reactivate it.
 func (p *Platform) personalSlots(w object) (map[string]*Mapping, error) {
-	if p == nil || !p.personal || w["mode"] != "personal" {
+	if p == nil || p.token == "" || w["mode"] != "personal" {
 		return nil, configError
 	}
 	site, e := NewPersonal(str(w["api_url"]), str(w["mcp_token"]))

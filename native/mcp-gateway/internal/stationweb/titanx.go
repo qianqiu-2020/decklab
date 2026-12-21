@@ -44,20 +44,6 @@ func titanXStation(base string, link *Link) stationtitanx.Station {
 		}
 		return out, nil
 	}
-	s.Binding = func(ctx context.Context, item object) (object, error) {
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		q := url.Values{"adb_binding": {"1"}}
-		for _, k := range []string{"key", "serial", "connection_id"} {
-			q.Set(k, str(item, k))
-		}
-		data, status, e := link.query(ctx, "/api/hardware", q, ownerHeaders())
-		if e != nil || status != 200 {
-			return nil, unavailable
-		}
-		binding, _ := data["adb_binding"].(object)
-		return binding, nil
-	}
 	s.State = func(ctx context.Context) string {
 		if runtime.GOOS == "windows" {
 			raw, e := stationowner.ReadProcessReceipt(ctx, base)
@@ -102,7 +88,7 @@ func titanxBoardAction(body object) bool {
 	switch str(body, "action") {
 	case "titanx-status":
 	case "titanx-add-board":
-		allowed = append(allowed, "revision", "node_id", "lab_id", "serial", "project", "slot", "com")
+		allowed = append(allowed, "revision", "node_id", "serial", "slot")
 	case "titanx-maintain":
 		if !one(str(body, "operation"), "pause", "resume") {
 			return false
@@ -122,9 +108,9 @@ func titanxBoardAction(body object) bool {
 func titanxBoardStatus(data object) object {
 	out := object{}
 	for _, k := range []string{
-		"configured", "personal", "node_id", "lab_id", "slots", "first_com", "revision", "paused_slots",
+		"configured", "personal", "personal_supported", "node_id", "slots", "revision", "paused_slots",
 		"applied_slots", "worker_state", "registered", "reported_slots", "board_states", "local_board_states",
-		"reported_channels", "platform_state", "next_slot", "default_project", "available_boards",
+		"reported_channels", "platform_state", "next_slot", "available_boards",
 	} {
 		if v, ok := data[k]; ok {
 			out[k] = v
@@ -138,7 +124,7 @@ func titanxBoardStatus(data object) object {
 
 func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body object, owner bool) bool {
 	action := str(body, "action")
-	if !one(action, "titanx-status", "titanx-labs", "titanx-initialize", "titanx-add-board", "titanx-maintain") {
+	if !one(action, "titanx-status", "titanx-initialize", "titanx-add-board", "titanx-maintain") {
 		return false
 	}
 	if s.cfg.Settings.Applying() {
@@ -162,7 +148,17 @@ func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body obj
 		failure(w, 409, "此入口需要在单机 DeckLab 上安装含 TitanX 组件的工位包", "")
 		return true
 	}
-	if cfg, ok := body["configuration"].(object); action == "titanx-initialize" && ok && cfg["mode"] == "personal" && !stationtitanx.SupportsPersonal(worker) {
+	if action == "titanx-initialize" {
+		if cfg, _ := body["configuration"].(object); cfg["mode"] != "personal" {
+			failure(w, 400, "请使用 TitanX 个人设备接入", "")
+			return true
+		}
+	}
+	// An old component must not gain new assignments. Keep the original
+	// owner and maintainer checks for pausing and disconnecting.
+	supported := stationtitanx.SupportsPersonal(worker)
+	if !supported && action != "titanx-status" &&
+		!(action == "titanx-maintain" && one(str(body, "operation"), "disconnect", "pause")) {
 		failure(w, 409, "请先更新支持个人设备的 TitanX 组件", "")
 		return true
 	}
@@ -175,13 +171,15 @@ func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body obj
 	var invalid *stationtitanx.Error
 	switch {
 	case e == nil:
+		if !supported {
+			data["personal_supported"] = false
+		}
 		if !owner {
 			reply(w, 200, titanxBoardStatus(data))
 			return true
 		}
-		if action == "titanx-status" && data["personal"] != true && !stationtitanx.SupportsPersonal(worker) {
-			delete(data, "personal_setup")
-			data["personal_supported"] = false
+		if warning := station.WorkerWarning(ctx, s.cfg.Store); warning != "" {
+			data["worker_warning"] = warning
 		}
 		reply(w, 200, data)
 	case errors.As(e, &invalid):

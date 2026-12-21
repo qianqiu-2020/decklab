@@ -1100,14 +1100,15 @@ async function until(check, description) {
     const liveLoginRun = () => ({...loginRun, state:'running', current_case:desktopCase.id,
       login:{desktop_handoff:true}, results:loginRun.results.slice(0,1)});
     const teamId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
-    const teamCase = {id:7, name:'验证桌面服务', code:'FIXTURE-7', automated:true, review_status:2, runnable:true,
+    const teamCase = {id:7, name:'验证桌面服务', code:'FIXTURE-7', personal:true, automated:true, review_status:2, runnable:true,
+      execution_mode:'script', target:'board', script_sha256:'c'.repeat(64),
       prerequisite:'可读取系统服务', steps:[{command:'true', expected:'退出码为 0'}]};
-    const visualCase = {...teamCase, id:8, code:'FIXTURE-8', name:'验证语言搜索', personal:true,
+    const visualCase = {...teamCase, id:8, code:'FIXTURE-8', name:'验证语言搜索', target:'desktop', script_sha256:undefined,
       execution_mode:'ai_visual', visual_sha256:'a'.repeat(64), desktop_access:'allowed',
       prerequisite:'首次启动', steps:[{command:'搜索语言', expected:'出现匹配项'}]};
     const visualTaskId = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
     const teamTask = {id:teamId, kind:'team-plan', state:'completed', progress:{total:2}, result:{source:'titanx',
-      case_name:teamCase.name, platform_device:'fixture-board', platform_task_id:19, completed_rounds:2,
+      case_name:teamCase.name, personal:true, platform_device:'fixture-board', platform_task_id:19, completed_rounds:2,
       recent_rounds:[{round:1,status:'passed'}, {round:2,status:'passed'}]}};
     const visualTask = {...teamTask, id:visualTaskId, progress:{total:1},
       result:{...teamTask.result, personal:true, execution_mode:'ai_visual', platform_task_id:20,
@@ -1153,10 +1154,6 @@ async function until(check, description) {
       const url = new URL(typeof input === 'string' ? input : input.url, location.origin);
       if (url.pathname === '/api/team-test-cases') {
         const view = url.searchParams.get('view');
-        if (view === 'groups')
-          return Promise.resolve(Response.json({configured:true, groups:[{id:3, name:'桌面验证'}]}));
-        if (view === 'members' && url.searchParams.get('id') === '3')
-          return Promise.resolve(Response.json({configured:true, members:[{...teamCase, order:1, times:2}]}));
         if (view === 'detail' && url.searchParams.get('id') === '7' &&
             url.searchParams.get('serial') === 'DEMO-002' && url.searchParams.get('connection_id'))
           return Promise.resolve(Response.json({configured:true, case:teamCase, mapped:true}));
@@ -1172,7 +1169,7 @@ async function until(check, description) {
             phase:'execute', exit_code:0, command:'true', stdout:'fixture-stdout-' + round, stderr:'fixture-stderr-' + round}],
             logs:['fixture-platform-log-' + round], serial:{data:'fixture-UART-' + round}}));
         }
-        if (!view) return Promise.resolve(Response.json({configured:true, page:1, page_size:20, total:2, cases:[teamCase,visualCase]}));
+        if (!view) return Promise.resolve(Response.json({configured:true, personal:true, page:1, page_size:20, total:2, cases:[teamCase,visualCase]}));
         return Promise.resolve(Response.json({error:'TitanX 读取参数不匹配'}, {status:400}));
       }
       if (url.pathname === '/api/task-start' && options?.method === 'POST') {
@@ -1421,15 +1418,11 @@ async function until(check, description) {
   })()`));
   await evaluate(`document.querySelector('#device-agent-replay button[type=submit]').click()`);
   await evaluate(`document.querySelector('#board-tests-team-tab').click()`);
-  await until(() => evaluate(`!!document.querySelector('#board-tests-team-group option[value="3"]') &&
-    !!document.querySelector('#board-tests-team-list button')`), 'TitanX team cases and groups loaded');
+  await until(() => evaluate(`!document.querySelector('#board-tests-team-group') &&
+    document.querySelectorAll('#board-tests-team-list button').length === 2`), 'TitanX personal catalogue loaded');
   await evaluate(`document.querySelectorAll('#board-tests-team-list button')[1].click()`);
   await until(() => evaluate(`document.querySelector('#board-tests-team-detail').textContent.includes('允许 Agent 使用桌面') &&
     !document.querySelector('.team-run-actions')`), 'a disabled desktop never offers a visual run');
-  await evaluate(`const group = document.querySelector('#board-tests-team-group');
-    group.value = '3'; group.dispatchEvent(new Event('change'));`);
-  await until(() => evaluate(`document.querySelector('#board-tests-team-list button small')?.textContent.includes('顺序 1 · 2 次')`),
-    'TitanX group member is listed in execution order');
   await evaluate(`document.querySelector('#board-tests-team-list button').click()`);
   await until(() => evaluate(`document.querySelector('#board-tests-team-detail h3')?.textContent === '验证桌面服务' &&
     document.querySelector('#board-tests-team-detail').textContent.includes('退出码为 0')`), 'TitanX prerequisites and steps');
@@ -1459,8 +1452,6 @@ async function until(check, description) {
   await evaluate(`(() => {
     window.demoVisualAllowed = true;
     document.querySelector('#board-tests-team-tab').click();
-    const group = document.querySelector('#board-tests-team-group');
-    group.value = ''; group.dispatchEvent(new Event('change'));
   })()`);
   await until(() => evaluate(`document.querySelectorAll('#board-tests-team-list button').length === 2`), 'team case list refreshed');
   await evaluate(`document.querySelectorAll('#board-tests-team-list button')[1].click()`);

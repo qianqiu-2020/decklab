@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"decklab/mcp-gateway/internal/stationlease"
 	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/strictjson"
 )
@@ -55,6 +56,7 @@ const maxBoardResultBytes = 65536
 var boardUSBPort = regexp.MustCompile(`^(?:[1-9][0-9]*-[1-9][0-9]*(?:\.[1-9][0-9]*)*|win-[0-9a-f]{32})$`)
 
 type boardAdmission struct {
+	CommandSession       bool `json:"command_session,omitempty"`
 	IdentifyMaintainer   bool `json:"identify_maintainer,omitempty"`
 	SerialCaseMaintainer bool `json:"serial_case_maintainer,omitempty"`
 	desktopAdmission
@@ -94,6 +96,10 @@ type boardTransition struct {
 }
 
 type boardTaskBinding struct {
+	LeaseChannel         string                  `json:"lease_channel,omitempty"`
+	SessionName          string                  `json:"session_name,omitempty"`
+	CommandSessionID     string                  `json:"command_session_id,omitempty"`
+	CommandIndex         int64                   `json:"command_index,omitempty"`
 	IdentifyMaintainer   bool                    `json:"identify_maintainer,omitempty"`
 	SerialCaseMaintainer bool                    `json:"serial_case_maintainer,omitempty"`
 	Port                 *PortTarget             `json:"managed_port,omitempty"`
@@ -145,6 +151,18 @@ func validBoardCommandPort(kind, port, serial string) bool {
 }
 
 func (binding boardTaskBinding) valid(serial, kind string) bool {
+	if binding.SessionName != "" && !stationlease.ValidSessionName(binding.LeaseChannel, binding.SessionName) {
+		return false
+	}
+	if ch := binding.LeaseChannel; ch != "" && (!stationlease.ValidChannel(ch) || kind != ch+"-command" ||
+		binding.LeaseID == "" || serial == "" || binding.Port != nil || binding.CaseRun != nil) {
+		return false
+	}
+	if (binding.CommandSessionID != "" || binding.CommandIndex != 0) &&
+		(!taskReceiptID.MatchString(binding.CommandSessionID) || binding.CommandIndex < 1 || binding.LeaseID == "" ||
+			!remoteBoardCommand(kind) && kind != serialBoardTask || serial == "" || binding.Port != nil || binding.CaseRun != nil) {
+		return false
+	}
 	if binding.IdentifyMaintainer && (kind != uartIdentifyKind || binding.Identify == nil || binding.Identify.BootMarker != "" || binding.Identify.ResetSlot != "" || binding.Association != nil) ||
 		binding.SerialCaseMaintainer && (kind != serialBoardTask || binding.Port == nil) {
 		return false
@@ -233,6 +251,23 @@ func boardResources(serial, port string) []string {
 	return resources
 }
 
+// A channel-scoped SSH command borrows USB only until it has verified
+// the host key and opened the SSH transport. The port is still recorded
+// in the original binding and receipt. Whole-board jobs retain all holds.
+func commandResources(serial, port, channel, lease string, issued bool) []string {
+	if issued && channel == "ssh" {
+		port = ""
+	}
+	resources := boardResources(serial, port)
+	if channel != "" {
+		resources[0] = channelResource(serial, channel, lease)
+		if port != "" {
+			resources[1] += ":" + lease
+		}
+	}
+	return resources
+}
+
 // A lease can expire while checking a request. Its transition to recovery may
 // commit even though the task is denied. Only check it before any task writes.
 func boardTransaction[T any](ctx context.Context, db *sql.Conn, run func(*sql.Tx) (T, error)) (T, error) {
@@ -250,8 +285,10 @@ func boardTransaction[T any](ctx context.Context, db *sql.Conn, run func(*sql.Tx
 	return value, err
 }
 
-const boardSavedRequest = `SELECT r.task_id,r.input_digest,t.kind FROM flash_requests AS r
-	JOIN tasks AS t ON t.id=r.task_id WHERE r.actor=? AND r.request_id=?`
+const boardSavedRequest = `SELECT coalesce(c.id,r.task_id),r.input_digest,coalesce(c.kind,t.kind) FROM flash_requests AS r
+	JOIN tasks AS t ON t.id=r.task_id
+	LEFT JOIN command_steps c ON c.session_id=t.id AND c.request_id=r.request_id AND c.result IS NOT NULL
+	WHERE r.actor=? AND r.request_id=?`
 
 const boardSingleTarget = `task_targets x ON x.task_id=t.id
 	AND (SELECT count(*) FROM task_targets WHERE task_id=t.id)=1`
@@ -292,6 +329,18 @@ func boardValidateTarget(ctx context.Context, tx *sql.Tx, serial, connection str
 }
 
 func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktopAdmissionResult, error) {
+	channel, lease := "", ""
+	if req.Proof != nil {
+		channel, lease = req.Proof.Channel, req.Proof.ID
+	}
+	if channel != "" && (!stationlease.ValidChannel(channel) || req.Kind != channel+"-command" || req.Serial == "" ||
+		req.Port != nil || req.CaseRun != nil) {
+		return desktopAdmissionResult{}, deniedBoardLease("stale-lease")
+	}
+	if req.CommandSession && (!remoteBoardCommand(req.Kind) && req.Kind != serialBoardTask ||
+		req.Serial == "" || req.ConnectionID == "" || req.Port != nil || req.CaseRun != nil || req.Proof == nil) {
+		return desktopAdmissionResult{}, &QueueFailure{400, "command sessions require a board command and its lease"}
+	}
 	if req.IdentifyMaintainer && (req.Kind != uartIdentifyKind || !boardGrantActor.MatchString(req.Actor) || req.Identify == nil ||
 		req.Identify.BootMarker != "" || req.Identify.ResetSlot != "" || req.Association != nil) {
 		return desktopAdmissionResult{}, invalidUARTIdentify
@@ -481,11 +530,14 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		}
 		// An unidentified UART has no board lease. Its previous slot
 		// occupant's lease was checked along with its identity above.
+		var sessionName string
 		if req.SlotControl == nil && req.Serial != "" {
-			if control || shell || terminalOpenTaskKind(req.Kind) || req.Kind == uartIdentifyKind || req.Kind == serialRescueKind {
+			if terminalOpenTaskKind(req.Kind) && req.Identify == nil {
+				err = checkTerminalLease(ctx, tx, req.Serial, req.Actor, client, req.Proof, now)
+			} else if control || shell || terminalOpenTaskKind(req.Kind) || req.Kind == uartIdentifyKind || req.Kind == serialRescueKind {
 				err = checkControlLease(ctx, tx, req.Serial, req.Actor, client, req.Proof, now)
 			} else {
-				err = requireBoardLease(ctx, tx, req.Serial, req.Actor, client, req.Proof, now)
+				sessionName, err = verifyCommandLease(ctx, tx, req.Serial, req.ConnectionID, req.Kind, req.Actor, client, req.Proof, now)
 			}
 			if err != nil {
 				return reply, err
@@ -500,7 +552,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return reply, err
 		}
-		resources := boardResources(req.Serial, req.USBPort)
+		resources := commandResources(req.Serial, req.USBPort, channel, lease, false)
 		if req.Port != nil {
 			resources = req.Port.resources(req.ConnectionID)
 		} else if req.SerialRescue != nil {
@@ -526,6 +578,10 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			resources = req.Identify.resources(identified, req.ConnectionID)
 		} else if req.SlotControl != nil {
 			resources = req.SlotControl.resources(req.ConnectionID)
+		} else if channel != "" || terminalOpenTaskKind(req.Kind) {
+			if err := checkOperationHolds(ctx, tx, req.Serial, "", "", ""); err != nil {
+				return reply, err
+			}
 		} else if err := checkBoardHolds(ctx, tx, req.Serial); err != nil {
 			return reply, err
 		} else if req.DownloadUSBOnly {
@@ -535,9 +591,12 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 				return reply, err
 			}
 		}
-		if req.USBPort != "" && !strings.HasPrefix(req.USBPort, "win-") {
-			endpoint := strings.Replace(req.USBPort, "-", ".", 1)
-			if blocker, err := flashEndpointHolder(ctx, tx, endpoint, ""); err != nil {
+		if req.USBPort != "" {
+			query := usbHoldQuery{port: req.USBPort}
+			if stationlease.SharedChannel(channel) {
+				query.serial, query.connection = req.Serial, req.ConnectionID
+			}
+			if blocker, err := query.holder(ctx, tx); err != nil {
 				return reply, err
 			} else if blocker != "" {
 				return reply, &resourceTaskConflict{QueueFailure: &QueueFailure{423, "board or USB endpoint is reserved by another task"}, TaskID: blocker}
@@ -564,7 +623,13 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			Association: association, SerialRescue: req.SerialRescue, USBOnly: req.DownloadUSBOnly, Port: req.Port,
 			IdentifyMaintainer: req.IdentifyMaintainer, SerialCaseMaintainer: req.SerialCaseMaintainer}
 		if req.Proof != nil {
-			accepted.LeaseID, accepted.LeaseRevision = req.Proof.ID, req.Proof.Generation
+			accepted.LeaseID, accepted.LeaseRevision, accepted.LeaseChannel = req.Proof.ID, req.Proof.Generation, channel
+			accepted.SessionName = sessionName
+		}
+		if req.CommandSession {
+			if err := appendCommand(ctx, tx, req, client, plan.TaskID, now, &accepted); err != nil {
+				return reply, err
+			}
 		}
 		binding, err := json.Marshal(accepted)
 		if err != nil {
@@ -665,6 +730,7 @@ type adbBoardReceipt struct {
 	FinishedAt           *float64           `json:"finished_at"`
 	TransportID          *string            `json:"transport_id"`
 	TransportEngine      string             `json:"transport_engine"`
+	TransportReused      *bool              `json:"transport_reused,omitempty"`
 	StdoutTruncatedBytes *uint64            `json:"stdout_truncated_bytes"`
 	StderrTruncatedBytes *uint64            `json:"stderr_truncated_bytes"`
 	ADBExitCode          *int               `json:"adb_exit_code"`
@@ -761,7 +827,7 @@ func readBoardResult(raw json.RawMessage) (parsed boardResult, err error) {
 	if !canonicalBoardReceiptFields(remote) || decoder.Decode(&parsed.receipt) != nil ||
 		!parsed.receipt.remoteBoardEvidence.valid() || len(raw) > maxBoardResultBytes && parsed.receipt.InputSize == nil ||
 		parsed.kind == sshBoardTask && parsed.receipt.ADBExitCode != nil ||
-		parsed.kind == adbBoardTask && (parsed.receipt.SSHExitCode != nil || parsed.receipt.LoginSource != "") ||
+		parsed.kind == adbBoardTask && (parsed.receipt.SSHExitCode != nil || parsed.receipt.LoginSource != "" || parsed.receipt.TransportReused != nil) ||
 		!validReceiptCommand(parsed.receipt.Command, parsed.receipt.CommandHMAC) ||
 		len(parsed.receipt.Stdout) > 3*4096 || len(parsed.receipt.Stderr) > 3*4096 {
 		return parsed, invalid
@@ -970,12 +1036,14 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 				if err := binding.Port.validate(ctx, tx, connection, req.TaskID); err != nil {
 					return false, err
 				}
-			} else if req.Proof == nil || req.Proof.ID != binding.LeaseID || req.Proof.Generation != binding.LeaseRevision {
+			} else if req.Proof == nil || req.Proof.ID != binding.LeaseID || req.Proof.Generation != binding.LeaseRevision || req.Proof.Channel != binding.LeaseChannel {
 				return false, &QueueFailure{423, "board execution lease no longer matches the accepted task"}
 			} else if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
 				return false, err
-			} else if err := requireBoardLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {
+			} else if name, err := verifyCommandLease(ctx, tx, serial, connection, row.Kind, actor, client, req.Proof, now); err != nil {
 				return false, err
+			} else if name != binding.SessionName {
+				return false, deniedBoardLease("stale-lease")
 			}
 			for _, name := range resources {
 				var held int
@@ -1046,7 +1114,8 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 						*savedReceipt.SerialWindow.StartOff != *parsed.receipt.SerialWindow.StartOff) {
 					return false, &QueueFailure{409, "board receipt serial window changed"}
 				}
-				if row.Kind == sshBoardTask && binding.Issued && !reflect.DeepEqual(savedReceipt.TransportID, parsed.receipt.TransportID) {
+				if row.Kind == sshBoardTask && binding.Issued && (!reflect.DeepEqual(savedReceipt.TransportID, parsed.receipt.TransportID) ||
+					!reflect.DeepEqual(savedReceipt.TransportReused, parsed.receipt.TransportReused)) {
 					return false, &QueueFailure{409, "SSH receipt identity channel changed"}
 				}
 				if row.Kind == sshBoardTask && (binding.Issued || savedReceipt.LoginSource != "") && savedReceipt.LoginSource != parsed.receipt.LoginSource {
@@ -1087,6 +1156,15 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 			outcome = "not-issued"
 		case "issue":
 			outcome = "issued"
+			if binding.LeaseChannel == "ssh" && binding.USBPort != "" {
+				// The verified SSH transport now carries all command I/O.
+				// Change the temporary hold in the dispatch transaction so
+				// crash recovery sees either the complete old or new set.
+				if _, err := tx.ExecContext(ctx, `DELETE FROM flash_resource_holds
+					WHERE task_id=? AND state='active' AND resource=?`, req.TaskID, "board-test-usb:"+binding.USBPort+":"+binding.LeaseID); err != nil {
+					return false, err
+				}
+			}
 			if row.Kind == sshEnableKind {
 				if _, err := tx.ExecContext(ctx, `INSERT INTO events (serial,ts,actor,action,detail)
 					VALUES (?,?,?,'ssh-enable',?)`, serial, now, actor, req.TaskID); err != nil {
@@ -1155,6 +1233,11 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 			if err := finishBoardHolds(ctx, tx, req.TaskID, now, confirmed || (!binding.Issued && !staged && row.Outcome == "not-issued")); err != nil {
 				return false, err
 			}
+			if binding.CommandSessionID != "" && state == "completed" && outcome == "observed" && confirmed && parsed.receipt.ExitCode != nil {
+				if err := archiveCommand(ctx, tx, req.TaskID, binding, *parsed.receipt.ExitCode); err != nil {
+					return false, err
+				}
+			}
 		}
 		return true, nil
 	})
@@ -1203,7 +1286,7 @@ func recoverStationTasks(ctx context.Context, db *sql.Conn, desktopEnabled bool,
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT t.id,t.kind,t.state,t.result,d.document,x.serial
 			FROM tasks t LEFT JOIN flash_details d ON d.task_id=t.id LEFT JOIN `+boardSingleTarget+`
-			WHERE t.state IN ('queued','running')`)
+			WHERE t.state IN ('queued','running') AND t.kind<>'command-session'`)
 		if err != nil {
 			return 0, err
 		}

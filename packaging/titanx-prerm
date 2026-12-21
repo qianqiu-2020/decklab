@@ -2,6 +2,6 @@
 set -e
 
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-  deb-systemd-invoke stop decklab-titanx-boards.path decklab-titanx.path decklab-titanx-boards.service decklab-titanx.service
-  deb-systemd-helper disable decklab-titanx.path decklab-titanx-boards.path >/dev/null
+  deb-systemd-invoke stop decklab-titanx-boards.path decklab-titanx-boards.service decklab-titanx.service
+  deb-systemd-helper disable decklab-titanx-boards.path >/dev/null
 fi

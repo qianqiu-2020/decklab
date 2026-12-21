@@ -57,8 +57,14 @@ decklabctl --device riscv-118 operation-cancel 操作ID
 取消上传后还须通过传输流程的 abort 释放预留。详见 [串口事务](console-transactions.md)。
 
 需要连续操作而不让其他 agent 插入串口输入时，可用同一 `--actor` 执行 `input-claim`，
-完成后用返回的占用 ID 执行 `input-release`。默认输入仍共享；占用不影响输出读取或独立 SSH。
-网页可以人工接管，撤销 agent 令牌也会释放占用。不同 agent 工作流应使用不同 actor；
+完成后用返回的占用 ID 执行 `input-release`。未占用时，每次串口写入仍互斥。占用后只有持有者可以写入，其他人仍可读取输出或使用独立 SSH。
+
+`decklabctl --device fixture-a input-owner` 查询整板及命令通路的预约。加 `--channel adb` 可查看 `channel_owners.adb` 下的所有会话。加 `--channel ssh --session-name monitor` 可在 `input_owner` 中查看当前调用者的 `monitor` 会话，其他 SSH 会话仍列在 `channel_owners.ssh`。
+
+串口只允许一个写入者，ADB 和 SSH 都允许同板多个会话并行。仅查看输出无需申请预约。直连 MCP 代理可[只预约一条命令通路](mcp.md#选择占用范围)。网页的串口页会显示串口预约，ADB 和 SSH 的预约在「输入选项」内。网页只能在核实原工作停止后按原代次恢复，不能把命令预约直接接管为键盘输入。
+需要另开交互终端时，使用 `decklabctl --device fixture-a task-start ssh-connect --new-session --request-id ssh-monitor-01`，按原任务查 `result.sid`。新终端不会被默认 SSH 连接自动复用。ADB 用 `task-start adb-connect`，每个新请求独立开一个终端。
+
+网页可以人工接管串口键盘，撤销 agent 令牌也会释放键盘占用。命令预约被撤销后需核实恢复。不同 agent 工作流应使用不同 actor，
 网页仍使用人工 actor，但输入占用另外区分网页客户端；另一页需显式接管后才能写入。
 占用、释放和接管状态通过串口实时流同步，板子没有输出也会更新；轮询作为回退。
 “网页链接（全部设备）”与“此设备链接（全站权限）”均提供全站网页访问；后者只额外指定默认打开的设备，不缩小权限。
@@ -204,6 +210,12 @@ decklabctl --device musepi2 boot-compare --baseline-device riscv-118 \
 输出的 `counts` 是新增、缺少和变化行数；`clues` 仅列目标启动中新出现的错误或超时关键词，
 `rows` 给出左右行号及上下文。比对忽略归档时间戳和内核相对计时，不会改写原始日志；
 每侧上限 4 MiB / 12000 行，展示差异最多 1500 行。
+
+## 连续执行与查看回执
+
+对同一块板做一系列独立检查时，可用 [MCP 命令会话](mcp.md#在同一块板上连续执行命令)。每条命令都核对当前授权、连接和板卡占用。命令会话编号只能用于查询，无法授予板卡权限。网页的“任务”按会话显示，展开可分页查看并打开单条回执。
+
+已安装的客户端也可用 `decklabctl task <会话号> --commands-after 0 --commands-limit 20` 查看第一页，再用 `decklabctl task <命令号>` 核对单条结果。Windows 使用 `decklabctl.cmd`。查询时须使用能看到原任务的授权。
 
 ## 交互式会话
 

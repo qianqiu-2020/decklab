@@ -165,7 +165,7 @@ func TestSettingsExternalDocumentsAndLiveChanges(t *testing.T) {
 	}
 	t.Setenv("DECKLAB_PROFILES", path)
 	s := stationcore.NewSettings(d, "web")
-	change := patch(doc{"TEAM_CATALOGUE_URL": "https://example.test", "TEAM_CATALOGUE_TOKEN": "fixture-token", "FLASH_K3_USB_SPEED": "usb2", "IMAGE_RAPIDGZIP": "1"}, nil)
+	change := patch(doc{"FLASH_K3_USB_SPEED": "usb2", "IMAGE_RAPIDGZIP": "1"}, nil)
 	saved := api(t, s, policy{}, edit(s.Revision(), change), 200)
 	snapshot := api(t, s, policy{}, nil, 200)
 	if snapshot["active_revision"] != saved["revision"] || snapshot["revision"] != saved["revision"] {
@@ -268,6 +268,36 @@ func TestUnknownSettingsAreRejected(t *testing.T) {
 		}
 		if stationcore.NewSettings(d, "web").Err() == nil {
 			t.Fatal("non-default or unrecognized backend configuration silently treated as local")
+		}
+	}
+}
+
+func TestRetiredTeamSettingsAreInert(t *testing.T) {
+	d := t.TempDir()
+	file := stationconfig.Path(d)
+	legacy := doc{"TEAM_CATALOGUE_URL": "https://retired.example.test", "TEAM_CATALOGUE_TOKEN": "unused-fixture"}
+	data, _ := json.Marshal(patch(legacy, doc{}))
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := stationcore.NewSettings(d, "web")
+	for _, req := range []doc{nil, {"action": "export", "include_secrets": true}} {
+		raw, _ := json.Marshal(api(t, s, policy{}, req, 200))
+		if bytes.Contains(raw, []byte("TEAM_CATALOGUE_")) || bytes.Contains(raw, []byte("unused-fixture")) || bytes.Contains(raw, []byte("retired.example.test")) {
+			t.Fatal("obsolete credentials exposed")
+		}
+	}
+	for k, v := range legacy {
+		if _, ok := s.Environment()[k]; ok {
+			t.Errorf("%s remains active", k)
+		}
+		api(t, s, policy{}, edit(s.Revision(), patch(doc{k: v}, nil)), 400)
+	}
+	api(t, s, policy{}, edit(s.Revision(), patch(doc{"BAUD": "9600"}, nil)), 200)
+	saved, err := stationconfig.Saved(file)
+	for k, v := range legacy {
+		if err != nil || stationconfig.ObjectAt(saved, "environment")[k] != v {
+			t.Fatalf("unrelated edit discarded %s", k)
 		}
 	}
 }

@@ -162,6 +162,9 @@
   .probe-settings-dialog .probe-effect{font-size:13px;margin:0 0 14px;color:var(--ink)}
   #probe-settings-login{padding:12px 14px;background:var(--surface-2);border-radius:8px;font-size:13px}
   #probe-settings-login p{margin:4px 0 0}
+  .probe-login-once{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:12px 0 6px}
+  .probe-login-system{min-width:0;max-width:100%;padding:7px 10px;border:1px solid var(--line-strong);
+    border-radius:8px;background:var(--surface);color:var(--ink);font:inherit}
   #probe-settings-default summary{cursor:pointer;margin-top:12px;font-size:13px}
   .probe-settings-dialog .probe-actions{border-top:1px solid var(--line);margin-top:18px;padding-top:14px}
   #probe-settings-default-command{max-height:12rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -368,6 +371,7 @@
   .action-menu button{width:100%;min-height:34px;justify-content:flex-start;text-align:left;
     white-space:normal;padding:7px 10px}
   .action-menu hr{width:100%;margin:4px 0;border:0;border-top:1px solid var(--line)}
+  #input-options-menu button{overflow-wrap:anywhere;flex-shrink:0}
   .action-menu label{padding:8px 10px;white-space:normal}
   .action-menu .terminal-font-option{display:flex;align-items:center;justify-content:space-between;gap:12px}
   .action-menu #b-identify{background:transparent;border-color:transparent}
@@ -1370,8 +1374,8 @@
     .hint{display:none}
   }
   @media(max-width:1000px){
-    .console-layout.records-open:has(#record-panel-usage:not([hidden]))>.console-main{display:none}
-    .console-layout.records-open:has(#record-panel-usage:not([hidden]))>.records{flex:1;min-height:0;max-height:none}
+    .console-layout.records-open:has(#record-panel-usage:not([hidden]),#record-panel-tasks:not([hidden]) .task-command-history)>.console-main{display:none}
+    .console-layout.records-open:has(#record-panel-usage:not([hidden]),#record-panel-tasks:not([hidden]) .task-command-history)>.records{flex:1;min-height:0;max-height:none}
   }
   @media(prefers-reduced-motion:reduce){button,.dev{transition:none}}
 
@@ -1397,6 +1401,12 @@
   .task-card-actions{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center}
   .task-card-actions:empty{display:none}
   .task-card-actions>button{white-space:nowrap}
+  .task-command-summary{margin-top:6px;font-size:13px;font-variant-numeric:tabular-nums}
+  .task-command-history{min-width:0}
+  .task-command-history .command-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);padding:9px 0}
+  .task-command-history .command-row>span{flex:1 1 150px;min-width:0;overflow-wrap:anywhere}
+  .task-command-history .command-row small{display:block;margin-top:3px;font-variant-numeric:tabular-nums}
+  .task-command-history .pager{flex-wrap:wrap;margin:4px 0 0}
   .task-progress{display:block;width:100%;height:5px;margin-top:8px;accent-color:var(--accent)}
 
 
@@ -1641,6 +1651,7 @@
 @media(max-width:520px){
   .serial-identify-dialog li{grid-template-columns:minmax(0,1fr) auto}
   .serial-identify-dialog li button{grid-area:1/2}
+  .serial-identify-dialog li .probe-login-system{grid-area:1/2}
   .serial-identify-status{grid-column:1/-1}
 }
 .usb-topology-actions,.usb-topology-filter,.usb-topology-node{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -1703,13 +1714,13 @@
   --board-color:var(--ink-3);min-height:0;border:1px solid var(--line);border-radius:5px;
   background:var(--surface-2);color:var(--ink-2)}
 /* TitanX uses the same tabs, fields and surface colors as the device tools. */
-.case-toolbar,.tx-heading,.team-pagination,.team-run-actions,.tx-labs {
+.case-toolbar,.tx-heading,.team-pagination,.team-run-actions {
   display:flex; align-items:center; gap:10px; flex-wrap:wrap;
 }
 .case-toolbar>button,.tx-heading button,#titanx-title { display:inline-flex; align-items:center; gap:7px; }
 #titanx-setup { width:min(800px,calc(100vw - 28px)); }
 #titanx-title>.icon { color:var(--accent); }
-#titanx-setup .ft-field,.team-search .ft-field,.team-run-actions .ft-field { margin:0; min-width:0; }
+#titanx-setup .ft-field,.team-run-actions .ft-field { margin:0; min-width:0; }
 .tx-section {
   border:1px solid var(--line); border-radius:9px; background:var(--surface);
 }
@@ -1722,8 +1733,6 @@
 .tx-section>summary { font-size:14px; }
 .tx-section details { margin:12px 0; }
 .tx-section form>label,.tx-section .log-note { display:block; margin:10px 0; font-size:13px; }
-.tx-labs { align-items:end; margin-top:12px; }
-.tx-labs label { flex:1; }
 .tx-submit,.team-pagination { display:flex; justify-content:flex-end; }
 .tx-submit { margin-top:14px; }
 .tx-heading { justify-content:space-between; }
@@ -1789,7 +1798,6 @@
 .tx-inventory .tx-states small { padding-inline-start:6px; }
 .tx-inventory>.log-note { margin:4px 0; }
 .tx-inventory #titanx-add-panel { grid-column:1/-1; padding:12px 14px; border-radius:6px; background:var(--ground); }
-#titanx-add-panel .settings-grid { margin:0 0 10px; }
 #titanx-add-panel .log-note { margin-bottom:0; }
 @media(max-width:700px) {
   .tx-inventory .tx-columns { display:none; }
@@ -1995,7 +2003,8 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .wiring-guide a { color: var(--accent); text-underline-offset: .2em; }
 .wiring-assembly { display: grid; grid-template-columns: 1fr 1.15fr; gap: 1.7rem; align-items: center; font-size: .9rem; }
 .wiring-board-illustrated > img { width: 100%; border-radius: .55rem; }
-.wiring-step-graphic { position: relative; display: block; width: 100%; aspect-ratio: 518/379; overflow: hidden; border: 1px solid var(--line); border-radius: .55rem; cursor: zoom-in; }
+/* Keep the full 518:379 image crop. A border shifts the lower steps on narrow screens. */
+.wiring-step-graphic { position: relative; display: block; width: 100%; aspect-ratio: 518/379; overflow: hidden; box-shadow: 0 0 0 1px var(--line); border-radius: .55rem; cursor: zoom-in; }
 .wiring-step-graphic img { position: absolute; max-width: none; height: auto; }
 .wiring-steps { display: grid; grid-template-columns: repeat(10,minmax(0,1fr)); gap: .28rem; }
 .wiring-steps button { padding: .42rem 0; font-size: .82rem; font-variant-numeric: tabular-nums; background: var(--surface-2); }
@@ -2082,9 +2091,10 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .station-sliders span, .station-key { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
 .station-sliders input[type=range] { width: 100%; min-width: 0; height: 1.25rem; margin: 0; padding: 0; accent-color: var(--accent); }
 .station-sliders strong, .station-extra strong { color: var(--accent); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.station-workbench { display: grid; grid-template-columns: minmax(0, 1fr) 15.5rem; gap: 1rem; align-items: start; }
+.station-workbench { display: grid; grid-template-columns: minmax(0, 1fr) 17.8rem; gap: 1rem; align-items: start; }
 .station-layers { display: grid; gap: .65rem; min-width: 0; font-size: .85rem; }
 .station-bay-head, .station-bay-foot, .station-bay-foot label { display: flex; align-items: center; gap: .45rem; justify-content: space-between; }
+.station-bay-head { flex-wrap: wrap; }
 .station-planner .station-bay-foot label { margin: 0; font-size: inherit; }
 .station-layers :is(button, select) { border: 1px solid var(--line); font: inherit; padding: .36rem .42rem; min-width: 0; border-radius: .35rem; background: var(--surface); color: var(--ink); }
 .station-layers button { white-space: nowrap; }
@@ -2614,7 +2624,6 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .case-prerequisite p{margin:0;white-space:pre-wrap}
 .case-prerequisite strong{color:var(--ink)}
 .team-search{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:9px;align-items:stretch}
-.team-search .ft-field{grid-column:1/-1}
 .team-search button{background:var(--surface)}
 .team-pagination{margin-top:auto;justify-content:space-between;padding-top:10px}
 .team-execution{margin:15px 0;border-block:1px solid var(--line);padding:10px 0}

@@ -2,7 +2,7 @@ import {active, createClient, lookup, stateLabel, taskError} from './client';
 import type {BoardContext, CommandReceipt, SerialWindow, Task, TaskContext} from './model';
 import {confirm} from './recovery';
 import {SerialSteps} from './serial-steps';
-import {serialWaitLabel, sshLoginLabel} from './presentation';
+import {commandLeaseLabel, serialWaitLabel, sshLoginLabel} from './presentation';
 
 interface CommandUIOptions {
   byId: (id: string) => HTMLElement;
@@ -74,11 +74,17 @@ function commandStatus(task: Task, latest: CommandReceipt, transport: string) {
     : state === 'running' ? '等待 ' + transport + ' 回执'
     : state === 'disconnected' ? transport + ' 已断开，板端结果未知' : lookup(commandStates, state));
   return [latest.started_at && new Date(latest.started_at * 1000).toLocaleString(),
+    task.command_index && '命令 #' + task.command_index,
+    commandLeaseLabel(task),
+    latest.identity_channel === 'uart' && '身份核对通路 · 串口',
+    latest.identity_channel === 'adb' && '身份核对通路 · ADB',
+    latest.transport_reused === true && '已复用 SSH 连接',
     latest.round && '第 ' + latest.round + ' 轮启动回执', receiptStatus || stateLabel(task.state),
     Number.isInteger(latest.exit_code) && '板端退出码 ' + latest.exit_code,
     !Number.isInteger(latest.exit_code) && Number.isInteger(latest.ssh_exit_code ?? latest.adb_exit_code)
       && transport + ' 客户端退出码 ' + (latest.ssh_exit_code ?? latest.adb_exit_code),
-    task.error, '任务 ' + task.id].filter(Boolean).join(' · ');
+    task.error, '任务 ' + task.id, task.command_session_id && '命令会话 ' + task.command_session_id,
+    task.command_session_id && task.request_id && '请求 ' + task.request_id].filter(Boolean).join(' · ');
 }
 
 export function createCommandReceipt(options: CommandUIOptions) {

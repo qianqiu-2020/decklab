@@ -120,18 +120,19 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 使用已登记板卡或全部设备范围的 Agent 令牌，按下面的顺序调用。工位负责取得执行占用，板卡应处于空闲状态。
 
-新建的 TitanX 计划和实验室复测均申请 7 天总时限，涵盖全部轮次。单条命令超时不变。可分次用 `get_task` 等待同一任务，单次等待结束后不要重发用例。若工位在 7 天零 5 分钟后仍无法确认结果，请核对原计划的状态。
+新建的 TitanX 计划申请 7 天总时限，涵盖全部轮次。单条命令超时不变。可分次用 `get_task` 等待同一任务，单次等待结束后不要重发用例。若工位在 7 天零 5 分钟后仍无法确认结果，请核对原计划的状态。
 
 1. 用 `list_devices` 取得目标板的 `key` 和当前 `connection_id`。
 2. 用 `list_team_test_cases(name="apt")` 查用例，再用 `get_team_test_case(case_id=42)` 查看执行条件、步骤和 `runnable`。主访问用户可以直接浏览。持板卡分享令牌时，两个工具都需要填 `device`，可附上 `connection_id` 固定到刚观察到的板卡连接。
-3. 调用 `run_team_test_case(device, connection_id, case_id, request_id, rounds=1)`。每次新运行生成一个唯一的 `request_id`。个人工位的脚本用例可选 1–1000 轮，图形用例和实验室计划可选 1–100 轮。7 天是整份计划的超时，单条命令仍有独立时限。用例详情为 `target=board` 时，只用 `script_sha256` 核对版本，派发时省略 `script_sha256` 和 `visual_sha256`。个人设备的 `ai_visual` 用例还要传入刚核对的 `case.visual_sha256` 作为 `visual_sha256`，并确认 `desktop_access=allowed` 和 `runnable=true`。平台会操作桌面，可能完成首次设置并创建测试账户。步骤有变化时先重新查看详情。
+3. 调用 `run_team_test_case(device, connection_id, case_id, request_id, rounds=1)`。每次新运行生成一个唯一的 `request_id`。个人工位的脚本用例可选 1–1000 轮，图形用例可选 1–100 轮。7 天是整份计划的超时，单条命令仍有独立时限。用例详情为 `target=board` 时，只用 `script_sha256` 核对版本，派发时省略 `script_sha256` 和 `visual_sha256`。个人设备的 `ai_visual` 用例还要传入刚核对的 `case.visual_sha256` 作为 `visual_sha256`，并确认 `desktop_access=allowed` 和 `runnable=true`。平台会操作桌面，可能完成首次设置并创建测试账户。步骤有变化时先重新查看详情。
    用同一授权调用 `get_team_test_round(device, task_id, round_number)` 查看本轮记录。再次查看详情或运行时用返回的 `case_id`，修改定义时用 `case_code`。`round.task_case_id` 仅标识这次计划中的用例。旧回执没有 `case_id` 时，按名称查询用例库，再核对编号。脚本用例结束后可以查看命令、标准输出和同期串口。个人脚本回执的 `target` 表示本轮执行位置（`board` 为板端，`pc` 为上位机），`script_sha256` 标识当时的脚本版本。旧任务可能没有 `target`，不可从 SSH、ADB 等命令通道推断执行位置。在原平台配置下可用 `plan_url` 打开个人计划。个人图形用例在执行中可能只有开始日志。打开 `plan_url`，在轮次旁选择「实时观看」，结束后可通过「查看最近一轮过程」查看平台已保存的回放。首条日志到达前可能返回 404。`pending=true` 表示仍在等待最终回执，日志中的文字不决定通过与否。
 4. 用相同的板卡和 `get_task(device, task_id)` 查看进度。若提交回执丢失，用 `get_task(device=device, request_id=request_id)` 找回原任务。完成后，`compact=true` 保留用例库编号 `result.case_id`、用例编码 `result.case_code` 和计划编号 `result.platform_task_id`。长计划结束后，`result.completed_rounds` 是已确认通过的轮数，`result.total_rounds` 是计划轮数，`result.first_issue` 指向首个失败或无结果的轮次。即使所有能核实的轮次都通过，仍应单独检查任务状态。
 
-超过 100 轮时，`result.recent_rounds` 只列最后 20 轮。按需读取保存的回执，避免反复拉取整份日志。
+超过 100 轮时，`result.recent_rounds` 只列最后 20 轮。先等原任务有最终回执，再分页核对。当前轮号、已开始的轮数和已确认通过的轮数含义不同。
 
+- 长测优先用 `get_team_test_round(device, task_id, round_number=1, status_only=true)`。默认每页 100 轮，可用 `page_size` 调小。下一页把 `round_number` 设为上一页的 `next_round`。每行保留原轮号、结果和已有的证据来源，略去通过轮次的时间。整页相同的 `job_id` 和 `task_case_id` 各在页顶返回一次，存在差异的字段仍在行内。遇到缺页或回执不完整时，回查原任务，不能将空缺计入通过数。
 - 查一页轮次摘要可用 `get_team_test_round(device, task_id, round_number=1, page_size=100)`。每页最多 100 轮，返回的 `next_round` 是下一页的起始轮次。没有该字段时已读完。
-- 查某轮命令和日志时省略 `page_size`。个人脚本日志还有下一页时，在同一板卡、任务和轮次上将 `next_log_cursor` 原样作为字符串传给 `log_cursor`。后续页仅补充平台日志，保留首屏的命令回执。
+- 查某轮命令和日志时省略 `page_size` 和 `status_only`。个人脚本日志还有下一页时，在同一板卡、任务和轮次上将 `next_log_cursor` 原样作为字符串传给 `log_cursor`。后续页仅补充平台日志，保留首屏的命令回执。
 
 若 `get_task` 或 `get_team_test_round` 返回 `command_redacted=true` 或 `output_redacted=true`，说明命令或输出因可能含无线凭据而隐藏。请按任务编号、状态和退出码判断结果。输出为空不能证明执行成功。串口暂存超时后请查原任务，勿重新派发或自行解除整板预约。
 
@@ -142,7 +143,7 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 - 若前置条件以 `DeckLab GUI-…` 开头，在 `list_visual_cases` 核对相应编号的 `session`。首次设置用 `team-setup`，专用登录检查用 `team-login`。先登录再运行桌面用例时，团队定义用 `team-login-desktop`，本地定义用 `login-desktop`。后三种涉及登录的方式均须从 `get_visual_login_account` 确认本板已允许 MCP 使用账号，传入返回的 `revision` 作为 `login_account_revision`。相机用例须先确认镜头只对准测试卡。
 - 用例未指定应用时可填写 `preferred_app`。比较两次运行前确认使用同一款应用和相同的初始状态。
 
-主用户和相应板卡的维护者可在 \`start_visual_case_run\` 或 \`run_test_plan\` 的单个 \`visual\` 步骤指定 \`desktop_transport="usb"\`，仅适用于 \`team-setup\`、\`team-login\`、\`team-login-desktop\`。保留保存的桌面设置及授权，USB 未核实时停止。省略该字段沿用原连接策略。用 \`get_visual_case_run\` 查看请求值 \`desktop_transport\` 和实际连接 \`desktop_connection\`，仅在确认已连接后才有实际通路、协议及启动编号。登录时可与 \`login.boot_id\` 对照。参见[计划预检与回执](case-plans.md)。
+主用户和相应板卡的维护者可在 `start_visual_case_run` 或 `run_test_plan` 的单个 `visual` 步骤指定 `desktop_transport="usb"`，仅适用于 `team-setup`、`team-login`、`team-login-desktop`。保留保存的桌面设置及授权，USB 未核实时停止。省略该字段沿用原连接策略。用 `get_visual_case_run` 查看请求值 `desktop_transport` 和实际连接 `desktop_connection`，仅在确认已连接后才有实际通路、协议及启动编号。登录时可与 `login.boot_id` 对照。参见[计划预检与回执](case-plans.md)。
 
 工位重新读取已评审的版本，核对摘要后在本地逐步执行，不创建 TitanX 计划。要对比两次结果，先确认两边的定义摘要一致。用 `get_visual_case_run` 读取本地的 `results` 和 `team_verdict`，用结果中的步骤编号作为 `get_visual_case_replay` 的 `case_id`。登录和桌面清理单独核对。
 
@@ -150,13 +151,7 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 本地 Shell 和内置用例的历史轮次由 `get_local_test_round(device, task_id, round_number)` 读取。工具与网页使用同一个归档查询。若返回 `serial_artifact`，用 `read_download_artifact` 从 `offset` 开始读取，最多读取该轮的 `size` 个字节。`sha256` 对应串口归档整个文件。
 
-工位主用户、工位维护者和单板维护者可以用 `list_team_test_groups` 查看网页用例库中的用例组，再用
-`list_team_test_group_members(group_id)` 读取组内用例、执行顺序和各自配置的轮次。
-
-在 TitanX 实验室模式，工位主用户或全设备维护者可以从复测链接取得原计划、作业及失败记录编号。调用
-`inspect_team_test_failure` 核对板卡、当前连接、原用例和失败轮次，并查看当时的命令回执。
-确认后用同一组编号和返回的 `case.id` 调用 `retry_team_test_case`。新任务的
-`result.retry_of` 会记录原失败轮次。提交后按原 `request_id` 查回执。个人接入没有原始失败记录时，从团队用例列表新建计划。
+个人工位只从已绑定的 TitanX 账号读取用例和计划。旧版实验室用例组、失败记录复测和节点登记工具已移除。旧任务可继续按原任务号读取本地回执。需要重测时，确认原任务已结束，重新核对板号、连接和用例摘要，使用新的请求号发起。
 
 ### 先添加客户端，再在对话里发任务
 
@@ -306,6 +301,12 @@ OAuth 模式会使用 `Authorization`，不要在该模式下另填同名请求�
 当前连接在拔插、准备换板或采集器重启后变化，旧授权不能访问替代连接。
 授权默认不限期，网页可随时撤销。开放的网页服务也不会让 MCP 匿名访问。
 
+串口在开机后才接入时，先用 `start_task` 的 `kind=identify`、当前 `connection_id` 和唯一的 `request_id` 自动识别。若登录提示只有通用主机名，主用户或有全部设备维护权限的调用者可在新一次标准 Linux 识别中加 `login_os=debian`，也可选 `bianbu`、`ubuntu` 或 `buildroot`。批量时分别放在 `targets[]` 中。该字段是可选扩展，省略时仍使用自动选择，旧客户端无需更改。旧服务未声明此字段时不要发送。
+
+命令行支持 `decklabctl --device <设备键> identify --login-os debian`。要在后台运行，用 `decklabctl --device <设备键> task-start identify --request-id <唯一请求号> --login-os debian`。客户端会先检查工位是否声明 `tasks.identify_login_os_parameter`。
+
+选择只对本次登录生效，不保存凭据，不指定识别结果。遇到与当前启动信息冲突的选择会停止。已进入 Shell 时直接读取板上信息。若提交响应丢失，按原请求号和连接号查询任务，勿重发。
+
 ## 上位机运行机制与部署
 
 AI 客户端把 Streamable HTTP 请求发到工位的 `/mcp`。原生包在 Web 进程中使用官方 Go SDK 处理协议。Web 按调用方身份筛选工具目录，每次调用再通过同一进程中的 API 处理器核对凭据、设备和授权。采集器核对连接与占用，执行板卡操作并保存回执。网页和 MCP 可以按同一任务编号查询结果。
@@ -337,8 +338,8 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | --- | --- |
 | `get_capabilities` | 查询公共执行合同、去重、结果与占用能力；不代表某块板支持全部动作 |
 | `get_workbench_access` | 核对当前安装包版本、运行中的网页版本、授权范围和有效期，以及该凭据能否使用工位设置、USB 拓扑、全站分享等网页能力。用 `tools/list` 查看可调用工具，用 `list_devices` 查看可访问的板卡 |
-| `get_input_owner` | 只读查询公开占用、代次与恢复状态，不返回私密证明 |
-| `claim_board` / `renew_board` / `release_board` | 申请、续期和释放本工位的板卡执行占用。直连工位运行 ADB 命令任务前须先申请，证明只保存在当前 MCP 进程内 |
+| `get_input_owner` | 查询整板及各通路的公开占用、代次与恢复状态。指定 `channel` 可单查一条通路 |
+| `claim_board` / `renew_board` / `release_board` | 申请、续期和归还执行占用。省略 `channel` 占整板，指定 `serial`、`adb` 或 `ssh` 只预约该命令通路。证明只保存在当前 MCP 进程内 |
 | `list_devices` | 默认只返回授权设备的身份、当前串口、连接编号、占用和各链路状态。`device` 可按完整 key、板号、连接编号或 `port:<别名>` 筛选。查看详细接线和能力时，用 `list_devices(device="k1", compact=false)`。 |
 | `list_terminal_sessions` | 列出网页上的串口、ADB 和 SSH 会话，返回设备连接编号和当前输入控制者 |
 | `read_terminal` | 旁观串口、ADB 或 SSH 会话，返回字节游标和截断信息。已读到最新位置时，可等下一批输出 |
@@ -348,6 +349,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `execute_terminal_command` | 在已打开的 ADB 或 SSH 终端执行一条 Shell 命令。旁观者从网页的原页签看输出，工具返回退出码和字节范围。控制权由原会话核对，结果待核实时用 `read_terminal` 从 `start_off` 查询 |
 | `execute_command` | 使用现有 SSH 配置执行 POSIX shell 命令，返回退出码及完成状态 |
 | `execute_adb_command` | 在已核实的 USB ADB 上执行一条命令并保存回执。直连时先调用 `claim_board`，按原请求号查回任务 |
+| `execute_session_command` | 在当前板卡预约下逐条执行串口、ADB 或 SSH 命令，任务列表按会话汇总。每条命令都可以按原编号查回执 |
 | `start_task` | 提交设备识别、建立终端或板卡控制，包括复位、上电、断电、唤醒和进入下载模式。建立 SSH 或 ADB 会话需要板卡授权、全设备授权或主访问凭据。主访问 MCP 可用 `kind=ssh-connect` 和原连接编号、请求编号提交 SSH 用户及密码。登录成功并核对板卡身份后可保存凭据，回执无密码 |
 | `hardware_actions` | 查询可用控制动作、通路、接线版本和控制器观测。用 `list_devices` 返回的 `connection_id` 核对设备连接。带 `request_id` 提交板控任务后，`start_task` 会核对回执中的动作、板卡序列号和连接编号 |
 | `verify_adb_wiring` | 在已识别板卡的当前连接上执行设备信息中的「核实 ADB」，返回物理端口和启动编号，并更新工位接线记录 |
@@ -392,6 +394,76 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `list_visual_case_runs` / `get_visual_case_replay` | 按授权板卡查询历史运行，按运行和用例编号读取正在执行或已归档的步骤、截图和输入回执 |
 | `run_board_visual_test` / `get_board_visual_test` | 在原占用下执行临时图形检查，用原设备授权读取执行步骤、输入回执、判定和原图 |
 
+### 在同一块板上打开两个交互终端
+
+需要保持工作目录、前台进程或交互输入时，按终端编号 `sid` 操作。比如，在一个 SSH 终端观察日志，在另一个 SSH 终端检查服务状态。
+
+1. 先查 `list_terminal_sessions` 和当前 `connection_id`。每次新建终端都用独立的 `request_id`。同一代理默认可复用原 SSH 终端。要另开一个，确认 `get_capabilities` 返回 `tasks.ssh_new_session_parameter="new_session"`，再调用 `start_task(device="fixture-a", kind="ssh-connect", new_session=true, connection_id="<connection>", request_id="ssh-monitor-01")`。ADB 用 `kind="adb-connect"`，每次新请求本来就会新建终端。
+2. 用 `get_task` 查到成功后取 `result.sid`。新开的独立 SSH 终端会标记 `dedicated=true`，后续默认连接不会自动选中它。响应丢失时按原请求号查询，避免多开。
+3. 分别对两个 `sid` 调用 `execute_terminal_command`，可同时等待输出。同一终端的输入仍由该终端的控制者串行操作。完成后按各自的 `sid` 使用 `close_ssh` 或 `close_adb`。串口始终只对应一个输入端。
+
+只需要独立执行命令并按请求查回执时，可按下节使用 `session_name` 区分命令预约。`session_name` 和 `sid` 不能互换。
+
+### 选择占用范围
+
+| 要做的事 | 直连工位的操作 | 同一块板上其他人能做什么 |
+| --- | --- | --- |
+| 看终端输出、查任务或历史 | 用已有的读取权限，直接读 | 读操作不占用输入 |
+| 通过串口调试 | 申请 `channel="serial"`，同一时刻只有一个写入者 | 可以继续查看串口输出、使用 ADB 和 SSH |
+| 通过 ADB 或 SSH 调试 | 申请 `channel="adb"` 或 `channel="ssh"`。同一客户端需要多个会话时，给每个会话取一个不同的 `session_name` | 可以在同一块板上再开独立的 ADB 或 SSH 会话 |
+| 切换通路、改系统、重启或刷机 | 申请整板时省略 `channel`。正式用例、图形测试和 TitanX 仍遵循原来的整板保护 | 等整板工作归还后再写入，可继续看输出 |
+
+先检查 `get_capabilities` 返回的 `execution_lease.channel_lease`。版本 1 支持按通路申请，`parallel_channels` 列出可并行的通路，`session_parameter` 给出会话名参数。旧版缺少相应能力时，先确认是否适合申请整板。
+
+例如，一人用串口排查启动问题，另一人可以调用 `claim_board(device="fixture-a", channel="adb", ttl=300)`，在同一 MCP 进程中用 `execute_session_command` 或 `execute_adb_command` 获取内核版本。前者的调用示例见下节。续期用 `renew_board(device="fixture-a", channel="adb")`。本条命令结束后用 `release_board(device="fixture-a", channel="adb")`，串口不受影响。
+
+同一块板上，要一边通过 SSH 记录系统负载、一边通过 SSH 查看内存，可用同一份授权分别申请以下两个会话。把 `<connection>` 换成刚从 `list_devices` 取得的连接编号。
+
+```text
+claim_board(device="fixture-a", channel="ssh", session_name="load")
+claim_board(device="fixture-a", channel="ssh", session_name="memory")
+execute_session_command(device="fixture-a", connection_id="<connection>", channel="ssh", session_name="load", command="vmstat 1 10", request_id="load-001")
+execute_session_command(device="fixture-a", connection_id="<connection>", channel="ssh", session_name="memory", command="free -m", request_id="memory-001")
+```
+
+两个命令可以同时运行。每次下发都用新的 `request_id`，同一授权下跨会话也不能重用。分别调用 `get_task`，用 `lease_channel`、`lease_generation` 和可选的 `session_name` 核对原会话，再检查退出和清理结果。确认内存查询结束后，调用 `release_board(device="fixture-a", channel="ssh", session_name="memory")`，负载采样可继续运行。需要续期时调用 `renew_board(device="fixture-a", channel="ssh", session_name="load")`。采样结束后单独归还 `load`。
+
+同一会话内的命令仍须依次执行。省略 `session_name` 表示本客户端在该通路的默认会话。名称会对同板用户显示，只能使用 1 至 64 位英文字母、数字、点、下划线或连字符，以字母或数字开头，不要填写敏感信息。名称只用于选择当前授权下的会话。续期、执行和归还时须沿用原名称和 MCP 进程。
+
+通路隔离只管输入。任意 Shell 脚本仍有可能改变整台设备的状态，重启、改网络和其他会影响别人的操作应先取得整板占用。通路预约不能用于终端键盘输入、文件任务、图形、硬件控制或刷机。
+
+SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用时可尝试空闲串口，串口已被占用时会停止下发。若需在同一会话内依次切换通路，先归还各自的通路预约，再申请整板。可在 SSH 命令回执的 `identity_channel` 核对实际使用的验证通路。
+
+`get_input_owner(device="fixture-a")` 返回整板 `input_owner` 和按通路分组的 `channel_owners`。其中 `serial` 最多一项，`adb`、`ssh` 可以有多项。加 `channel="adb"` 后，`input_owner` 只指本客户端的默认会话，加 `session_name` 可选中对应会话。即使该字段为空，也要检查 `channel_owners.adb` 中的其他会话和可能存在的 `board_owner`。
+
+如果 `release_board` 的通路归还响应丢失，请在原 MCP 进程中用原 `channel` 和 `session_name` 调用 `get_input_owner`。只有 `released_lease` 的板号、预约编号和代次都与原预约相符，客户端才会清除对应的待确认凭据。单凭 `input_owner` 为空不能认定已归还。查询不会重发命令或归还请求。
+
+原连接变化后，通路证明不能用于新连接。到期、撤销或采集器重启后按原通路核实。需要人工恢复时，查询和 `recover_board_lease` 必须指定相同的 `channel` 和该通路的原代次。只有授权维护者或管理员确认原任务与外部进程已停止并说明原因后才能恢复。命令退出未知时，先查原任务并处理恢复保护，不能换路重发。
+
+### 在同一块板上连续执行命令
+
+一次预约下的多次探测或测试可以共用一条任务记录。先用 `list_devices` 确认板号和当前连接，检查 `get_capabilities` 返回的 `tasks.command_session` 是否支持所需通路。直连工位时，在同一 MCP 进程中调用 `claim_board`，长时间运行须在到期前用 `renew_board` 续期。资源中心分配的板卡沿用中心管理的占用。
+
+每次调用 `execute_session_command` 只发一条命令。以下示例读取内核版本。
+
+```json
+{
+  "device": "fixture-a",
+  "connection_id": "connection-a",
+  "request_id": "check-kernel-001",
+  "channel": "adb",
+  "command": "uname -r",
+  "timeout": 30
+}
+```
+
+1. 记下响应里的 `task.id`（本条命令）、`task.command_session_id`（整组命令）和 `task.command_index`（从 1 开始）。提交响应丢失时只用原 `request_id` 查 `get_task`，不要换号重发。
+2. 用命令的 `task.id` 调用 `get_task`，可加 `until="terminal"`。检查 `state="completed"`、`outcome="observed"`、`result.cleanup_confirmed=true` 和对应通路回执的 `exit_code=0`。只取消当前命令时，将原命令 ID 交给 `cancel_task`。退出未知须按原任务核实和恢复。
+3. 下一条新命令换用新的 `request_id`。整板预约可另选 `serial`、`adb` 或 `ssh`，通路预约只允许原通路，回执的 `lease_channel` 标明预约范围。每次独立运行，目录和变量不跨命令传递。需要交互式 Shell 状态时使用 `execute_terminal_command`。重新连接须重新核对板号，再用新连接下发新操作。
+4. 最后一条命令结束后用 `release_board` 归还自己申请的预约，申请时指定了 `channel` 就传同一个值。不要在归还前等待会话终态。会话等下一条命令时显示 `waiting`，执行时可从 `result.active_command_id` 找到当前命令。
+
+`list_tasks` 将同一授权、客户端、板卡、连接和预约代次的这些命令汇总为 `command-session`。需要恢复的命令同时单列。查某页用 `get_task(task_id=会话号, commands_after=0, commands_limit=20)`，下一页传 `command_page.next_after`，直到 `has_more=false`。每页 1 至 100 条，行内 `id` 可查单条完整回执和已有的输出附件。不传分页参数时只返回会话概况，旧任务和独立命令仍按原方式查看。
+
 ### 向多个设备发送命令或运行用例
 
 先用 `list_devices` 核对目标。单设备调用保留原参数。对多台设备做同一件事时，把每台的 `device` 和当前 `connection_id` 放进 `targets`，公共参数只写一次。下面是 `send_input` 同时向两个已登录串口发送一行命令的参数示例。
@@ -413,6 +485,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `execute_command` / `execute_terminal_command` | 共享 `command`。前者使用独立 SSH，后者在每项指定的 `sid` 中执行。按设备检查退出码和输出截断标记 |
 | `start_task` | 批量只接受 `kind="identify"` 和 `targets`。每项另填不同的 `request_id`。用当前串口识别，不复位、不写入启动标记、不发起槽位配对。按接口管理的串口跳过识别 |
 | `execute_adb_command` | 共享 `command`，每项另填不同的 `request_id` |
+| `execute_session_command` | 共享 `command` 和 `channel`，各板分别持有预约，每项填写自己的 `request_id`，按板核对回执和会话号 |
 | `run_test_plan` | 共享 `plan` 和 `action`。预检后将各板的 `review` 和不同的 `request_id` 放回各自的 `targets` 项。每块板单独受理，按返回的任务号追踪。 |
 | `run_local_test_case` | 共享 `case_id` 和用例参数，每项另填不同的 `request_id`。已登记板卡沿用单板条件。接口模式用 `channel="serial"` 和已保存的 `case_revision`，在当前已登录 Shell 执行一轮，不借用板卡登录信息 |
 | `run_team_test_case` | 共享 `case_id` 和用例参数，每项另填不同的 `request_id`。逐板核对 TitanX 映射。单板调试授权及需确认的上位机脚本限单台执行 |
@@ -440,6 +513,21 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 - 任务仍在运行时，`cancel_effective=false`，可看 `cancel_wait_seconds` 和 `cancel_hint`，按原任务号等待。
   长时间没有进展，请维护者检查执行器和清理状态。不要直接释放任务占用。
 - 只有终态为 `cancelled` 才报告 `cancel_effective=true`。仍要核对写入结果和恢复标记，取消无法撤销已经写入的数据。
+
+### 长任务只查状态与新增事件
+
+| 要核对的内容 | 建议调用 | 接着看什么 |
+| --- | --- | --- |
+| 最近任务 | `list_tasks(device=…, limit=3, status_only=true)` | 记下 `tasks[].id`。已知任务号时直接查该任务 |
+| 任务进度或终态 | `get_task(task_id=…, status_only=true, until="terminal", wait_seconds=45)` | `timed_out=true` 时沿用原编号。核对 `task.state`、`task.outcome`、错误、退出码、取消和清理回执 |
+| 已归档的团队轮次 | `get_team_test_round(device=…, task_id=…, round_number=1, status_only=true)` | 按 `next_round` 续页。需要详细证据时，单独查询相应轮次 |
+| 刷机新增事件 | `get_flash_events(task_id=…, compact=true, after=0, wait_seconds=45)` | 之后传 `after=上一页的 next_after`。先读完 `has_more=true` 的页面，再按任务状态决定是否继续等待 |
+
+任务查询的 `status_only=true` 优先于 `compact`，保留 `task` 或 `tasks[]` 路径，省去命令正文、日志和完整计划。未确认的退出或缺少的归还证据仍需按原编号核实。完整任务用 `get_task(task_id=…)`，完整列表用 `list_tasks(compact=false)`。请求响应丢失时用原调用者的 `request_id` 找回任务，切勿重复提交。
+
+刷机事件 `limit` 为 1 至 100，精简页默认上限 20，完整页默认 100。精简页会按字节预算提前分页，`text_truncated=true` 表示相应字段有省略，可用相同的起始游标和较小的 `limit` 读取完整事件。`truncated_before=true` 表示事件有缺口，空页也不能证明任务成功。最后用原任务分别核对写入、校验、复位和恢复状态。
+
+这四个工具默认同时返回 JSON 文本和 `structuredContent`。能直接读取结构化结果的客户端可在单次 `tools/call` 的 `params._meta` 中设置 `{"io.decklab/structuredOnly":true}`，成功时只返回一份结构化数据及空的 `content` 数组。该字段属于客户端元数据，不能放在工具的 `arguments` 里。错误仍有可读文本。旧客户端无需改动，连接旧版工位时请先查看工具参数。
 
 ### 在一个工具调用里等待
 
@@ -495,7 +583,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `confirm_task_recovery` | 先用 `get_task` 核对原任务。操作者确认原任务及外部进程已停止后，提交原任务的 `updated` 和判断依据，恢复该任务的占用。工位管理员和授权板卡的维护者都可以调用，见下文「板卡维护者的恢复权限」。响应丢失时按原任务编号查找确认记录 |
 | `confirm_flash_recovery` | 按原任务的 `attempt_id` 和 USB 目标代次确认执行器已停止。维护者可以解除授权板卡上任何发起者的刷机、板卡用例和团队任务的恢复占用。中心分配留下的占用除外。原写入结果保留，掉线后按原任务查询 |
 | `confirm_image_preparation_recovery` | 用 `get_task` 核对工位镜像准备的原任务及 `flash.attempt_id`。操作者确认进程已停止后，提交原编号和判断依据，释放镜像缓存占用。维护者只能恢复属于授权板卡的镜像准备；不属于具体板卡的缓存占用仍由工位管理员处理。响应丢失时回查原确认，保留任务结果 |
-| `recover_board_lease` | 恢复原进程停止后遗留的板级占用，包括自己上一次会话丢失证明的情况。先用 `get_input_owner` 读取占用代次，操作者确认原操作已停止后，提交 `expected_generation` 和原因。工位管理员和授权板卡的维护者都可以调用；占用已变化时拒绝，需要重新读取 |
+| `recover_board_lease` | 由工位管理员或授权板卡的维护者恢复遗留的整板预约或单个命令会话。先用 `get_input_owner` 核对原预约，操作者确认已停止后，按原范围提交 `expected_generation` 和原因。恢复通路时两次调用都指定同一 `channel`，从 `channel_owners` 找到原会话的代次。代次已变化时需重新核对 |
 | `skip_flash_verification` | 经操作者明确确认后，停止原刷机任务允许跳过的剩余回读。按任务编号和原目标查询实际校验结果 |
 | `list_agent_grants` / `create_agent_grant` / `revoke_agent_grant` | 查看网页中的授权记录，按全部设备、序列号或当前串口连接签发授权，并按编号撤销。新令牌只在签发回执中返回。撤销回执说明关联会话是否已关闭 |
 | `create_web_share_link` | 创建全站访问链接，返回相对工位网页地址的路径。指定设备只决定打开哪块板，不缩小网页访问范围 |
@@ -513,10 +601,8 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `check_station_update` | 检查工位配置的发布渠道，读取版本、发布说明和安装包信息。安装仍使用工位本机更新入口 |
 | `get_station_update_status` | 读取运行版本、安装包版本和安装回执。`local_web_actions` 中的 `install_package`、`install_desktop`、`install_titanx` 分别表示本机网页能否安装整包、桌面和 TitanX 组件。该查询不访问发布渠道，也不触发安装 |
 | `get_desktop_component` | 查询工位是否需要安装同版桌面组件。设 `include_package=true` 可读取网页提供的下载信息和 SHA-256。安装后用 `get_station_update_status` 查回执 |
-| `get_titanx_station` / `list_titanx_labs` | 全设备维护者可用前者核对已接入工位的板号、配置槽位、实际生效槽位、可添加的板卡及配置版本。主用户还可查看安装详情并查询实验室 |
-| `initialize_titanx_station` | 用选定的实验室、节点、槽位和起始 COM 初始化已安装 TitanX 组件的工位。沿用网页的身份和分配检查。提交后用 `get_titanx_station` 核对保存和登记状态 |
-| `add_titanx_board` / `set_titanx_board_participation` | 主用户和全设备维护者可按当前版本、槽位和板号添加、暂停或恢复板卡。添加到实验室工位时还需提供实验室、项目和 COM。沿用工位与 TitanX 的空闲检查 |
-| `configure_titanx_station` / `retry_titanx_registration` | 按当前版本更新项目类型、调度选项和连接设置，也可更新平台令牌或消息服务器密码。重试登记会先核对原记录 |
+| `get_titanx_station` | 主用户和全设备维护者可核对个人工位节点、配置版本、已分配和实际生效的槽位、板号和可添加的板卡。主用户还可查看安装详情 |
+| `add_titanx_board` / `set_titanx_board_participation` | 主用户和全设备维护者按当前版本、槽位、板号添加、暂停或恢复板卡。添加时需核对节点。首次接入、更换密钥和断开由主用户在网页完成 |
 | `list_device_agent_chats` / `read_device_agent_chat` / `get_device_agent_frame` | 搜索设备助手会话，按网页相同的游标读取消息和工具回执，通过原回放编号读取截图 |
 | `get_device_agent_runtime` / `retry_device_agent_runtime` | 查看网页模型设置中的运行状态和当前配置版本，或按已保存的配置重新准备运行环境 |
 | `configure_device_agent_model_endpoint` | 使用当前地址和配置版本保存模型设置。首次设置、更换服务或轮换密钥时提交新密钥。沿用密钥时只能修改同一个 HTTPS 服务的路径。响应中无密钥 |
@@ -539,7 +625,6 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `update_team_test_case` | 主用户、工位或单板维护者及单板调试者按当前版本修改原用例的名称、前置条件或完整步骤和预期 |
 | `self_review_team_test_case` | 主用户或板卡维护者确认后，对当前平台账号负责的一条用例或草稿执行快速评审 |
 | `submit_team_test_case_script` | 提交完整 Shell 脚本，在个人板或机房设备上验证。单板维护者只能在所授权的个人板上验证。有效脚本可自动合入 GitLab |
-| `inspect_team_test_failure` / `retry_team_test_case` | 核对原 TitanX 失败轮次及板卡，按同一份失败记录提交复测并保留关联 |
 | `draft_visual_case` / `save_visual_case` | 根据描述生成可编辑草稿，审核后保存。与网页共用桌面权限，可设为仅观察、按输入类型限次或允许全部桌面输入。更新需要用例编号和当前版本 |
 | `get_visual_login_account` / `save_visual_login_account` / `set_visual_login_access` / `remove_visual_login_account` | 主用户和板卡维护者可查看、保存或轮换授权板卡的图形登录专用账号，调整运行权限或移除工位记录。保存新口令使用当前连接和 `revision`，首次配置用空版本。板卡维护者可用 `get_visual_login_account` 查看授权板卡的账号就绪状态和运行许可。回执不含口令，板端账号由板端维护 |
 | `discover_desktop_endpoint` / `configure_desktop` | 检测已指定的 VNC 或 RDP 服务，或保存网络和 USB 桌面连接。检测只执行协议握手 |
@@ -570,13 +655,13 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 3. 调用 `get_task`，按原请求号核对任务状态、输出和退出码。响应丢失时仍按原号查询，避免重复执行。
 4. 确认命令已结束，再用 `release_board` 释放本次申请的占用。状态不明时先核实原任务和占用情况。
 
-占用只约束当前采集器。云平台的业务设备需要另行申请。采集器正常重启后，首次扫描[核实原串口与板卡](device-identity.md)，且没有任务中断或待恢复操作时，原租约继续有效。用 `list_devices` 刷新连接编号，保留原证明续期或释放。
+占用只约束当前采集器。云平台的业务设备需要另行申请。整板占用在采集器正常重启后，首次扫描[核实原串口与板卡](device-identity.md)，且没有任务中断或待恢复操作时，原租约继续有效。用 `list_devices` 刷新连接编号，保留原证明续期或释放。通路预约始终绑定原连接，重启后需恢复。
 到期、撤销、异常退出或交接核对失败时，占用进入恢复。不要换一个占用重试。
 如果 MCP 服务也重启了，内存中的证明会丢失。先用 `get_input_owner` 查看。
 `claim_board` 或 `release_board` 返回 `lease-proof-unavailable` 时，读取 `get_input_owner`。
 先请操作者确认原进程已停止。原证明无法找回时，由工位管理员或该板卡的维护者调用
 `recover_board_lease`，将 `input_owner.generation` 传给 `expected_generation`，并提供
-`process_stopped_confirmed=true` 和实际原因 `reason`。占用代次变化时需重新核对。不能用它接管活动进程或资源中心分配的板卡。
+`process_stopped_confirmed=true` 和实际原因 `reason`。如果只恢复命令通路，查询和恢复时均须传入该通路的 `channel`。各通路和整板独立计数，不能仅凭相同代次认定是同一预约。占用代次变化时需重新核对。不能用它接管活动进程或资源中心分配的板卡。
 
 #### 板卡维护者的恢复权限
 

@@ -14,6 +14,9 @@ import (
 	"decklab/mcp-gateway/internal/teamrounds"
 )
 
+const commandTarget = `(EXISTS (SELECT 1 FROM task_board_targets b WHERE b.task_id=t.owner_id AND b.serial=?) OR
+	EXISTS (SELECT 1 FROM task_targets d WHERE d.task_id=t.owner_id AND d.serial=?))`
+
 const titanxTaskTarget = `(EXISTS (SELECT 1 FROM task_board_targets b WHERE b.task_id=t.id AND b.serial=?) OR
 	EXISTS (SELECT 1 FROM task_targets d WHERE d.task_id=t.id AND d.serial=?))`
 
@@ -187,7 +190,7 @@ func readTitanxCommandReceipts(ctx context.Context, db *sql.Conn, req titanxEvid
 	}
 	args = append(args, req.CaseCode, req.Round)
 	rows, err := db.QueryContext(ctx, `SELECT t.id,t.state,t.created,`+field("exit_code")+","+field("titanx.command_id")+
-		","+code+","+round+` FROM tasks t WHERE t.kind=? AND `+titanxTaskTarget+` AND `+matches+
+		","+code+","+round+` FROM `+commandHistory+` t WHERE t.kind=? AND `+commandTarget+` AND `+matches+
 		" AND ("+code+" IS NULL OR upper("+code+")=upper(?)) AND ("+round+" IS NULL OR "+round+
 		"=?) ORDER BY t.created DESC,t.id DESC LIMIT 20", args...)
 	if err != nil {
@@ -212,8 +215,8 @@ func readTitanxScript(ctx context.Context, db *sql.Conn, req titanxEvidenceReque
 		SELECT t.id,t.kind,t.created,t.state,json_extract(t.result,'$._task_outcome') AS outcome,
 			coalesce(json_extract(t.result,'$.adb_receipt'), json_extract(t.result,'$.ssh_receipt'),
 						json_extract(t.result,'$.serial_receipt')) AS receipt
-		FROM tasks t WHERE t.actor=? AND t.created BETWEEN ? AND ?
-		AND t.kind IN ('adb-command','ssh-command','serial-command') AND `+titanxTaskTarget+`)
+		FROM `+commandHistory+` t WHERE t.actor=? AND t.created BETWEEN ? AND ?
+		AND `+commandTarget+`)
 		SELECT id,kind,created,state,outcome,receipt FROM uploads WHERE instr(json_extract(receipt,'$.command'), ?)=1
 		AND json_extract(receipt,'$.stdin_sha256') IS NOT NULL ORDER BY created DESC,id DESC LIMIT 2`,
 		scope.Actor, scope.Start, scope.End, req.Serial, req.Serial, "file='"+req.ScriptPath+"'\n")
@@ -269,7 +272,7 @@ func readTitanxScript(ctx context.Context, db *sql.Conn, req titanxEvidenceReque
 		json.Unmarshal(values["stdin_sha256"], &digest) == nil && desktopDigest.MatchString(digest) {
 		var preview string
 		err := db.QueryRowContext(ctx, `SELECT json_extract(t.result,'$.adb_receipt.script_preview')
-			FROM task_board_targets b JOIN tasks t ON t.id=b.task_id
+			FROM task_board_targets b JOIN `+commandHistory+` t ON t.owner_id=b.task_id
 			WHERE b.serial=? AND t.kind='adb-command' AND t.actor=?
 			AND json_extract(t.result,'$.adb_receipt.stdin_sha256')=?
 			AND json_extract(t.result,'$.adb_receipt.script_preview') IS NOT NULL LIMIT 1`,

@@ -183,7 +183,6 @@ function fixture() {
       if (action === 'submit_script') return reply(Object.assign(receipt,{verify_id:uuid,status:'queued'}));
       throw new Error(action);
     }
-    if (params.view === 'groups') return reply({...base,groups:[]});
     const entry = {...base,...item,id:item.case_id,code,target:'board',automated:true,runnable:true,
       projects:f.oneProject ? projects.slice(1) : projects,project:f.oneProject ? 'test' : ''};
     if (params.view === 'detail') {

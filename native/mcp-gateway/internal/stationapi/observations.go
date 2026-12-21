@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+
+	"decklab/mcp-gateway/internal/stationlease"
 )
 
 var (
@@ -58,6 +60,9 @@ func (a Attachment) ObservationStatus(args Object) (Object, error) {
 			return nil, err
 		}
 		status["input_owner"] = lease["input_owner"]
+		if has(lease, "channel_owners") {
+			status["channel_owners"] = lease["channel_owners"]
+		}
 	}
 	return status, nil
 }
@@ -78,23 +83,89 @@ func (s *Session) Sessions(ctx context.Context, a Attachment, _ Object) (Object,
 	return result, nil
 }
 
+var publicOwnerFields = []string{"id", "scope", "channel", "session_name", "connection_id", "execution_scope", "serial", "actor", "client_id", "generation", "state", "created", "expires", "recovery_required"}
+
 func publicOwner(result Object) (Object, error) {
 	if !has(result, "input_owner") || result["input_owner"] != nil && obj(result, "input_owner") == nil {
 		return nil, errors.New("lease-unconfirmed: Invalid public ownership receipt; do not replace an unconfirmed owner")
 	}
 	r := Object{"ok": true, "input_owner": nil}
+	if channel := str(result, "channel"); stationlease.ValidChannel(channel) {
+		r["channel"] = channel
+	}
 	if owner := obj(result, "input_owner"); owner != nil {
-		r["input_owner"] = fields(owner, []string{"id", "scope", "execution_scope", "serial", "actor", "client_id", "generation", "state", "created", "expires", "recovery_required"})
+		r["input_owner"] = fields(owner, publicOwnerFields)
+	}
+	if owner := obj(result, "board_owner"); owner != nil {
+		r["board_owner"] = fields(owner, publicOwnerFields)
+	}
+	if has(result, "channel_owners") {
+		owners := obj(result, "channel_owners")
+		if owners == nil {
+			return nil, leaseUnknown()
+		}
+		safe := Object{}
+		for channel := range owners {
+			rows := list(owners, channel)
+			if !stationlease.ValidChannel(channel) || len(rows) == 0 || channel == "serial" && len(rows) > 1 {
+				return nil, leaseUnknown()
+			}
+			filtered := make([]any, 0, len(rows))
+			for _, raw := range rows {
+				o, _ := raw.(Object)
+				if o["scope"] != "channel" || o["channel"] != channel || has(o, "session_name") && !stationlease.ValidSessionName(channel, str(o, "session_name")) {
+					return nil, leaseUnknown()
+				}
+				filtered = append(filtered, fields(o, publicOwnerFields))
+			}
+			safe[channel] = filtered
+		}
+		r["channel_owners"] = safe
 	}
 	return r, nil
 }
 
-func (s *Session) InputOwner(ctx context.Context, a Attachment, _ Object) (Object, error) {
-	result, err := s.Get(ctx, a, "/api/input-owner", nil)
+func (s *Session) InputOwner(ctx context.Context, a Attachment, args Object) (Object, error) {
+	channel, err := requestedChannel(args)
 	if err != nil {
 		return nil, err
 	}
-	return publicOwner(result)
+	name, err := requestedSession(args, channel)
+	if err != nil {
+		return nil, err
+	}
+	var query Object
+	var key operationKey
+	if channel != "" {
+		key = s.leaseKey(a.Serial, channel)
+		key.name = name
+		query = Object{"scope": "channel", "channel": channel}
+		if entry, ok := s.server.writes.get(key); ok && entry.uncertain {
+			query["check_release"] = 1
+		}
+		if name != "" {
+			query["session_name"] = name
+		}
+	}
+	result, err := s.Get(ctx, a, "/api/input-owner", query)
+	if err != nil {
+		return nil, err
+	}
+	if channel != "" {
+		if result["channel"] != channel {
+			return nil, failure("unsupported-contract", "Server did not confirm the selected channel")
+		}
+		if o := obj(result, "input_owner"); o != nil && (o["scope"] != "channel" || o["channel"] != channel || o["serial"] != a.Serial || str(o, "session_name") != name) {
+			return nil, leaseUnknown()
+		}
+	}
+	safe, err := publicOwner(result)
+	if err == nil && channel != "" && query["check_release"] != nil && result["ok"] == true && safe["input_owner"] == nil {
+		if receipt := obj(result, "released_lease"); receipt != nil && s.server.writes.confirmRelease(key, receipt) {
+			safe["released_lease"] = fields(receipt, []string{"serial", "id", "generation"})
+		}
+	}
+	return safe, err
 }
 
 func (s *Session) Screen(ctx context.Context, a Attachment, args Object) (Object, error) {

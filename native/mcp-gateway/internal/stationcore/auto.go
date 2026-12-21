@@ -97,6 +97,11 @@ func (w *autoProbe) identify(a *attachment) {
 	if p.probe == "manual" || j.checkAuto() != nil {
 		return
 	}
+	finish := a.consoleTurns.tryMaintenance()
+	if finish == nil {
+		return
+	}
+	defer finish()
 	info, evidence, e := j.readIdentity(p, "")
 	if e == nil && j.checkAuto() == nil {
 		if info["identified"] == false {

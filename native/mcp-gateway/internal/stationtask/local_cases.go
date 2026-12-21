@@ -48,7 +48,7 @@ func (r *LocalRegistry) PrivateSerialWindows(ctx context.Context, serial string,
 			COALESCE(json_extract(t.result,'$.serial_receipt.finished_at'),
 				CASE WHEN t.state='running' THEN ? ELSE t.updated END),
 			json_extract(t.result,'$.serial_receipt')
-			FROM task_targets d JOIN tasks t ON t.id=d.task_id
+			FROM task_targets d JOIN `+commandHistory+` t ON t.owner_id=d.task_id
 			WHERE d.serial=? AND t.kind='serial-command' AND t.created<?
 			AND (t.updated>=? OR t.state='running')`, end, serial, math.Floor(end)+1, math.Floor(start))
 		if err != nil {

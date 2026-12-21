@@ -1,6 +1,6 @@
 import {wiringMode, type WiringActions, type WiringBoard, type WiringMode, type WiringState} from './model';
-import {rackBoards} from './station-plan';
-import {bayPorts, layerNames, RackDiagram} from './station-layout';
+import {musePiPro, rackBoards} from './station-plan';
+import {bayPorts, layerNames, museModel, RackDiagram, trayDownload, trayPlacement, traySafety} from './station-layout';
 
 const {h, Fragment} = window.preact;
 
@@ -20,7 +20,7 @@ type Port = {at: Point; pin: string; slot?: number};
 const boards: Record<WiringBoard, string> = {
   pico: 'K3 Pico-ITX',
   com260: 'K3 CoM260 Kit',
-  'muse-pi-pro': 'K1 MUSE Pi Pro',
+  'muse-pi-pro': musePiPro,
 };
 
 const picoPhoto = {file:'pico-overview.png', width:1280};
@@ -158,7 +158,8 @@ export function nextDiagram(state: WiringState) {
 export function WiringDiagram({state, actions}: {state: WiringState; actions: WiringActions}) {
   const guide = state.guide!;
   const {rack, installed, bay, mode, page} = illustration(state);
-  const board: WiringBoard = bay ? bay.board === 'Pico' ? 'pico' : 'com260' : guide.boardType ?? 'pico';
+  const board: WiringBoard = bay ? bay.board === musePiPro ? 'muse-pi-pro' : bay.board === 'Pico' ? 'pico' : 'com260'
+    : guide.boardType ?? 'pico';
   const power = mode === 'power';
   const leads = controlLeads(board, power);
   const serial = serialPhotos[board];
@@ -206,15 +207,18 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
     h('div', {className:'wiring-board-illustrated', key:page},
       page === 'place' ? h(Fragment, null,
         rack && (bay || !installed.length) ? h(RackDiagram, {boards:rack, focus:bay?.layer ?? 0})
+          : board === 'muse-pi-pro' ? h(WiringPhoto, {photo:flash})
           : h('img', {src:'/static/wiring/u4f-rack.jpg', alt:'装好四块开发板与底部控制板的 U4-F 机架'}),
         h('div', null,
           h('h3', null, boards[board]),
-          board === 'pico' ? h('p', null, '用高卡扣托盘。接口朝前，四脚落槽，三扣同档。线材避开风扇。')
-            : board === 'com260' ? h('p', null, '保留原装黑底座。按住矮托盘前舌，沿两侧夹口推到底，松开前舌再轻拉检查。')
-            : h('p', null, '示例机架没有 MUSE Pi Pro 托盘。请用适配的支架或在桌面接线。'),
-          board !== 'muse-pi-pro' && h('p', null, '按住左扣 → 沿导轨推到底 → 松手轻拉检查'),
+          h('p', null, '先断电拔线，平放通用托盘，左前弹扣朝自己。从正上方放入板卡。'),
+          h('p', null, trayPlacement[board]),
+          board === 'muse-pi-pro' && h('p', {className:'log-note'}, museModel),
+          h('p', null, '检查板底和线束，托底水平推入导轨。', traySafety),
           bay && h('p', null, bay.switched ? 'CoM260 前面板左边的圆口接 PCB1 DC OUT。'
+            : board === 'muse-pi-pro' ? '使用支持供电和数据的 USB-C 接口，先核对供电能力。'
             : board === 'pico' ? '本层由独立适配器经 DC 转 ATX 供电。' : 'CoM260 前面板左边的圆口接独立适配器。'),
+          h('p', null, trayDownload()),
           h('a', {href:'/static/wiring/u4f-lite-assembly.jpg', target:'_blank', rel:'noopener noreferrer'}, '轻量版十步装配图'),
           ' · ', h('a', {href:'/static/wiring/u4f-assembly.jpg', target:'_blank', rel:'noopener noreferrer'}, '查看原版十步装配图'))) :
       page === 'uart' ? h(Fragment, null,

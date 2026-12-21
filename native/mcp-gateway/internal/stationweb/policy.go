@@ -199,17 +199,20 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 			}
 		}
 	}
+	// PTY controllers and named leases can share a web principal. Retain
+	// the opening client's identity on reads as well as on writes.
+	readController := one(n, "session", "session-events") || n == "input-owner" && q.Get("scope") == "channel"
+	if (c.post || readController && !q.Has("client_id")) && (p.actor == "" || p.fleet) {
+		if vs := r.Header.Values("X-DeckLab-Client-Id"); len(vs) > 0 {
+			if len(vs) != 1 || !clientID.MatchString(vs[0]) {
+				return nil, &problem{400, "invalid X-DeckLab-Client-Id", ""}
+			}
+			c.headers.Set("X-DeckLab-Client-Id", vs[0])
+		}
+	}
 	if c.post {
 		if p.member != nil && (r.Header.Get("Sec-Fetch-Site") == "cross-site" || !mediaJSON(r)) {
 			return nil, forbidden
-		}
-		if p.actor == "" || p.fleet {
-			if vs := r.Header.Values("X-DeckLab-Client-Id"); len(vs) > 0 {
-				if len(vs) != 1 || !clientID.MatchString(vs[0]) {
-					return nil, &problem{400, "invalid X-DeckLab-Client-Id", ""}
-				}
-				c.headers.Set("X-DeckLab-Client-Id", vs[0])
-			}
 		}
 		if issue := s.bindAction(r, c, private); issue != nil {
 			return nil, issue
@@ -221,9 +224,9 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 
 func (c *invocation) bindQuery() *problem {
 	n, g, q := c.name, c.grant, c.q
-	// Shared definitions and groups have no physical target. Board-specific
+	// Shared definitions have no physical target. Board-specific
 	// reads below still require the exact attachment, including personal logs.
-	if c.managesCases() && !q.Has("key") && (n == "team-test-cases" && one(q.Get("view"), "authoring", "cases", "groups", "members", "detail") ||
+	if c.managesCases() && !q.Has("key") && (n == "team-test-cases" && one(q.Get("view"), "authoring", "cases", "detail") ||
 		n == "board-test-cases" && q.Get("view") == "") {
 		if q.Has("serial") || q.Has("connection_id") {
 			return forbidden
@@ -278,17 +281,17 @@ func (s *Server) bindAction(r *http.Request, c *invocation, private bool) *probl
 				return forbidden
 			}
 		}
-		if one(n, "task-recovery", "flash-recovery") && !c.recovery() || n == "input-release" && m["scope"] == "board" && m["execution_lease"] == nil && !c.recovery() {
+		if one(n, "task-recovery", "flash-recovery") && !c.recovery() || n == "input-release" && one(str(m, "scope"), "board", "channel") && m["execution_lease"] == nil && !c.recovery() {
 			return forbidden
 		}
 		if n == "task-start" {
-			if kind == "identify" && (!device || g.Fleet != nil || str(m, "connection_id") == "" || has(m, "association") || has(m, "init_boot_marker")) {
+			if kind == "identify" && (!device || g.Fleet != nil || str(m, "connection_id") == "" || has(m, "association") || has(m, "init_boot_marker") || has(m, "login_os") && !c.allMaintainer()) {
 				return forbidden
 			}
 			if has(m, "serial_case") && (kind != "serial-command" || !(c.portMaintainer() || c.member != nil && c.managesCases()) || m["serial"] != "" || str(m, "connection_id") == "" || has(m, "command") || has(m, "execution_lease")) {
 				return forbidden
 			}
-			if kind == "board-test" && (has(m, "retry") && !c.managesCases() || !(c.managesCases() || g != nil && g.Scope != "connection" && m["source"] == "titanx" || device && m["source"] == nil)) {
+			if kind == "board-test" && (has(m, "retry") || !(c.managesCases() || g != nil && g.Scope != "connection" && m["source"] == "titanx" || device && m["source"] == nil)) {
 				return forbidden
 			}
 			if kind == "adb-connect" && has(m, "recover_from") || one(kind, "adb-command", "ssh-command", "serial-command", "adb-connect") && g == nil && c.member == nil && !(kind == "adb-connect" && c.share != "") {
@@ -365,7 +368,7 @@ func (s *Server) bindAction(r *http.Request, c *invocation, private bool) *probl
 		m["connection_id"] = g.Connection
 	}
 	if g.Fleet != nil && g.Fleet.Allocation != "" {
-		if n == "input-renew" || one(n, "input-claim", "input-release") && m["scope"] == "board" {
+		if n == "input-renew" || one(n, "input-claim", "input-release") && one(str(m, "scope"), "board", "channel") {
 			return &problem{409, "中心已为本次分配占用板卡。请在中心续租或释放。", "maintenance-lease-managed-by-center"}
 		}
 		missingLease := &problem{503, "工位无法确认当前中心租约", "maintenance-lease-unavailable"}

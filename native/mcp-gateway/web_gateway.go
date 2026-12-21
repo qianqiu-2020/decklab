@@ -83,6 +83,18 @@ func bridgeHandler(tool *mcp.Tool, c *catalog) (mcp.ToolHandler, error) {
 		}
 		if c.api != nil {
 			if result := stationTool(ctx, c.api, req.Extra.Header, tool.Name, args); result != nil {
+				// Only the consuming client can opt out of the duplicate JSON
+				// text. Keep errors, non-JSON content and the output schema.
+				switch tool.Name {
+				case "get_task", "list_tasks", "get_team_test_round", "get_flash_events":
+					if req.Params.Meta["io.decklab/structuredOnly"] == true && !result.IsError && len(result.Content) == 1 {
+						raw, ok := result.StructuredContent.(json.RawMessage)
+						text, isText := result.Content[0].(*mcp.TextContent)
+						if ok && isText && text.Text == string(raw) {
+							result.Content = []mcp.Content{}
+						}
+					}
+				}
 				return result, nil
 			}
 		}

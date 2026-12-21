@@ -39,11 +39,16 @@ interface TerminalColorRange {
   color: string;
 }
 
+type CommandChannel = 'serial' | 'adb' | 'ssh';
+type ChannelOwners = Partial<Record<CommandChannel, TerminalInputLease[]>>;
 interface TerminalInputLease {
   id?: string;
   actor?: string;
   client_id?: string;
   scope?: string;
+  channel?: CommandChannel;
+  session_name?: string;
+  connection_id?: string;
   serial?: string;
   generation?: number;
   state?: string;

@@ -67,6 +67,9 @@ assert.equal(zh.heading.nodeValue, 'Release input');
 assert.deepEqual(zh.usage(), [1, 1], 'switches share one watcher and one expression');
 
 const h = fixture(null, 'en-US');
+assert.equal(h.api.translate('共 12 条命令 · 成功 9 · 失败 1 · 取消 1 · 结果未知 1 · 已归还'),
+  '12 commands · Succeeded 9 · Failed 1 · Cancelled 1 · Unknown 1 · Released');
+assert.equal(h.api.translate('共 1 条命令 · 成功 0 · 待确认恢复'), '1 command · Succeeded 0 · Recovery required');
 assert.equal(h.heading.nodeValue, 'Reserve input');
 assert.equal(h.root.lang, 'en');
 assert.equal(h.select.value, 'en');
@@ -88,6 +91,10 @@ assert.equal(h.labelText.nodeValue, '设备');
 assert.equal(h.diffText.nodeValue, '启动 timeout');
 assert.equal(fixture('en', 'zh-CN').api.locale, 'en');
 const english = fixture('en').api;
+assert.equal(english.translate('补打通用托盘 · 1 件'), 'Print a universal tray · 1 part');
+assert.match(english.translate('仅供静置试装。左前弹扣只锁抽屉，板卡未固定。'), /stationary fit checks.*holds the drawer.*board rests loose/);
+assert.match(english.translate('K1 样板未装散热器。模型中短铜柱约 6 mm，长铜柱约 13 mm。尺寸未经实测，请以实物为准。'),
+  /no heatsink.*6 mm below and 13 mm above.*have not been measured/);
 assert.equal(english.translate('当前目标'), 'Current target');
 assert.equal(english.translate('输入前截图 1'), 'Pre-input screenshot 1');
 assert.equal(english.translate('第 8 次输入前'), 'Before input 8');
@@ -160,8 +167,7 @@ for (const [message, expected] of [
   ['计划 2 个槽位 · 绑定 2 · 换板 0 · 跳过 0 · 失败 0 · 冲突 0 · 未运行 0 · 复位未核对 1',
     'Planned 2 slots · Bound 2 · Replacements 0 · Skipped 0 · Failed 0 · Conflicts 0 · Not run 0 · Boot unverified 1'],
   ['身份已绑定，保存结果未记录', 'Identity bound; save result not recorded'],
-  ['已保存。执行器启动后会逐板登记，可刷新查看结果。',
-    'Saved. The executor registers each board after it starts; refresh to see the result.'],
+  ['配置已保存，正在核对平台上的板卡。', 'Settings saved. Checking boards on TitanX.'],
   ['已保存暂停设置，档案和历史已保留。', 'Pause setting saved. Profiles and history were kept.'],
   ['用时 12 秒。', 'Elapsed 12 s。'],
 ]) assert.equal(h.api.translate(message), expected);

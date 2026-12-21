@@ -130,6 +130,7 @@ func (s *Server) access(r *http.Request, p principal) object {
 	}
 	if p.owner {
 		payload["internal_image_catalog"] = s.cfg.internalImageCatalog
+		payload["prefer_internal_images"] = s.cfg.internalImageCatalog && s.cfg.Updates.InternalEdition()
 	}
 	if admin {
 		payload["log_share_role"] = "observer"

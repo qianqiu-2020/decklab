@@ -214,6 +214,8 @@ class NativeWebTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 rpc('set_probe_settings', _bearer=device, mode='manual', **selection)
             with self.assertRaises(AssertionError):
+                rpc('start_task', _bearer=device, kind='identify', login_os='debian', **targets[0])
+            with self.assertRaises(AssertionError):
                 rpc('set_probe_settings', _bearer=token, mode='custom', command='echo fixture', **selection)
             for mode in ('manual', 'linux'):
                 self.assertEqual(rpc('set_probe_settings', _bearer=token, mode=mode, **selection)['mode'], mode)
@@ -226,6 +228,9 @@ class NativeWebTests(unittest.TestCase):
             self.assertFalse(select.select([pair[0] for pair in terminals], [], [], .05)[0])
             defaults = {k: v['default'] for tool in tool_catalog()['tools'] if tool['name'] == 'start_task'
                         for k, v in tool['inputSchema']['properties'].items() if 'default' in v}
+            # Only the pending port uses an explicit hint. An existing shell
+            # must still be probed directly, without any login exchange.
+            targets[1]['login_os'] = 'debian'
             batch = rpc('start_task', _bearer=token, kind='identify', targets=targets, **defaults)
             self.assertEqual(batch['ok_count'], 2, batch)
             for fd, _ in terminals:
@@ -514,9 +519,42 @@ class NativeWebTests(unittest.TestCase):
             rejection.exception.close()
             self.assertFalse(select.select([master], [], [], 0)[0])
             self.assertIsNone(rpc('release_board', device=serial)['input_owner'])
+            for channel in ('serial', 'adb'):
+                receipt = rpc('claim_board', device=serial, channel=channel, ttl=60)
+                self.assertNotIn('execution_lease', receipt)
+                self.assertEqual(receipt['input_owner']['connection_id'], connection)
+                self.assertEqual(receipt['input_owner']['channel'], channel)
+            owners = rpc('get_input_owner', device=serial)
+            self.assertIsNone(owners['input_owner'])
+            self.assertEqual(set(owners['channel_owners']), {'serial', 'adb'})
+            self.assertEqual(len(owners['channel_owners']['serial']), 1)
+            for kind in ('adb', 'ssh'):
+                sibling_ids = []
+                for label in ('monitor', 'worker'):
+                    params = dict(device=serial, channel=kind, session_name=label)
+                    selected = rpc('claim_board', ttl=60, **params)['input_owner']
+                    self.assertEqual(selected['session_name'], label)
+                    self.assertEqual(rpc('get_input_owner', **params)['input_owner']['id'], selected['id'])
+                    sibling_ids.append(selected['id'])
+                peers = rpc('get_input_owner', device=serial)['channel_owners'][kind]
+                self.assertEqual([o['id'] for o in peers[-2:]], sibling_ids)
+                self.assertNotEqual(peers[-2]['generation'], peers[-1]['generation'])
+                self.assertIsNone(rpc('release_board', **params)['input_owner'])
+                params['session_name'] = 'monitor'
+                self.assertEqual(rpc('renew_board', **params)['input_owner']['id'], sibling_ids[0])
+                self.assertIsNone(rpc('release_board', **params)['input_owner'])
+            with self.assertRaises(HTTPError) as rejection:
+                request('/api/session-send', send)
+            self.assertEqual(rejection.exception.code, 423)
+            rejection.exception.close()
+            self.assertFalse(select.select([master], [], [], 0)[0])
+            self.assertIsNone(rpc('release_board', device=serial, channel='serial')['input_owner'])
+            renewed = rpc('renew_board', device=serial, channel='adb')['input_owner']
+            self.assertEqual(renewed['id'], owners['channel_owners']['adb'][0]['id'])
             self.assertTrue(request('/api/session-send', send)['ok'])
             self.assertTrue(select.select([master], [], [], 1)[0])
             self.assertEqual(os.read(master, 1024), send['data'].encode())
+            self.assertIsNone(rpc('release_board', device=serial, channel='adb')['input_owner'])
             self.assertEqual(rpc('list_recorded_commands', device=serial)['commands'][0]['command'], 'echo demo')
             target = dict(serial=serial, connection_id=connection, client_id='tab-a')
             proof = request('/api/input-claim', dict(target, scope='board'))['execution_lease']
@@ -1776,14 +1814,28 @@ print(json.dumps(dict(event='result', result=result)))
                     self.assertIn('error', reply)
 
             check_flash_guide(True)
+
+            # Opt in at the MCP client boundary. The next call from a
+            # text-only client on the same credential must be unaffected.
+            status = {'name': 'list_tasks', 'arguments': {'device': serial, 'status_only': True}}
+            only = dict(status, _meta={'io.decklab/structuredOnly': True})
+            brief = request('/mcp', dict(payload, method='tools/call', params=only))['result']
+            plain = request('/mcp', dict(payload, method='tools/call', params=status))['result']
+            self.assertEqual(brief['content'], [])
+            self.assertEqual(brief['structuredContent']['tasks'], [])
+            self.assertEqual(brief['structuredContent'], plain['structuredContent'])
+            self.assertEqual(json.loads(plain['content'][0]['text']), plain['structuredContent'])
+
             for uri in ('decklab://guides/other', guide_uri + '?disk=usb:0'):
                 self.assertIn('error', request('/mcp', dict(payload, method='resources/read', params={'uri':uri})))
             matrix = {}
             station_only = {'get_titanx_station', 'add_titanx_board', 'set_titanx_board_participation',
                             'set_probe_settings', 'prepare_device_replacement'}
-            management = authoring | {'list_team_test_groups', 'list_team_test_group_members',
-                                      'inspect_team_test_failure', 'retry_team_test_case',
-                                      'save_local_test_case', 'delete_local_test_case', 'save_visual_case'}
+            retired = {'list_team_test_groups', 'list_team_test_group_members',
+                       'inspect_team_test_failure', 'retry_team_test_case', 'list_titanx_labs',
+                       'configure_titanx_station', 'retry_titanx_registration', 'initialize_titanx_station'}
+            self.assertTrue(retired.isdisjoint(catalog))
+            management = authoring | {'save_local_test_case', 'delete_local_test_case', 'save_visual_case'}
             for scope in ('all','device','connection'):
                 for role in ('observer','operator','maintainer'):
                     with self.subTest(scope=scope, role=role):

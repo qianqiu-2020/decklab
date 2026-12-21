@@ -92,6 +92,8 @@ func leaseContract() object {
 	recovery["requires_expected_generation"], recovery["requires_stop_confirmation"] = true, true
 	return object{
 		"supported": true, "scope": "collector", "resource": "board", "optional": true,
+		"channel_lease": object{"version": 1, "scope": "channel", "channels": []string{"serial", "adb", "ssh"}, "bound_to": "connection_id",
+			"restart": "recovery", "commands_only": true, "parallel_channels": []string{"adb", "ssh"}, "session_parameter": "session_name"},
 		"claim_endpoint": "/api/input-claim", "claim_scope": "board", "renew_endpoint": "/api/input-renew",
 		"release_endpoint": "/api/input-release", "query_endpoint": "/api/input-owner",
 		"ttl_seconds": object{"min": 30, "max": 3600}, "proof_fields": []string{"id", "generation", "token"}, "generation_type": "integer",
@@ -129,11 +131,17 @@ func taskContract(demo bool, platform string) object {
 	}
 	submission["/api/task-start"] = submitted
 	produced := slices.DeleteFunc(slices.Clone(dedup), func(k string) bool { return k == "nor-backup" })
+	produced = append(produced, "command-session")
 	if !demo {
 		produced = append(produced, "flash-inspect")
 	}
 	tasks := object{
 		"kinds": submitted, "produced_kinds": produced, "submission": submission,
+		"ssh_new_session_parameter":   "new_session",
+		"identify_login_os_parameter": "login_os",
+		"command_session": object{"version": 1, "parameter": "command_session", "scope": "execution_lease",
+			"kinds":     slices.DeleteFunc(slices.Clone(submitted), func(k string) bool { return k != "adb-command" && k != "ssh-command" && k != "serial-command" }),
+			"task_kind": "command-session", "page_parameter": "commands_after", "max_page_size": 100},
 		"restart": "interrupt", "automatic_replay": false, "file_transfer": []string{"copy", "upload", "download"},
 		"reserved_command_max_seconds": 7 * 24 * 60 * 60,
 		"request_dedup": object{

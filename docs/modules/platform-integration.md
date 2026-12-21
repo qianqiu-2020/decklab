@@ -30,6 +30,8 @@ Agent 授权始终由服务端固定 actor，不接受此参数扩大范围。
 
 ## 先占用，再执行
 
+平台调度、刷机和需要稳定系统状态的测试使用整板占用。直连调试可按[命令通路预约协议](../reference/http-api.md#command-channel-leases)分别申请串口、ADB 或 SSH。串口只允许一个写入者，ADB 和 SSH 每个通路都允许多个独立会话。只读观察不需要申请。查询整板是否空闲要同时检查 `input_owner` 和 `channel_owners`，提交时由采集器再次核对。通路预约绑定原连接，不能在换线或采集器重启后沿用。
+
 板级占用复用 `POST /api/input-claim`，字段为 `scope:"board"`、`ttl:30..3600`，
 以及正常的 `key/serial/connection_id`。响应包括公开 `input_owner` 和一次返回的私密
 `execution_lease={id,generation,token}`。`generation` 是正整数。
@@ -145,4 +147,4 @@ go test -modfile=registry-slice.mod -tags=decklab_registry_slice ./internal/stat
 
 ## 团队用例与测试工位
 
-DeckLab 可接管 TitanX 工位的板卡管理，开发者可在设备页看现场、查日志和执行获授权的操作。设备页的「用例库」还可以派发已有 TitanX 团队用例。切换步骤、工位映射、结果回查和上位机 Agent 的桌面调用见 [TitanX 接入指南](titanx-integration.md)。
+TitanX 使用[个人设备接入](titanx-workbench.md)。执行器通过本机工位接口操作板卡，平台管理用例和调度。板号、槽位、上位机脚本和逐轮回执的对应关系见 [TitanX 接入指南](titanx-integration.md)。

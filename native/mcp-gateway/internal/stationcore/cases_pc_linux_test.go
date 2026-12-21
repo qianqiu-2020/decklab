@@ -147,7 +147,7 @@ func pcWorkerFixture(t *testing.T) (*apiFixture, stationaccess.Grant, stationacc
 	if err := os.WriteFile(st.PersonalPath(), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, _, err := st.Read()
+	cfg, err := st.Read()
 	if err != nil {
 		t.Fatal(err)
 	}

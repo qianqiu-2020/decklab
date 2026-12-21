@@ -37,7 +37,6 @@ module.exports = async function caseRecords({evaluate, rpc, until, boardKey, ser
       }
       if (path === '/api/team-test-cases') {
         f.queries.push(query);
-        if (query.view === 'groups') return json({configured:true, personal:true, groups:[]});
         if (query.view === 'plans') {
           if (f.down) return json({error:'计划列表暂不可用'},502);
           const boardJobs = query.key && !f.badScope ? jobs.slice(0,1) : jobs;
@@ -48,7 +47,7 @@ module.exports = async function caseRecords({evaluate, rpc, until, boardKey, ser
             {...second,name:'进入桌面',code:'UI_022'}]}]),passed:true};
           const plans = query.plan_id ? [active,failed,older].filter(p => p.plan_id===query.plan_id)
             : query.status ? [active] : query.page==='2' ? [older] : [active,failed];
-          const result = {configured:true, personal:true, mapped:true, plans, has_more:query.page==='1' && !query.status};
+          const result = {configured:true, personal:!f.legacy, mapped:true, plans, has_more:query.page==='1' && !query.status};
           if (f.hold) {
             f.hold = false;
             return new Promise(resolve => { f.resume = () => resolve(json({...result,plans:[{...active,name:'旧范围结果'}]})); });
@@ -140,8 +139,13 @@ module.exports = async function caseRecords({evaluate, rpc, until, boardKey, ser
   assert.equal(await evaluate("recordFixture.queries.at(-1).status"),'running');
   await evaluate("recordFixture.badScope=true;document.querySelector('#case-record-refresh').click()");
   await show('#case-record-list','范围不符');
-  await evaluate("recordFixture.down=true;document.querySelector('#case-record-list select').value='all';" +
+  await evaluate("recordFixture.badScope=false;recordFixture.legacy=true;document.querySelector('#case-record-list select').value='all';" +
     "document.querySelector('#case-record-list select').dispatchEvent(new Event('change',{bubbles:true}))");
+  await show('#case-record-list','更新工位服务');
+  await show('#case-record-list','休眠与唤醒');
+  assert.equal(await evaluate("document.querySelector('#case-record-list').textContent.includes('系统启动与外设回归')"),false,
+    'incompatible remote plans are hidden while local task receipts remain visible');
+  await evaluate("recordFixture.down=true;document.querySelector('#case-record-refresh').click()");
   await show('#case-record-list','计划列表暂不可用');
   await show('#case-record-list','读取系统版本');
   await click('#case-record-list li:first-child button');

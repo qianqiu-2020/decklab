@@ -47,6 +47,12 @@ func (j *job) identify() error {
 	if !v.live() || text(r.data, "serial") != v.serial() {
 		return problem(409, "select the original online serial connection")
 	}
+	if r.data["login_os"] != nil {
+		p := v.a.profile.Load()
+		if p == nil || p.probe != "linux" {
+			return problem(409, "本次选择登录系统需要内置 Linux 探测")
+		}
+	}
 	a := &stationtask.IdentifyAttachment{Path: v.a.port.Key, Device: v.a.port.Device}
 	if val, present := r.data["init_boot_marker"]; present {
 		enabled, ok := val.(bool)
@@ -99,6 +105,16 @@ func (j *job) runIdentify() error {
 	if p.probe == "manual" {
 		return problem(409, stationtask.ProbeDisabled)
 	}
+	if j.r.data["login_os"] != nil && p.probe != "linux" {
+		return problem(409, "profile changed")
+	}
+	// Keep the read and its identity commit together. A waiting caller
+	// must revalidate the attachment after the probe has finished.
+	finish := j.target.a.consoleTurns.tryMaintenance()
+	if finish == nil {
+		return problem(423, "console in use")
+	}
+	defer finish()
 	marker := j.admission.Identify.BootMarker
 	if marker == "" {
 		if err = j.change("issue", nil, ""); err != nil {
@@ -198,14 +214,16 @@ func (j *job) readIdentity(p profile, marker string) (object, stationuart.Identi
 	}
 	defer a.write.Unlock()
 	defer a.begin(j.ctx, j.stop, j.kind, j.r.actor, 30*time.Second)()
-	c, err := j.console()
-	if err != nil {
+	// A settings update also holds the writer. Compare the published
+	// profile here instead of repeating the directory read before byte one.
+	if active := a.profile.Load(); active == nil || active.probe != p.probe || active.command != p.command {
+		return nil, none, problem(409, "profile changed")
+	}
+	c := j.consoleForProfile(p)
+	if err := j.stage("checking-shell"); err != nil {
 		return nil, none, err
 	}
-	if err = j.stage("checking-shell"); err != nil {
-		return nil, none, err
-	}
-	if err = c.ensure(); err != nil {
+	if err := c.ensure(); err != nil {
 		return nil, none, err
 	}
 	script := stationshell.Probe
@@ -226,11 +244,11 @@ func (j *job) readIdentity(p profile, marker string) (object, stationuart.Identi
 	c.verifyProbe = !j.s.config.simulated
 	// Identification protects the port from the first staging write, even
 	// if the prepared boot marker never reaches its execute line.
-	if err = j.stage("sending-probe"); err != nil {
+	if err := j.stage("sending-probe"); err != nil {
 		return nil, none, err
 	}
 	if marker != "" {
-		if err = j.change("issue", nil, ""); err != nil {
+		if err := j.change("issue", nil, ""); err != nil {
 			return nil, none, err
 		}
 	}

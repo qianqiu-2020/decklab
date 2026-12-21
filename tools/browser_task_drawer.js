@@ -29,6 +29,17 @@ module.exports = async function taskDrawer({evaluate, rpc, until, saveScreenshot
     const fixture = window.drawerFixture = {reads:[], detailReads:0, original};
     window.fetch = (resource, init) => {
       const url = new URL(resource, location.href);
+      if (url.pathname === '/api/task' && url.searchParams.get('id') === 'session-fixture') {
+        const after = Number(url.searchParams.get('commands_after'));
+        const commands = Array.from({length:Math.min(fixture.session.result.command_count - after, 10)}, (_, i) => ({
+          index:after+i+1, id:'command-'+(after+i+1), kind:i===0?'serial-command':'ssh-command',
+          request_id:'test-'+String(after+i+1).padStart(i===0 ? 95 : 20,'0'), state:'completed',outcome:'observed',
+          exit_code:0,cleanup_confirmed:true,created:fixture.session.created+after+i,
+        }));
+        return Promise.resolve(Response.json({task:fixture.session,command_page:{
+          commands,next_after:after+commands.length,has_more:after+commands.length<fixture.session.result.command_count,
+        }}));
+      }
       if (url.pathname === '/api/task' && url.searchParams.get('id') === 'route-fixture') {
         fixture.detailReads++;
         return Promise.resolve(Response.json({task:fixture.detail}));
@@ -102,9 +113,20 @@ module.exports = async function taskDrawer({evaluate, rpc, until, saveScreenshot
     await inPage(() => {
       const task = drawerFixture.detail = {id:'route-fixture', kind:'ssh-connect', state:'running', actor:'web',
         progress:{stages:[{phase:'sending-probe',at_ms:1700000000000}]}};
-      drawerFixture.reads[7].resolve(Response.json({tasks:[task]}));
+      drawerFixture.session = {id:'session-fixture', kind:'command-session', state:'completed', actor:'web',
+        targets:[{serial:drawerFixture.reads[7].query.target_serial,connection_id:'previous-attachment'}],
+        created:Math.floor(Date.now()/1000)-90, result:{command_count:12,successful_commands:12,lease_state:'released'}};
+      drawerFixture.reads[7].resolve(Response.json({tasks:[task, drawerFixture.session]}));
     });
     await waitText('#d-tasks','串口');
+    const history = '#d-tasks .task-command-history';
+    await click('#d-tasks .task-card:nth-child(2) .task-card-actions button:first-child');
+    await waitText(history, '#12 · SSH');
+    await saveScreenshot?.('command-session.png');
+    await click(history+' .pager button:first-child');
+    await waitText(history,'#1 · 串口');
+    await click(history+' .pager button:last-child');
+    await waitText(history,'#11 · 串口');
     await click('#d-tasks .task-card-actions button:last-child');
     await waitText('.task-report-overview','任务通路串口');
     assert.equal(await inPage(() => document.querySelector('#diagnostics-task-technical').open), false);
@@ -145,9 +167,20 @@ module.exports = async function taskDrawer({evaluate, rpc, until, saveScreenshot
     }), true, 'task details fit a phone without horizontal scrolling');
     await saveScreenshot?.('task-details-mobile.png');
     await click('#diagnostics-close');
+    await waitText(history,'#12 · SSH');
+    assert.equal(await inPage(selector => {
+      const section = document.querySelector(selector);
+      section.scrollIntoView({block:'center'});
+      return section.clientWidth>0 && section.scrollWidth<=section.clientWidth &&
+        section.closest('.records').clientHeight >= section.clientHeight;
+    },history), true, 'command history and long request IDs fit a phone');
+    await saveScreenshot?.('command-session-mobile.png');
+    await click('#d-tasks .task-card:nth-child(2) .task-card-actions button:first-child');
+    await until(() => inPage(() => !document.querySelector('.task-command-history') &&
+      document.querySelector('.console-main').clientHeight > 0), 'collapse history to return to the phone terminal');
 
     return {requestedPageRetry:true, pagingDoesNotSkip:true, keptVisibleRows:true, visiblePolling:true,
-      logDownloadScope:true, staleSelectionRejected:true, liveTaskRoutes:true, taskDetailsReadable:true};
+      logDownloadScope:true, staleSelectionRejected:true, liveTaskRoutes:true, taskDetailsReadable:true, commandHistory:true};
   } finally {
     await evaluate('window.fetch = drawerFixture.original');
   }

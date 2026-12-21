@@ -79,6 +79,31 @@ function boardInput(channel) {
   const filename = path.join(path.dirname(geometryFile), 'input-' + channel + '.bin');
   return fs.existsSync(filename) ? fs.readFileSync(filename) : Buffer.alloc(0);
 }
+
+async function checkSerialResize(tab) {
+  // Use the shell PTY itself as the oracle. A CSS-only fit leaves stty unchanged.
+  await tab.rpc('Page.bringToFront');
+  const prompt = 'testTerm.buffer.active.getLine(testTerm.buffer.active.baseY+testTerm.buffer.active.cursorY)?.translateToString().trim()==="root@fixture:~#"';
+  await wait(() => tab.evaluate(prompt), 'idle shell before viewport change');
+  const grid = 'testTerm.rows+" "+testTerm.cols';
+  const before = await tab.evaluate(grid);
+  const start = boardInput('serial').length;
+  for (const width of [1400, 1320, 1240]) {
+    await tab.rpc('Emulation.setDeviceMetricsOverride', {width, height:800, deviceScaleFactor:1, mobile:false});
+  }
+  await wait(async () => await tab.evaluate(grid) !== before && await tab.evaluate(prompt), 'serial shell follows window size');
+  const current = await tab.evaluate(grid);
+  const writes = boardInput('serial').subarray(start).toString();
+  assert.equal(writes.match(/stty echoctl/g)?.length, 1, 'one size command for the resize burst');
+  assert.ok(!writes.includes('infocmp'), 'shell environment is initialized only once');
+  const file = path.join(path.dirname(geometryFile), 'serial-geometry.txt');
+  await input(tab, 'stty size >serial-geometry.txt\r');
+  await wait(() => fs.existsSync(file) && fs.readFileSync(file, 'utf8').trim() === current, 'serial PTY reports displayed rows and columns');
+  await wait(() => tab.evaluate(prompt), 'idle shell after size check');
+  await tab.rpc('Emulation.setDeviceMetricsOverride', {width:1500, height:900, deviceScaleFactor:1, mobile:false});
+  await wait(async () => await tab.evaluate(grid) === before && await tab.evaluate(prompt), 'serial grid returns to original size');
+  console.log('Serial PTY resize', before, '->', current, '->', before);
+}
 function withoutFocus(bytes) {
   // Bringing another tab forward may itself produce xterm focus reports.
   return Buffer.from(bytes.toString('latin1').replace(/\x1b\[[IO]/g, ''), 'latin1');
@@ -334,6 +359,7 @@ function workerIdentity() {
   await wait(()=>a.evaluate('testTerm.buffer.active.getLine(testTerm.buffer.active.baseY+testTerm.buffer.active.cursorY)?.translateToString().includes("root@fixture")'),'serial root prompt');
   await input(a, 'printf "SERIAL-ROUNDTRIP\\n"\r');
   await wait(()=>a.evaluate('Array.from({length:testTerm.rows},(_,i)=>testTerm.buffer.active.getLine(testTerm.buffer.active.baseY+i)?.translateToString()||"").some(line=>line.includes("SERIAL-ROUNDTRIP"))'),'serial roundtrip marker');
+  await checkSerialResize(a);
   await a.evaluate('document.querySelector("#b-records").click()');
   await wait(()=>a.evaluate('!!document.querySelector("#d-logs .log-row button")'),'serial archive');
   await wait(()=>a.evaluate('testTerm.buffer.active.getLine(testTerm.buffer.active.baseY+testTerm.buffer.active.cursorY)?.translateToString().trim()==="root@fixture:~#"'),'serial setup finishes after opening sidebar');

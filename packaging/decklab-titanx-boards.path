@@ -1,9 +1,8 @@
 [Unit]
-Description=Watch for additional DeckLab station boards
+Description=Watch the personal TitanX station settings
 After=decklab.service
 
 [Path]
-PathChanged=/var/lib/decklab-workbench/titanx-boards.json
 PathChanged=/var/lib/decklab-workbench/titanx-personal.json
 
 [Install]

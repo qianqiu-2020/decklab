@@ -1,18 +1,16 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
-	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/stationlog"
+	"decklab/mcp-gateway/internal/teamrounds"
 )
 
 // Compare the same question (which board, who owns it, how did the boot
@@ -20,18 +18,11 @@ import (
 // This is an explicit call sequence, not a prediction of model behaviour.
 func TestMCPObservationBudget(t *testing.T) {
 	type doc = map[string]any
-	data, err := os.ReadFile("mcp-catalog.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var c catalog
-	if err := json.Unmarshal(data, &c); err != nil {
-		t.Fatal(err)
-	}
 	const step = 5120
 	const prompt = "test login:"
 	boot := strings.Repeat("a", 128*step) + prompt
 	var devices []doc
+	var directories, taskReads atomic.Int32
 	owner := doc{"scope": "board", "generation": 7, "state": "active"}
 	var tasks, boots []doc
 	for i := range 20 {
@@ -42,6 +33,28 @@ func TestMCPObservationBudget(t *testing.T) {
 			"result":  doc{"serial_receipt": doc{"state": "exited", "exit_code": 0, "stdout": strings.Repeat("log\n", 256)}},
 		})
 	}
+	rounds := teamrounds.Archive{Job: "sample-job", Case: 12, States: make([]string, 1000)}
+	for i := range rounds.States {
+		rounds.States[i] = "uncertain"
+		if i < 499 {
+			rounds.States[i] = "passed"
+		}
+	}
+	var recent []doc
+	for n := len(rounds.States) - teamrounds.Recent + 1; n <= len(rounds.States); n++ {
+		recent = append(recent, rounds.Row(n))
+	}
+	plan := doc{
+		"id": strings.Repeat("b", 24), "kind": "team-plan", "request_id": "long-run-1",
+		"state": "failed", "outcome": "observed", "error": "incomplete", "updated": 1100, "elapsed_seconds": 7200,
+		"progress": doc{"phase": "team-test-incomplete", "done": 499, "total": 1000},
+		"result": doc{
+			"source": "titanx", "case_id": 42, "platform_task_id": 101, "case_code": "SAMPLE_42",
+			"case_name": "Power cycle and check", "target": "pc", "script_sha256": strings.Repeat("a", 64),
+			"execution_mode": "script", "cleanup_confirmed": true, "completed_rounds": 499, "total_rounds": 1000,
+			"first_issue": rounds.Row(500), "recent_rounds": recent,
+		},
+	}
 	for i := range 1000 {
 		boots = append(boots, doc{
 			"id": fmt.Sprintf("boot-%016x", i), "number": 1000 - i, "size": 1024, "marker": "Linux",
@@ -51,7 +64,7 @@ func TestMCPObservationBudget(t *testing.T) {
 		})
 	}
 	archive := doc{"boots": boots, "files": []doc{{"name": "serial-20260101.log"}}, "connections": []doc{}, "current_boot": boots[0]["id"]}
-	c.api = stationapi.InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	probe := receiptProbe(t, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if r.Method != "GET" || r.Header.Get("Authorization") != "Bearer example" {
 			t.Error("unexpected write or caller")
@@ -60,19 +73,27 @@ func TestMCPObservationBudget(t *testing.T) {
 		if r.URL.Path == "/api/tasks" {
 			serialKey = "target_serial"
 		}
-		if r.URL.Path != "/api/devices" && (q.Get("key") != "k0" || q.Get(serialKey) != "s0") {
+		if r.URL.Path != "/api/devices" && r.URL.Path != "/api/task" && (q.Get("key") != "k0" || q.Get(serialKey) != "s0") {
 			t.Error("lost exact device")
 		}
 		switch r.URL.Path {
 		case "/api/devices":
+			directories.Add(1)
 			json.NewEncoder(w).Encode(doc{"server_time": 10, "registry_degraded": false, "devices": devices})
 		case "/api/input-owner":
 			json.NewEncoder(w).Encode(doc{"input_owner": owner})
 		case "/api/tasks":
+			taskReads.Add(1)
 			if q.Get("limit") != "20" || q.Get("offset") != "0" {
 				t.Error(q)
 			}
 			json.NewEncoder(w).Encode(doc{"tasks": tasks})
+		case "/api/task":
+			taskReads.Add(1)
+			if len(q) != 1 || q.Get("id") != plan["id"] {
+				t.Error(q)
+			}
+			json.NewEncoder(w).Encode(doc{"task": plan})
 		case "/api/logs":
 			if q.Get("view") != "page" || q.Get("limit") != "10" || q.Get("connection_id") != "link0" {
 				t.Error(q)
@@ -100,41 +121,11 @@ func TestMCPObservationBudget(t *testing.T) {
 		default:
 			t.Errorf("unexpected request %s", r.URL.Path)
 		}
-	}))
-	handler, err := serveCatalog(c)
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 	call := func(name string, args doc) (doc, int) {
 		t.Helper()
-		wire, err := json.Marshal(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": name, "arguments": args}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(wire))
-		req.Header.Set("Accept", "application/json, text/event-stream")
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Mcp-Protocol-Version", "2025-11-25")
-		req.Header.Set("Authorization", "Bearer example")
-		req.Header.Set("X-DeckLab-MCP-Caller", "mcpc-0123456789abcdef")
-		req.Header.Set("X-DeckLab-MCP-Grant-Scope", "all:maintainer")
-		res := httptest.NewRecorder()
-		handler.ServeHTTP(res, req)
-		var response struct {
-			Result struct {
-				IsError           bool
-				Content           []struct{ Text string }
-				StructuredContent doc
-			}
-		}
-		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &response) != nil || response.Result.IsError || len(response.Result.Content) != 1 {
-			t.Fatalf("invalid %s: %.400s", name, res.Body.String())
-		}
-		var text doc
-		if json.Unmarshal([]byte(response.Result.Content[0].Text), &text) != nil || !reflect.DeepEqual(text, response.Result.StructuredContent) {
-			t.Fatal("MCP text and structured content disagree")
-		}
-		return text, res.Body.Len()
+		raw, n := probe(name, args, nil, false)
+		return decodeTestReceipt(t, raw), n
 	}
 	for _, count := range []int{4, 20} {
 		devices = nil
@@ -212,11 +203,39 @@ func TestMCPObservationBudget(t *testing.T) {
 		receipt(rows[0])["stdout"] != nil || receipt(detailed["tasks"].([]any)[0])["stdout"] == nil || briefBytes >= fullBytes {
 		t.Fatal("unexpected task projection")
 	}
-	t.Logf("20 command tasks with 1 KiB output each: %d -> %d bytes", fullBytes, briefBytes)
+	status, statusBytes := call("list_tasks", doc{"device": "s0", "limit": 20, "status_only": true})
+	items := status["tasks"].([]any)
+	if len(items) != len(rows) || items[0].(doc)["targets"] != nil || !reflect.DeepEqual(receipt(items[0]), receipt(rows[0])) ||
+		statusBytes >= briefBytes || status["device_status"] != nil {
+		t.Fatal("status_only lost command status or kept repeated metadata")
+	}
+	t.Logf("20 command tasks with 1 KiB output each: full %d, compact %d, status_only %d bytes", fullBytes, briefBytes, statusBytes)
 	monitored, _ := call("list_tasks", doc{"device": "s0", "limit": 20, "include_status": true})
 	if !reflect.DeepEqual(monitored["tasks"], brief["tasks"]) || monitored["device_status"].(doc)["connection_id"] != "link0" || brief["device_status"] != nil {
 		t.Fatal("task list with status changed the task query")
 	}
+	beforeDirs, beforeTasks := directories.Load(), taskReads.Load()
+	live, _ := call("list_tasks", doc{"device": "s0", "status_only": true, "compact": false, "include_status": true})
+	if directories.Load() != beforeDirs+1 || taskReads.Load() != beforeTasks+1 ||
+		!reflect.DeepEqual(live["tasks"], status["tasks"]) || !reflect.DeepEqual(live["device_status"], monitored["device_status"]) {
+		t.Fatal("status_only changed live device selection")
+	}
+	fullPlan, fullSize := call("get_task", doc{"task_id": plan["id"]})
+	briefPlan, briefSize := call("get_task", doc{"task_id": plan["id"], "compact": true, "status_only": false})
+	statusPlan, statusSize := call("get_task", doc{"task_id": plan["id"], "compact": true, "status_only": true})
+	if directories.Load() != beforeDirs+1 || taskReads.Load() != beforeTasks+4 {
+		t.Fatal("task lookup added an inventory scan or repeated the receipt request")
+	}
+	row := statusPlan["task"].(doc)
+	result := row["result"].(doc)
+	if fullPlan["task"].(doc)["result"].(doc)["recent_rounds"] == nil || briefPlan["id"] != row["id"] ||
+		briefPlan["result"].(doc)["script_sha256"] == nil || result["script_sha256"] != nil || result["recent_rounds"] != nil ||
+		row["state"] != "failed" || row["request_id"] != plan["request_id"] || result["completed_rounds"] != float64(499) ||
+		result["first_issue"].(doc)["status"] != "uncertain" || result["cleanup_confirmed"] != true ||
+		statusSize >= briefSize || briefSize >= fullSize {
+		t.Fatal("status_only lost established rounds or included large evidence")
+	}
+	t.Logf("1000-round plan with 20 recent receipts: full %d, compact %d, status_only %d bytes", fullSize, briefSize, statusSize)
 	// Recreate the previous unpaged JSON-RPC response with the same encoder.
 	legacy := func(v doc) int {
 		b, err := json.Marshal(doc{"jsonrpc": "2.0", "id": 1, "result": stationResult(v)})

@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+
+	"decklab/mcp-gateway/internal/stationtask"
 )
 
 func TestLoginDisabledStillReads(t *testing.T) {
@@ -172,5 +175,96 @@ func TestIdentifySystemLoginRefused(t *testing.T) {
 		result["cleanup_confirmed"] != true || !strings.Contains(text(job, "error"), "拒绝串口登录") || strings.Contains(string(raw), "fixture-") {
 		t.Fatalf("missing safe refusal receipt: state=%v code=%v clean=%v", job["state"], result["code"], result["cleanup_confirmed"])
 	}
+	f.expect(t, "")
+}
+
+func TestIdentifyLateSerial(t *testing.T) {
+	for _, tc := range []struct{ name, prompt, os, expected string }{
+		{"bare-distribution", "\r\nDebian 13\r\nk3 login: ", "", "fixture-selected"},
+		{"hostname", "\r\nDebian login: ", "", "fixture-selected"},
+		{"generic", "\r\nk3 login: ", "debian", "fixture-selected"},
+		{"no-guess", "\r\ncustom-debian login: ", "", "fixture-station"},
+		{"conflict", "\r\nBianbu 4.0\r\nk3 login: ", "debian", "conflict"},
+		{"shell", "\r\nuser@host:~$ ", "debian", "shell"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := defaultProfile(DefaultSettings())
+			p.console = credentials{user: "fixture-station"}
+			book, err := parseProfiles(p, []byte(`{"login_defaults":{"debian":{"console_user":"fixture-selected","console_password":"fixture-private"}}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := pendingStationWithProfiles(t, book)
+			args := f.identifyParams()
+			if tc.os != "" {
+				args["login_os"] = tc.os
+			}
+			id := text(child(f.call(t, "task-start", args, 202), "task"), "id")
+			if got := f.readWire(t, id, "\r"); got != "\r" {
+				t.Fatal("must first obtain a fresh prompt")
+			}
+			f.v.feed(t, tc.prompt)
+			if tc.expected == "conflict" {
+				row := f.waitJob(t, id)
+				if row["state"] != "failed" || child(row, "result")["code"] != "serial-login-os-mismatch" {
+					t.Fatal("conflict should fail before credentials", row["error"])
+				}
+				f.expect(t, "")
+				return
+			}
+			if tc.expected != "shell" {
+				if got := f.readWire(t, id, "\r"); got != tc.expected+"\r" {
+					t.Fatal("unexpected console login selection")
+				}
+				f.v.feed(t, "\r\nuser@host:~$ ")
+			}
+			wire := f.stagedProbe(t, id, false)
+			m := regexp.MustCompile(`[0-9a-f]{24}__`).FindString(wire)
+			f.v.feed(t, "\r\n__SD_B_"+m+"\r\nHOST=demo\r\nSERIAL=BOARD-1\r\nOS_ID=ubuntu\r\nMODEL=fixture\r\nSSHD=inactive\r\n__SD_E_"+m+"\r\n# ")
+			row := f.waitJob(t, id)
+			if row["state"] != "completed" || child(row, "result")["os_id"] != "ubuntu" {
+				t.Fatal("only the actual OS may enter the receipt", row["state"], child(row, "result")["os_id"])
+			}
+			raw, _ := json.Marshal(row)
+			if strings.Contains(string(raw), "fixture-private") || strings.Contains(string(raw), "fixture-selected") {
+				t.Fatal("account in receipt")
+			}
+			if tc.os != "" {
+				if text(child(f.call(t, "task-start", args, 202), "task"), "id") != id {
+					t.Fatal("request replayed")
+				}
+				args["login_os"] = "bianbu"
+				f.call(t, "task-start", args, 409)
+			}
+			f.expect(t, "")
+		})
+	}
+}
+
+func TestIdentifyLoginOSBoundaries(t *testing.T) {
+	f := pendingStation(t)
+	for _, value := range []any{nil, "", "unknown", true, "Debian", "debian\n"} {
+		args := f.identifyParams()
+		args["login_os"] = value
+		f.call(t, "task-start", args, 400)
+	}
+	for _, key := range []string{"init_boot_marker", "association", "ssh_user"} {
+		args := f.identifyParams()
+		args["login_os"], args[key] = "debian", true
+		f.call(t, "task-start", args, 400)
+	}
+	args := f.identifyParams()
+	args["login_os"] = "debian"
+	_, err := f.s.submit(request{ctx: t.Context(), actor: "shared-agent/1234567890abcdef", maintainLabel: true, data: args})
+	var denied *stationtask.QueueFailure
+	if !errors.As(err, &denied) || denied.Status != 403 {
+		t.Fatalf("board-scoped maintainer supplied a login hint: %v", err)
+	}
+	delete(args, "connection_id")
+	f.call(t, "task-start", args, 400)
+	args = f.identifyParams()
+	args["login_os"] = "debian"
+	delete(args, "request_id")
+	f.call(t, "task-start", args, 400)
 	f.expect(t, "")
 }

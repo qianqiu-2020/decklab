@@ -41,8 +41,9 @@ func (t *inputTarget) Run(ctx context.Context, script string, in io.Reader, out,
 }
 func TestCommandInput(t *testing.T) {
 	for _, transport := range []string{"adb", "ssh"} {
-		for _, mode := range []string{"ok", "exit", "corrupt", "preview", "wireless"} {
-			t.Run(transport+"/"+mode, func(t *testing.T) {
+		for _, scenario := range []string{"ok", "exit", "corrupt", "preview", "wireless", "session-preview", "session-exit", "session-corrupt"} {
+			t.Run(transport+"/"+scenario, func(t *testing.T) {
+				mode, session := strings.CutPrefix(scenario, "session-")
 				f := apiStation(t, false)
 				f.ip()
 				adb := (&simulatedCommand{}).client()
@@ -80,6 +81,9 @@ func TestCommandInput(t *testing.T) {
 				}
 				args := f.serialArgs(t)
 				args["kind"], args["stdin_artifact"] = transport+"-command", id
+				if session {
+					args["command_session"] = true
+				}
 				if transport == "ssh" {
 					args["ssh_login"] = object{"user": "fixture", "password": randomID()}
 				}
@@ -89,6 +93,9 @@ func TestCommandInput(t *testing.T) {
 				origin["round"] = 2
 				task := text(f.call(t, "task-start", args, 202)["task"].(object), "id")
 				row := f.waitJob(t, task)
+				if session {
+					f.checkOnlySessionCommand(t, task, row)
+				}
 				result, _ := row["result"].(object)
 				receipt, _ := result[transport+"_receipt"].(object)
 				if mode == "corrupt" {

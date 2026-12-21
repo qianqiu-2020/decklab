@@ -12,7 +12,7 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 ## 先选板，再选盘
 
 1. 用 `list_devices` 核对序列号、完整 key 和当前连接。板号不符、只知道 IP、同名或接线存疑时停下核对。不要从主机直开串口、调用本机 ADB 或使用项目配置里的密钥绕过 MCP。
-2. 先看设备行的 `input_owner` 和 `scope`。旧版缺少字段、服务重启或占用有疑问时，用 `get_input_owner(device)` 核对板级占用。资源中心分配的板由中心管理。直接工位需要独占时，在同一 MCP 服务和凭据下 `claim_board`，长任务在过期前 `renew_board`。别人的活动占用不能接管。
+2. 先看设备行的 `input_owner`、`scope` 和 `channel_owners`。旧版缺少字段、服务重启或占用有疑问时，用 `get_input_owner(device)` 核对整板及各通路。串口只允许一个写入者，ADB 和 SSH 可能各有多个会话。检查每个通路的完整列表，等所有预约归还后再刷机。资源中心分配的板由中心管理。直连工位需要独占时，在同一 MCP 服务和凭据下 `claim_board`，省略 `channel`，长任务在过期前 `renew_board`。别人的活动占用不能接管。
 3. 已有核实的 USB 目标就复用。需要复位且已获授权时，调用 `reboot_to_bootrom(device, request_id)`，取得 `flash_target` 或原任务的 `result.flash_target`。检查板号。设备工具的 `device` 是字符串，刷写工具的 `target` 是对象，直接传回 `flash_target`，例如 `{"target_id":"…","target_generation":"…","serial":"…"}`。保留回执中的板号，不要猜测或传整份任务。
 4. 对 USB 目标调用 `flash_capabilities(target)`，取 `binding_revision`。查盘号、容量和分区时，仅当 `storage_inventory_supported=true` 才调用 `inspect_flash_disks(target, binding_revision, request_id)`。BootROM 下可能加载临时 U-Boot 到 RAM，无需选择镜像。等任务完成，读取 `result.storage_inventory.default_storage` 和 `storages[].id`，核对容量和授权。保留板号，换用 `result.target_generation` 并刷新能力。绑定版本变化时停止确认，核对板号和连接后重新预览。只批准刷某一盘时，必须能确认该盘就是写入目标，否则停止。刷机线不代表板上有 `usb:0`。
 5. 仅在需要 NOR 备份或交互选择分区且 `nor_workspace_supported=true` 时使用 `read_device_storage`。K1 BootROM 必须传 `read_system=false`，只能读 NOR，无法用它查 eMMC。它可能在 `awaiting-selection` 保持占用。沿用该工作区任务做选择，或请求取消并等待终态，别另开写入任务。
@@ -42,8 +42,11 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 
 ## 追踪任务与收尾
 
+- 若开机后才连接串口且已获准主动识别，核对原刷机结果和当前连接后再调用 `start_task(kind="identify", device, connection_id, request_id)`。只有通用主机名且已核实所装系统时，主用户或全设备维护者可在支持的工位上选用 `login_os`。只选择一次，实际系统以板上读回为准。原请求未确认时查询原任务。
+
 - USB 代次变化且没有对应回执时重新核对板号、连接和原任务，不能用新代次强行确认旧计划。
-- `get_task(task_id, until="terminal", wait_seconds=45)` 可反复等待。校验可能耗时数分钟。核对终态、`flash.write_result`、`flash.verify_result` 和恢复标记。包摘要校验与写后回读含义不同。
+- 长时间等待用 `get_task(task_id, status_only=true, until="terminal", wait_seconds=45)`。超时继续查原任务，最后省略 `status_only` 读取完整回执。校验可能耗时数分钟。核对终态、`flash.write_result`、`flash.verify_result` 和恢复标记。包摘要校验与写后回读含义不同。
+- 只看刷机新增事件用 `get_flash_events(task_id, compact=true, after=0, limit=20, wait_seconds=45)`，后续从 `next_after` 续读。先读完 `has_more` 的分页，若有 `truncated_before` 或 `text_truncated`，按原任务与游标核对完整回执。空页不能作为成功依据。老工位没有这些选项时，省略精简参数，沿用原任务号和游标查询。
 - 查看启动进展用 `read_terminal(device, connection_id, limit=2048)`，续读带上原连接、`offset=上次返回的 off` 和 `wait_seconds=5`。看到目标或超时即停止。已知启动编号且只需结尾时用 `read_boot(device, boot_id, tail=true, limit=2048)`。逐行核对时省略 `tail`，读到末尾也保存 `off`，每轮只读新增字节。需要同时核对当前连接和公开占用时加 `connection_id` 和 `include_status=true`。换连接或换启动后重新核对。
 - 取回备份时优先用 `get_artifact` 的 HTTPS 下载路径。代理保管令牌时用 `prepare_direct_download` 申请单文件凭证，在本地核对大小和 SHA-256。不要把密钥或文件正文传入对话。
 - 启动后核对实际启动盘和系统版本。已获准使用板端 SSH 时，调用 `execute_command` 分别读取 `findmnt -no SOURCE /`、`lsblk -o NAME,PKNAME,SIZE,MODEL` 和 `cat /etc/os-release`，检查退出码并把根分区对应到实际磁盘。缺少工具或证据时记录待核实项。测试 OTA 先记录旧版本，只在授权升级后执行并复查启动、版本和服务。

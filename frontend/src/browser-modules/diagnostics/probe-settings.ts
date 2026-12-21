@@ -1,4 +1,6 @@
 /* Per-port probe preferences share the existing diagnostics Web asset. */
+import {loginSelector} from './serial-login';
+
 type Mode = 'linux' | 'custom' | 'manual';
 interface DeviceView {key: string; connectionId?: string}
 interface Options {
@@ -6,6 +8,7 @@ interface Options {
   currentConnection(view: DeviceView, connectionId: string): boolean;
   portLabel(key: string): string;
   refreshDevices(): void;
+  identify(loginOS?: string): void;
 }
 interface Settings {
   mode: Mode;
@@ -19,6 +22,7 @@ interface Settings {
 interface Editor {
   view: DeviceView; connectionId: string; target: string;
   settings?: Settings; mode: Mode | ''; custom: string;
+  loginOS?: string;
   retry?: boolean; reader?: AbortController; saving: boolean; status: string;
 }
 interface Actions {
@@ -27,6 +31,8 @@ interface Actions {
   reload(): void;
   mode(state: Editor, value: string): void;
   command(state: Editor, value: string): void;
+  identify(state: Editor): void;
+  login(state: Editor, value: string): void;
 }
 
 const {h, Fragment, render} = window.preact;
@@ -82,7 +88,14 @@ function ProbeForm({state, actions}: {state: Editor; actions: Actions}) {
       h('p', {id:'probe-settings-login-policy'}, policy || '自动登录会先根据启动输出判断系统。'),
       h('p', null, source === 'board' || source === 'port'
         ? '专用账号优先于系统默认值。请在「系统配置 → 高级 → 板卡配置与图形接入」核对。'
-        : '可在「系统配置 → 串口与登录 → 登录默认值」为不同系统设置账号。')),
+        : '可在「系统配置 → 串口与登录 → 登录默认值」为不同系统设置账号。'),
+      builtin && settings?.mode === 'linux' && !locked && source !== 'board' && source !== 'port' &&
+        h(Fragment, null,
+          h('div', {class:'probe-login-once'},
+            h('label', {for:'probe-settings-login-os'}, '本次登录系统'),
+            loginSelector('本次登录系统', state.loginOS || '', value => actions.login(state, value), 'probe-settings-login-os'),
+            h('button', {type:'button', id:'probe-settings-identify-once', onClick:() => actions.identify(state)}, '立即识别')),
+          h('p', null, '错过开机信息时，可选择已知系统再点「立即识别」。只用于本次串口登录，保存设置不会记住该选择。'))),
     h('div', {id:'probe-settings-default', hidden:!settings || !builtin},
       h('details', null, h('summary', null, '查看内置探测命令'),
         h('pre', {id:'probe-settings-default-command', ...literal}, settings?.default_command || ''))),
@@ -202,10 +215,21 @@ function create(options: Options) {
   const actions: Actions = {
     close(state) { if (active === state) close(); },
     save, reload:open,
+    login(state, value) {
+      if (!current(state)) return;
+      state.loginOS = value;
+      draw(state);
+    },
+    identify(state) {
+      if (!current(state) || !canSave(state) || state.mode !== 'linux' || state.settings?.mode !== 'linux') return;
+      close();
+      options.identify(state.loginOS || undefined);
+    },
     mode(state, value) {
       if (!current(state) || !state.settings || state.saving || state.retry) return;
       if (value !== 'linux' && value !== 'custom' && value !== 'manual') return;
       state.status = '';
+      state.loginOS = undefined;
       state.mode = value;
       draw(state);
     },

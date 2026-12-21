@@ -468,6 +468,7 @@ function create(options: Options) {
       if (blocked || ownerRevision === ownershipRevision && view.ownerPending !== true) {
         const transition = !!view.registryDegraded !== blocked;
         view.registryDegraded = blocked;
+        view.channelOwners = blocked ? undefined : current?.channel_owners;
         options.updateInputOwner?.(view, blocked ? null : current?.input_owner, transition);
       } else if (current) current.input_owner = view.inputOwner;
       if (options.updateBoardHeading) options.updateBoardHeading(view, current);
@@ -508,7 +509,7 @@ function create(options: Options) {
       // Empty legacy inventories have no recovery signal.
       registryDegraded = slow || (!rows.length && reply.registry_degraded == null && registryDegraded);
       const source = late ? lastDevices : rows;
-      const list = registryDegraded ? source.map(row => ({...row, registry_degraded:true, input_owner:null})) : source;
+      const list = registryDegraded ? source.map(row => ({...row, registry_degraded:true, input_owner:null, channel_owners:undefined})) : source;
       lastDevices = list;
       order.indexAttachments(list);
       if (wiringChecks.size) {

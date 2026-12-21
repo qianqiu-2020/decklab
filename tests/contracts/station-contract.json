@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "182a78009a1ee95c7a3e29b935024d5bcc21d3893efa532e5e3705560a212d69",
+ "catalog_sha256": "43a9d7cc3e58df87aaac125384e5228f7ffba13bad9d4d9568afbf53fb749ed1",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -201,25 +201,13 @@
        "type": "string",
        "title": "Node Id"
       },
-      "lab_id": {
-       "type": "integer",
-       "title": "Lab Id"
-      },
       "serial": {
        "type": "string",
        "title": "Serial"
       },
-      "project": {
-       "type": "string",
-       "title": "Project"
-      },
       "slot": {
        "type": "integer",
        "title": "Slot"
-      },
-      "com": {
-       "type": "integer",
-       "title": "Com"
       }
      },
      "additionalProperties": false,
@@ -621,6 +609,20 @@
        "type": "integer",
        "title": "Ttl",
        "default": 300
+      },
+      "channel": {
+       "type": "string",
+       "enum": [
+        "serial",
+        "adb",
+        "ssh"
+       ],
+       "description": "Optional command channel. Omit for the whole board. Repeat the original channel for renewal, release or recovery."
+      },
+      "session_name": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+       "description": "Optional public label for an independent adb or ssh command session. Omit for your default session. Use the original label for every call. Never include secrets."
       }
      },
      "additionalProperties": false,
@@ -1176,129 +1178,6 @@
      "type": "object",
      "additionalProperties": true,
      "title": "configure_fleet_sharingDictOutput"
-    }
-   },
-   "configure_titanx_station": {
-    "annotations": {
-     "readOnlyHint": false,
-     "destructiveHint": true,
-     "idempotentHint": false,
-     "openWorldHint": true
-    },
-    "inputSchema": {
-     "type": "object",
-     "properties": {
-      "revision": {
-       "type": "string",
-       "title": "Revision"
-      },
-      "project": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Project",
-       "default": null
-      },
-      "accept_dispatch": {
-       "anyOf": [
-        {
-         "type": "boolean"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Accept Dispatch",
-       "default": null
-      },
-      "broker": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Broker",
-       "default": null
-      },
-      "username": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Username",
-       "default": null
-      },
-      "password": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Password",
-       "default": null
-      },
-      "api_url": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Api Url",
-       "default": null
-      },
-      "api_token": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Api Token",
-       "default": null
-      },
-      "lab_id": {
-       "anyOf": [
-        {
-         "type": "integer"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Lab Id",
-       "default": null
-      }
-     },
-     "additionalProperties": false,
-     "title": "configure_titanx_stationArguments",
-     "required": [
-      "revision"
-     ]
-    },
-    "outputSchema": {
-     "type": "object",
-     "additionalProperties": true,
-     "title": "configure_titanx_stationDictOutput"
     }
    },
    "confirm_device_archive_association": {
@@ -3068,6 +2947,11 @@
          "request_id"
         ]
        }
+      },
+      "session_name": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+       "description": "Optional public label for an independent adb or ssh command session. Omit for your default session. Use the original label for every call. Never include secrets."
       }
      },
      "additionalProperties": false,
@@ -3183,6 +3067,130 @@
      "type": "object",
      "additionalProperties": true,
      "title": "execute_commandDictOutput"
+    }
+   },
+   "execute_session_command": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "channel": {
+       "type": "string",
+       "enum": [
+        "serial",
+        "adb",
+        "ssh"
+       ],
+       "description": "Command transport on the selected board."
+      },
+      "device": {
+       "type": "string",
+       "title": "Device"
+      },
+      "command": {
+       "type": "string",
+       "title": "Command",
+       "minLength": 1,
+       "maxLength": 2048,
+       "description": "POSIX shell command, at most 2048 UTF-8 bytes. Commands and outputs are recorded. Omit credentials."
+      },
+      "request_id": {
+       "type": "string",
+       "title": "Request Id",
+       "pattern": "^[A-Za-z0-9_-]{8,100}$"
+      },
+      "timeout": {
+       "type": "integer",
+       "title": "Timeout",
+       "default": 60,
+       "minimum": 1,
+       "maximum": 3600
+      },
+      "connection_id": {
+       "type": "string",
+       "title": "Connection Id",
+       "minLength": 1
+      },
+      "execution_lease": {
+       "anyOf": [
+        {
+         "type": "object",
+         "additionalProperties": true
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Execution Lease",
+       "default": null
+      },
+      "targets": {
+       "type": "array",
+       "minItems": 1,
+       "maxItems": 20,
+       "description": "Use instead of single-device fields. Pin every connection from list_devices. Results follow input order.",
+       "items": {
+        "type": "object",
+        "properties": {
+         "device": {
+          "type": "string",
+          "minLength": 1
+         },
+         "connection_id": {
+          "type": "string",
+          "minLength": 1
+         },
+         "request_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{8,100}$"
+         },
+         "execution_lease": {
+          "type": "object",
+          "additionalProperties": true
+         }
+        },
+        "additionalProperties": false,
+        "required": [
+         "device",
+         "connection_id",
+         "request_id"
+        ]
+       }
+      },
+      "session_name": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+       "description": "Optional public label for an independent adb or ssh command session. Omit for your default session. Use the original label for every call. Never include secrets."
+      }
+     },
+     "additionalProperties": false,
+     "title": "execute_session_commandArguments",
+     "required": [
+      "command",
+      "channel"
+     ],
+     "if": {
+      "required": [
+       "targets"
+      ]
+     },
+     "else": {
+      "required": [
+       "device",
+       "request_id",
+       "connection_id"
+      ]
+     }
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "execute_session_commandDictOutput"
     }
    },
    "execute_terminal_command": {
@@ -3773,6 +3781,19 @@
        "title": "After",
        "default": 0
       },
+      "compact": {
+       "type": "boolean",
+       "title": "Compact",
+       "description": "Keep task status and bounded event summaries. text_truncated marks shortened text.",
+       "default": false
+      },
+      "limit": {
+       "type": "integer",
+       "title": "Limit",
+       "description": "Maximum events per page. Defaults to 20 in compact mode and 100 otherwise. Compact pages may stop earlier to bound size.",
+       "minimum": 1,
+       "maximum": 100
+      },
       "target": {
        "anyOf": [
         {
@@ -3869,6 +3890,20 @@
       "device": {
        "type": "string",
        "title": "Device"
+      },
+      "channel": {
+       "type": "string",
+       "enum": [
+        "serial",
+        "adb",
+        "ssh"
+       ],
+       "description": "Limit to one command channel. Omit for both board input_owner and channel_owners."
+      },
+      "session_name": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+       "description": "Optional public label for an independent adb or ssh command session. Omit for your default session. Use the original label for every call. Never include secrets."
       }
      },
      "additionalProperties": false,
@@ -4113,6 +4148,11 @@
        "title": "Compact",
        "default": false
       },
+      "status_only": {
+       "type": "boolean",
+       "title": "Status Only",
+       "default": false
+      },
       "until": {
        "type": "string",
        "enum": [
@@ -4121,6 +4161,17 @@
        ],
        "title": "Until",
        "default": "change"
+      },
+      "commands_after": {
+       "type": "integer",
+       "minimum": 0,
+       "description": "Last command index already read. Set 0 for the first page of a command session."
+      },
+      "commands_limit": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100,
+       "description": "Number of command summaries per page. Defaults to 20 when paging."
       }
      },
      "additionalProperties": false,
@@ -4274,6 +4325,11 @@
        "type": "integer",
        "title": "Round Number",
        "minimum": 1
+      },
+      "status_only": {
+       "type": "boolean",
+       "default": false,
+       "description": "Saved statuses only. Defaults to 100 rounds. Identical job_id and task_case_id move to the page. Omits passing timings. Do not combine with log_cursor."
       },
       "page_size": {
        "type": "integer",
@@ -4673,115 +4729,6 @@
      "title": "import_controller_imageDictOutput"
     }
    },
-   "initialize_titanx_station": {
-    "annotations": {
-     "readOnlyHint": false,
-     "destructiveHint": true,
-     "idempotentHint": false,
-     "openWorldHint": true
-    },
-    "inputSchema": {
-     "type": "object",
-     "properties": {
-      "node_id": {
-       "type": "string",
-       "title": "Node Id"
-      },
-      "lab_id": {
-       "type": "integer",
-       "title": "Lab Id"
-      },
-      "first_com": {
-       "type": "integer",
-       "title": "First Com"
-      },
-      "slots": {
-       "type": "object",
-       "additionalProperties": {
-        "type": "string"
-       },
-       "title": "Slots"
-      },
-      "project": {
-       "type": "string",
-       "title": "Project"
-      },
-      "broker": {
-       "type": "string",
-       "title": "Broker"
-      },
-      "api_url": {
-       "type": "string",
-       "title": "Api Url"
-      },
-      "api_token": {
-       "type": "string",
-       "title": "Api Token"
-      },
-      "projects": {
-       "anyOf": [
-        {
-         "type": "object",
-         "additionalProperties": {
-          "type": "string"
-         }
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Projects",
-       "default": null
-      },
-      "username": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Username",
-       "default": null
-      },
-      "password": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Password",
-       "default": null
-      },
-      "accept_dispatch": {
-       "type": "boolean",
-       "title": "Accept Dispatch",
-       "default": false
-      }
-     },
-     "additionalProperties": false,
-     "title": "initialize_titanx_stationArguments",
-     "required": [
-      "node_id",
-      "lab_id",
-      "first_com",
-      "slots",
-      "project",
-      "broker",
-      "api_url",
-      "api_token"
-     ]
-    },
-    "outputSchema": {
-     "type": "object",
-     "additionalProperties": true,
-     "title": "initialize_titanx_stationDictOutput"
-    }
-   },
    "inspect_flash_disks": {
     "annotations": {
      "readOnlyHint": false,
@@ -4843,53 +4790,6 @@
      "type": "object",
      "additionalProperties": true,
      "title": "inspect_flash_disksDictOutput"
-    }
-   },
-   "inspect_team_test_failure": {
-    "annotations": {
-     "readOnlyHint": true,
-     "destructiveHint": false,
-     "idempotentHint": true,
-     "openWorldHint": true
-    },
-    "inputSchema": {
-     "type": "object",
-     "properties": {
-      "device": {
-       "type": "string",
-       "title": "Device"
-      },
-      "connection_id": {
-       "type": "string",
-       "title": "Connection Id"
-      },
-      "plan_id": {
-       "type": "string",
-       "title": "Plan Id"
-      },
-      "job_id": {
-       "type": "string",
-       "title": "Job Id"
-      },
-      "record_id": {
-       "type": "string",
-       "title": "Record Id"
-      }
-     },
-     "additionalProperties": false,
-     "title": "inspect_team_test_failureArguments",
-     "required": [
-      "device",
-      "connection_id",
-      "plan_id",
-      "job_id",
-      "record_id"
-     ]
-    },
-    "outputSchema": {
-     "type": "object",
-     "additionalProperties": true,
-     "title": "inspect_team_test_failureDictOutput"
     }
    },
    "install_board_control_plugin": {
@@ -5471,6 +5371,11 @@
        "title": "Compact",
        "default": true
       },
+      "status_only": {
+       "type": "boolean",
+       "title": "Status Only",
+       "default": false
+      },
       "include_status": {
        "type": "boolean",
        "title": "Include Status",
@@ -5546,52 +5451,6 @@
      "title": "list_team_test_casesDictOutput"
     }
    },
-   "list_team_test_group_members": {
-    "annotations": {
-     "readOnlyHint": true,
-     "destructiveHint": false,
-     "idempotentHint": true,
-     "openWorldHint": true
-    },
-    "inputSchema": {
-     "type": "object",
-     "properties": {
-      "group_id": {
-       "type": "integer",
-       "title": "Group Id"
-      }
-     },
-     "additionalProperties": false,
-     "title": "list_team_test_group_membersArguments",
-     "required": [
-      "group_id"
-     ]
-    },
-    "outputSchema": {
-     "type": "object",
-     "additionalProperties": true,
-     "title": "list_team_test_group_membersDictOutput"
-    }
-   },
-   "list_team_test_groups": {
-    "annotations": {
-     "readOnlyHint": true,
-     "destructiveHint": false,
-     "idempotentHint": true,
-     "openWorldHint": true
-    },
-    "inputSchema": {
-     "type": "object",
-     "properties": {},
-     "additionalProperties": false,
-     "title": "list_team_test_groupsArguments"
-    },
-    "outputSchema": {
-     "type": "object",
-     "additionalProperties": true,
-     "title": "list_team_test_groupsDictOutput"
-    }
-   },
    "list_terminal_sessions": {
     "annotations": {
      "readOnlyHint": true,
@@ -5617,50 +5476,6 @@
      "type": "object",
      "additionalProperties": true,
      "title": "list_terminal_sessionsDictOutput"
-    }
-   },
-   "list_titanx_labs": {
-    "annotations": {
-     "readOnlyHint": true,
-     "destructiveHint": false,
-     "idempotentHint": true,
-     "openWorldHint": true
-    },
-    "inputSchema": {
-     "type": "object",
-     "properties": {
-      "api_url": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Api Url",
-       "default": null
-      },
-      "api_token": {
-       "anyOf": [
-        {
-         "type": "string"
-        },
-        {
-         "type": "null"
-        }
-       ],
-       "title": "Api Token",
-       "default": null
-      }
-     },
-     "additionalProperties": false,
-     "title": "list_titanx_labsArguments"
-    },
-    "outputSchema": {
-     "type": "object",
-     "additionalProperties": true,
-     "title": "list_titanx_labsDictOutput"
     }
    },
    "list_visual_case_runs": {
@@ -7401,6 +7216,15 @@
       "reason": {
        "type": "string",
        "title": "Reason"
+      },
+      "channel": {
+       "type": "string",
+       "enum": [
+        "serial",
+        "adb",
+        "ssh"
+       ],
+       "description": "Optional command channel. Omit for the whole board. Repeat the original channel for renewal, release or recovery."
       }
      },
      "additionalProperties": false,
@@ -7441,6 +7265,20 @@
        "type": "string",
        "title": "Reason",
        "default": ""
+      },
+      "channel": {
+       "type": "string",
+       "enum": [
+        "serial",
+        "adb",
+        "ssh"
+       ],
+       "description": "Optional command channel. Omit for the whole board. Repeat the original channel for renewal, release or recovery."
+      },
+      "session_name": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+       "description": "Optional public label for an independent adb or ssh command session. Omit for your default session. Use the original label for every call. Never include secrets."
       }
      },
      "additionalProperties": false,
@@ -7547,6 +7385,20 @@
        "type": "integer",
        "title": "Ttl",
        "default": 300
+      },
+      "channel": {
+       "type": "string",
+       "enum": [
+        "serial",
+        "adb",
+        "ssh"
+       ],
+       "description": "Optional command channel. Omit for the whole board. Repeat the original channel for renewal, release or recovery."
+      },
+      "session_name": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+       "description": "Optional public label for an independent adb or ssh command session. Omit for your default session. Use the original label for every call. Never include secrets."
       }
      },
      "additionalProperties": false,
@@ -7655,95 +7507,6 @@
      "type": "object",
      "additionalProperties": true,
      "title": "retry_device_agent_runtimeDictOutput"
-    }
-   },
-   "retry_team_test_case": {
-    "annotations": {
-     "readOnlyHint": false,
-     "destructiveHint": true,
-     "idempotentHint": false,
-     "openWorldHint": true
-    },
-    "inputSchema": {
-     "type": "object",
-     "properties": {
-      "device": {
-       "type": "string",
-       "title": "Device"
-      },
-      "connection_id": {
-       "type": "string",
-       "title": "Connection Id"
-      },
-      "case_id": {
-       "type": "integer",
-       "title": "Case Id"
-      },
-      "request_id": {
-       "type": "string",
-       "title": "Request Id"
-      },
-      "plan_id": {
-       "type": "string",
-       "title": "Plan Id"
-      },
-      "job_id": {
-       "type": "string",
-       "title": "Job Id"
-      },
-      "record_id": {
-       "type": "string",
-       "title": "Record Id"
-      },
-      "rounds": {
-       "type": "integer",
-       "title": "Rounds",
-       "default": 1
-      }
-     },
-     "additionalProperties": false,
-     "title": "retry_team_test_caseArguments",
-     "required": [
-      "device",
-      "connection_id",
-      "case_id",
-      "request_id",
-      "plan_id",
-      "job_id",
-      "record_id"
-     ]
-    },
-    "outputSchema": {
-     "type": "object",
-     "additionalProperties": true,
-     "title": "retry_team_test_caseDictOutput"
-    }
-   },
-   "retry_titanx_registration": {
-    "annotations": {
-     "readOnlyHint": false,
-     "destructiveHint": true,
-     "idempotentHint": false,
-     "openWorldHint": true
-    },
-    "inputSchema": {
-     "type": "object",
-     "properties": {
-      "revision": {
-       "type": "string",
-       "title": "Revision"
-      }
-     },
-     "additionalProperties": false,
-     "title": "retry_titanx_registrationArguments",
-     "required": [
-      "revision"
-     ]
-    },
-    "outputSchema": {
-     "type": "object",
-     "additionalProperties": true,
-     "title": "retry_titanx_registrationDictOutput"
     }
    },
    "revoke_agent_grant": {
@@ -9964,6 +9727,16 @@
        ],
        "title": "Kind"
       },
+      "login_os": {
+       "type": "string",
+       "enum": [
+        "bianbu",
+        "debian",
+        "ubuntu",
+        "buildroot"
+       ],
+       "description": "Only for identify with a connection_id and request_id. Owner or all-device maintainer. Select one Linux serial login profile for this attempt when boot output was missed. Never sets the reported OS or changes saved credentials."
+      },
       "connection_id": {
        "type": "string",
        "title": "Connection Id",
@@ -10003,6 +9776,12 @@
        "type": "string",
        "title": "Control Id",
        "default": ""
+      },
+      "new_session": {
+       "type": "boolean",
+       "title": "New SSH Session",
+       "description": "With ssh-connect, open an independent terminal instead of reusing the default SSH terminal. Requires connection_id and request_id.",
+       "default": false
       },
       "resolve_flash_target": {
        "type": "boolean",
@@ -10049,6 +9828,16 @@
          "device": {
           "type": "string",
           "minLength": 1
+         },
+         "login_os": {
+          "type": "string",
+          "enum": [
+           "bianbu",
+           "debian",
+           "ubuntu",
+           "buildroot"
+          ],
+          "description": "Only for identify with a connection_id and request_id. Owner or all-device maintainer. Select one Linux serial login profile for this attempt when boot output was missed. Never sets the reported OS or changes saved credentials."
          },
          "connection_id": {
           "type": "string",
@@ -10936,7 +10725,6 @@
    "configure_desktop",
    "configure_device_agent_model_endpoint",
    "configure_fleet_sharing",
-   "configure_titanx_station",
    "confirm_device_archive_association",
    "create_agent_grant",
    "create_web_share_link",
@@ -10958,21 +10746,18 @@
    "identify_board_at_control_slot",
    "identify_boards_at_control_slots",
    "import_controller_image",
-   "initialize_titanx_station",
    "install_board_control_plugin",
    "list_agent_grants",
    "list_board_control_plugins",
    "list_control_slots",
    "list_controller_image_sources",
    "list_device_agent_chats",
-   "list_titanx_labs",
    "number_serial_controller",
    "preview_station_settings",
    "read_device_agent_chat",
    "read_device_agent_turn",
    "reconnect_serial",
    "retry_device_agent_runtime",
-   "retry_titanx_registration",
    "revoke_agent_grant",
    "save_board_eeprom",
    "save_home_assistant_slots",
@@ -11007,12 +10792,9 @@
     "get_visual_case_run",
     "get_visual_login_account",
     "inspect_flash_disks",
-    "inspect_team_test_failure",
     "list_fastboot_sequences",
     "list_image_workspace",
     "list_local_test_cases",
-    "list_team_test_group_members",
-    "list_team_test_groups",
     "list_visual_case_runs",
     "list_visual_cases",
     "manage_terminal_input",
@@ -11027,7 +10809,6 @@
     "recover_board_lease",
     "remove_visual_login_account",
     "rename_device",
-    "retry_team_test_case",
     "run_board_visual_test",
     "run_fastboot_sequence",
     "run_local_test_case",
@@ -11061,7 +10842,6 @@
     "configure_desktop",
     "configure_device_agent_model_endpoint",
     "configure_fleet_sharing",
-    "configure_titanx_station",
     "confirm_device_archive_association",
     "create_agent_grant",
     "create_web_share_link",
@@ -11083,21 +10863,18 @@
     "identify_board_at_control_slot",
     "identify_boards_at_control_slots",
     "import_controller_image",
-    "initialize_titanx_station",
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
     "list_control_slots",
     "list_controller_image_sources",
     "list_device_agent_chats",
-    "list_titanx_labs",
     "number_serial_controller",
     "preview_station_settings",
     "read_device_agent_chat",
     "read_device_agent_turn",
     "reconnect_serial",
     "retry_device_agent_runtime",
-    "retry_titanx_registration",
     "revoke_agent_grant",
     "save_board_eeprom",
     "save_home_assistant_slots",
@@ -11127,7 +10904,6 @@
     "configure_desktop",
     "configure_device_agent_model_endpoint",
     "configure_fleet_sharing",
-    "configure_titanx_station",
     "confirm_device_archive_association",
     "confirm_flash_recovery",
     "confirm_flash_selection",
@@ -11157,6 +10933,7 @@
     "enter_bound_board_download",
     "execute_adb_command",
     "execute_command",
+    "execute_session_command",
     "execute_terminal_command",
     "export_station_settings",
     "flash_capabilities",
@@ -11186,9 +10963,7 @@
     "identify_board_at_control_slot",
     "identify_boards_at_control_slots",
     "import_controller_image",
-    "initialize_titanx_station",
     "inspect_flash_disks",
-    "inspect_team_test_failure",
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
@@ -11202,9 +10977,6 @@
     "list_images",
     "list_local_test_cases",
     "list_team_test_cases",
-    "list_team_test_group_members",
-    "list_team_test_groups",
-    "list_titanx_labs",
     "list_visual_case_runs",
     "list_visual_cases",
     "manage_terminal_input",
@@ -11236,8 +11008,6 @@
     "renew_board",
     "resize_terminal",
     "retry_device_agent_runtime",
-    "retry_team_test_case",
-    "retry_titanx_registration",
     "revoke_agent_grant",
     "run_board_visual_test",
     "run_fastboot_sequence",
@@ -11291,7 +11061,6 @@
     "configure_desktop",
     "configure_device_agent_model_endpoint",
     "configure_fleet_sharing",
-    "configure_titanx_station",
     "confirm_device_archive_association",
     "confirm_flash_recovery",
     "confirm_flash_selection",
@@ -11341,9 +11110,7 @@
     "identify_board_at_control_slot",
     "identify_boards_at_control_slots",
     "import_controller_image",
-    "initialize_titanx_station",
     "inspect_flash_disks",
-    "inspect_team_test_failure",
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
@@ -11357,9 +11124,6 @@
     "list_images",
     "list_local_test_cases",
     "list_team_test_cases",
-    "list_team_test_group_members",
-    "list_team_test_groups",
-    "list_titanx_labs",
     "list_visual_case_runs",
     "list_visual_cases",
     "manage_terminal_input",
@@ -11384,8 +11148,6 @@
     "remove_visual_login_account",
     "rename_device",
     "retry_device_agent_runtime",
-    "retry_team_test_case",
-    "retry_titanx_registration",
     "revoke_agent_grant",
     "run_board_visual_test",
     "run_fastboot_sequence",
@@ -11448,6 +11210,7 @@
     "edit_image_workspace",
     "execute_adb_command",
     "execute_command",
+    "execute_session_command",
     "execute_terminal_command",
     "flash_capabilities",
     "get_board_stage",
@@ -11464,7 +11227,6 @@
     "get_visual_case_run",
     "get_visual_login_account",
     "inspect_flash_disks",
-    "inspect_team_test_failure",
     "list_desktop_sessions",
     "list_downloaded_images",
     "list_fastboot_sequences",
@@ -11473,8 +11235,6 @@
     "list_images",
     "list_local_test_cases",
     "list_team_test_cases",
-    "list_team_test_group_members",
-    "list_team_test_groups",
     "list_visual_case_runs",
     "list_visual_cases",
     "manage_terminal_input",
@@ -11497,7 +11257,6 @@
     "recover_board_lease",
     "remove_visual_login_account",
     "rename_device",
-    "retry_team_test_case",
     "run_board_visual_test",
     "run_fastboot_sequence",
     "run_local_test_case",
@@ -11542,7 +11301,6 @@
     "configure_desktop",
     "configure_device_agent_model_endpoint",
     "configure_fleet_sharing",
-    "configure_titanx_station",
     "confirm_device_archive_association",
     "confirm_flash_recovery",
     "confirm_flash_selection",
@@ -11568,6 +11326,7 @@
     "enter_bound_board_download",
     "execute_adb_command",
     "execute_command",
+    "execute_session_command",
     "execute_terminal_command",
     "export_station_settings",
     "flash_capabilities",
@@ -11596,9 +11355,7 @@
     "identify_board_at_control_slot",
     "identify_boards_at_control_slots",
     "import_controller_image",
-    "initialize_titanx_station",
     "inspect_flash_disks",
-    "inspect_team_test_failure",
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
@@ -11612,9 +11369,6 @@
     "list_image_workspace",
     "list_images",
     "list_team_test_cases",
-    "list_team_test_group_members",
-    "list_team_test_groups",
-    "list_titanx_labs",
     "list_visual_case_runs",
     "list_visual_cases",
     "manage_terminal_input",
@@ -11643,8 +11397,6 @@
     "remove_visual_login_account",
     "rename_device",
     "retry_device_agent_runtime",
-    "retry_team_test_case",
-    "retry_titanx_registration",
     "revoke_agent_grant",
     "run_board_visual_test",
     "run_fastboot_sequence",
@@ -11702,7 +11454,6 @@
     "configure_desktop",
     "configure_device_agent_model_endpoint",
     "configure_fleet_sharing",
-    "configure_titanx_station",
     "confirm_device_archive_association",
     "confirm_flash_recovery",
     "confirm_flash_selection",
@@ -11732,6 +11483,7 @@
     "enter_bound_board_download",
     "execute_adb_command",
     "execute_command",
+    "execute_session_command",
     "execute_terminal_command",
     "export_station_settings",
     "flash_capabilities",
@@ -11762,9 +11514,7 @@
     "identify_board_at_control_slot",
     "identify_boards_at_control_slots",
     "import_controller_image",
-    "initialize_titanx_station",
     "inspect_flash_disks",
-    "inspect_team_test_failure",
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
@@ -11779,9 +11529,6 @@
     "list_images",
     "list_local_test_cases",
     "list_team_test_cases",
-    "list_team_test_group_members",
-    "list_team_test_groups",
-    "list_titanx_labs",
     "list_visual_case_runs",
     "list_visual_cases",
     "manage_terminal_input",
@@ -11814,8 +11561,6 @@
     "renew_board",
     "resize_terminal",
     "retry_device_agent_runtime",
-    "retry_team_test_case",
-    "retry_titanx_registration",
     "revoke_agent_grant",
     "run_board_visual_test",
     "run_fastboot_sequence",
@@ -11873,7 +11618,6 @@
     "configure_desktop",
     "configure_device_agent_model_endpoint",
     "configure_fleet_sharing",
-    "configure_titanx_station",
     "confirm_device_archive_association",
     "confirm_flash_recovery",
     "confirm_flash_selection",
@@ -11900,6 +11644,7 @@
     "enter_bound_board_download",
     "execute_adb_command",
     "execute_command",
+    "execute_session_command",
     "execute_terminal_command",
     "export_station_settings",
     "flash_capabilities",
@@ -11929,9 +11674,7 @@
     "identify_board_at_control_slot",
     "identify_boards_at_control_slots",
     "import_controller_image",
-    "initialize_titanx_station",
     "inspect_flash_disks",
-    "inspect_team_test_failure",
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
@@ -11946,9 +11689,6 @@
     "list_images",
     "list_local_test_cases",
     "list_team_test_cases",
-    "list_team_test_group_members",
-    "list_team_test_groups",
-    "list_titanx_labs",
     "list_visual_case_runs",
     "list_visual_cases",
     "manage_terminal_input",
@@ -11977,8 +11717,6 @@
     "remove_visual_login_account",
     "rename_device",
     "retry_device_agent_runtime",
-    "retry_team_test_case",
-    "retry_titanx_registration",
     "revoke_agent_grant",
     "run_board_visual_test",
     "run_fastboot_sequence",
@@ -12035,13 +11773,10 @@
     "get_titanx_station",
     "get_visual_login_account",
     "inspect_flash_disks",
-    "inspect_team_test_failure",
     "list_fastboot_sequences",
     "list_flash_targets",
     "list_image_workspace",
     "list_local_test_cases",
-    "list_team_test_group_members",
-    "list_team_test_groups",
     "manage_terminal_input",
     "prepare_cached_image",
     "prepare_device_replacement",
@@ -12054,7 +11789,6 @@
     "recover_board_lease",
     "remove_visual_login_account",
     "rename_device",
-    "retry_team_test_case",
     "run_fastboot_sequence",
     "run_local_test_case",
     "run_test_plan",
@@ -12087,7 +11821,6 @@
     "configure_desktop",
     "configure_device_agent_model_endpoint",
     "configure_fleet_sharing",
-    "configure_titanx_station",
     "confirm_device_archive_association",
     "copy_file",
     "create_agent_grant",
@@ -12111,14 +11844,12 @@
     "identify_board_at_control_slot",
     "identify_boards_at_control_slots",
     "import_controller_image",
-    "initialize_titanx_station",
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
     "list_control_slots",
     "list_controller_image_sources",
     "list_device_agent_chats",
-    "list_titanx_labs",
     "number_serial_controller",
     "prepare_device_replacement",
     "preview_station_settings",
@@ -12126,7 +11857,6 @@
     "read_device_agent_turn",
     "reconnect_serial",
     "retry_device_agent_runtime",
-    "retry_titanx_registration",
     "revoke_agent_grant",
     "save_board_eeprom",
     "save_home_assistant_slots",
@@ -12158,7 +11888,6 @@
     "configure_desktop",
     "configure_device_agent_model_endpoint",
     "configure_fleet_sharing",
-    "configure_titanx_station",
     "confirm_device_archive_association",
     "confirm_flash_recovery",
     "confirm_flash_selection",
@@ -12188,6 +11917,7 @@
     "enter_bound_board_download",
     "execute_adb_command",
     "execute_command",
+    "execute_session_command",
     "execute_terminal_command",
     "export_station_settings",
     "flash_capabilities",
@@ -12217,9 +11947,7 @@
     "identify_board_at_control_slot",
     "identify_boards_at_control_slots",
     "import_controller_image",
-    "initialize_titanx_station",
     "inspect_flash_disks",
-    "inspect_team_test_failure",
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
@@ -12233,9 +11961,6 @@
     "list_images",
     "list_local_test_cases",
     "list_team_test_cases",
-    "list_team_test_group_members",
-    "list_team_test_groups",
-    "list_titanx_labs",
     "list_visual_case_runs",
     "list_visual_cases",
     "manage_terminal_input",
@@ -12267,8 +11992,6 @@
     "renew_board",
     "resize_terminal",
     "retry_device_agent_runtime",
-    "retry_team_test_case",
-    "retry_titanx_registration",
     "revoke_agent_grant",
     "run_board_visual_test",
     "run_fastboot_sequence",
@@ -12322,7 +12045,6 @@
     "configure_desktop",
     "configure_device_agent_model_endpoint",
     "configure_fleet_sharing",
-    "configure_titanx_station",
     "confirm_device_archive_association",
     "confirm_flash_recovery",
     "confirm_flash_selection",
@@ -12373,9 +12095,7 @@
     "identify_board_at_control_slot",
     "identify_boards_at_control_slots",
     "import_controller_image",
-    "initialize_titanx_station",
     "inspect_flash_disks",
-    "inspect_team_test_failure",
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
@@ -12389,9 +12109,6 @@
     "list_images",
     "list_local_test_cases",
     "list_team_test_cases",
-    "list_team_test_group_members",
-    "list_team_test_groups",
-    "list_titanx_labs",
     "list_visual_case_runs",
     "list_visual_cases",
     "manage_terminal_input",
@@ -12416,8 +12133,6 @@
     "remove_visual_login_account",
     "rename_device",
     "retry_device_agent_runtime",
-    "retry_team_test_case",
-    "retry_titanx_registration",
     "revoke_agent_grant",
     "run_board_visual_test",
     "run_fastboot_sequence",

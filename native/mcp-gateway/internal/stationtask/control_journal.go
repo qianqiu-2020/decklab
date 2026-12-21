@@ -40,6 +40,13 @@ func checkControlLease(ctx context.Context, tx *sql.Tx, serial, actor, client st
 	if proof != nil {
 		return requireBoardLease(ctx, tx, serial, actor, client, proof, now)
 	}
+	if err := checkChannelOwners(ctx, tx, serial); err != nil {
+		return err
+	}
+	return checkExclusiveOwner(ctx, tx, serial, now)
+}
+
+func checkExclusiveOwner(ctx context.Context, tx *sql.Tx, serial string, now float64) error {
 	row, expired, err := readBoardLease(ctx, tx, serial, now)
 	if err != nil || row == nil || row.State == "released" {
 		return err

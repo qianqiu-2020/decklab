@@ -65,6 +65,22 @@ func TestSerialStatusInputStartup(t *testing.T) {
 			t.Fatal("setup stage", step, result)
 		}
 	}
+	args["cols"], args["rows"] = 97, 29
+	args["client_id"] = "viewer"
+	if f.call(t, "session-resize", args, 200)["skipped"] != true {
+		t.Fatal("observer resized the shared shell")
+	}
+	args["client_id"] = "browser"
+	if f.call(t, "session-resize", args, 200)["pending"] != true {
+		t.Fatal("same browser could not change its configured grid")
+	}
+	current := page()
+	if child(current, "terminal_geometry")["cols"] != float64(97) || child(current, "terminal_state")["serial_configured"] != true {
+		t.Fatal("follow-up resize lost its grid or restarted shell setup")
+	}
+	if f.call(t, "session-resize", args, 409)["code"] != "not-idle" {
+		t.Fatal("stale cursor accepted")
+	}
 	f.call(t, "session-send", object{"key": "demo-k1", "client_id": "browser", "sid": "serial", "data": "uname -a"}, 200)
 	until := time.Now().Add(2 * time.Second)
 	for !strings.HasSuffix(string(f.a.stream.read(t.Context(), 0, "tail", 128, 0).Data), "uname -a") {

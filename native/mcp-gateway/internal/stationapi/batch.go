@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"decklab/mcp-gateway/internal/stationaccess"
+	"decklab/mcp-gateway/internal/stationshell"
 )
 
 // BatchReceipt represents one independently admitted operation. Each write retains its own
@@ -42,7 +43,7 @@ func (s *Session) Batch(ctx context.Context, name string, args Object) ([]BatchR
 			return name == "send_input" && v == "serial"
 		case "request_id", "recover_from":
 			return name == "start_task" && v == ""
-		case "resolve_flash_target":
+		case "resolve_flash_target", "new_session":
 			return name == "start_task" && v == false
 		case "wiring_revision", "ssh_user", "ssh_password":
 			return name == "start_task" && v == nil
@@ -64,7 +65,7 @@ func (s *Session) Batch(ctx context.Context, name string, args Object) ([]BatchR
 			return nil, err
 		}
 		task = common["action"] == "start"
-	case "execute_adb_command", "run_local_test_case", "run_team_test_case":
+	case "execute_adb_command", "execute_session_command", "run_local_test_case", "run_team_test_case":
 		if args["script_sha256"] != nil {
 			return nil, errors.New("Confirm and run a workstation script on one device at a time")
 		}
@@ -103,6 +104,7 @@ func (s *Session) Batch(ctx context.Context, name string, args Object) ([]BatchR
 		requests[rid] = true
 		for k := range target {
 			switch {
+			case name == "start_task" && k == "login_os" && stationshell.LoginOS(str(target, k)):
 			case k == "device", k == "connection_id", k == "request_id" && task,
 				k == "execution_lease" && name != "run_team_test_case" && name != "run_test_plan", k == "review" && task && name == "run_test_plan",
 				(k == "sid" || k == "control_id") && (name == "send_input" || name == "execute_terminal_command"):
@@ -194,6 +196,12 @@ func batchResult(row, reply Object, name string, item batchItem, task bool) erro
 		row["task"] = taskView(reply, true)
 		row["pending"] = active(t)
 		row["ok"] = active(t) || t["state"] == "completed" && (t["outcome"] == "acknowledged" || t["outcome"] == "observed" || t["outcome"] == "verified")
+		if name == "execute_session_command" && !active(t) {
+			data := obj(t, "result")
+			receipt := obj(data, str(item.args, "channel")+"_receipt")
+			exit, known := number64(receipt, "exit_code")
+			row["ok"] = t["state"] == "completed" && t["outcome"] == "observed" && data["cleanup_confirmed"] == true && receipt["state"] == "exited" && known && exit == 0
+		}
 		return nil
 	}
 	if name == "send_input" {

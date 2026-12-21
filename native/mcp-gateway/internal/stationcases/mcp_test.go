@@ -1,6 +1,7 @@
 package stationcases
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -172,10 +173,10 @@ func TestPersonalPlanAndLog(t *testing.T) {
 	if e != nil || m.Code != personalCode || m.DeviceState != "idle" {
 		t.Fatal(e)
 	}
-	if _, delegated, e := p.Match(ctx, m, "SAMPLE", "1-1", false); e != nil || !delegated {
+	if e := p.Match(ctx, m, "SAMPLE", "1-1", false); e != nil {
 		t.Fatal(e)
 	}
-	if _, _, e := p.Match(ctx, m, "OTHER", "1-1", false); e == nil {
+	if e := p.Match(ctx, m, "OTHER", "1-1", false); e == nil {
 		t.Fatal("wrong board")
 	}
 	cfg["paused_slots"] = []any{"3"}
@@ -225,7 +226,7 @@ func TestPersonalPlanAndLog(t *testing.T) {
 	if plan.Project != "P2" || plan.CheckProject(detail) != nil || (Plan{Project: "P1"}).CheckProject(detail) != nil {
 		t.Fatal("missing exact model default or explicit project choice")
 	}
-	plan.ID, e = p.Create(ctx, plan, "")
+	plan.ID, e = p.Create(ctx, plan)
 	if e != nil || plan.ID != 91 {
 		t.Fatal(e)
 	}
@@ -347,12 +348,12 @@ func TestPersonalVisualInconclusiveAndEvidence(t *testing.T) {
 		t.Fatalf("unexpected plan link %s", got)
 	}
 	delete(result, "execution_mode")
-	if p.PersonalPlanURL(result) != p.origin+"/task/taskdetail?id=91" || p.VisualPlanURL(result) != "" {
+	if p.ReceiptPlanURL(result) != p.origin+"/task/taskdetail?id=91" || p.VisualPlanURL(result) != "" {
 		t.Error("a script needs a plan link without visual access")
 	}
 	result["execution_mode"] = "ai_visual"
 	result["platform_origin"] = "other"
-	if p.VisualPlanURL(result) != "" || p.PersonalPlanURL(result) != "" {
+	if p.VisualPlanURL(result) != "" || p.ReceiptPlanURL(result) != "" {
 		t.Error("sent an old plan ID to another site")
 	}
 }
@@ -436,13 +437,11 @@ func TestPersonalBoundaries(t *testing.T) {
 		t.Run(reply, func(t *testing.T) {
 			var count atomic.Int32
 			p := personalFixture(t, func(string, object) any { count.Add(1); return reply })
-			_, e := p.Create(t.Context(), Plan{Name: "sample", Code: personalCode, CaseCode: "TC-1", Rounds: 1}, "")
+			_, e := p.Create(t.Context(), Plan{Name: "sample", Code: personalCode, CaseCode: "TC-1", Rounds: 1})
 			if e == nil || strings.Contains(e.Error(), "hidden") || strings.Contains(e.Error(), p.token) || count.Load() != 1 || reply == "denied" && !strings.Contains(e.Error(), "401") {
 				t.Fatal(e, count.Load())
 			}
-			if _, e := p.request(t.Context(), "/test", nil); e == nil {
-				t.Fatal("legacy fallback")
-			}
+
 		})
 	}
 	for _, test := range []string{"wrong-device", "extra-case", "changed-image", "partial", "failed", "cancelled"} {
@@ -496,17 +495,8 @@ func TestWirelessCredentialsFilteredBeforeRoundLogClipping(t *testing.T) {
 			{"caseCode": "TC-1", "round": 1, "time": "09:01", "text": "next step"},
 		}, "hasMore": false}
 	})
-	shared := fixturePlatform(t, func(r *http.Request, args object) any {
-		if r.URL.Path != "/api/deviceLog/testJobLog" {
-			t.Error("unexpected platform query")
-		}
-		return []object{
-			{"jobId": "91_1", "caseOnlyId": "3", "round": 1, "log": line},
-			{"jobId": "91_1", "caseOnlyId": "3", "round": 1, "log": "next step"},
-		}
-	})
-	for _, platform := range []*Platform{p, shared} {
-		lines, _, e := platform.Logs(t.Context(), "91_1", 3, 1, "TC-1")
+	{
+		lines, _, e := p.Logs(t.Context(), "91_1", 3, 1, "TC-1")
 		if e != nil || len(lines) != 2 || lines[0] != stationshell.HiddenWirelessCommand || lines[1] != "next step" {
 			t.Fatal("wrong redaction or lost adjacent log", e)
 		}
@@ -594,4 +584,19 @@ func TestPersonalJobBanners(t *testing.T) {
 			t.Fatal(tc, e)
 		}
 	}
+}
+
+// Shortcuts for tests of completed plans and the first log page.
+func (p *Platform) Results(ctx context.Context, plan Plan, remote int64) (PlanResult, error) {
+	return p.TerminalResults(ctx, plan, remote, 2)
+}
+
+func (p *Platform) Records(ctx context.Context, plan Plan, remote int64) ([]object, error) {
+	result, err := p.Results(ctx, plan, remote)
+	return result.Rounds, err
+}
+
+func (p *Platform) Logs(ctx context.Context, job, taskCase any, round int, code string) ([]string, bool, error) {
+	lines, limited, _, err := p.PersonalLogPage(ctx, job, taskCase, round, code, nil, "")
+	return lines, limited, err
 }

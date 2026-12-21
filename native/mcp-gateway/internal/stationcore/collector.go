@@ -178,6 +178,7 @@ type attachment struct {
 	controller           *controllerProbe
 	inspecting           atomic.Bool
 	shells               shellSet
+	commandSSH           stationadb.SSHReuse
 	verifiedADB          atomic.Pointer[stationadb.Device]
 	observation          atomic.Pointer[runtimeObservation]
 	updatedLabel         atomic.Pointer[string]
@@ -204,7 +205,15 @@ type attachment struct {
 	stop                 chan struct{}
 	done                 chan struct{}
 	write                sync.Mutex
-	lastTerminalInput    time.Time // protected by write, scoped to this connection
+	consoleTurns         consoleTurns
+	// PTY streams are independent. Only a whole-board transition needs
+	// to wait for their writers. Remote command preflight is per lease.
+	remoteInput sync.RWMutex
+	preparing   sync.Map
+	// Serialize channel admission against the two live operations which
+	// don't have a durable task until after opening.
+	channelAdmission  sync.Mutex
+	lastTerminalInput time.Time // protected by write, scoped to this connection
 	// The reader, private capture and board switch serialize on dispatch. One line
 	// descriptor is transferred between consecutive attachment generations.
 	dispatch     sync.Mutex
@@ -245,6 +254,7 @@ func (a *attachment) serial() string {
 func (a *attachment) halt() {
 	if !a.stopping.Swap(true) {
 		close(a.stop)
+		a.commandSSH.Drop("")
 		a.pause.interrupt()
 	}
 }

@@ -403,26 +403,64 @@ func (s *Session) getFlashEvents(ctx context.Context, v flashScope, args Object)
 	if e != nil {
 		return nil, e
 	}
+	compact := args["compact"] == true
+	size := 100
+	if compact {
+		size = 20
+	}
+	limit, e := integer(args, "limit", size, 1, 100)
+	if e != nil {
+		return nil, e
+	}
 	until := time.Now().Add(time.Duration(min(wait, 45)) * time.Second)
 	q := v.fields()
 	q["id"], q["after"] = id, after
+	if compact {
+		q["include_task"] = 1
+	}
 	for {
 		out, e := s.Get(ctx, Attachment{}, "/api/flash-events", q)
 		if e != nil {
 			return nil, e
 		}
+		if compact && !has(out, "task_id") {
+			out, e = s.legacyFlashEventStatus(ctx, v, q, out)
+			if e != nil {
+				return nil, e
+			}
+		}
+		if compact && str(out, "state") == "" {
+			return nil, errReceipt
+		}
 		f := obj(out, "details")
 		if script := str(obj(f, "fastboot_sequence"), "script"); script != "" && !has(f, "storage_writes") {
 			f["storage_writes"] = stationflash.SequenceStorageWrites(script)
 		}
-		if len(list(out, "events")) != 0 || wait == 0 || !time.Now().Before(until) {
+		if compact || has(args, "limit") {
+			out, e = flashEventPage(out, id, int64(after), limit, compact)
+			if e != nil {
+				return nil, e
+			}
+		}
+		if len(list(out, "events")) != 0 || wait == 0 || compact && out["truncated_before"] == true {
 			return out, nil
 		}
-		state, e := s.flashTask(ctx, v, id, "")
-		if e != nil {
-			return nil, e
+		expired := !time.Now().Before(until)
+		task := out
+		if !compact && !expired {
+			reply, err := s.flashTask(ctx, v, id, "")
+			if err != nil {
+				return nil, err
+			}
+			task = obj(reply, "task")
 		}
-		if !active(obj(state, "task")) || !waitTick(ctx) {
+		if expired || !active(task) || !waitTick(ctx) {
+			if compact && active(task) {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				out["timed_out"] = true
+			}
 			return out, nil
 		}
 	}

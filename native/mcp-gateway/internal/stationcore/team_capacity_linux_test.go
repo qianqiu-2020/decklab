@@ -48,7 +48,7 @@ func TestTeamMonitorsLeaveRoomForBoardCommands(t *testing.T) {
 				if _, err := j.teamCase(); err != nil {
 					return err
 				}
-				c := &teamCase{platform: site, delegated: true, plan: stationcases.Plan{CaseID: 19, Code: fmt.Sprintf("pc-example:%d", i+1), Rounds: 500}}
+				c := &teamCase{platform: site, plan: stationcases.Plan{CaseID: 19, Code: fmt.Sprintf("pc-example:%d", i+1), Rounds: 500}}
 				j.accept = c.accept
 				j.run = func(j *job) error {
 					if err := j.team(stationtask.TeamRun{Action: "claim"}); err != nil {

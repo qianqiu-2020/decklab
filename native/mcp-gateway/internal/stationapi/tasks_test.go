@@ -142,6 +142,167 @@ func TestTaskFilterAndInputValidation(t *testing.T) {
 	}
 }
 
+func TestTaskStatusSeparatesCommandAndIdentityChannels(t *testing.T) {
+	task := Object{"kind": "ssh-command", "lease_channel": "ssh", "lease_generation": json.Number("4"), "session_name": "load", "result": Object{
+		"ssh_receipt": Object{"identity_channel": "uart", "command": "fixture", "exit_code": nil},
+	}}
+	row := taskStatus(task)
+	receipt := obj(obj(row, "result"), "ssh_receipt")
+	if row["lease_channel"] != "ssh" || row["lease_generation"] != json.Number("4") || row["session_name"] != "load" || receipt["identity_channel"] != "uart" ||
+		!has(receipt, "exit_code") || receipt["exit_code"] != nil || has(receipt, "command") {
+		t.Fatal(row)
+	}
+}
+
+func TestTaskStatusWaitByRequest(t *testing.T) {
+	for _, mode := range []string{"terminal", "timeout", "wrong-task", "wrong-request"} {
+		t.Run(mode, func(t *testing.T) {
+			var calls atomic.Int32
+			s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+				want := url.Values{"request_id": {request}, "lookup_actor": {"web"}, "key": {"k"}}
+				if r.Method != "GET" || r.URL.Path != "/api/task" || !reflect.DeepEqual(r.URL.Query(), want) {
+					t.Error(r.URL)
+				}
+				task := Object{"id": taskID, "request_id": request, "kind": "team-plan", "state": "running",
+					"outcome": "issued", "cancel_requested": true, "cancel_effective": false,
+					"progress": Object{"phase": "running", "done": 0, "total": 500}}
+				if calls.Add(1) > 1 && mode != "timeout" {
+					task["state"], task["outcome"] = "interrupted", "unknown"
+					task["result"] = Object{"cleanup_confirmed": false, "completed_rounds": 40}
+					if mode == "wrong-task" {
+						task["id"] = "other"
+					}
+					if mode == "wrong-request" {
+						task["request_id"] = "other"
+					}
+				}
+				json.NewEncoder(w).Encode(Object{"task": task, "plan_url": "omitted"})
+			})
+			args := Object{"status_only": true, "request_id": request, "wait_seconds": json.Number("1"), "until": "terminal"}
+			out, err := s.GetTask(t.Context(), Attachment{Key: "k", Alias: Object{"key": "k"}}, args)
+			if strings.HasPrefix(mode, "wrong") {
+				if err == nil || !strings.Contains(err.Error(), "invalid-task-receipt") || out != nil {
+					t.Fatal("accepted changed identity", out, err)
+				}
+				return
+			}
+			task := obj(out, "task")
+			result := obj(task, "result")
+			if err != nil || out["resolved_device"] == nil || has(out, "plan_url") || task["id"] != taskID ||
+				task["request_id"] != request || task["cancel_requested"] != true || task["cancel_effective"] != false {
+				t.Fatal(out, err)
+			}
+			if mode == "timeout" {
+				if out["timed_out"] != true || task["state"] != "running" || has(result, "completed_rounds") {
+					t.Fatal("invented a terminal status or a passed count", out)
+				}
+			} else if calls.Load() != 2 || has(out, "timed_out") || task["outcome"] != "unknown" ||
+				result["cleanup_confirmed"] != false || result["completed_rounds"] != json.Number("40") {
+				t.Fatal("lost partial result", out)
+			}
+		})
+	}
+}
+
+func TestTaskStatusListPage(t *testing.T) {
+	var calls atomic.Int32
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		want := url.Values{"target_serial": {serial}, "key": {"k"}, "offset": {"5"}, "limit": {"1"},
+			"target_id": {taskID}, "connection_id": {"prior"}, "category": {"cases"}}
+		if calls.Add(1) == 1 {
+			want.Set("summary", "1")
+		}
+		if r.Method != "GET" || r.URL.Path != "/api/tasks" || !reflect.DeepEqual(r.URL.Query(), want) {
+			t.Error(r.URL)
+		}
+		task := Object{"id": taskID, "state": "failed", "error": "serial", "result": Object{"cleanup_confirmed": false,
+			"serial_receipt": Object{"state": "unconfirmed", "command": "private", "exit_code": nil, "wait_rx_bytes": 0}}}
+		json.NewEncoder(w).Encode(Object{"tasks": []Object{task}, "has_more": true})
+	})
+	args := Object{"category": "cases", "target_id": taskID, "connection_id": "prior", "offset": json.Number("5"), "limit": json.Number("1")}
+	a := Attachment{Key: "k", Serial: serial, Connection: "current"}
+	if _, err := s.ListTasks(t.Context(), a, args); err != nil {
+		t.Fatal(err)
+	}
+	args["status_only"] = true
+	out, err := s.ListTasks(t.Context(), a, args)
+	if err != nil || calls.Load() != 2 || out["has_more"] != true || len(list(out, "tasks")) != 1 {
+		t.Fatal(out, err)
+	}
+	task := list(out, "tasks")[0].(Object)
+	result := obj(task, "result")
+	receipt := obj(result, "serial_receipt")
+	if task["id"] != taskID || task["error"] != "serial" || result["cleanup_confirmed"] != false ||
+		has(receipt, "command") || !has(receipt, "exit_code") || receipt["exit_code"] != nil || receipt["wait_rx_bytes"] != json.Number("0") {
+		t.Fatal(out)
+	}
+}
+
+func TestTaskStatusRejectsMissingOrWrongIdentity(t *testing.T) {
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/task" {
+			json.NewEncoder(w).Encode(Object{"task": Object{"id": "other", "state": "completed"}})
+			return
+		}
+		json.NewEncoder(w).Encode(Object{"tasks": []Object{{"state": "completed"}}})
+	})
+	if _, err := s.GetTask(t.Context(), Attachment{}, Object{"task_id": taskID, "status_only": true}); err == nil {
+		t.Fatal("accepted a different task")
+	}
+	if _, err := s.ListTasks(t.Context(), Attachment{}, Object{"status_only": true}); err == nil {
+		t.Fatal("accepted a task with no ID")
+	}
+}
+
+func TestTaskStatusPlan(t *testing.T) {
+	task := Object{
+		"kind": "case-plan", "state": "running", "outcome": "issued",
+		"progress": Object{"phase": "case-plan", "step": 2, "total": 4, "run_id": "current", "status": "running", "name": "omit"},
+		"result": Object{"case_plan": Object{"name": "omit"}, "report": []any{
+			Object{"step": 1, "kind": "titanx", "case_id": "7", "platform_task_id": 8, "completed_rounds": 499, "total_rounds": 499,
+				"state": "completed", "attempts": []any{Object{"task_id": taskID, "request_id": request, "output": "omit"}}},
+			Object{"step": 2, "kind": "visual", "state": "interrupted", "lease_released": false, "desktop_cleanup_confirmed": false,
+				"attempts": []any{Object{"run_id": "current", "status": "failed", "outcome": "unknown"}}},
+		}},
+	}
+	live := taskStatus(task)
+	if has(live, "result") || obj(live, "progress")["run_id"] != "current" || has(obj(live, "progress"), "name") {
+		t.Fatal("live status repeated prior steps or lost child identity", live)
+	}
+	task["state"], task["outcome"] = "interrupted", "unknown"
+	row := taskStatus(task)
+	b, _ := json.Marshal(row)
+	report := obj(row, "result")["report"].([]Object)
+	if strings.Contains(string(b), "omit") || len(report) != 2 || report[0]["completed_rounds"] != 499 ||
+		report[0]["attempts"].([]Object)[0]["task_id"] != taskID || report[1]["desktop_cleanup_confirmed"] != false ||
+		report[1]["lease_released"] != false || report[1]["attempts"].([]Object)[0]["outcome"] != "unknown" {
+		t.Fatal(row)
+	}
+}
+
+func TestTaskStatusRecoveryAndVerification(t *testing.T) {
+	task := Object{"kind": "flash", "state": "failed", "outcome": "unknown",
+		"result": Object{
+			"control":           Object{"observation": "not-checked", "private": "omit"},
+			"cleanup_confirmed": false, "write_result": "completed", "verify_result": "failed",
+			"component_results":     Object{"nor": Object{"write_result": "completed"}, "system": Object{"verify_result": "failed", "private": "omit"}},
+			"recovery_confirmation": Object{"confirmed_stopped": true, "reason": "omit"},
+		},
+		"flash": Object{"recovery_required": true, "failure": Object{"step": 4, "code": "readback", "command": "omit"},
+			"serial_evidence": Object{"verified": false, "checks": "omit"}},
+	}
+	row := taskStatus(task)
+	result, flash := obj(row, "result"), obj(row, "flash")
+	raw, _ := json.Marshal(row)
+	if strings.Contains(string(raw), "omit") || obj(result, "control")["observation"] != "not-checked" ||
+		result["cleanup_confirmed"] != false || result["write_result"] != "completed" || result["verify_result"] != "failed" ||
+		obj(obj(result, "component_results"), "system")["verify_result"] != "failed" || obj(result, "recovery_confirmation")["confirmed_stopped"] != true ||
+		flash["recovery_required"] != true || obj(flash, "failure")["code"] != "readback" || row["outcome"] != "unknown" ||
+		obj(flash, "serial_evidence")["verified"] != false {
+		t.Fatal(row)
+	}
+}
+
 func TestTaskListKeepsReceiptIdentityAndFailures(t *testing.T) {
 	task := Object{
 		"id": taskID, "request_id": request, "state": "running", "kind": "flash", "outcome": "unknown", "error": "failed",
@@ -193,7 +354,7 @@ func TestSerialCheckInListsAndCompactTask(t *testing.T) {
 		if compact["phase"] != "verifying-command" || obj(row, "progress")["phase"] != "verifying-command" {
 			t.Fatal("missing pre-execution phase")
 		}
-		for _, view := range []Object{row, compact} {
+		for _, view := range []Object{row, compact, taskStatus(task)} {
 			if got := obj(obj(view, "result"), "serial_receipt"); len(got) != 1 || got["state"] != state || view["error"] != "readback" {
 				t.Fatal("unexpected execution or private input in summary", got)
 			}
@@ -208,7 +369,7 @@ func TestSerialWaitEvidenceInListsAndCompactTask(t *testing.T) {
 			record["wait_rx_bytes"] = n
 		}
 		task := Object{"kind": "serial-command", "result": Object{"serial_receipt": record}}
-		for _, view := range []Object{taskListRow(task), taskView(Object{"task": task}, true)} {
+		for _, view := range []Object{taskListRow(task), taskView(Object{"task": task}, true), taskStatus(task)} {
 			got := obj(obj(view, "result"), "serial_receipt")
 			if got["wait_rx_bytes"] != n || has(got, "exit_code") || has(got, "command") {
 				t.Fatal("missing count, silence and partial response must remain distinct", got)
@@ -223,7 +384,7 @@ func TestWirelessCommandStatusInListAndCompactTask(t *testing.T) {
 		record := Object{"state": "exited", "exit_code": 7, "command_redacted": true, "output_redacted": true,
 			"command": "sample", "stdout": "output", "command_hmac": "tag"}
 		task := Object{"kind": channel + "-command", "result": Object{key: record}}
-		for _, view := range []Object{taskListRow(task), taskView(Object{"task": task}, true)} {
+		for _, view := range []Object{taskListRow(task), taskView(Object{"task": task}, true), taskStatus(task)} {
 			got := obj(obj(view, "result"), key)
 			if got["exit_code"] != 7 || got["state"] != "exited" || got["command_redacted"] != true ||
 				got["output_redacted"] != true || len(got) != 4 {
@@ -252,7 +413,7 @@ func TestCompactTeamTaskIdentifiesOriginalCase(t *testing.T) {
 func TestCompactLongPlan(t *testing.T) {
 	data := Object{"source": "titanx", "total_rounds": 1000, "completed_rounds": 499, "first_issue": Object{"round": 500, "status": "failed", "command": "private"}, "recent_rounds": []any{Object{"round": 1000}}}
 	task := Object{"kind": "team-plan", "state": "failed", "result": data}
-	for _, row := range []Object{taskView(Object{"task": task}, true), taskListRow(task)} {
+	for _, row := range []Object{taskView(Object{"task": task}, true), taskListRow(task), taskStatus(task)} {
 		summary := obj(row, "result")
 		issue := obj(summary, "first_issue")
 		if summary["total_rounds"] != 1000 || summary["completed_rounds"] != 499 || issue["round"] != 500 || issue["status"] != "failed" || len(issue) != 2 || summary["recent_rounds"] != nil {
@@ -272,5 +433,24 @@ func TestTaskCancellationProjection(t *testing.T) {
 	}
 	if obj(got, "result")["verify_result"] != "not-completed" || obj(got, "result")["prepared_target_generation"] != "new" {
 		t.Fatal(got)
+	}
+}
+
+func TestTaskStatusListKeepsUnscopedAndSharedTargets(t *testing.T) {
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(Object{"tasks": []Object{
+			{"id": taskID, "board_targets": []string{serial}},
+			{"id": taskID, "board_targets": []string{serial, "other"}},
+		}})
+	})
+	for _, a := range []Attachment{{}, {Key: "k", Serial: serial}} {
+		out, err := s.ListTasks(t.Context(), a, Object{"status_only": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := list(out, "tasks")
+		if has(rows[0].(Object), "board_targets") != (a.Key == "") || len(list(rows[1].(Object), "board_targets")) != 2 {
+			t.Fatal(out)
+		}
 	}
 }

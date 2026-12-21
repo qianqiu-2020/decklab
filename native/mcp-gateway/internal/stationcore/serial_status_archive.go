@@ -28,7 +28,7 @@ func (s *Station) serialDirectory(r request) object {
 		s.describeDesktopAccess(result["devices"].([]object))
 	}
 	if r.owner && r.q.Get("session_activity") == "1" {
-		s.describeSessionActivity(result["devices"].([]object))
+		s.describeSessionActivity(r.ctx, result["devices"].([]object))
 	}
 	if r.actor != "web" || r.connection != "" || s.logs == nil {
 		return result

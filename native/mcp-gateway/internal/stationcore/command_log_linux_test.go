@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationadb"
+	"decklab/mcp-gateway/internal/stationtask"
 )
 
 type delayedCase struct {
@@ -51,12 +52,21 @@ func commandBytes(t *testing.T, reply object, name string) string {
 }
 
 func TestTitanXCommandLog(t *testing.T) {
+	for _, session := range []bool{false, true} {
+		t.Run(fmt.Sprintf("session=%t", session), func(t *testing.T) { testTitanXCommandLog(t, session) })
+	}
+}
+
+func testTitanXCommandLog(t *testing.T, session bool) {
 	f := apiStation(t, false)
 	channel := &delayedCase{simulatedCommand: &simulatedCommand{}, ready: make(chan struct{}), resume: make(chan struct{})}
 	f.s.config.ADB = channel.client()
 	f.s.config.ADB.Prepare = func(context.Context, stationadb.Device) (stationadb.Channel, error) { return channel, nil }
 	args := f.serialArgs(t)
 	args["kind"], args["timeout"] = "adb-command", 15
+	if session {
+		args["command_session"] = true
+	}
 	args["titanx"] = object{"job_id": "job-1", "command_id": "command-1", "round": 1, "case_code": "TC-1"}
 	id := text(f.call(t, "task-start", args, 202)["task"].(object), "id")
 	select {
@@ -73,9 +83,28 @@ func TestTitanXCommandLog(t *testing.T) {
 	f.call(t, url+"0&serial=OTHER", nil, 404)
 	close(channel.resume)
 	row := f.waitJob(t, id)
+	if (row["command_session_id"] != nil) != session {
+		t.Fatal("wrong session binding")
+	}
 	receipt := child(child(row, "result"), "adb_receipt")
 	if row["state"] != "completed" || receipt["exit_code"] != float64(7) || len(text(receipt, "stdout_artifact_id")) != 24 || receipt["stderr_artifact_id"] != nil {
 		t.Fatal("archive or exit lost", row["error"], receipt["state"])
+	}
+	// The original team round looks up evidence using the individual
+	// command ID even when the archived output shares a session target.
+	for _, round := range []int{1, 2} {
+		got, err := f.s.registry.Evidence(t.Context(), stationtask.TeamEvidence{
+			Action: "receipts", Serial: f.a.serial(), Kind: "adb-command", JobID: "job-1", CaseCode: "TC-1", Round: round,
+		})
+		if err != nil || got.Receipts == nil || len(*got.Receipts) != 2-round {
+			t.Fatal("team round visibility", round, err)
+		}
+		if round == 1 {
+			item := (*got.Receipts)[0]
+			if item.ID != id || item.CommandID == nil || *item.CommandID != "command-1" || item.ExitCode == nil || *item.ExitCode != 7 {
+				t.Fatal("wrong evidence for original team command")
+			}
+		}
 	}
 	var data string
 	for {

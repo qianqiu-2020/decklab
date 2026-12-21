@@ -34,7 +34,7 @@ func validateBoardSwitch(ctx context.Context, tx *sql.Tx, req boardSwitchRequest
 		return err
 	}
 	var busy bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM board_input_owners WHERE serial=? AND state!='released')
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+executionOwners+` WHERE serial=? AND state!='released')
 		OR EXISTS(SELECT 1 FROM connection_identities WHERE connection_id=?)
 		OR EXISTS(SELECT 1 FROM tasks t JOIN task_targets x ON x.task_id=t.id
 			WHERE t.state IN ('queued','running') AND x.connection_id=?)`,

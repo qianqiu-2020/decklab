@@ -6,6 +6,14 @@ collector's operation lock. Other devices and SSH streams remain independent.
 Collector reads continue through their existing sole reader; transactions never
 open a second reader or configure termios.
 
+Before the first write, a board or UART reservation, a case or a serial command
+can wait up to 3.5 seconds for identification, size synchronization or a
+background sample already using that port. New background work yields during
+admission. Cancellation and disconnect end the wait. The collector rechecks
+the original connection and access before dispatch. An occupied terminal,
+transfer or recovery hold stays protected. No command is replayed. Independent
+SSH and ADB sessions do not queue behind this UART work.
+
 A lease captures the connection ID and stop event, owns a total deadline, and
 has a unique operation ID. Every serial write and response wait checks that the
 lease still belongs to that connection. Linux partial writes check its cancel

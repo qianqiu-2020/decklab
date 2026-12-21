@@ -55,7 +55,7 @@ func (j *job) terminalJob() error {
 		if v.byPort() {
 			return portModeIdentityError()
 		}
-		if !r.only("ssh_user", "ssh_password", "title") {
+		if !r.only("ssh_user", "ssh_password", "title", "new_session") {
 			return problem(400, "invalid SSH connection parameters")
 		}
 		if v.b == nil {
@@ -241,9 +241,10 @@ func (t *terminalJob) ssh(j *job, result object) (*shell, bool, error) {
 	}
 	v := j.target
 	persistent := j.r.actor != "web"
-	if persistent {
+	dedicated := j.r.data["new_session"] == true
+	if persistent && !dedicated {
 		for _, h := range v.a.shells.all() {
-			if h.kind == "ssh" && h.actor == j.r.actor && h.v.serial() == v.serial() && h.alive() {
+			if h.kind == "ssh" && !h.dedicated && h.actor == j.r.actor && h.v.serial() == v.serial() && h.alive() {
 				if e := j.stage("reusing-ssh-session"); e != nil {
 					return nil, false, e
 				}
@@ -340,12 +341,15 @@ func (t *terminalJob) ssh(j *job, result object) (*shell, bool, error) {
 		}
 		return nil, false, e
 	}
-	h := &shell{s: s, v: v, kind: "ssh", address: address, title: t.title, collaborator: j.r.member, actor: j.r.actor, generation: j.r.generation, persistent: persistent, wire: wire}
+	h := &shell{s: s, v: v, kind: "ssh", address: address, title: t.title, collaborator: j.r.member, actor: j.r.actor, generation: j.r.generation, persistent: persistent, dedicated: dedicated, wire: wire}
 	if e = h.attach(j.ctx, j.r.client); e != nil {
 		wire.Close()
 		return nil, false, e
 	}
 	result["auto_configured"] = false
+	if dedicated {
+		result["already_connected"] = false
+	}
 	confirmed, note := false, ""
 	if key != nil {
 		// A successful key login must never overwrite the saved password.

@@ -24,7 +24,7 @@ func (d PCDispatch) PlanID() int64 {
 // with the configured account, independently of the node transport.
 func (p *Platform) PublishedPCScript(ctx context.Context, m *Mapping, d PCDispatch) (string, error) {
 	id := d.PlanID()
-	if p == nil || !p.personal || m == nil || m.serial == "" || m.Code != m.Device ||
+	if p == nil || p.token == "" || m == nil || m.serial == "" || m.Code != m.Device ||
 		!slotPattern.MatchString(m.Code) || id == 0 || !jobID.MatchString(d.Job) || positive(d.Ref, 19) == 0 ||
 		!validDefinitionCode(d.Code) || d.Round < 1 || d.Round > teamrounds.ScriptLimit || len(d.Digest) != 64 {
 		return "", badPlan

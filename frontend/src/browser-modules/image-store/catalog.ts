@@ -108,8 +108,11 @@ export async function browseCatalog(options: CatalogOptions): Promise<CatalogUpd
     });
     groups = [...Object.values(calendar), ...groups.filter(function (group) { return !group.path || !/^20\d{6}$/.test(group.name); })];
   }
-  groups.sort(function (a, b) { return (channel === 'daily' ? Number(!a.paths) - Number(!b.paths) : 0)
-    || Number(!a.path && !a.paths) - Number(!b.path && !b.paths) || newest(a, b); });
+  groups.sort(function (a, b) {
+    const directoryFirst = Number(!a.path && !a.paths) - Number(!b.path && !b.paths);
+    if (channel === 'daily') return Number(!a.paths) - Number(!b.paths) || directoryFirst || newest(a, b);
+    return newest(a, b) || directoryFirst;
+  });
   if (!groups.some(function (group) { return group.id === version; })) version = groups.length ? groups[0].id : '';
   publish({version, versions:groups});
   var selectedGroup = groups.find(function (group) { return group.id === version; });

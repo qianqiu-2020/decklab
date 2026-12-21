@@ -26,7 +26,10 @@ type banners struct {
 
 var (
 	resetLine  = regexp.MustCompile(`(?:^|[\r\n])(?:\[[^\r\n]{1,40}\]\s*)?Linux version \d|(?:^|[\r\n])\[\s*0\.000000\] |\x00sys:\s*0x[0-9a-f]+|(?:^|[\r\n])U-Boot(?: SPL)? \d{4}\.\d{2}`)
-	bannerLine = regexp.MustCompile(`(?im)^(?:Welcome to )?(?:(Debian) GNU/Linux [0-9][^\r\n]*|(Bianbu|Ubuntu) [0-9][^\r\n]*|(Buildroot)(?: [0-9][^\r\n]*)?[ \t]*$)`)
+	bannerLine = regexp.MustCompile(`(?im)^(?:Welcome to )?(Debian|Bianbu|Ubuntu|Buildroot)(?: GNU/Linux)?(?: v?[0-9][^\r\n]*)?[ \t]*$`)
+	// An exact distribution hostname is at most a last-resort login
+	// clue. Never put it in the persistent banner or the device identity.
+	loginHost = regexp.MustCompile(`(?i)^(debian|bianbu|ubuntu|buildroot)[ \t]+(?:login|用户名)[:：][ \t]*$`)
 )
 
 func (b *banners) observe(data []byte) {
@@ -43,10 +46,15 @@ func (b *banners) observe(data []byte) {
 	if strings.IndexAny(s[old:], "\r\n") < 0 {
 		return
 	}
-	matches := bannerLine.FindAllStringSubmatch(stationshell.Clean([]byte(s[start:])), -1)
+	// Ignore unterminated fragments (e.g. the first half of "Debian-host").
+	end := strings.LastIndexAny(s, "\r\n")
+	if end <= start {
+		return
+	}
+	matches := bannerLine.FindAllStringSubmatch(stationshell.Clean([]byte(s[start:end])), -1)
 	if len(matches) != 0 {
 		m := matches[len(matches)-1]
-		b.last.Store(&banner{strings.ToLower(m[1] + m[2] + m[3]), epoch()})
+		b.last.Store(&banner{strings.ToLower(m[1]), epoch()})
 	}
 }
 func (s *Station) localProfile(serial, port string) profile {
@@ -105,22 +113,51 @@ func (s *Station) loginProfile(ctx context.Context, v view, p profile) (profile,
 	}
 	family = strings.ToLower(strings.Trim(strings.TrimSpace(family), "'\""))
 	book := s.config.Profiles
-	if family != "bianbu" && family != "debian" && family != "buildroot" && family != "ubuntu" && (book == nil || book.logins[family] == nil) {
+	if !stationshell.LoginOS(family) && (book == nil || book.logins[family] == nil) {
 		family = ""
 	}
 	return book.login(p, family), family, nil
 }
+
+func (j *job) consoleLogin(ctx context.Context, v view, p profile) (credentials, error) {
+	login, family, err := j.s.loginProfile(ctx, v, p)
+	if err != nil || j.kind != "identify" || p.probe != "linux" || p.consoleSource != "" {
+		return login.console, err
+	}
+	// A one-shot choice applies only at a login prompt. It never overrides
+	// a dedicated port/board login, updates SSH, or identifies the board.
+	hint := text(j.r.data, "login_os")
+	if hint != "" {
+		if b := v.a.banners.last.Load(); b != nil && b.Family != hint {
+			return credentials{}, problem(409, stationtask.SerialLoginConflict)
+		}
+	} else if family == "" {
+		tail := stationshell.Clean(v.a.stream.read(ctx, 0, "tail", 2048, 0).Data)
+		if host := loginHost.FindStringSubmatch(tail[strings.LastIndexByte(tail, '\n')+1:]); host != nil {
+			hint = strings.ToLower(host[1])
+		}
+	}
+	if hint != "" {
+		return j.s.config.Profiles.login(p, hint).console, nil
+	}
+	return login.console, nil
+}
+
 func (j *job) console() (console, error) {
 	v := j.target
 	p, e := j.s.readProfile(j.ctx, v)
 	if e != nil {
 		return console{}, e
 	}
+	return j.consoleForProfile(p), nil
+}
+
+func (j *job) consoleForProfile(p profile) console {
+	v := j.target
 	// The OS banner may arrive while the job waits for the login prompt.
 	// Resolve once at that prompt and use the same pair for the whole exchange.
 	settings := consoleSettings{ending: p.ending, manual: p.probe == "manual", login: func(ctx context.Context) (credentials, error) {
-		login, _, err := j.s.loginProfile(ctx, v, p)
-		return login.console, err
+		return j.consoleLogin(ctx, v, p)
 	}}
 	return console{ctx: j.ctx, a: v.a, settings: settings, guard: func(ctx context.Context) error {
 		if j.afterFlash != nil {
@@ -131,6 +168,16 @@ func (j *job) console() (console, error) {
 				return err
 			}
 		}
+		if j.id == "" && j.kind == "ssh-command" && j.admission.Proof != nil && j.admission.Proof.Channel == "ssh" {
+			// This pre-admission probe holds the UART writer. Revalidate
+			// SSH separately; its proof must never authorize serial input.
+			if err := j.requireExecution(); err != nil {
+				return err
+			}
+			probe := j.r
+			probe.data, probe.temporary = nil, nil
+			return j.s.checkUART(ctx, probe, j.target, true, "")
+		}
 		return j.s.checkUART(ctx, j.r, j.target, true, j.id)
-	}}, nil
+	}}
 }

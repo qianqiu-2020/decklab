@@ -191,7 +191,15 @@ func TestCaseMCPScope(t *testing.T) {
 		io.WriteString(w, `{"test_cases":["rtc-wake"]}`)
 	}))
 	agent := server.Session("Bearer sample", "decklab-mcp", "")
-	for _, name := range []string{"list_team_test_groups", "list_team_test_group_members", "inspect_team_test_failure", "save_local_test_case", "delete_local_test_case", "retry_team_test_case"} {
+	for _, name := range []string{"list_team_test_groups", "list_team_test_group_members", "inspect_team_test_failure", "retry_team_test_case"} {
+		if CaseTool(name) {
+			t.Fatal("retired lab action", name)
+		}
+		if _, err := agent.Case(t.Context(), a, name, Object{}); err == nil {
+			t.Fatal("accepted retired action", name)
+		}
+	}
+	for _, name := range []string{"save_local_test_case", "delete_local_test_case"} {
 		if !CaseTool(name) {
 			t.Fatal(name)
 		}
@@ -232,5 +240,42 @@ func TestMCPAssignedPlans(t *testing.T) {
 	}
 	if _, err := server.Session("Bearer sample", "decklab-mcp", "").Case(t.Context(), a, "list_team_test_cases", Object{"view": "plans", "connection_id": "live"}); err == nil || calls != 2 {
 		t.Fatal("unexpected plan scope", calls)
+	}
+}
+
+func TestCompactRoundPageRequiresOriginalSequence(t *testing.T) {
+	n := func(s string) json.Number { return json.Number(s) }
+	args := Object{"round_number": n("2"), "page_size": n("2"), "task_id": "original"}
+	page := func() Object {
+		return Object{"task_id": "original", "serial": "s", "total_rounds": n("4"), "next_round": n("4"), "rounds": []any{
+			Object{"round": n("2"), "job_id": "A", "task_case_id": n("123"), "status": "passed", "started_at": "9"},
+			Object{"round": n("3"), "job_id": "B", "task_case_id": n("123"), "status": "uncertain", "started_at": "10"},
+		}}
+	}
+	for name, change := range map[string]func(Object){
+		"task":            func(p Object) { p["task_id"] = "other" },
+		"serial":          func(p Object) { p["serial"] = "other" },
+		"missing":         func(p Object) { p["rounds"] = list(p, "rounds")[:1] },
+		"duplicate":       func(p Object) { list(p, "rounds")[1].(Object)["round"] = n("2") },
+		"gap":             func(p Object) { list(p, "rounds")[1].(Object)["round"] = n("4") },
+		"legacy":          func(p Object) { p["round"] = list(p, "rounds")[0]; delete(p, "rounds") },
+		"wrong-next":      func(p Object) { p["next_round"] = n("3") },
+		"missing-next":    func(p Object) { delete(p, "next_round") },
+		"unexpected-next": func(p Object) { p["total_rounds"] = n("3") },
+	} {
+		p := page()
+		change(p)
+		if compactRoundPage(p, args, "s") == nil {
+			t.Errorf("accepted %s", name)
+		}
+	}
+	p := page()
+	if err := compactRoundPage(p, args, "s"); err != nil {
+		t.Fatal(err)
+	}
+	a, b := list(p, "rounds")[0].(Object), list(p, "rounds")[1].(Object)
+	if has(p, "job_id") || a["job_id"] != "A" || b["job_id"] != "B" || p["task_case_id"] != n("123") || has(a, "task_case_id") || has(b, "task_case_id") ||
+		has(a, "started_at") || b["started_at"] != "10" || b["status"] != "uncertain" {
+		t.Fatal(p)
 	}
 }

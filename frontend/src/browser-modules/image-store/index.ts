@@ -46,6 +46,7 @@ function create(options: Options) {
   let osChoices: Choice[] = [], channels: Choice[] = [], versions: Choice[] = [], variantChoices: Choice[] = [];
   let levels: FolderChoice[] = [];
   let search = '', notice = '', loading = false, organizationAvailable = false, historyOpen = false;
+  let preferOrganization = false, sourceSelected = false;
   let guided = false, directories = new Map<string, Promise<CatalogPage>>();
   let folderChoices: Record<string, string> = Object.create(null);
   let viewKey = '', restoreScroll: ScrollPosition | null = null, views: Record<string, SavedView> = {};
@@ -58,7 +59,7 @@ function create(options: Options) {
   } catch (_) {}
   function saveView() {
     if (!viewKey || !dialog.open) return;
-    views[viewKey] = {source:source, path:path, platform:platform, os:operatingSystem, channel:channel,
+    views[viewKey] = {source, sourceSelected, path, platform, os:operatingSystem, channel,
       version:version, variant:variant, folders:folderChoices, search, library:libraryFilters,
       scroll:restoreScroll || {dialog:dialog.scrollTop || 0, list:$('is-list').scrollTop || 0}};
     try { global.localStorage.setItem('decklab-image-store-views', JSON.stringify(views)); } catch (_) {}
@@ -77,7 +78,8 @@ function create(options: Options) {
     setSource(chosen) {
       if (!isSource(chosen) || (picker.streamURL && chosen === 'local') ||
           (chosen === 'internal' && !organizationAvailable)) return;
-      source = chosen; path = ''; version = ''; directories = new Map(); void load();
+      sourceSelected = true;
+      if (chosen !== source) changeSource(chosen);
     },
     setSearch(value) { search = value; editFilters(); },
     refresh() { void load(true); void loadTaskHistory(); },
@@ -102,7 +104,7 @@ function create(options: Options) {
   function paintStore() {
     const title = picker.firmwareOnly ? '选择配套固件'
       : picker.fileOnly ? '选择分区文件' + (picker.partition ? ' · ' + picker.partition : '') : '镜像商店';
-    const state = {title, source, streaming:!!picker.streamURL, organizationAvailable,
+    const state = {title, source, streaming:!!picker.streamURL, organizationAvailable, preferOrganization,
       search, loading, guided, platform, operatingSystem, osChoices, channel, channels, version, versions,
       variant, variants:variantChoices, path, levels, libraryFilters,
       libraryOptions, notice, historyOpen};
@@ -302,6 +304,12 @@ function create(options: Options) {
     pairingRows = update.pairingRows ?? pairingRows;
     entries = update.entries ?? entries;
   }
+  function changeSource(chosen: Source) {
+    source = chosen; path = ''; version = ''; folderChoices = Object.create(null);
+    restoreScroll = null;
+    directories = new Map();
+    void load();
+  }
   async function load(force = false) {
     const seq = ++generation, current = source;
     if (force) { directories = new Map(); downloaded = new Map(); }
@@ -315,6 +323,7 @@ function create(options: Options) {
       const data = await directory(current, path, force);
       if (seq !== generation || current !== source) return;
       if (data.sources) setOrganizationAvailable(data.sources.some(item => item.id === 'internal'));
+      if (seq !== generation) return;
       if (!path && data.entries.some(row => row.kind === 'directory' && row.path === platform + '/')) {
         const result = await browseCatalog({source:current, platform, operatingSystem, channel, version,
           picker, folderChoices, directory, catalogItem, force, isCurrent:() => seq === generation && current === source,
@@ -456,22 +465,29 @@ function create(options: Options) {
     const forced = isSource(picker.source) ? picker.source : '';
     viewKey = picker.streamURL ? 'stream' : picker.fileOnly ? 'partition' : picker.firmwareOnly ? 'firmware' : forced || 'store';
     const saved = picker.fromStream && views.stream || views[viewKey] || (picker.streamURL && views.store) || {};
-    source = forced || (isSource(saved.source) ? saved.source : picker.fileOnly || picker.firmwareOnly ? 'local' : 'public');
-    if (picker.streamURL && source === 'local') source = 'public';
-    path = saved.path || ''; platform = saved.platform === 'k1' ? 'k1' : 'k3';
+    const remote = preferOrganization ? 'internal' : 'public';
+    // Older views saved 'public' even when the user never chose a source.
+    // New implicit defaults follow the current edition and configuration.
+    sourceSelected = !!forced || saved.sourceSelected === true || saved.source === 'local' ||
+      (saved.sourceSelected === undefined && saved.source === 'internal');
+    source = forced || (isSource(saved.source) && sourceSelected
+      ? saved.source : picker.fileOnly || picker.firmwareOnly ? 'local' : remote);
+    if (picker.streamURL && source === 'local') source = remote;
+    const sameSource = source === saved.source;
+    path = sameSource && saved.path || ''; platform = saved.platform === 'k1' ? 'k1' : 'k3';
     if (picker.streamURL && (picker.chip === 'k1' || picker.chip === 'k3') && picker.chip !== platform) {
       platform = picker.chip;
       path = '';
     }
     operatingSystem = saved.os || ''; channel = saved.channel === 'daily' ? 'daily' : 'version';
-    version = saved.version || ''; variant = saved.variant || '';
+    version = sameSource && saved.version || ''; variant = saved.variant || '';
     libraryFilters = Object.assign({}, saved.library);
-    folderChoices = Object.assign(Object.create(null), saved.folders);
+    folderChoices = Object.assign(Object.create(null), sameSource && saved.folders);
     ++historyRevision;
     historyOpen = false;
     taskHistory = null;
     search = saved.search || '';
-    restoreScroll = saved.scroll || {};
+    restoreScroll = sameSource && saved.scroll || {};
     if (!dialog.open) dialog.showModal();
     void load();
   }
@@ -488,9 +504,17 @@ function create(options: Options) {
   dialog.addEventListener('cancel', retireView);
   if (global.addEventListener) global.addEventListener('pagehide', saveView);
   paintStore();
-  function setOrganizationAvailable(available: boolean) {
-    if (organizationAvailable === available) return;
+  function setOrganizationAvailable(available: boolean, preferred = preferOrganization) {
+    const prefer = available && preferred;
+    if (organizationAvailable === available && preferOrganization === prefer) return;
     organizationAvailable = available;
+    preferOrganization = prefer;
+    // Access information may arrive after the first catalog request.
+    const remote = prefer ? 'internal' : 'public';
+    if (dialog.open && !sourceSelected && source !== 'local' && source !== remote) {
+      changeSource(remote);
+      return;
+    }
     if (dialog.open) paintStore();
   }
   return {open, setOrganizationAvailable};

@@ -38,6 +38,7 @@ func pageBounds(args Object, defaultLimit int) (int, int, error) {
 }
 
 func (s *Session) ListTasks(ctx context.Context, a Attachment, args Object) (Object, error) {
+	statusOnly := args["status_only"] == true
 	offset, limit, err := pageBounds(args, 20)
 	if err != nil {
 		return nil, err
@@ -64,7 +65,9 @@ func (s *Session) ListTasks(ctx context.Context, a Attachment, args Object) (Obj
 	}
 	if category := str(args, "category"); category != "" {
 		query.Set("category", category)
-		if category == "cases" && args["compact"] != false {
+		// The case index omits exit and cleanup evidence. Project the same
+		// authorized page once, without looking up each original task.
+		if category == "cases" && !statusOnly && args["compact"] != false {
 			query.Set("summary", "1")
 		}
 	}
@@ -75,14 +78,26 @@ func (s *Session) ListTasks(ctx context.Context, a Attachment, args Object) (Obj
 	if failure != nil {
 		return nil, failure
 	}
-	if args["compact"] != false {
+	if statusOnly || args["compact"] != false {
 		rows := list(result, "tasks")
 		for i, item := range rows {
 			task, ok := item.(Object)
-			if !ok {
+			if !ok || statusOnly && str(task, "id") == "" {
 				return nil, errors.New("Invalid task listing")
 			}
-			rows[i] = taskListRow(task)
+			if statusOnly {
+				status := taskStatus(task)
+				// Keep the target on a station-wide list and every multi-board
+				// receipt. A device-filtered page already names the selection.
+				for _, key := range []string{"targets", "board_targets", "flash_targets"} {
+					if items := list(task, key); len(items) > 1 || len(items) > 0 && a.Key == "" {
+						status[key] = items
+					}
+				}
+				rows[i] = status
+			} else {
+				rows[i] = taskListRow(task)
+			}
 		}
 	}
 	return a.WithSelection(result), nil
@@ -90,13 +105,120 @@ func (s *Session) ListTasks(ctx context.Context, a Attachment, args Object) (Obj
 
 // Keep the failure location and observed exit without copying command
 // text, script output or lease tags from a receipt into the summary.
-func copyReceiptStatus(summary, data Object) {
-	if issue := obj(data, "first_issue"); data["source"] == "titanx" && issue != nil {
+func copyReceiptStatus(summary, data Object, includeFirstIssue bool) {
+	if issue := obj(data, "first_issue"); includeFirstIssue && issue != nil {
 		summary["first_issue"] = fields(issue, []string{"round", "status"})
 	}
 	for _, key := range []string{"serial_receipt", "ssh_receipt", "adb_receipt"} {
 		if receipt := obj(data, key); receipt != nil {
-			summary[key] = fields(receipt, []string{"state", "exit_code", "error", "command_redacted", "output_redacted", "wait_rx_bytes"})
+			summary[key] = fields(receipt, []string{"state", "exit_code", "error", "command_redacted", "output_redacted", "wait_rx_bytes", "transport_reused", "identity_channel"})
+		}
+	}
+}
+
+// status_only uses the original receipt paths on both endpoints. Only copy
+// observed values, including explicit false, zero and null. A task's state
+// alone cannot attest to a command's exit, cleanup or verified round count.
+func taskStatus(task Object) Object {
+	row := fields(task, []string{
+		"id", "request_id", "kind", "state", "outcome", "updated", "error", "command_session_id", "command_index", "lease_channel", "lease_generation", "session_name",
+		"cancel_requested", "cancel_effective", "cancel_requested_at", "cancel_wait_seconds",
+	})
+	if row["error"] == "" {
+		delete(row, "error")
+	}
+	if progress := fields(obj(task, "progress"), []string{
+		"phase", "done", "total", "step", "round", "completed_rounds", "total_rounds", "channel",
+		"task_id", "run_id", "platform_task_id", "status", "degraded", "dispatch_check", "directory_retries",
+		"session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released",
+	}); len(progress) > 0 {
+		row["progress"] = progress
+	}
+	if data := obj(task, "result"); data != nil {
+		result := fields(data, []string{
+			"ok", "error", "exit_code", "case", "case_id", "platform_task_id", "completed_rounds", "total_rounds", "in_flight",
+			"cleanup_confirmed", "lease_released", "desktop_cleanup_confirmed", "download_error",
+		})
+		copyReceiptStatus(result, data, true)
+		if observation, ok := data["observation"].(string); ok {
+			result["observation"] = observation
+		}
+		if observation, ok := obj(data, "control")["observation"].(string); ok {
+			result["control"] = Object{"observation": observation}
+		}
+		copyOperationStatus(result, data)
+		// Polls need only the current step. Include prior results once the
+		// parent has stopped, as for the compact receipt.
+		if task["kind"] == "case-plan" && !active(task) {
+			copyPlanStatus(result, data)
+		}
+		if len(result) > 0 {
+			row["result"] = result
+		}
+	}
+	if flash := obj(task, "flash"); flash != nil {
+		status := fields(flash, []string{"storage_writes", "steps_completed"})
+		copyOperationStatus(status, flash)
+		if len(status) > 0 {
+			row["flash"] = status
+		}
+	}
+	return row
+}
+
+// A final version check may follow a long test. Keep the original
+// step numbers; never infer passed rounds from the current step.
+func copyPlanStatus(result, data Object) {
+	var report []Object
+	for _, raw := range list(data, "report") {
+		step, _ := raw.(Object)
+		entry := fields(step, []string{
+			"step", "kind", "state", "case_id", "platform_task_id", "completed_rounds", "total_rounds",
+			"session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "release_pending", "dispatch_check",
+		})
+		copyOperationStatus(entry, step)
+		if has(step, "case_id") || step["state"] != "completed" {
+			var attempts []Object
+			for _, raw := range list(step, "attempts") {
+				attempt, _ := raw.(Object)
+				attempts = append(attempts, fields(attempt, []string{"task_id", "run_id", "request_id", "status", "outcome", "exit_code", "command_session_id", "command_index"}))
+			}
+			if len(attempts) > 0 {
+				entry["attempts"] = attempts
+			}
+		}
+		report = append(report, entry)
+	}
+	if len(report) != 0 {
+		result["report"] = report
+	}
+}
+
+func copyOperationStatus(out, data Object) {
+	copyCommandStatus(out, data)
+	for _, key := range []string{"write_result", "verify_result", "boot_result", "ec_result", "recovery_required"} {
+		if value, ok := data[key]; ok {
+			out[key] = value
+		}
+	}
+	if evidence := obj(data, "serial_evidence"); has(evidence, "verified") {
+		out["serial_evidence"] = fields(evidence, []string{"verified"})
+	}
+	copyFlashComponents(out, data)
+	if failure := obj(data, "failure"); failure != nil {
+		out["failure"] = fields(failure, []string{"step", "state", "operation", "code", "error", "write_started"})
+	} else if message, ok := data["failure"].(string); ok {
+		out["failure"] = message
+	}
+	if confirmation := obj(data, "recovery_confirmation"); confirmation != nil {
+		out["recovery_confirmation"] = fields(confirmation, []string{"confirmed_stopped", "confirmed_at"})
+	}
+}
+
+func copyCommandStatus(out, data Object) {
+	for _, key := range []string{"command_count", "successful_commands", "failed_commands", "unknown_commands", "cancelled_commands", "last_command_id", "active_command_id", "active_cancel_requested", "lease_released", "lease_state", "cleanup_confirmed"} {
+		if v, ok := data[key]; ok {
+			out[key] = v
 		}
 	}
 }
@@ -107,7 +229,7 @@ func taskListRow(task Object) Object {
 	row := fields(task, []string{
 		"id", "request_id", "kind", "state", "outcome", "error", "created", "updated", "elapsed_seconds",
 		"cancel_requested", "cancel_requested_at", "cancel_effective", "cancel_wait_seconds", "cancel_hint",
-		"targets", "board_targets", "flash_targets", "plan_url",
+		"targets", "board_targets", "flash_targets", "plan_url", "command_session_id", "command_index", "lease_channel", "lease_generation", "session_name",
 	})
 	if progress := obj(task, "progress"); progress != nil {
 		row["progress"] = fields(progress, []string{"phase", "done", "total", "round", "storage", "partition", "step", "degraded", "name", "completed_rounds", "total_rounds", "channel", "task_id", "run_id", "platform_task_id", "status", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session", "dispatch_check", "directory_retries"})
@@ -118,7 +240,8 @@ func taskListRow(task Object) Object {
 			"write_result", "verify_result", "boot_result", "ec_result", "component_results", "recovery_required",
 			"source", "case_id", "case_name", "case_code", "case_revision", "target", "platform_task_id", "completed_rounds", "total_rounds", "execution_mode",
 		})
-		copyReceiptStatus(summary, data)
+		copyReceiptStatus(summary, data, data["source"] == "titanx")
+		copyCommandStatus(summary, data)
 		if task["kind"] == "case-plan" && data["case_plan"] != nil {
 			summary["case_name"] = obj(data, "case_plan")["name"]
 		}
@@ -201,7 +324,8 @@ func taskView(result Object, compact bool) Object {
 	if (task["kind"] == "team-plan" || task["kind"] == "board-test") && data["source"] == "titanx" {
 		summary = fields(data, []string{"source", "case_id", "case_name", "case_code", "platform_task_id", "completed_rounds", "total_rounds", "target", "execution_mode", "script_sha256", "visual_sha256"})
 	}
-	copyReceiptStatus(summary, data)
+	copyReceiptStatus(summary, data, data["source"] == "titanx")
+	copyCommandStatus(summary, data)
 	if observation, found := obj(data, "control")["observation"]; found {
 		summary["control"] = Object{"observation": observation}
 	} else if observation, ok := data["observation"].(string); ok {
@@ -221,7 +345,7 @@ func taskView(result Object, compact bool) Object {
 			out[key] = ""
 		}
 	}
-	for _, key := range []string{"elapsed_seconds", "cancel_requested", "cancel_requested_at", "cancel_effective", "cancel_wait_seconds", "cancel_hint"} {
+	for _, key := range []string{"elapsed_seconds", "cancel_requested", "cancel_requested_at", "cancel_effective", "cancel_wait_seconds", "cancel_hint", "command_session_id", "command_index", "lease_channel", "lease_generation", "session_name"} {
 		if v, ok := task[key]; ok {
 			out[key] = v
 		}
@@ -229,8 +353,32 @@ func taskView(result Object, compact bool) Object {
 	return out
 }
 
+// A partial or mismatched history must not look like the end of a run.
+// Do this before any compact/status projection drops the parent fields.
+func validCommandPage(reply Object, id string, after, limit int) bool {
+	task, page := obj(reply, "task"), obj(reply, "command_page")
+	total, ok := number64(obj(task, "result"), "command_count")
+	items := list(page, "commands")
+	next, cursor := number64(page, "next_after")
+	if task["kind"] != "command-session" || task["id"] != id || !ok || total < 1 ||
+		items == nil || int64(len(items)) != min(int64(limit), max(0, total-int64(after))) ||
+		!cursor || next != int64(after)+int64(len(items)) || page["has_more"] != (next < total) {
+		return false
+	}
+	for i, entry := range items {
+		item, _ := entry.(Object)
+		seq, valid := number64(item, "index")
+		if !valid || seq != int64(after)+int64(i)+1 || !receiptID.MatchString(str(item, "id")) || item["id"] == id ||
+			!requestID.MatchString(str(item, "request_id")) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Session) GetTask(ctx context.Context, a Attachment, args Object) (Object, error) {
 	id, request := str(args, "task_id"), str(args, "request_id")
+	statusOnly := args["status_only"] == true
 	if (id == "") == (request == "") {
 		return nil, errors.New("Choose task_id OR request_id; cancellation requires task_id")
 	}
@@ -246,6 +394,18 @@ func (s *Session) GetTask(ctx context.Context, a Attachment, args Object) (Objec
 		return nil, errors.New("until must be change or terminal")
 	}
 	query := taskQuery(id, request, s.actor, "")
+	var after, limit int
+	page := has(args, "commands_after") || has(args, "commands_limit")
+	if page {
+		var e, f error
+		after, e = integer(args, "commands_after", 0, 0, 1<<31-1)
+		limit, f = integer(args, "commands_limit", 20, 1, 100)
+		if !receiptID.MatchString(id) || e != nil || f != nil {
+			return nil, errors.New("Use a command session task_id, commands_after >= 0 and commands_limit between 1 and 100")
+		}
+		query.Set("commands_after", strconv.Itoa(after))
+		query.Set("commands_limit", strconv.Itoa(limit))
+	}
 	if a.Key != "" {
 		query.Set("key", a.Key)
 	}
@@ -254,10 +414,15 @@ func (s *Session) GetTask(ctx context.Context, a Attachment, args Object) (Objec
 		if failure != nil {
 			return nil, failure
 		}
+		if page && !validCommandPage(result, id, after, limit) {
+			return nil, errors.New("Missing or inconsistent command session page for the original task")
+		}
 		if request != "" {
 			if _, e := readReceipt(result, request); e != nil {
 				return nil, errors.New("invalid-task-receipt: " + e.Error())
 			}
+		} else if statusOnly && obj(result, "task")["id"] != id {
+			return nil, errors.New("invalid-task-receipt: Task ID does not match the requested task")
 		}
 		return result, nil
 	}
@@ -290,14 +455,26 @@ func (s *Session) GetTask(ctx context.Context, a Attachment, args Object) (Objec
 			}
 		}
 	}
-	reply := taskView(result, args["compact"] == true)
+	var reply Object
+	if statusOnly {
+		reply = Object{"task": taskStatus(task)}
+	} else {
+		reply = taskView(result, args["compact"] == true)
+	}
+	if page {
+		reply["command_page"] = result["command_page"]
+	}
 	if wait > 0 && !changed && active(task) {
-		selector := fmt.Sprintf("task_id='%s'", str(task, "id"))
-		if str(task, "id") == "" {
-			selector = "device='', request_id=''"
-		}
 		reply["timed_out"] = true
-		reply["hint"] = "任务仍在进行，本次调用已在 45 秒内返回。请调用 get_task(" + selector + ", until='terminal', wait_seconds=45) 继续等待"
+		if statusOnly {
+			reply["hint"] = "任务仍在进行，请用原编号继续等待"
+		} else {
+			selector := fmt.Sprintf("task_id='%s'", str(task, "id"))
+			if str(task, "id") == "" {
+				selector = "device='', request_id=''"
+			}
+			reply["hint"] = "任务仍在进行，本次调用已在 45 秒内返回。请调用 get_task(" + selector + ", until='terminal', wait_seconds=45) 继续等待"
+		}
 	}
 	return a.WithSelection(reply), nil
 }

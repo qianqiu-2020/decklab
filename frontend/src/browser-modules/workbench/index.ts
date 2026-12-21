@@ -62,7 +62,8 @@ import {mountWorkbenchToolbar} from './toolbar';
   const renderTaskStatus = sessionModules.mountTaskStatus($('d-status'));
   let maintenanceActor = '', fleetAllocation = '';
   function ownsInput(owner: {scope?: string; actor?: string; client_id?: string; state?: string} | null | undefined) {
-    if (!owner) return false;
+    // A command lease cannot authorize raw keystrokes, even in the same page.
+    if (!owner || owner.scope === 'channel') return false;
     if (owner.scope === 'board') {
       return Boolean(fleetAllocation && owner.state === 'active' && owner.actor?.startsWith('fleet/')
         && owner.actor.endsWith('/' + fleetAllocation));
@@ -93,7 +94,9 @@ import {mountWorkbenchToolbar} from './toolbar';
     sharing.updateAccess(result);
     archives.setLogShareRole(result.collaboration_enabled ? result.log_share_role : undefined);
     packageUpdate.observeAccess(result);
-    if (typeof result.internal_image_catalog === 'boolean') imageStore.setOrganizationAvailable(result.internal_image_catalog);
+    if (typeof result.internal_image_catalog === 'boolean') {
+      imageStore.setOrganizationAvailable(result.internal_image_catalog, result.prefer_internal_images === true);
+    }
     const recovery = result.board_recovery_authorized === true;
     const owner = (result.case_library_owner ?? recovery) && !result.maintenance_browser_session && !result.grant_actor;
     const manager = result.case_library_admin ?? owner;
@@ -244,8 +247,8 @@ import {mountWorkbenchToolbar} from './toolbar';
     loadSessions: loadSessions, loadActivity: loadActivity,
     updateInputOwner(view, owner, transition) {
       if (!isCurrent(view)) return;
-      if (transition && view.sid === 'serial') {
-        view.inputOwnerRevision = (view.inputOwnerRevision ?? 0) + 1;
+      if (transition && view.kind !== 'log') {
+        if (view.sid === 'serial') view.inputOwnerRevision = (view.inputOwnerRevision ?? 0) + 1;
         terminalClipboard.reset();
         if (!view.registryDegraded) terminalView.start(view);
       }
@@ -534,6 +537,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const probeSettings = deviceProbeSettings.create({
     current: function () { return terminalView.current; },
     currentConnection: connectionCurrent,
+    identify: loginOS => identity.identifyCurrent(loginOS),
     portLabel: function (key) {
       const board = deviceDirectory.find(key);
       return board?.dev || board?.by_path || key;
@@ -552,7 +556,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const identity = identityAssociation.create({
     current: function () { return terminalView.current; },
     currentConnection: connectionCurrent, board: deviceDirectory.find,
-    run: function (view, proof) { return taskUI.run('identify', view, proof ? {association: proof} : undefined); },
+    run: (view, proof, loginOS, progress) => taskUI.run('identify', view, proof ? {association:proof} : {login_os:loginOS}, progress),
     adopt: adoptKey, showInfo: renderInfo, refreshDevices: pollDevices,
     openBlockingTask: id => diagnostics.task(null, id)
   });
@@ -597,7 +601,8 @@ import {mountWorkbenchToolbar} from './toolbar';
   const openWiringGuide = (step?: 'access' | 'wiring' | 'status', secureAutomatically = false) =>
     controlSlots.openGuide(id => diagnostics.task(null, id), step, secureAutomatically);
   const openWiring = () => controlSlots.open(null, null, id => diagnostics.task(null, id));
-  const openSettings = () => openWorkbenchSettings({openWiring, openWiringGuide: () => openWiringGuide(), openTitanX: titanx?.open,
+  const openSettings = () => openWorkbenchSettings({openWiring, openWiringGuide: () => openWiringGuide(),
+    openTitanX: caseOwner ? titanx?.open : undefined,
     showActivation: diagnostics.activation});
   const refreshToolbar = mountWorkbenchToolbar({
     openImages: () => imageStore.open(),

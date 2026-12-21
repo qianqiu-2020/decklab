@@ -149,12 +149,10 @@ func (r *LocalRegistry) CheckFlashRestore(ctx context.Context, q FlashPrepare, c
 				return zero, err
 			}
 			if port != "" {
-				var busy bool
-				if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM flash_resource_holds WHERE task_id<>? AND resource IN (?,?))",
-					q.TaskID, "board-test-usb:"+port, "flash-usb:local:"+strings.Replace(port, "-", ".", 1)).Scan(&busy); err != nil {
+				query := usbHoldQuery{port: port, except: q.TaskID}
+				if holder, err := query.holder(ctx, tx); err != nil {
 					return zero, err
-				}
-				if busy {
+				} else if holder != "" {
 					return zero, flashProbeHeld
 				}
 			}

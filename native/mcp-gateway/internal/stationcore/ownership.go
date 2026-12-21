@@ -94,28 +94,89 @@ func (r request) proof() (*stationlease.Proof, error) {
 	}
 	p, ok := r.data["execution_lease"].(object)
 	generation, e := intField(p, "generation", 0, 1, 1<<63-1)
-	if !ok || e != nil || generation < 1 || len(p) != 3 || text(p, "id") == "" || text(p, "token") == "" {
+	channel := text(p, "channel")
+	_, scoped := p["channel"]
+	if !ok || e != nil || generation < 1 || !scoped && len(p) != 3 || scoped && (len(p) != 4 || !stationlease.ValidChannel(channel)) || text(p, "id") == "" || text(p, "token") == "" {
 		return nil, problem(400, "invalid execution lease proof")
 	}
-	return &stationlease.Proof{ID: text(p, "id"), Token: text(p, "token"), Generation: generation}, nil
+	if scoped {
+		switch r.path {
+		case "input-renew", "input-release":
+			if r.data["scope"] != "channel" || r.data["channel"] != channel {
+				return nil, problem(423, "channel ownership changed")
+			}
+		case "task-start":
+			if r.data["kind"] != channel+"-command" || r.data["titanx"] != nil || r.data["serial_case"] != nil {
+				return nil, problem(423, "channel lease only covers commands on its own transport")
+			}
+		default:
+			return nil, problem(423, "this operation requires board ownership")
+		}
+	}
+	return &stationlease.Proof{ID: text(p, "id"), Token: text(p, "token"), Generation: generation, Channel: channel}, nil
+}
+
+// Hold only until durable admission, when the task's own resource takes
+// over. A competing release of the same generation must not race a probe.
+func (a *attachment) prepareRemote(channel string, generation int64) (func(), error) {
+	key := struct {
+		channel    string
+		generation int64
+	}{channel, generation}
+	if _, busy := a.preparing.LoadOrStore(key, true); busy {
+		return nil, problem(423, "command session is preparing a command")
+	}
+	return func() { a.preparing.Delete(key) }, nil
+}
+
+func (s *Station) owners(ctx context.Context, v view) (stationtask.LeaseReply, error) {
+	if v.b == nil {
+		return stationtask.LeaseReply{}, nil
+	}
+	return s.registry.Lease(ctx, stationtask.LeaseRequest{Action: "status", Serial: v.serial(), Actor: "service"})
+}
+
+func visibleOwner(status stationtask.LeaseReply, v view, serial bool) any {
+	if status.InputOwner != nil {
+		return status.InputOwner
+	}
+	if serial {
+		if owners := status.ChannelOwners["serial"]; len(owners) != 0 {
+			return owners[0]
+		}
+		if v.a != nil {
+			if owner := v.a.input.owner(); owner != nil {
+				return owner
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Station) ownership(ctx context.Context, v view, serial bool) (any, error) {
-	if v.b != nil {
-		status, e := s.registry.Lease(ctx, stationtask.LeaseRequest{Action: "status", Serial: v.serial(), Actor: "service"})
-		if e != nil {
-			return nil, e
-		}
-		if status.InputOwner != nil {
-			return status.InputOwner, nil
-		}
+	status, e := s.owners(ctx, v)
+	return visibleOwner(status, v, serial), e
+}
+
+// Direct serial transfers and desktop connections register in memory.
+// Call after publishing their in-progress entry, before any device I/O.
+// A racing claim must either see that entry or commit before this read.
+func (s *Station) checkChannelReservations(ctx context.Context, v view) error {
+	if v.b == nil {
+		return nil
 	}
-	if serial && v.a != nil {
-		if o := v.a.input.owner(); o != nil {
-			return o, nil
-		}
+	if v.a != nil {
+		v.a.channelAdmission.Lock()
+		defer v.a.channelAdmission.Unlock()
 	}
-	return nil, nil
+	status, err := s.owners(ctx, v)
+	if err != nil {
+		return err
+	}
+	if len(status.ChannelOwners) != 0 {
+		return problem(423, "a command channel is reserved or requires recovery")
+	}
+	return nil
 }
 
 func (s *Station) boardLease(r request, v view) (object, error) {
@@ -127,13 +188,53 @@ func (s *Station) boardLease(r request, v view) (object, error) {
 		return nil, e
 	}
 	q := stationtask.LeaseRequest{Actor: r.actor, ClientID: r.client, Serial: v.serial(), Proof: proof, Stopped: r.data["process_stopped_confirmed"] == true, Reason: text(r.data, "reason")}
+	if _, hasName := r.data["session_name"]; hasName {
+		q.SessionName = text(r.data, "session_name")
+		if r.path != "input-claim" || r.data["scope"] != "channel" || !stationlease.ValidSessionName(text(r.data, "channel"), q.SessionName) {
+			return nil, problem(400, "session_name requires an ADB or SSH channel claim")
+		}
+	}
+	if r.data["scope"] == "channel" {
+		q.Channel = text(r.data, "channel")
+		if !stationlease.ValidChannel(q.Channel) || r.data["fleet_claim"] != nil || v.byPort() {
+			return nil, problem(400, "choose serial, adb or ssh for a channel lease")
+		}
+		if r.path != "input-release" {
+			if !v.live() || r.data["connection_id"] != v.connection() {
+				return nil, problem(409, "current board connection required for a channel lease")
+			}
+			q.ConnectionID = v.connection()
+		}
+	}
 	// Renewals update only the expiry of the matching proof in the registry.
 	// Taking the UART mutex would block an in-flight command or its renewal.
 	if v.a != nil && r.path != "input-renew" {
-		if !v.a.write.TryLock() {
-			return nil, problem(423, "serial input busy")
+		if !stationlease.SharedChannel(q.Channel) {
+			if r.path == "input-claim" {
+				leave, err := s.admitAfterMaintenance(r, &v)
+				if err != nil {
+					return nil, err
+				}
+				defer leave()
+			}
+			if !v.a.write.TryLock() {
+				return nil, problem(423, "serial input busy")
+			}
+			defer v.a.write.Unlock()
 		}
-		defer v.a.write.Unlock()
+		if q.Channel != "" && r.path == "input-claim" {
+			v.a.channelAdmission.Lock()
+			defer v.a.channelAdmission.Unlock()
+			if v.a.transfer.Load() != nil || s.desktops.get(v.serial()) != nil {
+				return nil, problem(423, "file transfer or desktop session is active")
+			}
+		}
+		if q.Channel == "" && r.path == "input-claim" {
+			if !v.a.remoteInput.TryLock() {
+				return nil, problem(423, "terminal input busy")
+			}
+			defer v.a.remoteInput.Unlock()
+		}
 	}
 	if !s.current(v) {
 		return nil, problem(409, "board connection changed")
@@ -165,9 +266,13 @@ func (s *Station) boardLease(r request, v view) (object, error) {
 	case "input-release":
 		q.Action = "release"
 		if proof == nil {
+			n, e := intField(r.data, "expected_generation", 0, 1, 1<<63-1)
+			if e != nil {
+				return nil, e
+			}
 			var holder string
 			if r.principal != nil {
-				lease, err := s.registry.Lease(r.ctx, stationtask.LeaseRequest{Action: "status", Serial: v.serial(), Actor: "web"})
+				lease, err := s.registry.Lease(r.ctx, stationtask.LeaseRequest{Action: "status", Serial: v.serial(), Actor: "web", Channel: q.Channel, ExpectedGeneration: n})
 				if err != nil {
 					return nil, err
 				}
@@ -179,21 +284,43 @@ func (s *Station) boardLease(r request, v view) (object, error) {
 				return nil, e
 			}
 			q.Actor = "web"
-			n, e := intField(r.data, "expected_generation", 0, 1, 1<<63-1)
-			if e != nil {
-				return nil, e
-			}
 			q.Action, q.ExpectedGeneration = "recover", n
-			q.LocalBusy = v.a != nil && v.a.input.owner() != nil
+			q.LocalBusy = (q.Channel == "" || q.Channel == "serial") && v.a != nil && v.a.input.owner() != nil
 		}
+	}
+	generation := q.ExpectedGeneration
+	if proof != nil {
+		generation = proof.Generation
+	}
+	if v.a != nil && r.path == "input-release" && stationlease.SharedChannel(q.Channel) {
+		unlock, err := v.a.prepareRemote(q.Channel, generation)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
 	}
 	result, e := s.applyBoardLease(r, v, q)
 	if e != nil {
 		return nil, e
 	}
+	if v.a != nil && r.path == "input-release" {
+		switch q.Channel {
+		case "":
+			v.a.commandSSH.Drop("")
+		case "ssh":
+			v.a.commandSSH.DropLease(generation)
+		}
+	}
 	data := object{"input_owner": result.InputOwner, "execution_scope": "collector", "cross_platform_exclusive": false}
+	if q.Channel != "" {
+		data["channel"] = q.Channel
+	}
 	if q.Action == "recover" {
-		s.noteRecovery(r, []string{v.serial()}, "board-lease", strconv.FormatInt(q.ExpectedGeneration, 10), data)
+		kind := "board-lease"
+		if q.Channel != "" {
+			kind = q.Channel + "-lease"
+		}
+		s.noteRecovery(r, []string{v.serial()}, kind, strconv.FormatInt(q.ExpectedGeneration, 10), data)
 	}
 	if result.ExecutionLease != nil {
 		data["execution_lease"] = result.ExecutionLease
@@ -239,15 +366,25 @@ func (s *Station) checkUART(ctx context.Context, r request, v view, checkInput b
 		if v.serial() == "" {
 			return nil
 		}
-		q = stationtask.LeaseRequest{Action: "check", Serial: v.serial(), Actor: r.actor, ClientID: r.client, Proof: proof}
+		q = stationtask.LeaseRequest{Action: "check", Serial: v.serial(), Actor: r.actor, ClientID: r.client, Proof: proof, ConnectionID: v.connection()}
+	}
+	if proof == nil || proof.Channel == "serial" {
+		q.Channel = "serial"
 	}
 	_, e = s.registry.Lease(ctx, q)
 	return e
 }
 
 func (s *Station) control(r request, v view) (object, error) {
-	if r.path == "input-renew" || ((r.path == "input-claim" || r.path == "input-release") && r.data["scope"] == "board") {
-		return s.boardLease(r, v)
+	if r.path == "input-renew" || r.path == "input-claim" || r.path == "input-release" {
+		_, channel := r.data["channel"]
+		_, named := r.data["session_name"]
+		if (channel || named) && r.data["scope"] != "channel" {
+			return nil, problem(400, "channel and session_name require channel scope")
+		}
+		if r.path == "input-renew" || r.data["scope"] == "board" || r.data["scope"] == "channel" {
+			return s.boardLease(r, v)
+		}
 	}
 	if !v.live() {
 		return nil, problem(409, "terminal is offline")
@@ -256,6 +393,18 @@ func (s *Station) control(r request, v view) (object, error) {
 		return nil, problem(404, "no such terminal")
 	}
 	a := v.a
+	if r.path == "session-resize" {
+		// Do not take the writer away from an existing reservation just
+		// to discover it. resizeSerial checks again under the writer.
+		if err := s.serialAllowed(r.ctx, r, v, true); err != nil {
+			return nil, err
+		}
+		finish := a.consoleTurns.tryMaintenance()
+		if finish == nil {
+			return nil, problem(423, "serial input busy")
+		}
+		defer finish()
+	}
 	if !a.write.TryLock() {
 		return nil, problem(423, "serial input busy")
 	}

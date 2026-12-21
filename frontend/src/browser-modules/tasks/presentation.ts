@@ -2,6 +2,13 @@ import {lookup} from './client';
 import {sshRestorePhases} from './ssh-restore';
 import type {ControlRoute, Task, TransferRoute, TransportTask} from './model';
 
+export function commandLeaseLabel(task: Task) {
+  if (!task.lease_channel) return '';
+  const label = {serial:'仅预约串口', adb:'ADB 命令会话', ssh:'SSH 命令会话'}[task.lease_channel];
+  if (!label) return '';
+  return [label, task.lease_generation && '#' + task.lease_generation, task.session_name].filter(Boolean).join(' ');
+}
+
 const stages = {...sshRestorePhases, 'checking-probe-settings':'检查探测设置', 'acquiring-console':'获取串口输入权限',
   'sending-slot-reset':'通过串口控制器发送复位', 'waiting-slot-boot':'复位已确认，等待原串口启动',
   'verifying-command':'分片发送并回读校验串口命令',
@@ -54,6 +61,7 @@ const stages = {...sshRestorePhases, 'checking-probe-settings':'检查探测设�
   'team-results-unconfirmed':'TitanX 计划已结束，轮次结果待核对',
   'board-test-round':'正在执行用例轮次', 'board-test-completed':'用例轮次已结束'};
 export function phaseLabel(phase?: string, kind?: string) {
+  if (kind === 'identify' && phase === 'sending-probe') return '正在分片发送探测命令并回读校验';
   if (kind === 'serial-command') {
     if (phase === 'sending-probe') return '发送串口命令';
     if (phase === 'waiting-probe-response') return '等待串口命令回执';
@@ -154,7 +162,7 @@ export function desktopActionLabel(task: {kind: string; result?: {action?: strin
 
 const taskNames = {
   'desktop-input':'桌面输入', identify:'识别设备', 'serial-rescue':'重新连接串口',
-  'ssh-enable':'启用 SSH', 'ssh-connect':'建立 SSH', 'ssh-command':'SSH 命令', 'serial-command':'串口命令',
+  'ssh-enable':'启用 SSH', 'ssh-connect':'建立 SSH', 'ssh-command':'SSH 命令', 'serial-command':'串口命令', 'command-session':'命令会话',
   'board-test':'板卡用例', 'team-plan':'TitanX 用例', 'adb-command':'ADB 命令', 'adb-connect':'建立 ADB 终端',
   'image-download':'下载刷机镜像', 'image-prepare':'准备刷机镜像',
   'hardware-power-on':'硬件上电', 'hardware-power-off':'硬件断电', 'hardware-wake':'硬件唤醒',

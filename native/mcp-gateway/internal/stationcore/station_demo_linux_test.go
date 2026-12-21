@@ -44,7 +44,7 @@ func TestDemoNativeIsolation(t *testing.T) {
 		t.Fatal("accepted existing data directory")
 	}
 	f := demoTestStation(t)
-	if paths := f.s.config.workbench; paths.System != "" || paths.GUI != filepath.Join(f.s.config.Base, "titanx") {
+	if paths := f.s.config.workbench; paths.GUI != filepath.Join(f.s.config.Base, "titanx") {
 		t.Fatal("demo must not read the installed TitanX profiles")
 	}
 	if len(f.s.ports) != 2 || len(f.s.boards) != 3 || f.a == nil {

@@ -1,6 +1,6 @@
 import {active, stateLabel, taskError, type createClient} from '../tasks/client';
 import {hostWarning} from './team-author-model';
-import {hostIssue, teamRoundLimit, type Details, type RetryReference} from './team-catalogue';
+import {hostIssue, teamRoundLimit, type Details} from './team-catalogue';
 import type {BoardTask} from './run-model';
 import type {Case} from './local-definition';
 
@@ -58,11 +58,11 @@ export function requestID() {
   return window.crypto.randomUUID?.() || Array.from(window.crypto.getRandomValues(new Uint8Array(16)),
     n => n.toString(16).padStart(2,'0')).join('');
 }
-export function teamRunPayload(item:Item, rounds:number, request_id:string, project?:string, retry?:RetryReference) {
+export function teamRunPayload(item:Item, rounds:number, request_id:string, project?:string) {
   return {kind:'board-test',source:'titanx',case:item.id,rounds,request_id,
-    ...(project && {project}),...(retry && {retry}),...(!retry && item.code && {case_code:item.code}),
-    ...(item.personal && item.target === 'pc' && {script_sha256:item.script_sha256}),
-    ...(item.personal && item.execution_mode === 'ai_visual' && {visual_sha256:item.visual_sha256})};
+    ...(project && {project}),...(item.code && {case_code:item.code}),
+    ...(item.target === 'pc' && {script_sha256:item.script_sha256}),
+    ...(item.execution_mode === 'ai_visual' && {visual_sha256:item.visual_sha256})};
 }
 export function localRunPayload(item:Case, amount:number, minutes = false) {
   return {kind:'board-test',case:item.id,...(item.kind === 'shell' ? {case_revision:item.revision} : {}),
@@ -106,21 +106,19 @@ function remember(row:BoardRun, pending:boolean) {
 function issue(expected:Item, data:Details, project?:string) {
   const item = data.case;
   if (!data.mapped) return '尚未接入 TitanX，请先配置工位接入。';
-  if (!item || item.id !== expected.id || item.code !== expected.code || !!item.personal !== !!expected.personal ||
+  if (!item || item.id !== expected.id || item.code !== expected.code || !item.personal || !expected.personal ||
       item.execution_mode !== expected.execution_mode || item.target !== expected.target ||
       item.script_sha256 !== expected.script_sha256 || item.visual_sha256 !== expected.visual_sha256 ||
       item.review_status !== expected.review_status) return '用例版本已变化，请重新打开用例。';
-  if (item.personal) {
-    if (item.device_state !== undefined && item.device_state !== 'idle') return 'TitanX 板卡离线、未就绪或正被占用。';
-    const visual = item.execution_mode === 'ai_visual';
-    if (!/^[a-f0-9]{64}$/.test((visual ? item.visual_sha256 : item.script_sha256) || '')) return '无法核对用例版本。';
-    if (visual && (item.target !== 'desktop' || item.desktop_access !== 'allowed'))
-      return '请在本板的远程桌面设置中开启「允许 Agent 使用桌面」。';
-    if (!visual && item.target !== 'pc' && item.target !== 'board') return '个人工位无法识别此用例的执行方式。';
-    if (item.target === 'pc') {
-      const reason = hostIssue(item,true);
-      if (reason) return reason;
-    }
+  if (item.device_state !== undefined && item.device_state !== 'idle') return 'TitanX 板卡离线、未就绪或正被占用。';
+  const visual = item.execution_mode === 'ai_visual';
+  if (!/^[a-f0-9]{64}$/.test((visual ? item.visual_sha256 : item.script_sha256) || '')) return '无法核对用例版本。';
+  if (visual && (item.target !== 'desktop' || item.desktop_access !== 'allowed'))
+    return '请在本板的远程桌面设置中开启「允许 Agent 使用桌面」。';
+  if (!visual && item.target !== 'pc' && item.target !== 'board') return '个人工位无法识别此用例的执行方式。';
+  if (item.target === 'pc') {
+    const reason = hostIssue(item,true);
+    if (reason) return reason;
   }
   if (!item.runnable) return '此板当前无法运行此用例。';
   if (project ? !item.projects?.some(p => p.code === project) : item.projects !== undefined)
@@ -196,8 +194,7 @@ export function createStationRuns({request,getBoards,visible,change,show,update}
       task.targets[0].connection_id === board.connection_id;
   }
   function accept(batch:Batch, row:BoardRun, task:Task) {
-    // Delegated TitanX plans use team-plan. Lab plans that also reserve
-    // the whole board use board-test with the same one-target receipt.
+    // Older TitanX receipts can use board-test instead of team-plan.
     const local = task?.result?.serial_receipt?.local_case;
     if (!matches(row,task) || !(batch.serialCase ? task.kind === 'serial-command' : ['team-plan','board-test'].includes(task.kind)) ||
         batch.serialCase && (local ? local.id !== batch.serialCase.id || local.revision !== batch.serialCase.revision : task.state === 'completed') ||

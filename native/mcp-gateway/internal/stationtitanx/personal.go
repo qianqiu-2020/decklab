@@ -49,7 +49,7 @@ func personalID(machine []byte, site string) string {
 }
 
 func personalConfig(cfg object) error {
-	if !strings.HasPrefix(str(cfg["node_id"]), "pc-") || len(str(cfg["node_id"])) <= 3 {
+	if !personal(cfg) || !strings.HasPrefix(str(cfg["node_id"]), "pc-") || len(str(cfg["node_id"])) <= 3 {
 		return bad("个人节点 ID 须以 pc- 开头")
 	}
 	if v, ok := cfg["allow_plain_mqtt"]; ok && v != true && v != false {
@@ -73,11 +73,8 @@ type personalAPI interface {
 }
 
 func (s Station) personalDevices(ctx context.Context, cfg object) ([]object, error) {
-	if e := personalConfig(cfg); e != nil {
-		return nil, e
-	}
-	if fake, ok := s.client.(personalAPI); ok {
-		return fake.PersonalDevices(ctx)
+	if s.client != nil {
+		return s.client.PersonalDevices(ctx)
 	}
 	p, e := stationcases.NewPersonal(str(cfg["api_url"]), str(cfg["mcp_token"]))
 	if e != nil {
@@ -87,11 +84,6 @@ func (s Station) personalDevices(ctx context.Context, cfg object) ([]object, err
 }
 
 func (s Station) inspectPersonal(ctx context.Context, cfg, slots, result object) error {
-	result["personal"] = true
-	result["connection"] = filter(cfg, "mode", "api_url", "broker", "username", "allow_plain_mqtt")
-	if err := personalConfig(cfg); err != nil {
-		return err
-	}
 	boards, e := s.inventory(ctx)
 	if e != nil {
 		return e

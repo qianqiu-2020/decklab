@@ -41,7 +41,7 @@ func (c *recipeCommand) Run(ctx context.Context, script string, in io.Reader, ou
 }
 
 func TestPlanAcrossWebAndCollector(t *testing.T) {
-	for _, mode := range []string{"web", "device", "all", "local", "cancel", "serial", "lost-before-open", "lost-during-open", "reboot", "swapped", "expired", "offline", "revised", "duplicate", "cross-board"} {
+	for _, mode := range []string{"web", "device", "all", "multiple", "local", "cancel", "serial", "lost-before-open", "lost-during-open", "reboot", "swapped", "expired", "offline", "revised", "duplicate", "cross-board"} {
 		t.Run(mode, func(t *testing.T) {
 			channel := newCaseFixture(t, "")
 			f := channel.f
@@ -100,7 +100,11 @@ func TestPlanAcrossWebAndCollector(t *testing.T) {
 				v.CaseMaintainer = true // Server must enforce the boundary independently.
 				return v
 			}
-			item := child(f.call(t, "board-test-cases", object{"name": "portable", "timeout": 15, "commands": []object{{"command": "echo sample"}}}, 200), "case")
+			commands := []object{{"command": "echo sample"}}
+			if mode == "multiple" {
+				commands = append(commands, object{"command": "echo sample again"})
+			}
+			item := child(f.call(t, "board-test-cases", object{"name": "portable", "timeout": 15, "commands": commands}, 200), "case")
 			step := stationapi.CaseStep{Kind: "shell", CaseID: text(item, "id"), Revision: 1, Channels: []string{"adb"}}
 			uart := mode == "serial" || mode == "lost-before-open" || mode == "lost-during-open"
 			if uart || mode == "reboot" || mode == "swapped" {
@@ -191,6 +195,29 @@ func TestPlanAcrossWebAndCollector(t *testing.T) {
 			saved := child(task, "task")
 			want, n := "completed", int32(2)
 			switch mode {
+			case "multiple":
+				n = 4
+				report, _ := child(saved, "result")["report"].([]any)
+				if len(report) != 2 {
+					t.Fatal("missing report", saved)
+				}
+				var first string
+				for _, step := range report {
+					row, _ := step.(object)
+					items, _ := row["attempts"].([]any)
+					if len(items) != 2 {
+						t.Fatal("missing attempts", row)
+					}
+					session := text(items[0].(object), "command_session_id")
+					if session == "" || session == first || session != text(items[1].(object), "command_session_id") {
+						t.Fatal("command history did not follow step lease", items)
+					}
+					first = session
+					view, err := s.GetTask(t.Context(), board, object{"task_id": session, "commands_after": json.Number("0")})
+					if err != nil || child(view, "task")["state"] != "completed" || fmt.Sprint(child(view, "command_page")["next_after"]) != "2" {
+						t.Fatal("incomplete session history", view, err)
+					}
+				}
 			case "cancel":
 				want, n = "cancelled", 1
 			case "expired":

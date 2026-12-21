@@ -561,7 +561,7 @@ func batchBoardBlockers(ctx context.Context, tx *sql.Tx, serial, taskID string) 
 	var blockers []string
 	blocking := ""
 	var leased bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM board_input_owners
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+executionOwners+`
 		WHERE serial=? AND state!='released')`, serial).Scan(&leased); err != nil {
 		return nil, "", err
 	}

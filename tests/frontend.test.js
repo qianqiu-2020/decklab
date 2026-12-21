@@ -216,7 +216,7 @@ function harness(options = {}) {
       const field = findId(elements.get('terminal-composer'), id);
       if (field) return field;
     }
-    if (id === 'd-kbd' || ['b-paste', 'b-input-owner', 'input-owner-label', 'input-owner-icon',
+    if (id === 'd-kbd' || id.startsWith('recover-channel-') || ['b-paste', 'b-input-owner', 'input-owner-label', 'input-owner-icon',
       'input-options-trigger', 'input-options-menu', 'd-right-paste', 'slow-paste-option', 'd-slow-paste'].includes(id)) {
       const field = findId(elements.get(id === 'd-kbd' ? 'terminal-keyboard-control' : 'terminal-input-actions'), id);
       if (field) return field;
@@ -323,7 +323,7 @@ function harness(options = {}) {
   const sandbox = {
     document, Terminal, FitAddon: { FitAddon: class {
       fit() { this.fitted = true; }
-      proposeDimensions() { return { cols: 140, rows: 42 }; }
+      proposeDimensions() { return options.grid || { cols: 140, rows: 42 }; }
     } },
     performance: { now: options.performanceNow || (() => Date.now()) },
     Uint8Array, AbortController, Event, TextDecoder, TextEncoder, URL, URLSearchParams, Headers, crypto: require('node:crypto').webcrypto,
@@ -352,7 +352,8 @@ function harness(options = {}) {
   sandbox.window = sandbox;
   if (options.i18n) sandbox.DeckLabI18n = options.i18n;
   loadPreact(sandbox);
-  sandbox.addEventListener = function () {};
+  const resizeListeners = [];
+  sandbox.addEventListener = function (type, listener) { if (type === 'resize') resizeListeners.push(listener); };
   sandbox.confirm = text => {
     dialogs.push({kind: 'confirm', text});
     return typeof options.confirm === 'function' ? options.confirm(text) : options.confirm === true;
@@ -414,6 +415,7 @@ function harness(options = {}) {
   const timer = delay => [...timers.entries()].find(([, t]) => t.delay === delay);
   const fire = id => { const t = timers.get(id); timers.delete(id); assert.ok(t); t.fn(); };
   return { get, findId, check, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
+    resize: () => resizeListeners.forEach(fn => fn()),
     clientId: sandbox.DeckLabUI.clientId, clientFetch:sandbox.DeckLabUI.fetch,
     showTerminalStatus:sandbox.DeckLabUI.showTerminalStatus, transfer: sandbox.DeckLabFileTransfer,
     wiring: sandbox.DeckLabControlSlots, diagnosis: sandbox.DeckLabWiringDiagnosis,
@@ -568,7 +570,7 @@ test('TitanX shows only the selected board in the case library and every slot in
   const descendants = node => [node, ...(node.children || []).flatMap(descendants)];
   const byId = id => descendants(dialog).find(node => node.getAttribute?.('id') === id);
   dialog.showModal = () => { dialog.open = true; };
-  const data = {configured:true, first_com:4, slots:{1:'BOARD-A',3:'BOARD-C'}, registered:['BOARD-A','BOARD-C']};
+  const data = {configured:true, personal:true, node_id:'pc-fixture', slots:{1:'BOARD-A',3:'BOARD-C'}, registered:['BOARD-A','BOARD-C']};
   let component = null;
   const requests = [], timers = new Map();
   let nextTimer = 0;
@@ -598,19 +600,60 @@ test('TitanX shows only the selected board in the case library and every slot in
     await drain();
     return (byId('titanx-registered')?.children || []).map(row => row.children.map(cell => cell.textContent));
   }
-  assert.deepEqual(await view('BOARD-C'), [['BOARD-C', '槽位 3 · COM 6', '已登记']]);
+  const boardA = ['BOARD-A', '槽位 1桌面授权待确认', '平台已匹配'];
+  const boardC = ['BOARD-C', '槽位 3桌面授权待确认', '平台已匹配'];
+  assert.deepEqual(await view('BOARD-C'), [boardC]);
   byId('titanx-maintain-mqtt-auth').open = true;
   assert.deepEqual(await view('BOARD-B'), []);
   assert.equal(byId('titanx-maintain-mqtt-auth').open, false);
-  assert.match(byId('titanx-scope').textContent, /BOARD-B.*尚未分配/);
-  assert.deepEqual(await view(), [['BOARD-A', '槽位 1 · COM 4', '已登记'], ['BOARD-C', '槽位 3 · COM 6', '已登记']]);
+  assert.match(byId('titanx-scope').textContent, /BOARD-B.*尚未接入/);
+  assert.deepEqual(await view(), [boardA, boardC]);
+  data.has_lab = true;
+  assert.deepEqual(await view(), [boardA, boardC]);
+  assert.equal(byId('titanx-disconnect'), undefined, 'an older service could restore another profile');
+  assert.match(byId('titanx-maintenance').textContent, /先升级工位服务/);
+  delete data.has_lab;
+  data.worker_state = 'active';
+  data.worker_warning = '旧执行器授权记录无法核实。请由工位主用户核对旧记录，暂勿手动删除。';
+  assert.deepEqual(await view(), [boardA, boardC], 'a grant warning alone does not change registration');
+  assert.equal(byId('titanx-worker-state').textContent, '运行中');
+  assert.equal(byId('titanx-message').textContent, data.worker_warning);
+  data.personal_supported = false;
+  await view();
+  assert.equal(byId('titanx-worker-state').textContent, '需更新组件');
+  assert.equal(byId('titanx-platform-state').textContent, '待回查');
+  assert.match(byId('titanx-message').textContent, /更新 TitanX 组件.*旧执行器授权记录无法核实/);
+  assert.equal(byId('titanx-message').getAttribute('data-error'), 'true');
+  assert.ok(byId('titanx-disconnect'));
+  assert.equal(byId('titanx-connection'), undefined);
+  assert.equal(timers.size, 0, 'do not poll for registration with an unsupported worker');
+  delete data.worker_state;
+  delete data.worker_warning;
+  delete data.personal_supported;
   data.registered = ['BOARD-A'];
   data.reported_slots = ['3'];
-  assert.deepEqual(await view('BOARD-C'), [['BOARD-C', '槽位 3 · COM 6', '已上报，待建档']]);
-  data.enrollment = {state:'permission-denied', slot:'3', http_status:403};
-  assert.deepEqual(await view('BOARD-C'), [['BOARD-C', '槽位 3 · COM 6', '登记权限不足']]);
-  assert.match(byId('titanx-message').textContent, /槽位 3.*有登记权限的平台凭证/);
-  assert.deepEqual(await view('BOARD-A'), [['BOARD-A', '槽位 1 · COM 4', '已登记']]);
+  assert.deepEqual(await view('BOARD-C'), [['BOARD-C', '槽位 3桌面授权待确认', '平台未匹配']]);
+  data.platform_error = '无法核对 TitanX 个人设备';
+  assert.deepEqual(await view('BOARD-C'), [['BOARD-C', '槽位 3桌面授权待确认', '待回查']]);
+  assert.equal(byId('titanx-message').textContent, data.platform_error);
+  assert.deepEqual(await view('BOARD-A'), [boardA]);
+  data.personal = false;
+  assert.deepEqual(await view(), []);
+  assert.match(byId('titanx-message').textContent, /更新工位服务/);
+  assert.equal(byId('titanx-form').hidden, true);
+  assert.equal(byId('titanx-readback').hidden, true);
+  delete data.personal;
+  assert.deepEqual(await view(), []);
+  assert.equal(byId('titanx-readback').hidden, true);
+  Object.assign(data, {configured:false, personal_supported:false, boards:[]});
+  await view();
+  assert.match(byId('titanx-message').textContent, /更新 TitanX 组件/);
+  assert.equal(byId('titanx-form').hidden, true);
+  data.personal_supported = true;
+  data.worker_warning = '旧执行器授权尚未收回。请先确认原板卡空闲并等待复查。';
+  await view();
+  assert.ok(byId('titanx-message').textContent.includes(data.worker_warning));
+  assert.match(byId('titanx-message').textContent, /确认硬件身份/);
   component = {version:'1.19.116', local_install:false};
   await view();
   assert.equal(byId('titanx-component-install').hidden, true);
@@ -922,6 +965,22 @@ test('wiring a single board permits one explicit UART only and a batch starts wi
   button('关闭').click();
   assert.equal(submissions().length, 1);
   assert.ok(h.requests.filter(req => req.url === '/api/control-slots').every(req => req.body.action === 'list'));
+});
+
+test('batch identification only sends a selected login profile to the selected connection', async () => {
+  const {nodes, button, receipt, submissions} = await serialIdentifyFixture(2);
+  button('选择全部待识别串口').click();
+  const choices = nodes('select');
+  assert.equal(choices.length, 2);
+  choices[0].value = 'ubuntu';
+  choices[0].emit('change');
+  button('开始识别').click();
+  const [first, second] = submissions();
+  assert.equal(first.body.connection_id, 'uart-0');
+  assert.equal(first.body.login_os, 'ubuntu');
+  assert.ok(!('login_os' in second.body));
+  for (const req of [first, second]) req.resolve({task:receipt(req)});
+  await drain();
 });
 
 test('serial identification rechecks every queued connection and keeps independent results', async () => {
@@ -1780,15 +1839,76 @@ async function boardReservation(options = {}) {
   const h = harness(Object.assign({confirm: true, prompt: () => '核对原执行进程已停止'}, options));
   h.take('/api/access').resolve(options.access || {board_recovery_authorized: true});
   const owner = {id: 'board-claim', scope: 'board', serial: 'SN-A', actor: 'web', client_id: h.clientId,
-    generation: 7, state: 'recovery', expires: 100};
+    generation: 7, state: 'recovery', expires: 100, ...options.owner};
   h.take('/api/devices').resolve({devices: [
-    {key: 'A', label: 'A', serial: 'SN-A', connection_id: 'old-uart', alive: true, input_owner: owner},
+    {key: 'A', label: 'A', serial: 'SN-A', connection_id: 'old-uart', alive: true,
+      input_owner:options.owner === null ? null : owner, channel_owners:options.channels},
     {key: 'B', label: 'B', serial: 'SN-B', connection_id: 'other-uart', alive: true}
   ]});
   await drain();
   const terminal = h.select('A');
   return {h, owner, terminal};
 }
+
+test('serial command lease is read-only and recovery cannot target a different connection, channel or generation', async () => {
+  for (const changed of [{connection_id:'new-uart'}, {generation:8}, {channel:'ssh'}, {scope:'board'}, null]) {
+    const {h, owner, terminal} = await boardReservation({owner:{scope:'channel', channel:'serial', connection_id:'old-uart'}});
+    terminal.data('do not write');
+    assert.equal(h.sends().length, 0);
+    assert.equal(h.get('d-in').disabled, true);
+    assert.equal(h.get('input-owner-label').textContent, '恢复串口预约');
+    h.get('b-input-owner').click();
+    const check = h.take('/api/input-owner');
+    assert.match(check.url, /scope=channel&channel=serial/);
+    check.resolve({channel:'serial', input_owner:{...owner, ...changed}});
+    await drain();
+    assert.equal(h.requests.filter(r => r.url === '/api/input-claim').length, 0);
+    if (changed) {
+      assert.equal(h.dialogs.length, 0);
+      assert.equal(h.requests.filter(r => r.url === '/api/input-release').length, 0);
+      continue;
+    }
+    const recovery = h.take('/api/input-release');
+    assert.equal(recovery.body.scope, 'channel');
+    assert.equal(recovery.body.channel, 'serial');
+    assert.equal(recovery.body.expected_generation, owner.generation);
+    recovery.resolve({ok:true, channel:'serial', input_owner:null});
+    await drain();
+    assert.equal(h.get('d-in').disabled, false);
+  }
+});
+
+test('remote sessions leave serial usable and recover only the selected generation', async () => {
+  const common = {scope:'channel', serial:'SN-A', actor:'agent', generation:4, state:'active', connection_id:'old-uart'};
+  const channels = {ssh:[{...common, id:'ssh-claim', channel:'ssh'}],
+    adb:[{...common, id:'adb-claim', channel:'adb'}, {...common, id:'watch', channel:'adb', generation:7, session_name:'monitor'}]};
+  const {h} = await boardReservation({owner:null, channels});
+  assert.equal(h.get('d-in').disabled, false);
+  assert.equal(h.get('input-owner-label').textContent, '占用输入');
+  assert.match(h.get('input-options-trigger').textContent, /ADB × 2.*SSH/);
+  assert.match(h.get('recover-channel-adb-7').textContent, /ADB #7.*monitor/);
+  h.get('recover-channel-adb-7').click();
+  const check = h.take('/api/input-owner');
+  assert.match(check.url, /scope=channel&channel=adb&generation=7/);
+  check.resolve({channel:'adb', input_owner:channels.adb[1]});
+  await drain();
+  const recovery = h.take('/api/input-release');
+  assert.equal(recovery.body.channel, 'adb');
+  assert.equal(recovery.body.scope, 'channel');
+  assert.equal(recovery.body.expected_generation, 7);
+  assert.match(h.dialogs[0].text, /ADB.*monitor/);
+  recovery.resolve({ok:true, channel:'adb', input_owner:null});
+  await drain();
+  assert.equal(h.get('d-in').disabled, false);
+  assert.match(h.get('input-options-trigger').textContent, /ADB.*SSH/);
+  assert.doesNotMatch(h.get('input-options-trigger').textContent, /× 2/);
+  h.get('recover-channel-adb-4').click();
+  h.take('/api/input-owner').resolve({channel:'adb', input_owner:channels.adb[1]});
+  await drain();
+  assert.deepEqual(h.requests.filter(r => r.url === '/api/input-release').map(r => r.body.expected_generation), [7]);
+  const restricted = await boardReservation({owner:null, channels:{ssh:channels.ssh}, access:{}});
+  assert.equal(restricted.h.get('recover-channel-ssh-4').disabled, true);
+});
 
 test('board reservation stays read-only and recovery confirms the freshly queried generation', async () => {
   const {h, owner, terminal} = await boardReservation();
@@ -3488,6 +3608,20 @@ test('opening the current daily log after an anchored preview follows latest out
   assert.equal(h.get('d-tabs').children.filter(tab => tab.dataset.kind === 'log').length,1);
 });
 
+test('parallel SSH terminals show distinct IDs and indicate which tab the agent reuses', async () => {
+  const h = await sshCredentialFixture();
+  const ssh = {kind:'ssh', actor:'agent', ip:'192.0.2.1', persistent:true};
+  h.take('/api/sessions').resolve({key:'A',sessions:[{sid:'serial',kind:'serial'},
+    {...ssh,sid:'ssh111111'}, {...ssh,sid:'ssh222222',dedicated:true}]});
+  await drain();
+  const tabs = h.get('d-tabs').children.filter(tab => tab.dataset.kind === 'ssh');
+  assert.equal(tabs.length,2);
+  assert.match(tabs[0].textContent,/111111/);
+  assert.match(tabs[1].textContent,/222222/);
+  assert.match(tabs[0].title,/持久 SSH/);
+  assert.match(tabs[1].title,/独立 SSH/);
+});
+
 test('remote session close selects serial and retains the original cached archive tab', async () => {
   const h = await sshCredentialFixture();
   const serial = {sid:'serial',kind:'serial'};
@@ -5028,6 +5162,38 @@ test('passive serial size probes do not move the cursor but firmware positions s
   assert.equal(h.sends().length, 0);
 });
 
+test('parallel SSH and ADB commands preserve PTY control for the current writer only', async () => {
+  for (const kind of ['ssh', 'adb']) {
+    const sid = kind + '1';
+    const lease = {scope:'channel', channel:kind, state:'active', generation:2, serial:'SN-A', connection_id:'old-uart'};
+    const {h} = await boardReservation({sse:true, owner:null, channels:{[kind]:[lease]}});
+    h.take('/api/sessions').resolve({sessions:[{sid:'serial',kind:'serial'}, {sid,kind,actor:'web'}]});
+    await drain();
+    h.get('d-tabs').children.find(b=>b.dataset.kind===kind).click();
+    const terminal = h.terminals.at(-1), stream = h.streams.at(-1);
+    const state = {managed:true,revision:1,geometry:{cols:160,rows:50},phase:'application',
+      control_revision:2,controller:{actor:'web',client_id:h.clientId},release_supported:true};
+    const packet = {...readResponse('A','',0,sid), terminal_state:state, terminal_writable:true};
+    stream.emit(packet);
+    assert.equal(h.get('d-in').disabled,false);
+    assert.equal(h.get('b-takeover').hidden,true);
+    stream.emit({...packet,terminal_writable:false,terminal_state:{...state,controller:{actor:'web',client_id:'peer'},control_revision:3}});
+    assert.equal(h.get('d-in').disabled,true);
+    terminal.data('blocked');
+    h.intervals.find(item=>item.delay===3000).fn();
+    h.take('/api/devices').resolve({devices:[{key:'A',label:'A',serial:'SN-A',connection_id:'old-uart',alive:true}]});
+    await drain();
+    assert.equal(h.get('d-in').disabled,true,'inventory alone cannot grant control');
+    const current = h.streams.at(-1);
+    assert.equal(current,stream);
+    current.emit({...packet,terminal_state:{...state,control_revision:4}});
+    assert.equal(h.get('d-in').disabled,false,'original controller resumes at the same offset');
+    assert.equal(h.sends().length,0,'blocked input was discarded');
+    terminal.data('fresh'); await drain();
+    assert.deepEqual(h.sends().map(req=>req.body.data),['fresh']);
+  }
+});
+
 test('managed shared SSH suppresses all protocol replies and updates quiet takeover state', async () => {
   const h = await setup({sse:true}); h.select('A');
   h.take('/api/sessions').resolve({key:'A',sessions:[{sid:'serial',kind:'serial'}, {sid:'ssh1',kind:'ssh',actor:'web'}]}); await drain();
@@ -5220,6 +5386,97 @@ test('managed fitting uses fresh character metrics and keeps a quiet grid stable
   assert.equal(h.sends().length,0, 'fitting never sends a key to the board');
 });
 
+test('only local viewport changes resize a configured idle serial shell, coalescing changes and preserving keys', async () => {
+  const grid = {cols:140, rows:42};
+  const h = await setup({sse:true, grid}), terminal = h.select('A'), stream = h.streams.at(-1);
+  const state = {managed:true, revision:1, geometry:{cols:100, rows:30}, phase:'shell', serial_ready:true, serial_configured:true};
+  const emit = async (text, off, update) => {
+    stream.emit({...readResponse('A', text, off), terminal_state:{...state, ...update}});
+    terminal.flush(); await drain();
+  };
+  await emit('root@board:~# ', 14);
+  h.resize();
+  assert.equal(h.timer(400), undefined, 'an observer opening a configured terminal leaves the grid alone');
+  await emit('', 15, {revision:2, geometry:{cols:99, rows:29}});
+  assert.equal(h.timer(400), undefined);
+  grid.cols = 135; h.resize();
+  const earlier = h.timer(400)[0];
+  grid.cols = 127; grid.rows = 35; h.resize();
+  assert.equal(h.timers.has(earlier), false);
+  h.fire(h.timer(400)[0]);
+  const resize = h.take('/api/session-resize');
+  assert.deepEqual([resize.body.cols, resize.body.rows, resize.body.automatic, resize.body.observed_off], [127, 35, true, 15]);
+  terminal.data('echo ok\r');
+  assert.equal(h.sends().length, 0);
+  resize.resolve({ok:true, pending:true}); await drain();
+  assert.equal(h.sends().at(-1).body.data, 'echo ok\r');
+  h.sends().at(-1).resolve({ok:true}); await drain();
+  await emit('', 33, {revision:3, geometry:{cols:127, rows:35}});
+  h.resize();
+  assert.equal(h.timer(400), undefined);
+  assert.equal(h.requests.filter(r => r.url === '/api/session-resize').length, 1);
+});
+
+test('an idle-prompt race defers resize to a fresh offset and a lost resize reply does not trap keys', async () => {
+  const grid = {cols:140, rows:42};
+  const h = await setup({sse:true, grid}), terminal = h.select('A'), stream = h.streams.at(-1);
+  h.take('/api/access').resolve({owner:true});
+  const emit = async off => {
+    stream.emit({...readResponse('A', off === 14 ? 'root@board:~# ' : '', off),
+      terminal_state:{managed:true, revision:off, geometry:{cols:140, rows:42},
+        phase:'shell', serial_ready:true, serial_configured:true}});
+    terminal.flush(); await drain();
+  };
+  await emit(14);
+  grid.cols = 159; h.resize();
+  h.fire(h.timer(400)[0]);
+  const first = h.take('/api/session-resize');
+  first.resolve({ok:false, code:'not-idle'}, 409); await drain();
+  if (h.timer(400)) h.fire(h.timer(400)[0]);
+  assert.equal(h.requests.filter(r => r.url === '/api/session-resize').length, 1);
+  await emit(36);
+  h.fire(h.timer(400)[0]);
+  const next = h.take('/api/session-resize');
+  assert.deepEqual([next.body.cols, next.body.observed_off], [159,36]);
+  terminal.data('pwd\r'); await drain();
+  assert.equal(h.sends().length, 0);
+  h.fire(h.timer(8000)[0]);
+  assert.equal(next.options.signal.aborted, true);
+  next.reject(new Error('aborted')); await drain();
+  assert.deepEqual(h.sends().map(r => r.body.data), ['pwd\r']);
+  await emit(51);
+  assert.equal(h.timer(400), undefined, 'an unknown result must not be retried');
+  assert.equal(h.requests.filter(r => r.url === '/api/session-resize').length, 2);
+});
+
+test('configured serial resize waits for a fresh prompt and never follows a hidden or switched view', async () => {
+  const grid = {cols:140, rows:42};
+  const h = await setup({sse:true, grid}), terminal = h.select('A'), stream = h.streams.at(-1);
+  const state = {managed:true, geometry:{cols:140, rows:42}, phase:'shell', serial_ready:true, serial_configured:true};
+  const emit = async (off, changes) => {
+    stream.emit({...readResponse('A', off === 14 ? 'root@board:~# ' : '', off),
+      terminal_state:{...state, revision:off, ...changes}});
+    terminal.flush(); await drain();
+  };
+  await emit(14, {});
+  grid.rows = 2; h.resize();
+  assert.equal(h.timer(400), undefined);
+  await emit(15, {serial_ready:false});
+  grid.rows = 50; h.resize();
+  assert.equal(h.timer(400), undefined);
+  await emit(16, {phase:'application', serial_ready:false});
+  await emit(17, {internal_output:true});
+  assert.equal(h.timer(400), undefined);
+  await emit(18, {});
+  h.document.visibilityState = 'hidden';
+  h.fire(h.timer(400)[0]);
+  h.document.visibilityState = 'visible'; h.document.emit('visibilitychange');
+  const old = h.timer(400)[0];
+  h.select('B');
+  assert.equal(h.timers.has(old), false);
+  assert.equal(h.requests.filter(r => r.url === '/api/session-resize').length, 0);
+});
+
 test('first serial command waits for board dimensions and environment setup', async () => {
   const h=await setup({sse:true}), terminal=h.select('A'), stream=h.streams.at(-1);
   const state={managed:true,revision:1,geometry:{cols:80,rows:24},phase:'shell',control_revision:0,
@@ -5236,6 +5493,32 @@ test('first serial command waits for board dimensions and environment setup', as
     revision:2,geometry:{cols:140,rows:42}}});
   await drain();
   assert.equal(h.sends().at(-1).body.data,'vim file\r');
+});
+
+test('pending serial startup finishes on a background tab when the fresh prompt precedes the reply', async () => {
+  const grid = {cols:140, rows:42};
+  const h = await setup({sse:true, grid}), terminal = h.select('A'), stream = h.streams.at(-1);
+  const state = {managed:true, revision:1, geometry:{cols:80, rows:24}, phase:'shell', serial_ready:true, serial_configured:false};
+  stream.emit({...readResponse('A', 'root@board:~# ', 14), terminal_state:state});
+  terminal.flush(); await drain();
+  terminal.data('pwd\r');
+  const size = h.take('/api/session-resize');
+  h.document.visibilityState = 'hidden';
+  grid.rows = 9; h.resize();
+  const ready = {...state, geometry:{cols:140, rows:42}, revision:2};
+  stream.emit({...readResponse('A', '', 30), terminal_state:ready});
+  terminal.flush(); await drain();
+  if (h.timer(400)) h.fire(h.timer(400)[0]);
+  size.resolve({ok:true, pending:true}); await drain();
+  assert.equal(h.sends().length, 0);
+  h.fire(h.timer(400)[0]);
+  const env = h.take('/api/session-resize');
+  assert.deepEqual([env.body.rows, env.body.cols, env.body.observed_off, env.body.automatic], [42,140,30,true]);
+  stream.emit({...readResponse('A', '', 50), terminal_state:{...ready, serial_configured:true}});
+  terminal.flush(); await drain();
+  env.resolve({ok:true, pending:true}); await drain();
+  assert.deepEqual(h.sends().map(r => r.body.data), ['pwd\r']);
+  assert.equal(h.timer(400), undefined);
 });
 
 test('a bare Return reaches an unconfigured serial console without starting size sync', async () => {
@@ -5466,6 +5749,29 @@ test('legacy UART drops earlier boots, rejects overlapping bytes and keeps scan 
   assert.equal(second.wasReset, undefined);
 });
 
+
+test('queued serial identification shows the first probe update promptly and then polls normally', async () => {
+  const h = await associationFixture(); h.get('b-identify').click();
+  const start = h.take('/api/task-start');
+  const task = {id:'identify-original', kind:'identify', request_id:start.body.request_id, state:'queued',
+    targets:[{connection_id:start.body.connection_id}]};
+  start.resolve({task});
+  await drain();
+  h.fire(h.timer(120)[0]);
+  const read = () => h.take('/api/task', r => r.url.includes('id=identify-original'));
+  read().resolve({task:{...task, state:'running', progress:{phase:'sending-probe'}}});
+  await drain();
+  assert.match(h.get('d-status').textContent, /分片发送/);
+  h.fire(h.timer(500)[0]);
+  read().resolve({task:{...task, state:'running', progress:{phase:'waiting-probe-response'}}});
+  await drain();
+  assert.match(h.get('d-status').textContent, /等待探测命令完整响应/);
+  h.fire(h.timer(1000)[0]);
+  read().resolve({task:{...task, state:'completed', result:{ok:true, serial:'BOARD-A'}}});
+  await drain();
+  assert.match(h.get('d-status').textContent, /识别完成/);
+  assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 1);
+});
 
 test('durable identify resumes polling after network failure without starting again', async () => {
   const h = await setup(); h.select('A'); h.get('b-identify').click();
@@ -5745,6 +6051,90 @@ test('task history recovers progress on a fresh page and cancels only the select
   cancel.click();
   assert.equal(h.requests.filter(r => r.url === '/api/task-cancel').length, 1);
   assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 0);
+});
+
+test('command session history reads one page and validates the original command before opening', async () => {
+  const h = harness();
+  h.take('/api/devices').resolve({devices:['A','B'].map(key =>
+    ({key,label:key,serial:'SN-'+key,connection_id:'uart-'+key,alive:true}))});
+  await drain(); h.select('A');
+  const id = 'a'.repeat(24), child = 'b'.repeat(24);
+  const lease = {lease_channel:'ssh', lease_generation:42, session_name:'watch'};
+  const parent = {id,kind:'command-session',actor:'agent',state:'running',...lease,progress:{phase:'waiting'},
+    result:{command_count:11,successful_commands:10,unknown_commands:1}, targets:[{serial:'SN-A',connection_id:'old-connection'}]};
+  const item = {index:11,id:child,kind:'ssh-command',request_id:'request-last',outcome:'unknown',state:'failed',exit_code:null};
+  const task = {...item, command_session_id:id, command_index:11, targets:parent.targets, ...lease,
+    result:{ssh_receipt:{command:'true',state:'unconfirmed',identity_channel:'uart',transport_reused:true}}};
+  h.take('/api/tasks').resolve({tasks:[parent]}); await drain();
+  const nodes = el => [el, ...(el.children || []).flatMap(nodes)];
+  const button = text => nodes(h.get('d-tasks')).find(el => el.textContent === text && el.click);
+  assert.match(h.get('d-tasks').textContent,/命令会话.*等待下一条命令.*结果未知 1/);
+  assert.match(h.get('d-tasks').textContent,/SSH 命令会话 #42 watch/);
+  assert.equal(button('取消'),undefined);
+  button('查看命令').click();
+  const page = h.take('/api/task');
+  const params = new URL(page.url,'http://fixture').searchParams;
+  assert.deepEqual(['id','serial','commands_after','commands_limit'].map(k=>params.get(k)),[id,'SN-A','10','10']);
+  page.resolve({task:parent,command_page:{commands:[item],next_after:11,has_more:false}}); await drain();
+  assert.match(h.get('d-tasks').textContent,/#11 · SSH · 结果未知.*request-last/);
+  button('查看回执').click();
+  h.take('/api/task').resolve({task:{...task,command_index:2}}); await drain();
+  assert.match(h.get('d-tasks').textContent,/命令回执与请求不匹配/);
+  for (const changed of [{lease_channel:'serial'}, {lease_generation:43}, {session_name:'peer'}]) {
+    button('查看回执').click();
+    h.take('/api/task').resolve({task:{...task,...changed}}); await drain();
+    assert.match(h.get('d-tasks').textContent,/命令回执与请求不匹配/);
+  }
+  button('查看回执').click();
+  h.take('/api/task').resolve({task:{...task,targets:[{serial:'SN-A',connection_id:'uart-A'}]}}); await drain();
+  assert.match(h.get('d-tasks').textContent,/命令回执与请求不匹配/);
+  button('查看回执').click();
+  const original = h.take('/api/task');
+  assert.equal(new URL(original.url,'http://fixture').searchParams.get('id'),child);
+  original.resolve({task}); await drain();
+  assert.match(h.get('adb-command-dialog').textContent,/命令 #11.*SSH 命令会话 #42 watch.*身份核对通路 · 串口.*已复用 SSH 连接/);
+  button('上一页').click();
+  const previous = h.take('/api/task');
+  assert.match(previous.url,/commands_after=0/);
+  h.select('B'); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  previous.resolve({task:parent,command_page:{commands:[{...item,index:1}],next_after:1,has_more:true}}); await drain();
+  assert.doesNotMatch(h.get('d-tasks').textContent,/request-last|命令会话/);
+  assert.equal(h.requests.filter(r => r.url === '/api/task-start').length,0);
+});
+
+test('cancel in a command session targets only the in-flight command', async () => {
+  const h = harness();
+  h.take('/api/devices').resolve({devices:[{key:'A',label:'A',serial:'SN-A',connection_id:'uart-A',alive:true}]});
+  await drain(); h.select('A');
+  const child = 'e'.repeat(24);
+  h.take('/api/tasks').resolve({tasks:[{id:'a'.repeat(24),kind:'command-session',state:'running',actor:'agent',
+    result:{command_count:3,successful_commands:2,active_command_id:child}}]});
+  await drain();
+  const actions = h.get('d-tasks').children[0].children[1].children;
+  actions.find(b=>b.textContent==='取消当前命令').click();
+  assert.equal(h.take('/api/task-cancel').body.id,child);
+  assert.equal(h.requests.filter(r => r.url === '/api/input-release').length,0);
+});
+
+test('legacy TitanX retest receipts keep the original plan and failed round without requesting a new run', async () => {
+  const h = harness({boardTests:true});
+  h.take('/api/access').resolve({case_library_admin:true});
+  h.take('/api/devices').resolve({devices:[{key:'A', label:'A', serial:'SN-A', connection_id:'uart-A', alive:true}]});
+  await drain(); h.select('A');
+  const task = {id:'c'.repeat(24), kind:'board-test', state:'failed', actor:'web', outcome:'observed', created:1,
+    progress:{phase:'team-test-incomplete'}, result:{source:'titanx', platform_device:'fixture',
+      case_name:'历史用例', platform_task_id:43, completed_rounds:2, total_rounds:3,
+      retry_of:{plan_id:'42',job_id:'job-1',record_id:'84',round:3}}};
+  h.take('/api/tasks').resolve({tasks:[task]}); await drain();
+  const card = h.get('d-tasks').children[0];
+  card.children[1].children.find(button => button.textContent === '查看轮次').click();
+  await drain();
+  h.take('/api/board-test-cases').resolve({cases:[]});
+  h.take('/api/tasks').resolve({tasks:[task]}); await drain();
+  h.take('/api/task').resolve({task}); await drain();
+  assert.match(h.get('board-tests-result').textContent, /计划 #43.*复测 TitanX 原计划 42 · 第 3 轮 · 失败记录 84.*通过 2 轮/);
+  assert.equal(h.requests.some(req => req.url.includes('view=retry') || req.url.startsWith('/api/task-start')), false);
 });
 
 test('TitanX plans show the same acknowledged phase in task history and the case library', async () => {
@@ -8208,11 +8598,14 @@ test('reordering and emptying rack bays changes diagrams and estimates without c
   };
   const step = name => attr('data-guide-step',name).click();
   const select = (n,value) => choose(attr('data-bay',n),value);
+  const downloads = () => children(dialog).filter(node => node.getAttribute?.('download')?.endsWith('.3mf'))
+    .map(node => [node.getAttribute('href'),node.getAttribute('download')]);
   await select(2,'Pico');
   await select(3,'empty');
   await select(4,'CoM260');
   assert.match(dialog.textContent,/第 4 层 · CoM260 · Board0.*OTG 07 · UART 08 · LAN 4/);
-  assert.match(dialog.textContent,/Pico × 2.*CoM260 × 1/);
+  assert.ok(attr('aria-label','按层接线表'));
+  assert.match(dialog.textContent,/4 只相同的一体托盘.*左前弹扣只锁抽屉，板卡未固定/);
   field('wiring-station-toggle').click();
   await drain();
   assert.match(dialog.textContent,/第 4 层 · slot0（Board0）/);
@@ -8222,12 +8615,17 @@ test('reordering and emptying rack bays changes diagrams and estimates without c
   assert.match(csv,/4,CoM260,供电,PCB1 DC OUT/);
   assert.doesNotMatch(csv,/^3,/m);
   step('rack');
-  assert.match(dialog.textContent,/Pico × 2.*CoM260 × 1/);
+  assert.match(dialog.textContent,/通用托盘 × 4.*4 只相同的一体托盘/);
+  const kit = downloads();
+  assert.equal(kit.length,5);
+  assert.equal(attr('href','/static/wiring/u4f-tray.3mf').getAttribute('download'),'DeckLab-U4F-Tray.3mf');
   step('connect');
   assert.equal(Number(field('wiring-diagram-bay').value),4);
   assert.equal(field('wiring-diagram-board').value,'com260');
   assert.equal(field('wiring-diagram-slot').value,'0');
   assert.equal(field('wiring-diagram-bay').children.length,4);
+  assert.match(dialog.textContent,/从正上方放入板卡.*保留原装黑底座.*外圈托面/);
+  assert.deepEqual(downloads(),[['/static/wiring/u4f-tray.3mf','DeckLab-U4F-Tray.3mf']]);
   attr('data-photo','controller').click();
   assert.ok(attr('data-controller-slot',0));
   assert.equal(attr('data-controller-slot',1),undefined);
@@ -8252,7 +8650,50 @@ test('reordering and emptying rack bays changes diagrams and estimates without c
   assert.equal(Number(field('wiring-diagram-bay').value),0);
   assert.match(dialog.textContent,/第 8 针 DEBUG_TX/);
   step('overview');
-  for (const layer of [1,2,4]) await select(layer,'empty');
+  field('station-k1').click();
+  await drain();
+  assert.equal(attr('data-bay',4).value,'K1 MUSE Pi Pro');
+  assert.match(dialog.textContent,/第 4 层 · K1 MUSE Pi Pro.*USB-C 供电与刷机共用/);
+  assert.ok(attr('src','/static/wiring/u4f-lite-k1.jpg'));
+  field('wiring-station-toggle').click();
+  await drain();
+  const mixed = decodeURIComponent(field('station-csv').getAttribute('href'));
+  assert.match(mixed,/4,K1 MUSE Pi Pro,刷机及供电,USB 07/);
+  assert.doesNotMatch(mixed,/4,K1 MUSE Pi Pro,供电/);
+  step('rack');
+  assert.deepEqual(downloads(),kit,'Changing boards must not change the printing projects');
+  assert.ok(attr('src','/static/wiring/u4f-lite-assembly.jpg'));
+  assert.match(dialog.textContent,/清点零件.*通用托盘 × 4/);
+  for (const [index, expected] of [
+    [6,/放入 K1 MUSE Pi Pro.*保留原装上下铜柱，长柱朝上.*下方四根短铜柱放在托盘内侧的四个托位上/],
+    [7,/放入 Pico 高版或低版.*低版铜柱落到杯底.*亚克力底板落在杯口/],
+    [8,/放入 CoM260.*保留原装黑底座.*外圈托面/],
+    [9,/托底保持水平.*只检查弹扣是否回位/],
+    [10,/停任务、断电拔线.*托底水平抽出.*平放后向上取板/],
+  ]) {
+    attr('data-assembly',index).click();
+    await drain();
+    assert.match(dialog.textContent,expected);
+    if (index === 6) {
+      assert.match(dialog.textContent,/平底或内螺纹.*裸板.*突出螺杆.*不适用/);
+      assert.match(dialog.textContent,/未装散热器.*短铜柱约 6 mm，长铜柱约 13 mm.*未经实测/);
+    } else {
+      assert.doesNotMatch(dialog.textContent,/模型中短铜柱/);
+    }
+    assert.equal(attr('src','/static/wiring/u4f-lite-assembly.jpg').getAttribute('alt'),attr('data-assembly',index).title);
+  }
+  step('connect');
+  assert.equal(field('wiring-diagram-board').value,'muse-pi-pro');
+  assert.equal(Number(field('wiring-diagram-bay').value),4);
+  attr('data-photo','place').click();
+  assert.match(dialog.textContent,/从正上方放入板卡.*USB-C 在左，J24 在右.*四根短铜柱.*尺寸未经实测.*左前弹扣只锁抽屉，板卡未固定/);
+  assert.deepEqual(downloads(),[['/static/wiring/u4f-tray.3mf','DeckLab-U4F-Tray.3mf']]);
+  attr('data-photo','uart').click();
+  assert.match(dialog.textContent,/第 8 针 DEBUG_TX/);
+  attr('data-photo','control').click();
+  assert.match(dialog.textContent,/白线不能接地/);
+  step('overview');
+  for (const layer of [1,2,3,4]) await select(layer,'empty');
   assert.equal(Number(field('station-slot0').value),0);
   field('wiring-station-toggle').click();
   await drain();
@@ -8329,7 +8770,7 @@ test('the initialization guide registers by name and shows board-specific pin po
   assert.equal(mount().value, 'posts');
   field('wiring-station-toggle').click();
   await drain();
-  assert.deepEqual(margins(), [2, -4, -13, -22]);
+  assert.deepEqual(margins(), [2, -4, -14, -22]);
   field('wiring-station-toggle').click();
   await drain();
   mount().value = 'acrylic';
@@ -8338,10 +8779,10 @@ test('the initialization guide registers by name and shows board-specific pin po
   field('wiring-station-toggle').click();
   await drain();
   assert.deepEqual(field('station-usb-length').children.map(item => Number(item.value)), [20, 50, 100, 150, 200, 300, 500]);
-  assert.deepEqual(margins(), [2, -4, -13, -23]);
+  assert.deepEqual(margins(), [2, -4, -14, -23]);
   const lanLengths = () => children(dialog).filter(node => node.getAttribute?.('data-lan'))
     .map(node => node.children.at(-1).textContent);
-  assert.deepEqual(lanLengths(), ['44 cm', '58 cm', '63 cm', '73 cm', '124 cm']);
+  assert.deepEqual(lanLengths(), ['45 cm', '59 cm', '63 cm', '74 cm', '124 cm']);
   assert.match(dialog.textContent, /第 2 层 · slot0（Board0）.*PCB1 DC IN 39 cm → DC OUT → CoM260 DC IN 60 cm/);
   assert.match(dialog.textContent, /四个 USB 口对面是 DC IN，侧边是 DC OUT/);
   assert.ok(!children(dialog).some(node => node.getAttribute?.('aria-label') === '预览中的 PCB1 DC IN 位置'));
@@ -8349,12 +8790,12 @@ test('the initialization guide registers by name and shows board-specific pin po
   switchGap.value = '40';
   switchGap.emit('input');
   await drain();
-  assert.deepEqual(lanLengths(), ['79 cm', '93 cm', '98 cm', '108 cm', '159 cm']);
-  assert.deepEqual(margins(), [2, -4, -13, -23]);
+  assert.deepEqual(lanLengths(), ['80 cm', '94 cm', '98 cm', '109 cm', '159 cm']);
+  assert.deepEqual(margins(), [2, -4, -14, -23]);
   field('station-usb-length').value = '100';
   field('station-usb-length').emit('change');
   await drain();
-  assert.deepEqual(margins(), [52, 46, 37, 27]);
+  assert.deepEqual(margins(), [52, 46, 36, 27]);
   const gap = children(dialog).find(node => node.getAttribute?.('data-spacing') === 'gap');
   gap.value = '60';
   gap.emit('input');
@@ -8370,7 +8811,7 @@ test('the initialization guide registers by name and shows board-specific pin po
   assert.ok(children(dialog).some(node => node.getAttribute?.('href') === '/static/wiring/u4f-lite.3mf'));
   assert.ok(children(dialog).some(node => node.getAttribute?.('href') === '/static/wiring/u4f-lite-assembly.jpg'));
   assert.ok(children(dialog).some(node => node.getAttribute?.('href') === '/static/wiring/u4f-assembly.jpg'));
-  assert.match(dialog.textContent, /295 g.*411 g/);
+  assert.match(dialog.textContent, /4 只相同的一体托盘.*331 g.*尚待实物试装.*34 g.*1 小时 12 分钟.*前两盘各有 2 只通用托盘.*456 g/);
   assert.equal(field('wiring-guide-uart'), undefined);
   step('overview');
   field('wiring-station-toggle').click();
@@ -8379,7 +8820,8 @@ test('the initialization guide registers by name and shows board-specific pin po
   assert.match(dialog.textContent, /PCB1 DC IN 39 cm → DC OUT → CoM260 DC IN 60 cm/);
   step('rack');
   step('connect');
-  assert.match(dialog.textContent, /用高卡扣托盘/);
+  assert.match(dialog.textContent, /通用托盘.*四脚对准外圈杯座/);
+  assert.ok(children(dialog).some(node => node.getAttribute?.('download') === 'DeckLab-U4F-Tray.3mf'));
   advance('接日志串口');
   assert.match(dialog.textContent, /白线板端 TX → 转串口 RX/);
   advance('接控制线');
@@ -9734,7 +10176,7 @@ test('the wiring guide covers a board connected by its console alone', async () 
   // A station without a controller needs only placement and console wiring.
   button('直接放板接线').click();
   assert.equal(field('wiring-diagram-slot').value, 'serial');
-  assert.match(dialog.textContent, /用高卡扣托盘/);
+  assert.match(dialog.textContent, /通用托盘.*四脚对准外圈杯座.*仅供静置试装/);
   assert.doesNotMatch(dialog.textContent, /控制线依次接/);
   button('接日志串口').click();
   assert.equal(button('接控制线'), undefined);
@@ -10033,6 +10475,54 @@ test('a recovery receipt must acknowledge the reviewed revision and reason', asy
   assert.equal(recovery().disabled, true);
   recovery().click();
   assert.equal(h.requests.filter(r => r.url === '/api/task-recovery').length, 1);
+});
+
+test('one-shot serial login uses the original request after a lost response and reports probe progress', async () => {
+  const h = await associationFixture();
+  h.get('b-probe-settings').click();
+  h.take('/api/probe-settings').resolve({mode:'linux', connection_id:'connection-A'});
+  await drain();
+  h.get('probe-settings-login-os').value = 'debian';
+  h.get('probe-settings-login-os').emit('change');
+  h.get('probe-settings-identify-once').click();
+  const req = h.take('/api/task-start');
+  const {request_id, connection_id, login_os, kind} = req.body;
+  assert.match(request_id, /^[a-f0-9]{32}$/);
+  assert.equal(connection_id, 'connection-A');
+  assert.equal(login_os, 'debian');
+  assert.equal(kind, 'identify');
+  req.reject(new Error('lost response'));
+  await drain();
+  const lookup = h.take('/api/task', r => r.url.includes('request_id=' + request_id));
+  assert.ok(lookup.url.includes('connection_id=' + connection_id));
+  const task = {id:'original', request_id, kind, targets:[{connection_id}], state:'running', progress:{phase:'sending-probe'}};
+  lookup.resolve({task});
+  await drain();
+  assert.match(h.get('d-status').textContent, /分片发送/);
+  h.take('/api/task', r => r.url.includes('id=original')).resolve({task:{...task, state:'completed', result:{ok:true, serial:'BOARD-A'}}});
+  await drain();
+  assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 1);
+  assert.equal(h.requests.filter(r => r.url.startsWith('/api/probe-settings') && r.options.method === 'POST').length, 0);
+  h.get('b-identify').click();
+  const next = h.take('/api/task-start');
+  assert.ok(!('login_os' in next.body));
+  assert.notEqual(next.body.request_id, request_id);
+});
+
+test('serial identification does not accept another connection after a lost submission', async () => {
+  const h = await associationFixture();
+  h.get('b-identify').click();
+  const start = h.take('/api/task-start');
+  start.reject(new Error('lost'));
+  await drain();
+  const {kind, request_id} = start.body;
+  h.take('/api/task', r => r.url.includes('request_id=' + request_id)).resolve({task:{
+    id:'replaced', kind, request_id, targets:[{connection_id:'old'}], state:'completed', result:{ok:true, serial:'OTHER'},
+  }});
+  await drain();
+  assert.match(h.get('d-status').textContent, /结果未知/);
+  assert.ok(h.get('d-status').textContent.includes(request_id));
+  assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 1);
 });
 
 test('custom probe settings work before identification and save without running a command', async () => {

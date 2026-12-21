@@ -14,24 +14,17 @@ import (
 // an AI response. The browser uses its own platform login to view evidence.
 func (p *Platform) ReceiptPlanURL(result object) string {
 	id := number(result["platform_task_id"])
-	if id <= 0 || result["platform_origin"] != p.fingerprint || (result["personal"] == true) != p.personal {
+	if id <= 0 || result["platform_origin"] != p.fingerprint || result["personal"] != true {
 		return ""
 	}
 	return p.planURL(id)
-}
-
-func (p *Platform) PersonalPlanURL(result object) string {
-	if !p.personal {
-		return ""
-	}
-	return p.ReceiptPlanURL(result)
 }
 
 func (p *Platform) VisualPlanURL(result object) string {
 	if result["execution_mode"] != "ai_visual" {
 		return ""
 	}
-	return p.PersonalPlanURL(result)
+	return p.ReceiptPlanURL(result)
 }
 
 func (p *Platform) planURL(id int64) string {
@@ -44,7 +37,7 @@ func (plan Plan) validPersonalRounds() bool {
 
 // A plan always names exactly one personal device. An empty deviceCodes
 // array would authorize the scheduler to pick another board.
-func (p *Platform) createPersonal(ctx context.Context, plan Plan) (int64, error) {
+func (p *Platform) Create(ctx context.Context, plan Plan) (int64, error) {
 	if !slotPattern.MatchString(plan.Code) || plan.CaseCode == "" || !plan.validPersonalRounds() {
 		return 0, badPlan
 	}
@@ -96,7 +89,7 @@ func (plan Plan) checkOverview(row object) (int64, error) {
 	return number(cases[0]["caseOnlyId"]), nil
 }
 
-func (p *Platform) verifyPersonal(ctx context.Context, plan Plan, recovering bool) (int64, int, error) {
+func (p *Platform) Verify(ctx context.Context, plan Plan, recovering bool) (int64, int, error) {
 	row, e := p.overview(ctx, plan.ID)
 	if e != nil {
 		return 0, 0, e
@@ -135,7 +128,7 @@ func (p *Platform) verifyPersonal(ctx context.Context, plan Plan, recovering boo
 	return remote, status, nil
 }
 
-func (p *Platform) startPersonal(ctx context.Context, id int64) error {
+func (p *Platform) Start(ctx context.Context, id int64) error {
 	reply, e := p.tool(ctx, "startTestPlan", object{"taskId": id})
 	if e == nil && reply["success"] == true && number(reply["taskId"]) == id {
 		return nil
@@ -162,7 +155,7 @@ func singlePersonalJob(row object, code string) (object, error) {
 // MatchesPCJob checks the dispatched job against the original running plan.
 // An Edge job ID alone does not establish its board or plan membership.
 func (p *Platform) MatchesPCJob(ctx context.Context, planID int64, job string, m *Mapping) error {
-	if p == nil || !p.personal || planID <= 0 || !jobID.MatchString(job) || m == nil || m.serial == "" || m.Code != m.Device || !slotPattern.MatchString(m.Code) {
+	if p == nil || p.token == "" || planID <= 0 || !jobID.MatchString(job) || m == nil || m.serial == "" || m.Code != m.Device || !slotPattern.MatchString(m.Code) {
 		return badPlan
 	}
 	row, err := p.overview(ctx, planID)
@@ -274,7 +267,7 @@ func (p *Platform) LiveVisualRound(ctx context.Context, result object, taskID st
 // VisualLogs also supplies the timestamps of the platform's round markers.
 // A partial page cannot establish the whole interval for serial log lookup.
 func (p *Platform) VisualLogs(ctx context.Context, row object, round int, code string) ([]string, bool, error) {
-	if !p.personal || positive(fmt.Sprint(row["round"]), 3) != int64(round) {
+	if p == nil || p.token == "" || positive(fmt.Sprint(row["round"]), 3) != int64(round) {
 		return nil, false, invalid
 	}
 	logs, limited, _, err := p.PersonalLogPage(ctx, row["job_id"], row["task_case_id"], round, code, row, "")
@@ -284,7 +277,7 @@ func (p *Platform) VisualLogs(ctx context.Context, row object, round int, code s
 // PersonalLogPage reads one bounded page of the original round. Keep the
 // cursor as a string outside Go to preserve 64-bit IDs in the browser.
 func (p *Platform) PersonalLogPage(ctx context.Context, job, taskCase any, round int, code string, visual object, cursor string) ([]string, bool, string, error) {
-	if !p.personal || !jobID.MatchString(str(job)) || positive(fmt.Sprint(taskCase), 19) == 0 || round < 1 || code == "" {
+	if p == nil || p.token == "" || !jobID.MatchString(str(job)) || positive(fmt.Sprint(taskCase), 19) == 0 || round < 1 || code == "" {
 		return nil, false, "", invalid
 	}
 	args := object{"jobId": job, "caseOnlyId": taskCase, "round": round, "logScope": "CASE", "size": 100, "order": 0}

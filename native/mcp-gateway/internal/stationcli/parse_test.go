@@ -1,8 +1,13 @@
 package stationcli
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
+
+	"decklab/mcp-gateway/internal/stationapi"
 )
 
 func TestFlashPlanVerificationDefault(t *testing.T) {
@@ -10,6 +15,53 @@ func TestFlashPlanVerificationDefault(t *testing.T) {
 		var c invocation
 		if err := c.parse(strings.Fields("flash-plan " + args)); err != nil || c.options["verify"] != expected {
 			t.Fatal(args, c.options["verify"], err)
+		}
+	}
+}
+
+func TestTaskCommandCursor(t *testing.T) {
+	var inv invocation
+	if err := inv.parse([]string{"task", "example", "--commands-after", "10", "--commands-limit", "100"}); err != nil || inv.integer("commands_after") != 10 || inv.integer("commands_limit") != 100 {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]string{{"--commands-limit", "0"}, {"--commands-limit", "101"}, {"--commands-after", "-1"}} {
+		var bad invocation
+		if bad.parse([]string{"task", "example", pair[0], pair[1]}) == nil {
+			t.Fatal(pair)
+		}
+	}
+}
+
+func TestInputOwnerChannels(t *testing.T) {
+	for _, name := range []string{"serial", "adb", "ssh", "other"} {
+		var c invocation
+		if err := c.parse([]string{"input-owner", "--channel", name}); (err == nil) != (name != "other") {
+			t.Fatal(name, err)
+		}
+	}
+	var c invocation
+	if err := c.parse([]string{"input-owner"}); err != nil || c.has("channel") {
+		t.Fatal("implicit channel changed the query", err)
+	}
+	for _, kind := range []string{"ssh", "adb"} {
+		var named invocation
+		if err := named.parse([]string{"input-owner", "--channel", kind, "--session-name", "monitor"}); err != nil || named.options["session_name"] != "monitor" {
+			t.Fatal(kind, err)
+		}
+	}
+	for _, raw := range []string{"--session-name monitor", "--channel serial --session-name monitor", "--channel ssh --session-name @bad"} {
+		var invalid invocation
+		if invalid.parse(strings.Fields("input-owner "+raw)) == nil {
+			t.Fatal(raw)
+		}
+	}
+}
+
+func TestSSHNewSession(t *testing.T) {
+	for _, kind := range []string{"ssh-connect", "adb-connect", "identify"} {
+		var c invocation
+		if err := c.parse([]string{"task-start", kind, "--new-session"}); (err == nil) != (kind == "ssh-connect") {
+			t.Fatal(kind, err)
 		}
 	}
 }
@@ -27,5 +79,58 @@ func TestParseExplicitActionsOnly(t *testing.T) {
 	var c invocation
 	if err := c.parse(strings.Fields("--actor=cli --device port:x task-start --request-id abc12345 identify")); err != nil || c.options["actor"] != "cli" || c.options["url"] != "https://example.test" || c.options["request_id"] != "abc12345" {
 		t.Fatal(err)
+	}
+}
+
+func TestIdentifyLoginOS(t *testing.T) {
+	for _, prefix := range []string{"task-start identify", "identify"} {
+		var c invocation
+		if err := c.parse(strings.Fields(prefix + " --login-os debian")); err != nil || c.options["login_os"] != "debian" {
+			t.Fatal("identification hint", prefix, err)
+		}
+	}
+	for _, raw := range []string{"task-start ssh-enable --login-os debian", "identify --login-os unsupported", "identify --login-os bianbu --init-boot-marker"} {
+		var c invocation
+		if c.parse(strings.Fields(raw)) == nil {
+			t.Fatal("unexpected login selection", raw)
+		}
+	}
+}
+
+func TestIdentifyLoginSubmission(t *testing.T) {
+	for _, prefix := range []string{"identify", "task-start identify"} {
+		t.Run(prefix, func(t *testing.T) {
+			var inv invocation
+			if e := inv.parse(strings.Fields(prefix + " --login-os debian")); e != nil {
+				t.Fatal(e)
+			}
+			a := stationapi.Attachment{Key: "pending", Connection: "original"}
+			calls := 0
+			api := stationapi.InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/capabilities":
+					io.WriteString(w, `{"api_version":1,"contract":{"name":"decklab-execution","revision":1},
+"tasks":{"identify_login_os_parameter":"login_os","request_dedup":{"supported":true,"persistent":true,"parameter":"request_id","scope":["actor","request_id"],"kinds":["identify"]},
+"request_lookup":{"supported":true,"endpoint":"/api/task","parameter":"request_id"},
+"outcome":{"field":"outcome","independent_of_state":true,"values":["verified","unknown","not-issued","issued","observed","acknowledged"]}}}`)
+				case "/api/task-start":
+					calls++
+					var d fields
+					if err := json.NewDecoder(r.Body).Decode(&d); err != nil || d["connection_id"] != a.Connection || d["kind"] != "identify" || d["login_os"] != "debian" || d["request_id"] == nil {
+						t.Error("missing identification target")
+					}
+					json.NewEncoder(w).Encode(fields{"task": fields{"id": "original-task", "state": "completed", "request_id": d["request_id"], "kind": "identify", "targets": []any{fields{"connection_id": a.Connection}}, "result": fields{"os_id": "ubuntu"}}})
+				default:
+					t.Error("unexpected request", r.URL.Path)
+				}
+			})).Session("Bearer sample", "web", "")
+			data, e := inv.perform(t.Context(), api, a, stationapi.Attachment{}, nil)
+			if e != nil || calls != 1 {
+				t.Fatal(e, calls)
+			}
+			if prefix == "identify" && data["os_id"] != "ubuntu" || prefix != "identify" && data["task"] == nil {
+				t.Error("lost identification result")
+			}
+		})
 	}
 }

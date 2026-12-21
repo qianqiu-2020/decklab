@@ -74,7 +74,7 @@ func (s *Station) terminalPage(ctx context.Context, v view, t terminalRead) obje
 		m := t.shell.page(ctx, t)
 		state, _ := m["terminal_state"].(object)
 		controller, _ := state["controller"].(*stationlease.Controller)
-		m["terminal_writable"] = controller != nil && *controller == t.viewer
+		m["terminal_writable"] = controller != nil && *controller == t.viewer && m["registry_degraded"] != true
 		return m
 	}
 	var p page
@@ -131,6 +131,9 @@ func (s *Station) readTerminal(r request, v view) (object, error) {
 		owner, e := s.ownership(r.ctx, v, true)
 		return object{"operation": v.a.status(), "input_owner": owner}, e
 	case "input-owner":
+		if r.q.Get("scope") != "channel" && (r.q.Has("channel") || r.q.Has("session_name") || r.q.Has("generation")) {
+			return nil, problem(400, "channel selectors require channel scope")
+		}
 		if r.q.Get("scope") == "serial" {
 			// Only a serial input owner may be named in an expected_owner handoff.
 			var owner object
@@ -140,6 +143,36 @@ func (s *Station) readTerminal(r request, v view) (object, error) {
 			return object{"input_owner": owner}, nil
 		}
 		reply := object{"execution_scope": "collector", "cross_platform_exclusive": false}
+		if r.q.Get("scope") == "channel" {
+			channel := r.q.Get("channel")
+			if v.b == nil || !stationlease.ValidChannel(channel) {
+				return nil, problem(400, "choose serial, adb or ssh on an identified board")
+			}
+			name := r.q.Get("session_name")
+			generation, err := number(r.q.Get("generation"), 0, 1, math.MaxInt64)
+			if err != nil || r.q.Has("generation") && (generation == 0 || r.q.Has("session_name")) ||
+				r.q.Has("session_name") && !stationlease.ValidSessionName(channel, name) {
+				return nil, problem(400, "select one valid session_name or generation")
+			}
+			status, err := s.registry.Lease(r.ctx, stationtask.LeaseRequest{
+				Action: "status", Serial: v.serial(), Actor: r.actor, ClientID: r.client, Channel: channel,
+				SessionName: name, ExpectedGeneration: generation, CheckRelease: r.q.Get("check_release") == "1",
+			})
+			if err != nil {
+				return nil, err
+			}
+			reply["input_owner"], reply["channel"] = status.InputOwner, channel
+			if len(status.ChannelOwners) > 0 {
+				reply["channel_owners"] = status.ChannelOwners
+			}
+			if status.BoardOwner != nil {
+				reply["board_owner"] = status.BoardOwner
+			}
+			if status.ReleasedLease != nil {
+				reply["released_lease"] = status.ReleasedLease
+			}
+			return reply, nil
+		}
 		if v.b != nil && r.q.Get("scope") == "board" && r.q.Get("check_release") == "1" {
 			status, err := s.registry.Lease(r.ctx, stationtask.LeaseRequest{
 				Action: "status", Serial: v.serial(), Actor: r.actor, ClientID: r.client,
@@ -153,11 +186,14 @@ func (s *Station) readTerminal(r request, v view) (object, error) {
 				reply["released_lease"] = status.ReleasedLease
 			}
 		} else {
-			owner, err := s.ownership(r.ctx, v, false)
+			status, err := s.owners(r.ctx, v)
 			if err != nil {
 				return nil, err
 			}
-			reply["input_owner"] = owner
+			reply["input_owner"] = status.InputOwner
+			if len(status.ChannelOwners) > 0 {
+				reply["channel_owners"] = status.ChannelOwners
+			}
 		}
 		return reply, nil
 	case "sessions":

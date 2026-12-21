@@ -9,6 +9,7 @@ export interface ImageStoreViewState {
   source: Source;
   streaming: boolean;
   organizationAvailable: boolean;
+  preferOrganization: boolean;
   search: string;
   loading: boolean;
   guided: boolean;
@@ -86,8 +87,9 @@ export function ImageStoreView({state, actions, rows, downloads, history}: {
     h('div', {class:'is-toolbar'},
       h('select', {id:'is-source', 'aria-label':'镜像来源', value:state.source,
         onChange:(event: SelectEvent) => actions.setSource(event.currentTarget.value)},
-        h('option', {value:'public'}, '公开镜像'),
-        h('option', {value:'internal', disabled:!state.organizationAvailable}, '组织镜像'),
+        (state.preferOrganization ? ['internal', 'public'] : ['public', 'internal']).map(id =>
+          h('option', {key:id, value:id, disabled:id === 'internal' && !state.organizationAvailable},
+            id === 'internal' ? '组织镜像' : '公开镜像')),
         h('option', {value:'local', hidden:state.streaming, disabled:state.streaming}, '已下载')),
       h('input', {id:'is-search', type:'text', value:state.search, placeholder:'搜索当前版本', 'aria-label':'搜索镜像',
         onInput:event => actions.setSearch(event.currentTarget.value)}),

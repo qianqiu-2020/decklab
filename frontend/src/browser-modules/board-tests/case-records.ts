@@ -139,19 +139,22 @@ export function createRecords(options:Options) {
     }
     return found.sort((a,b) => Number(b.running)-Number(a.running) || b.time-a.time);
   }
+  function personalPage(data:PlanPage) {
+    if (data.configured && data.personal) return true;
+    stopSelected();
+    plans = [];
+    morePlans = personal = false;
+    platformNote = data.configured ? '请更新工位服务并重新读取个人接入状态。' : '未接入 TitanX，仍可查看本机记录。';
+    return false;
+  }
   async function readPlans(signal:AbortSignal) {
     const next = page+1;
     try {
       const data = await request<PlanPage>(planPath(query ? {plan_id:query} :
         {page:String(next),...(filter==='running' && {status:'running'})}),undefined,{signal});
-      if (signal.aborted || !visible()) return;
-      if (!data.configured) {
-        platformNote = '未接入 TitanX，仍可查看本机记录。';
-        morePlans = false;
-        return;
-      }
+      if (signal.aborted || !visible() || !personalPage(data)) return;
       if (!Array.isArray(data.plans) || !data.plans.every(matchesScope)) throw new Error('返回的计划与当前范围不符。');
-      personal = !!data.personal;
+      personal = true;
       const merged = new Map(plans.map(plan => [plan.plan_id,plan]));
       for (const plan of data.plans) merged.set(plan.plan_id,plan);
       plans = [...merged.values()];
@@ -224,6 +227,7 @@ export function createRecords(options:Options) {
       try {
         const reply = await request<PlanPage>(planPath({plan_id:plan.plan_id}),undefined,{signal:controller.signal});
         if (updating!==controller || !visible()) return;
+        if (!personalPage(reply)) { paint(); return; }
         const next = reply.plans?.find(p => p.plan_id===plan.plan_id && matchesScope(p));
         if (!next) {
           stopSelected();

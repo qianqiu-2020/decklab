@@ -10,6 +10,7 @@ export interface StationAccess extends UpdateAccess, SharingAccess {
   desktop_quick_connect_enabled?: boolean;
   usb_topology_enabled?: boolean;
   internal_image_catalog?: boolean;
+  prefer_internal_images?: boolean;
 }
 
 export function stationAccess(fetch: typeof window.fetch, observe: (access: StationAccess) => void) {

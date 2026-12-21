@@ -6,20 +6,21 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     const fetch = window.fetch.bind(window);
     const scoped = ${scoped};
     const scope = ${JSON.stringify({key:boardKey, serial, connection_id:connection})};
-    const members = Array.from({length:22}, (_, i) => ({id:i+1, name:'接口检查 ' + String(i+1).padStart(2,'0'),
-      code:'CASE-' + (i+1), automated:true, review_status:0, runnable:true, order:i+1, times:2,
+    const catalogue = Array.from({length:22}, (_, i) => ({id:i+1, name:'接口检查 ' + String(i+1).padStart(2,'0'),
+      code:'CASE-' + (i+1), personal:true, automated:true, review_status:2, runnable:true,
+      execution_mode:'script', target:'board', script_sha256:'a'.repeat(64),
       prerequisite:'已准备测试设备', steps:[{command:'echo ready',expected:'ready'}]}));
-    const fixture = window.teamFixture = {queries:[], starts:[], confirmations:[], denied:[], access:false, personal:scoped, localRuns:[]};
+    const fixture = window.teamFixture = {queries:[], starts:[], confirmations:[], denied:[], access:false, localRuns:[]};
     const previous = '9'.repeat(32);
     if (!scoped) sessionStorage.setItem('decklab-visual-run:' + scope.serial, previous);
-    const visual = {...members[0], name:'画板绘制直线', personal:true, execution_mode:'ai_visual',
+    const visual = {...catalogue[0], name:'画板绘制直线', script_sha256:undefined, execution_mode:'ai_visual',
       review_status:2, reviewed:true, target:'desktop', desktop_access:'allowed', visual_sha256:'b'.repeat(64),
       steps:[{command:'打开画板',expected:'画板已打开'},{command:'选择画笔',expected:'画笔可用'},
         {command:'画一条线',expected:'出现直线'}]};
     const login = {id:'SIGN-IN',session:'login',title:'登录桌面',login_action:'sign-in'};
     let local;
     const task = {id:'team-fixture', kind:'team-plan', state:'completed', progress:{total:2},
-      result:{source:'titanx', case_name:members[21].name, completed_rounds:2, platform_device:'test-board',
+      result:{source:'titanx', personal:true, case_name:catalogue[21].name, completed_rounds:2, platform_device:'test-board',
         platform_task_id:19, recent_rounds:[{round:2,status:'passed'}]}};
     window.confirm = text => { fixture.confirmations.push(text); return true; };
     window.fetch = (input, options) => {
@@ -47,10 +48,11 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
         if (scoped && params.view === 'authoring' && params.action === 'script')
           return Promise.resolve(Response.json({found:true,case_code:params.case_code,engine:'shell',target:'pc',
             content:'echo sample',content_sha:'a'.repeat(64)}));
-        if (scoped && params.view !== 'groups' && (!['cases','detail','round','plans','personal-logs'].includes(params.view)
+        if (['groups','members','retry'].includes(params.view)) return deny();
+        if (scoped && (!['cases','detail','round','plans','personal-logs'].includes(params.view)
             || Object.entries(scope).some(([key,value]) => params[key] !== value))) return deny();
         if (params.view === 'plans') return Promise.resolve(Response.json({
-          configured:true, personal:fixture.personal, mapped:true, plans:[], has_more:false}));
+          configured:true, personal:true, mapped:true, plans:[], has_more:false}));
         if (params.view === 'personal-logs') {
           if (Object.entries(scope).some(([key,value]) => params[key] !== value)) return deny();
           if (fixture.logFailure) return Promise.resolve(Response.json({error:fixture.logFailure}, {status:502}));
@@ -65,28 +67,26 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
           if (params.plan_id === '73') return Promise.resolve(Response.json({...history, plan_id:'72'}));
           return Promise.resolve(Response.json(history));
         }
-        if (params.view === 'groups') return Promise.resolve(Response.json({configured:true,
-          personal:fixture.personal, groups:fixture.personal ? [] : [{id:3,name:'接口回归'}]}));
-        if (params.view === 'members') return Promise.resolve(Response.json({configured:true,members}));
         if (params.view === 'detail') {
           if ((fixture.visual || scoped) && params.id === '1')
             return Promise.resolve(Response.json({mapped:true, case:{...visual,...fixture.override}}));
-          const data = {mapped:true,case:members[Number(params.id)-1]};
+          const data = {mapped:true,case:catalogue[Number(params.id)-1]};
+          if (fixture.legacyDetail) data.case = {...data.case,personal:false};
           if (params.id === '21') return new Promise(resolve => {
             fixture.finishPreviousDetail = () => resolve(Response.json(data));
           });
           return Promise.resolve(Response.json(data));
         }
-        if (params.view === 'retry') {
-          return Promise.resolve(Response.json({mapped:true,case:members[21],retry_of:{...params,round:3},
-            adb_receipts:[{id:'fixture-old-adb',round:3,state:'failed',exit_code:2,command_id:'original-command'}]}));
-        }
         if (params.view === 'round') return Promise.resolve(Response.json({round:{},commands:[],logs:[]}));
         if (fixture.catalogueFailure) return Promise.resolve(Response.json({error:'用例列表读取失败'}, {status:502}));
-        const result = {configured:true,personal:fixture.personal,page:Number(params.page),page_size:2,total:4,
-          cases:fixture.visual ? [visual, members[1]] : members.slice(0,2)};
+        const items = fixture.visual ? [visual, catalogue[1]] :
+          params.name === '22' ? [catalogue[21]] : params.name === '第二次' ? catalogue.slice(0,4) : catalogue;
+        const size = scoped || params.name === '第二次' ? 2 : 20;
+        const page = Number(params.page);
+        const result = {configured:true,personal:!fixture.legacyList,page,page_size:size,total:items.length,
+          cases:items.slice((page-1)*size,page*size)};
         if (params.name === '第一次') return new Promise(resolve => {
-          fixture.finishPreviousSearch = () => resolve(Response.json({...result,cases:[members[7]]}));
+          fixture.finishPreviousSearch = () => resolve(Response.json({...result,cases:[catalogue[7]]}));
         });
         return Promise.resolve(Response.json(result));
       }
@@ -129,7 +129,6 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
       }
       if (url.pathname === '/api/task-start') {
         fixture.starts.push(JSON.parse(options.body));
-        task.result.personal = !!fixture.personal;
         return Promise.resolve(Response.json({task}));
       }
       if (url.pathname === '/api/task' && url.searchParams.get('id') === task.id)
@@ -193,8 +192,17 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     return {maintenance_catalogue:true, station_settings_hidden:true, exact_team_scope:true, scoped_task_receipt:true};
   }
   await evaluate(`teamNode('tab').click();`);
-  await until(() => evaluate(`Boolean(teamNode('group').querySelector('option[value="3"]')) &&
+  await until(() => evaluate(`!teamNode('group') &&
     teamNode('status').textContent.includes('1 / 2')`), 'initial team catalogue');
+  await evaluate(`teamFixture.legacyList = true; teamSearch('旧目录');`);
+  await until(() => evaluate(`teamNode('status').textContent.includes('更新工位服务') &&
+    !teamNode('list').querySelector('button') && !document.getElementById('team-new')`), 'unsupported catalogue is not actionable');
+  await evaluate(`teamFixture.legacyList = false; teamSearch('');`);
+  await until(() => evaluate(`teamNode('list').querySelectorAll('button').length === 20`), 'personal catalogue restored');
+  await evaluate(`teamFixture.legacyDetail = true; teamNode('list').querySelector('button').click();`);
+  await until(() => evaluate(`teamNode('detail').textContent.includes('更新工位服务') &&
+    !teamNode('detail').querySelector('form') && !teamFixture.starts.length`), 'unsupported details cannot launch a plan');
+  await evaluate('delete teamFixture.legacyDetail');
   await evaluate(`window.originalSearch = teamNode('name'); teamNode('name').focus();
     teamSearch('第一次'); teamSearch('第二次');`);
   await until(() => evaluate(`teamNode('list').textContent.includes('接口检查 01') &&
@@ -206,7 +214,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await until(() => evaluate(`teamNode('status').textContent.includes('2 / 2')`), 'server page two');
   assert.ok(await evaluate(`teamFixture.queries.some(q => q.name === '第二次' && q.page === '2')`));
 
-  await evaluate(`teamFixture.personal = true; teamSearch('个人');`);
+  await evaluate(`teamSearch('个人');`);
   const logs = "document.querySelector('#case-record-logs .tx-personal-logs')";
   await until(() => evaluate("!teamNode('group')"), 'personal catalogue');
   await evaluate("document.getElementById('board-tests-show-runs').click()");
@@ -259,25 +267,23 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await evaluate(`logRequest('74')`);
   await until(() => evaluate(`logsPanel.textContent.includes('查看本次日志需要原 TitanX 个人接入') && !logsPanel.querySelector('select')`),
     'disconnected personal profile ends loading');
-  await evaluate(`document.getElementById('board-tests-catalogue-tab').click();teamFixture.personal = false; teamSearch('');`);
-  await until(() => evaluate(`!${logs} && Boolean(teamNode('group'))`), 'leave personal log view');
-  await evaluate(`teamSearch(''); teamNode('group').value = '3';
-    teamNode('group').dispatchEvent(new Event('change',{bubbles:true}));`);
-  await until(() => evaluate(`teamNode('status').textContent.includes('22 项用例')`), 'group members');
+  await evaluate(`document.getElementById('board-tests-catalogue-tab').click(); teamSearch('');`);
+  await until(() => evaluate(`!${logs} && !teamNode('group') &&
+    teamNode('status').textContent.includes('22 项用例')`), 'return to catalogue');
   assert.equal(await evaluate(`teamNode('list').querySelectorAll('button').length`), 20);
   await evaluate(`teamSearch('22');`);
   await until(() => evaluate(`teamNode('list').querySelectorAll('button').length === 1 &&
-    teamNode('list').textContent.includes('接口检查 22')`), 'group name filter');
+    teamNode('list').textContent.includes('接口检查 22')`), 'catalogue name filter');
   await evaluate(`teamSearch('');`);
-  await until(() => evaluate(`teamNode('list').querySelectorAll('button').length === 20`), 'group filter cleared');
+  await until(() => evaluate(`teamNode('list').querySelectorAll('button').length === 20`), 'catalogue filter cleared');
   await evaluate(`teamNode('next').click()`);
   await until(() => evaluate(`teamNode('status').textContent.includes('2 / 2') &&
-    teamNode('list').querySelectorAll('button').length === 2`), 'group page two');
+    teamNode('list').querySelectorAll('button').length === 2`), 'catalogue page two');
   await evaluate(`const buttons = teamNode('list').querySelectorAll('button');
     buttons[0].click(); buttons[1].click();`);
   await until(() => evaluate(`teamNode('detail').querySelector('h3')?.textContent === '接口检查 22'`), 'latest team detail');
   await evaluate(`teamFixture.finishPreviousDetail()`);
-  assert.ok(await evaluate(`teamNode('list').querySelector('[aria-current]').textContent.includes('顺序 22 · 2 次') &&
+  assert.ok(await evaluate(`teamNode('list').querySelector('[aria-current]').textContent.includes('CASE-22') &&
     teamNode('detail').textContent.includes('评审') && teamNode('detail').textContent.includes('echo ready') &&
     teamNode('detail').querySelector('h3').textContent === '接口检查 22'`));
   assert.deepEqual(await evaluate(`(() => {
@@ -306,28 +312,12 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await until(() => evaluate(`!document.getElementById('board-tests-dialog').open &&
     location.hash.includes('record=321')`), 'retry link selected');
   await evaluate(`document.getElementById('b-board-tests').click();`);
-  await until(() => evaluate(`teamNode('detail').textContent.includes('第 3 轮失败') &&
-    teamNode('detail').querySelector('button[type="submit"]')?.textContent.includes('复测')`), 'deep-linked retry');
-  assert.ok(await evaluate(`teamNode('detail').querySelector('details').textContent
-    .includes('第 3 轮 · 退出码 2 · original-command')`));
-  assert.deepEqual(await evaluate(`(() => {
-    const {plan_id,job_id,record_id,key,serial,connection_id} = teamFixture.queries.find(q => q.view === 'retry');
-    return [plan_id,job_id,record_id,key,serial,connection_id];
-  })()`), ['123','job_1','321',boardKey,serial,connection]);
-  await evaluate(`(() => {
-    const form = teamNode('detail').querySelector('form');
-    form.elements.namedItem('rounds').value = '101'; form.requestSubmit();
-    form.elements.namedItem('rounds').value = '3'; form.requestSubmit(); form.requestSubmit();
-  })()`);
-  await until(() => evaluate(`teamFixture.starts.length === 2`), 'verified retry submitted');
-  const {request_id: retryRequest, client_id: retryClient, ...retry} = await evaluate('teamFixture.starts[1]');
-  assert.ok(retryRequest && retryRequest !== request_id);
-  assert.equal(retryClient, await evaluate('teamFixture.starts[0].client_id'));
-  assert.deepEqual(retry, {key:boardKey, serial, connection_id:connection, kind:'board-test',
-    source:'titanx', case:22, rounds:3, retry:{plan_id:'123',job_id:'job_1',record_id:'321'}});
+  await until(() => evaluate(`teamNode('detail').textContent.includes('旧复测链接已停用')`), 'legacy link is read-only');
+  assert.ok(await evaluate(`!teamNode('detail').querySelector('form') && teamFixture.starts.length === 1 &&
+    !teamFixture.starts[0].retry && !teamFixture.queries.some(q => ['groups','members','retry'].includes(q.view))`));
   await evaluate(`document.getElementById('board-tests-close').click();
     history.replaceState(null, '', ${JSON.stringify('#device='+serial)});
-    teamFixture.personal = true; teamFixture.catalogueFailure = true;`);
+    teamFixture.catalogueFailure = true;`);
   await until(() => evaluate(`!document.getElementById('board-tests-dialog').open`), 'retry view closed');
   await evaluate(`document.getElementById('b-board-tests').click(); teamNode('tab').click();`);
   await until(() => evaluate("teamNode('status').textContent.includes('用例列表读取失败')"), 'catalogue unavailable');
@@ -430,6 +420,6 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   assert.equal(await evaluate('teamFixture.starts.at(-1).visual_sha256'),localRuns[0].visual_sha256);
   assert.deepEqual(await evaluate('[teamFixture.starts.length,teamFixture.localRuns.length]'),[previousStarts+1,3]);
   return {same_visual_definition:true, local_step_outcomes:true, local_login_separate:true, local_lost_reply:true,
-    personal_job_and_round_logs:true, personal_receipt_link:true, server_and_group_paging:true, stale_list_and_detail_ignored:true, exact_team_scope:true,
-    acknowledged_launch_clears_request:true, next_launch_available:true, retry_submission:true};
+    personal_job_and_round_logs:true, personal_receipt_link:true, server_paging:true, stale_list_and_detail_ignored:true, exact_team_scope:true,
+    acknowledged_launch_clears_request:true, next_launch_available:true, retired_retry_blocked:true};
 };

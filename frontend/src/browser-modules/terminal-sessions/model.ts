@@ -11,6 +11,7 @@ export interface Session {
   label?: string;
   log_error?: string;
   persistent?: boolean;
+  dedicated?: boolean;
   terminal_state?: TerminalState;
   archive?: ArchiveSource;
 }

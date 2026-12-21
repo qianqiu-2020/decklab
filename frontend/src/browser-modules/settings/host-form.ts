@@ -118,10 +118,8 @@ function LoginDefaults({view, controls, onChange}: DraftProps & {controls: Compo
       controls));
 }
 
-function GroupPart({view, group, part, onChange, onOpenTitanX, onCopyPassword}: DraftProps & {
-  group: string;
+function GroupPart({view, part, onChange, onCopyPassword}: DraftProps & {
   part: SettingPart;
-  onOpenTitanX?: () => void;
   onCopyPassword?: () => void;
 }) {
   const [title, names, collapsed, docsToShow] = part;
@@ -133,8 +131,6 @@ function GroupPart({view, group, part, onChange, onOpenTitanX, onCopyPassword}: 
   const controls = h('div', {className:'settings-grid'}, fields.map(field => h(FieldControl, {key:field.name, view, field, onChange})));
   return h(collapsed ? 'details' : 'section', {className:'settings-group'},
     h(collapsed ? 'summary' : 'h4', null, title),
-    group === 'access' && names.includes('TEAM_CATALOGUE_URL') && onOpenTitanX
-      ? h('button', {type:'button', onClick:onOpenTitanX}, 'TitanX 工位接入') : null,
     fields.some(field => sizeFields.has(field.name)) ? h('p', null, '容量可直接填写为 512 MiB 或 1.5 GiB。') : null,
     title === '组织镜像' ? h('p', null, '浏览地址用于列出镜像，下载地址用于获取文件。两个地址都使用 HTTPS，并以 / 结尾。') : null,
     title === '登录默认值' ? h(LoginDefaults, {view, controls, onChange}) : controls,
@@ -160,6 +156,9 @@ export function HostPage({view, group, onChange, onOpenTitanX, onOpenWiring, onO
       h('div', null, h('strong', null, '工位接线'), h('small', null, '将控制器槽位绑定到开发板，用于复位和进入下载模式。')),
       h('button', {type:'button', onClick:onOpenWiring}, '管理接线'),
       onOpenWiringGuide ? h('button', {type:'button', onClick:onOpenWiringGuide}, '初始化向导') : null) : null,
+    id === 'access' && onOpenTitanX && h('section', {className:'settings-group'},
+      h('h4', null, 'TitanX 团队用例'),
+      h('button', {type:'button', onClick:onOpenTitanX}, 'TitanX 工位接入')),
     groupParts(group, view.fields).map(part => h(GroupPart, {
-      key:part[0], view, group:id, part, onChange, onOpenTitanX, onCopyPassword})));
+      key:part[0], view, part, onChange, onCopyPassword})));
 }

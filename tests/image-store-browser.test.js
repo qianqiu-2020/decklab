@@ -15,7 +15,7 @@ const tree = {
   '':[directory('k3','')],
   'k3/':[directory('version','k3/'),directory('daily','k3/')],
   'k3/version/':[directory('bianbu','k3/version/'),directory('debian','k3/version/')],
-  'k3/version/bianbu/':[directory('v4.0.8','k3/version/bianbu/'),directory('v4.0.10','k3/version/bianbu/')],
+  'k3/version/bianbu/':['v4.0rc2', 'v4.0.8', 'v4.0rc11', 'v4.0.10', 'v4.0'].map(name => directory(name, 'k3/version/bianbu/')),
   'k3/version/bianbu/v4.0.10/':[image('Bianbu-LXQt-K3-v4.0.10.tar.gz'),image('Bianbu-LXQt-UEFI-K3-v4.0.10.tar.gz'),image('Bianbu-Minimal-K3-v4.0.10.tar.gz'),image('unsupported.img.gz')],
   'k3/version/bianbu/v4.0.8/':[image('Bianbu-LXQt-K3-v4.0.8.tar.gz')],
   'k3/version/debian/':[image('Debian-13-GNOME-K3-202611161345.tar.gz')],
@@ -29,6 +29,7 @@ const bootstrap = `
 DeckLabI18n.setLocale('zh-CN');
 const $ = id => document.getElementById(id);
 window.store = DeckLabImageStore.create({byId:$,fetch:window.fetch,formatBytes:DeckLabUI.formatBytes});
+store.setOrganizationAvailable(true, true);
 store.open(); window.fixtureReady=true;
 `;
 const scripts = ['static/i18n.js','static/ui-common.js','vendor/preact/preact.umd.js','static/tasks.js','static/image-store.js'];
@@ -74,6 +75,12 @@ let chrome,ws;
   await rpc('Emulation.setDeviceMetricsOverride',{width:1280,height:960,deviceScaleFactor:1,mobile:false});
   await until('window.fixtureReady && !document.getElementById("is-refresh").disabled');
   await until('document.getElementById("is-list").textContent.includes("v4.0.10")');
+  assert.deepEqual(await evaluate('[...document.querySelectorAll("#is-version option")].map(option=>option.textContent)'),
+    ['v4.0.10 · 最新', 'v4.0.8', 'v4.0', 'v4.0rc11', 'v4.0rc2']);
+  assert.equal(await evaluate('document.querySelector("#is-source").value'), 'internal');
+  assert.equal(await evaluate('document.querySelector("#is-source option").value'), 'internal');
+  await evaluate('document.querySelector("#is-source").value="public";document.querySelector("#is-source").dispatchEvent(new Event("change"))');
+  await until('!document.getElementById("is-refresh").disabled && document.getElementById("is-list").textContent.includes("v4.0.10")');
   assert.equal(await evaluate('document.getElementById("is-list").textContent.includes("unsupported.img")'),false);
   assert.ok(!visited.includes('k3/version/bianbu/v4.0.8/'));
   assert.ok(!visited.includes('k3/daily/20261116/'));
@@ -105,6 +112,7 @@ let chrome,ws;
   await evaluate('document.querySelector("#is-search").value="Cloud";document.querySelector("#is-search").dispatchEvent(new Event("input"));document.querySelector("#is-close").click()');
   await rpc('Page.reload');
   await until('window.fixtureReady && !document.getElementById("is-refresh").disabled && document.getElementById("is-list").textContent.includes("Debian-13-Cloud")');
+  assert.equal(await evaluate('document.querySelector("#is-source").value'), 'public');
   assert.equal(await evaluate('document.getElementById("is-search").value'),'Cloud');
   assert.equal(await evaluate('document.getElementById("is-version").value'),'day:20261117');
   await evaluate('document.querySelector("#is-search").value="";document.querySelector("#is-search").dispatchEvent(new Event("input"))');

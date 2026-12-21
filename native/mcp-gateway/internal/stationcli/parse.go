@@ -16,6 +16,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationlease"
 )
 
 type fields = stationapi.Object
@@ -210,8 +211,20 @@ func (c *invocation) parse(args []string) error {
 	if c.action == "send" && c.has("file") == c.has("text") {
 		return errors.New("use exactly one of --text or --file")
 	}
+	if c.action == "input-owner" && c.has("session_name") && !stationlease.ValidSessionName(c.options["channel"], c.options["session_name"]) {
+		return errors.New("--session-name requires --channel adb or ssh and a valid session name")
+	}
+	if c.action == "task-start" && c.has("new_session") && c.options["kind"] != "ssh-connect" {
+		return errors.New("--new-session requires ssh-connect")
+	}
+	if c.has("login_os") && (c.has("init_boot_marker") || c.action == "task-start" && c.options["kind"] != "identify") {
+		return errors.New("--login-os requires identify without --init-boot-marker")
+	}
 	if c.action == "boot-log" && c.has("latest") == c.has("id") {
 		return errors.New("use exactly one of --latest or --id")
+	}
+	if c.action == "task" && c.has("commands_limit") && (c.integer("commands_limit") < 1 || c.integer("commands_limit") > 100) {
+		return errors.New("--commands-limit must be between 1 and 100")
 	}
 	return nil
 }
