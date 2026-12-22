@@ -67,11 +67,25 @@ module.exports = async function identityAssociation({evaluate, rpc, out, fixture
   const closed = () => wait('!' + dialog + '.open', 'association prompt did not close');
   await select(board.key);
 
+  // A change in the measured host also tells the serial shell to resize.
+  const terminalBox = () => evaluate(`(() => {
+    const r = ${id('d-term')}.getBoundingClientRect();
+    return [r.x, r.y, r.width, r.height];
+  })()`);
+  await wait('!!document.querySelector("#d-term .xterm-screen")', 'terminal not ready');
+  const before = await terminalBox();
+  assert.ok(before[3] > 0);
   const invalid = nextTask();
   await evaluate(identify);
+  await invalid.received();
+  assert.deepEqual(await terminalBox(), before, 'identification progress must not take space from the terminal');
   await invalid.respond(rejected('offer lacks a serial', {...offer('invalid-offer'), serial:''}));
   await wait(status + '.textContent.includes("offer lacks a serial")', 'rejection not visible');
   assert.equal(await evaluate(dialog + '.open'), false);
+  assert.deepEqual(await terminalBox(), before, 'identification failure must not resize the terminal');
+  await evaluate(`${id('terminal-notice-close')}.querySelector('button').click()`);
+  assert.equal(await evaluate(status + '.textContent'), '');
+  assert.deepEqual(await terminalBox(), before, 'dismissing a notice must not resize the terminal');
 
   await open('first-offer');
   assert.deepEqual(await evaluate(`[document.activeElement.id, ${dialog}.matches(':modal'),
@@ -150,6 +164,7 @@ module.exports = async function identityAssociation({evaluate, rpc, out, fixture
   assert.doesNotMatch(await evaluate(status + '.textContent'), /识别完成/);
 
   await select(board.key);
+  const pendingBox = await terminalBox();
   await open('accepted-view');
   await check(); await explain(reason);
   const completed = nextTask();
@@ -175,6 +190,7 @@ module.exports = async function identityAssociation({evaluate, rpc, out, fixture
       && ${status}.textContent.includes('识别完成')`, 'successful confirmation did not open the archived board');
     assert.equal(await evaluate(id('d-dev') + '.textContent'), board.dev,
       'receipt must select the live serial port even when the historical record was listed first');
+    assert.deepEqual(await terminalBox(), pendingBox, 'associating this connection keeps its terminal viewport');
   } finally {
     await evaluate('resumeIdentityDirectory(); delete window.resumeIdentityDirectory');
   }
@@ -194,6 +210,7 @@ module.exports = async function identityAssociation({evaluate, rpc, out, fixture
   fixtures.push(board, archive);
   await wait(`!!document.querySelector('#grid [data-key="${board.key}"]')`, 'second pending fixture did not appear');
   await select(board.key);
+  const pollFirstBox = await terminalBox();
   await open('directory-before-receipt');
   await check(); await explain(reason);
   const pollFirst = nextTask();
@@ -211,5 +228,6 @@ module.exports = async function identityAssociation({evaluate, rpc, out, fixture
   await pollFirst.respond({state:'completed', result:{ok:true, identified:true, device_key:archive.key, serial:archive.serial}});
   await wait(`${id('d-name')}.textContent === ${JSON.stringify(archive.key)}
     && ${status}.textContent.includes('识别完成')`, 'receipt did not finish the board already promoted on the same connection');
+  assert.deepEqual(await terminalBox(), pollFirstBox, 'a directory update before the receipt keeps the terminal viewport');
   await evaluate('identityStatusObserver.disconnect(); delete window.identityStatusObserver; delete window.identityStatusChanges');
 };

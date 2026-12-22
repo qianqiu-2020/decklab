@@ -28,6 +28,8 @@ function TerminalSurface({attach}: {attach(host: HTMLDivElement | null): void}) 
 function create(options: Options) {
   var $ = options.byId, fetch = options.fetch;
   const host = $('d-term'), sizeNotice = $('d-size-status'), loadingNotice = $('d-loading-status');
+  mount(h('button', {type:'button', class:'icon-button', 'aria-label':'关闭终端提示', title:'关闭终端提示',
+    onClick:() => showTerminalStatus('')}, '×'), $('terminal-notice-close'));
   let view: View | null = null;
   let stopReading: (() => void) | undefined;
   const client = createSessionClient(fetch);

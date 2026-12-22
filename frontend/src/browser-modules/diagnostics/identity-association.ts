@@ -117,8 +117,12 @@ function create(options: Options) {
       if (receipt.serial !== undefined || receipt.ips !== undefined) {
         if (receipt.device_key) options.adopt(selection.view, receipt.device_key, receipt.serial);
         options.showInfo(receipt);
-        showTerminalStatus(receipt.identified === false
-          ? ' 探测完成；尚未绑定设备身份，终端和 AI 共享可继续使用' : ' 识别完成');
+        if (receipt.identified === false) {
+          showTerminalStatus(' 探测完成；尚未绑定设备身份，终端和 AI 共享可继续使用');
+        } else {
+          const currentNotice = showTerminalStatus(' 识别完成');
+          window.setTimeout(() => { if (currentNotice()) showTerminalStatus(''); }, 3000);
+        }
       } else {
         showTerminalStatus(' 完成：ssh d=' + (receipt.sshd || '?'));
       }

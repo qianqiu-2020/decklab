@@ -5770,6 +5770,8 @@ test('queued serial identification shows the first probe update promptly and the
   read().resolve({task:{...task, state:'completed', result:{ok:true, serial:'BOARD-A'}}});
   await drain();
   assert.match(h.get('d-status').textContent, /识别完成/);
+  h.fire(h.timer(3000)[0]);
+  assert.equal(h.get('d-status').textContent, '', 'success leaves the terminal unobscured');
   assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 1);
 });
 
@@ -5782,6 +5784,10 @@ test('durable identify resumes polling after network failure without starting ag
   h.take('/api/task').resolve({task: {id: 'durable', state: 'completed', result: {ok: true, serial: 'SN-A'}}});
   await drain();
   assert.ok(h.get('d-status').textContent.includes('识别完成'));
+  const timeout = h.timer(3000)[0];
+  h.showTerminalStatus('后续操作失败');
+  h.fire(timeout);
+  assert.equal(h.get('d-status').textContent, '后续操作失败', 'an old timeout cannot clear a newer notice');
   assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 1);
 });
 

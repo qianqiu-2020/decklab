@@ -1948,6 +1948,7 @@
     '已回读原会话确认': 'Confirmed by reading the original session',
     '交接终端输入权': 'Transfer terminal input control',
     '识别完成': 'Board identified',
+    '关闭终端提示': 'Dismiss terminal notice',
     '关联已有设备档案': 'Link existing board archive', '当前串口': 'Current serial port', '已有档案': 'Existing archive', '最近连接': 'Last connected',
     '当前编号曾发生冲突。请核实此连接对应的开发板与已有档案属于同一块硬件。': 'This serial number previously conflicted. Verify that this connection and the existing archive belong to the same physical board.',
     '确认后将重新读取板载编号，保留原标签，并把本次连接的日志关联到该档案。仍有其他在线串口报告相同编号时会拒绝关联。': 'Confirmation reads the board identity again, keeps its label and links this connection to its archive. Linking is refused if another online port reports the same number.',

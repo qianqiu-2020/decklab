@@ -15,9 +15,9 @@ module.exports = async function ({evaluate, rpc, out, identifyPosts, identifyRep
   })()`);
   await evaluate("document.getElementById('b-serial-identify').click()");
   assert.ok(await inDialog(`return dialog.open && button('开始识别').disabled &&
-    !dialog.querySelector(':checked') && dialog.innerText.includes('COM17');`));
+    !dialog.querySelector('input:checked') && dialog.innerText.includes('COM17');`));
   await inDialog("button('选择全部待识别串口').click()");
-  assert.equal(await inDialog("return dialog.querySelectorAll(':checked').length"), 2);
+  assert.equal(await inDialog("return dialog.querySelectorAll('input:checked').length"), 2);
   await shot('selection');
   for (let i = 0; i < 2; ++i) {
     identifyReplies.push(reply => {

@@ -946,8 +946,11 @@ async function until(check, description) {
   await evaluate('document.querySelector("#ft-review-dialog").close()');
   await evaluate('document.querySelector("#ft-close").click()');
   // Start via the real UI, then reload the page and recover server-owned history.
+  await evaluate('DeckLabUI.showTerminalStatus(""); void 0');
+  const beforeIdentify = await bounds('#d-term');
   await evaluate('document.querySelector("#b-identify").click()');
   await until(() => evaluate('document.querySelector("#d-status").textContent.includes("识别完成")'), 'background identification');
+  assert.deepEqual(await bounds('#d-term'), beforeIdentify, 'identifying a board keeps the terminal viewport');
   await evaluate('document.querySelector("#b-tasks").click()');
   await until(() => evaluate('document.querySelector("#d-tasks").textContent.includes("已完成")'), 'persisted task result');
   await evaluate('Array.from(document.querySelector("#d-tasks").firstElementChild.querySelectorAll("button")).find(b => b.textContent === "任务详情").click()');

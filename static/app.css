@@ -339,18 +339,24 @@
     border-radius:12px;overflow:hidden;box-shadow:var(--shadow)}
   .detail .hd{display:flex;align-items:center;gap:16px;padding:10px 14px;
     border-bottom:1px solid var(--line);flex-wrap:wrap;background:var(--surface)}
-  .board-heading{display:flex;align-items:center;gap:10px;min-width:0;flex-wrap:wrap}
+  /* Wrap the two groups based on available space, not on which serial number
+     and actions the latest identification made available. */
+  .board-heading,.detail .hd .sp{display:flex;align-items:center;min-width:0;
+    white-space:nowrap;overflow-x:auto;scrollbar-width:none}
+  .board-heading{flex:1 1 22rem;gap:8px}
+  .detail .hd .sp{flex:1 1 38rem;justify-content:safe flex-end;gap:3px;scroll-padding-inline-end:36px}
+  .hd :where(button,.board-operations,#d-dev,#d-key){flex:none;white-space:nowrap}
   .detail .hd .nm{font-family:inherit;font-weight:650;font-size:16px;letter-spacing:-.02em}
   .board-heading #d-name{padding:2px 0;border-radius:0;border-bottom:1px dashed var(--line-strong);color:var(--ink)}
   .board-heading #d-name:hover{border-color:var(--accent);background:transparent;color:var(--accent)}
   .detail .hd .k{font-family:var(--font-mono);font-size:11px;color:var(--ink-3)}
   .detail .hd #d-dev{padding:2px 6px;background:var(--surface-2);border-radius:4px;color:var(--ink-2)}
-  .detail .hd #d-key{font-size:10px;color:var(--ink-3);max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .detail .hd .sp{margin-left:auto;display:flex;align-items:center;gap:3px;flex-wrap:wrap}
+  .detail .hd #d-key{font-size:10px;color:var(--ink-3)}
   .board-operations{display:flex;align-items:center;gap:3px}
   .detail .hd #b-identify{border-color:var(--accent-line);color:var(--accent);
     background:var(--accent-soft)}
-  .detail .hd #b-close{border-color:transparent;background:transparent}
+  .detail .hd #b-close{position:sticky;inset-inline-end:0;border-color:transparent;
+    background:var(--surface);box-shadow:-5px 0 4px var(--surface)}
   button{font-family:inherit;font-size:12px;font-weight:500;cursor:pointer;border-radius:6px;
     display:inline-flex;align-items:center;justify-content:center;gap:6px;
     padding:6px 10px;border:1px solid transparent;background:transparent;color:var(--ink-2);
@@ -403,7 +409,7 @@
   .terminal-tools #terminal-search-status{font:11.5px var(--font-mono);color:var(--ink-3);white-space:nowrap}
   .terminal-status{flex:none;padding:5px 14px;color:var(--ink-2);font-size:11px;background:var(--accent-soft);border-bottom:1px solid var(--line)}
   .terminal-status:empty{display:none}
-  .terminal-status button,#board-control-status button{margin-inline-start:8px;padding:2px 6px;color:var(--accent);font-size:inherit}
+  .terminal-status button,#d-status button,#board-control-status button{margin-inline-start:8px;padding:2px 6px;color:var(--accent);font-size:inherit}
   #board-control-dialog{width:min(420px,calc(100vw - 28px))}
   #board-control-actions:not(:has(>button:not([hidden]))){display:none}
   #board-control-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px}
@@ -415,7 +421,7 @@
   .board-control-route{color:var(--ink-2);font-size:11px;line-height:1.35;overflow-wrap:anywhere}
   .board-control-verify{display:flex;align-items:center;gap:6px;margin-top:12px;font-size:13px}
   #board-control-status:empty{display:none}
-  .console-layout{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;min-height:0;flex:1;overflow:hidden}
+  .console-layout{position:relative;display:grid;grid-template-columns:minmax(0,1fr);min-width:0;min-height:0;flex:1;overflow:hidden}
   .console-layout.records-open{grid-template-columns:minmax(0,1fr) clamp(300px,var(--records-width,var(--records-default,360px)),calc(100% - 260px))}
   .console-layout:has(#record-panel-logs:not([hidden]) #boot-search-results:not([hidden])){--records-default:612px}
   .records-resize{display:none;grid-area:1/2;z-index:4;justify-self:start;width:9px;margin-inline-start:-4px;
@@ -424,10 +430,22 @@
   .records-open>.records-resize{display:block}
   .console-layout.records-open>.records{grid-area:1/2}
   .console-main{position:relative;min-width:0;min-height:0;display:flex;flex-direction:column}
+  /* In-flow notices would resize the serial terminal. Anchor to its grid cell
+     so notices also survive when phone history hides the terminal itself. */
+  .terminal-notices{position:absolute;grid-area:1/1/2/2;z-index:5;inset-block-start:8px;inset-inline-end:24px;
+    display:flex;flex-direction:column;align-items:flex-end;gap:6px;pointer-events:none;
+    max-width:min(34rem,calc(100% - 36px));max-height:calc(100% - 16px)}
+  .terminal-message{display:flex;align-items:flex-start;max-width:100%;min-height:0;pointer-events:auto;
+    background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:6px;box-shadow:var(--shadow)}
+  .terminal-message:has(>#d-status:empty){display:none}
+  #d-status{min-width:0;max-height:min(10rem,20vh);overflow:auto;overflow-wrap:anywhere;
+    padding:6px 3px 6px 10px;font-size:12px;line-height:18px}
+  #terminal-notice-close button{height:30px;font-size:17px}
   .terminal-size-status{position:absolute;z-index:5;inset-block-start:8px;inset-inline-end:24px;
     max-width:calc(100% - 36px);pointer-events:none;padding:5px 9px;border:1px solid var(--line);
     border-radius:6px;background:var(--surface);color:var(--ink);font-size:12px;box-shadow:var(--shadow)}
   .terminal-size-status:empty{display:none}
+  .terminal-notices>.terminal-size-status{position:static;max-width:100%}
   .terminal-loading-status{inset:0;margin:auto;width:fit-content;height:fit-content}
   .terminal-clipboard-status{inset-block-start:auto;inset-block-end:52px}
   .terminal-paste-field{position:fixed;inset-block-start:22%;left:50%;transform:translateX(-50%);z-index:99;
@@ -1292,7 +1310,6 @@
   .workspace.selected>.detail{border:0;border-radius:0;box-shadow:none}
   .workspace.selected .directory-columns,#b-device-pane{display:none}
   .records-title{background:var(--surface)}
-  .detail .hd .board-heading{gap:8px}
   .terminal-search-tools,.action-menu{border-radius:6px}
   @media(min-width:1001px){
     .workspace.selected>.device-pane{padding:12px 8px;border:0;border-right:1px solid var(--line-strong);border-radius:0}
@@ -1366,10 +1383,11 @@
     .workspace.selected .dev .r1{flex-shrink:0}
     .workspace.selected .dev>.device-activity,.workspace.selected .dev .meta,.workspace.selected .dev .last,
     .workspace.selected .dev .stat,.workspace.selected .dev .identity-error,.workspace.selected .dev .quiet-note{display:none}
-    .detail .hd{flex-wrap:wrap;overflow:visible;white-space:normal;padding:7px 9px;row-gap:5px}
-    .detail .hd .sp{flex-wrap:wrap;margin-left:0}
-    .detail:has(.console-layout.records-open) .hd .sp{flex:1 1 100%;min-width:0;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin}
-    .detail:has(.console-layout.records-open) .hd .sp>:is(button,.board-operations),.detail:has(.console-layout.records-open) #b-switch{flex:none;white-space:nowrap}
+    .detail .hd{padding:7px 9px;row-gap:5px}
+    .detail .hd .sp{justify-content:flex-start}
+    .detail .hd .sp button:not(.icon-button,.action-menu button){padding-inline:6px;gap:3px}
+    .detail .hd .sp button:not(.icon-button,.action-menu button)>.icon{display:none}
+    .detail .hd #b-close{margin-inline-start:auto}
     .detail .tabs{flex-wrap:nowrap;overflow-x:auto;white-space:nowrap;padding:6px 9px}
     .detail .tabs button{flex:none}
     .detail>.info{max-height:42vh}
@@ -1378,7 +1396,6 @@
     .terminal-search-tools{flex:1 1 220px;flex-wrap:wrap;min-width:0}
     .terminal-search-tools input{width:100%;min-width:90px;flex:1}
     .terminal-nav-tools,.terminal-extra-tools{padding-left:0;border-left:0;flex-wrap:wrap}
-    .terminal-tools #d-status{flex-basis:100%}
     .sendrow{flex-wrap:wrap;gap:4px;padding:6px 8px}
     .sendrow #d-in{flex:1 1 calc(100% - 70px);min-width:0;order:-2}
     .sendrow #b-send{order:-1}
@@ -1517,7 +1534,7 @@
   .settings-footer .settings-actions { grid-column:1; grid-row:auto; justify-content:flex-start; }
 }
 /* Desktop is another view of this board; terminal capture continues underneath. */
-.detail.desktop-active>.terminal-tools,.detail.desktop-active>#d-status,
+.detail.desktop-active>.terminal-tools,
 .detail.desktop-active>.console-layout{display:none}
 .detail.desktop-active .session-bar .tabs button.on{background:transparent;color:var(--ink-3);border-bottom-color:transparent;box-shadow:none;font-weight:400}
 .desktop-entry{display:flex;flex:none;align-items:center;gap:4px;margin:0 8px}

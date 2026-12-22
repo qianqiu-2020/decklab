@@ -175,6 +175,13 @@ module.exports = async function taskDrawer({evaluate, rpc, until, saveScreenshot
         section.closest('.records').clientHeight >= section.clientHeight;
     },history), true, 'command history and long request IDs fit a phone');
     await saveScreenshot?.('command-session-mobile.png');
+    assert.equal(await inPage(() => {
+      DeckLabUI.showTerminalStatus('识别失败');
+      const close = document.querySelector('#terminal-notice-close button');
+      const visible = document.querySelector('#d-status').clientHeight > 0 && close.clientWidth > 0;
+      close.click();
+      return visible;
+    }), true, 'terminal errors remain visible while phone history hides the terminal');
     await click('#d-tasks .task-card:nth-child(2) .task-card-actions button:first-child');
     await until(() => inPage(() => !document.querySelector('.task-command-history') &&
       document.querySelector('.console-main').clientHeight > 0), 'collapse history to return to the phone terminal');
