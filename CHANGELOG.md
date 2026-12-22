@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [1.19.205] - 2026-12-22
+
 ### Added
 
 - [混合用例](docs/modules/case-plans.md#保存一个脚本和-ai-都参与的用例)可按顺序组合本机脚本和 AI 桌面步骤，既能独立试跑，也能加入测试计划。设备助手可根据需求编写用例，逐项确认后试跑、提交团队定义、送验脚本和申请评审。
@@ -15,6 +17,7 @@
 ### Fixed
 
 - 工位下发 Debian 专用用例前核对系统及适用条件，图形步骤另查 GNOME 环境。共享库发布时要求显式选择适用的 Debian 项目。平台独立发起的计划仍须核对生效的项目归属。
+- 点击「识别设备」时，网页终端保持原有高度。识别进度和结果更新时，终端内容不会随提示栏上下跳动。
 
 ## [1.19.204] - 2026-12-22
 
@@ -1352,7 +1355,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.204...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.205...HEAD
+[1.19.205]: https://github.com/qianqiu-2020/decklab/compare/v1.19.204...v1.19.205
 [1.19.204]: https://github.com/qianqiu-2020/decklab/compare/v1.19.203...v1.19.204
 [1.19.203]: https://github.com/qianqiu-2020/decklab/compare/v1.19.202...v1.19.203
 [1.19.202]: https://github.com/qianqiu-2020/decklab/compare/v1.19.201...v1.19.202
