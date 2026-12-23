@@ -1,5 +1,6 @@
 """Validate the organization defaults before packaging a workstation."""
 import json
+import os
 from pathlib import Path
 import re
 from urllib.parse import urlsplit, unquote
@@ -40,13 +41,19 @@ def _read(path):
     return defaults
 
 
-def _validate(path):
-    defaults = _read(path)
+def _validate(path, *, require_titanx=False):
+    defaults = _read(path) if path is not None else {}
     if MODEL_URL in defaults:
         model_url(defaults[MODEL_URL])
     if IMAGE_BROWSE in defaults:
         _image_repository(defaults[IMAGE_BROWSE].strip())
     for key in (TITANX_URL, TITANX_BROKER):
+        if require_titanx and key not in defaults:
+            # Only the two public-facing endpoints are build inputs. Never
+            # import a user's personal profile or broker credentials.
+            if not os.environ.get(key):
+                raise ValueError(f'Internal station release requires {key} in station defaults or the build environment')
+            defaults[key] = os.environ[key]
         if key not in defaults:
             continue
         value = defaults[key]
@@ -68,18 +75,21 @@ def check_packaged_defaults(root):
         _validate(path)
 
 
-def write_packaged_defaults(root, source=None):
+def write_packaged_defaults(root, source=None, *, require_titanx=False):
     root = Path(root)
     target = root / FILENAME
-    if source is None:
+    if source is None and not require_titanx:
         target.unlink(missing_ok=True)
         return
     from .updates import EDITION_FILE
     if (root / EDITION_FILE).read_text(encoding='ascii').strip() != 'internal':
         raise ValueError('Packaged station defaults require an internal release channel')
-    defaults = _validate(Path(source))
+    defaults = _validate(Path(source) if source is not None else None, require_titanx=require_titanx)
+    encoded = json.dumps(defaults, sort_keys=True) + '\n'
+    if len(encoded) > MAX_BYTES:
+        raise ValueError('Station defaults exceed the size limit')
     target.unlink(missing_ok=True)
-    target.write_text(json.dumps(defaults, sort_keys=True) + '\n', encoding='utf-8')
+    target.write_bytes(encoded.encode('utf-8'))
 
 
 def _image_repository(value):

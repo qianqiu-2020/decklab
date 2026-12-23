@@ -16,9 +16,35 @@ import (
 )
 
 var (
-	norBoot = regexp.MustCompile(`(?m)^nor m:0x[0-9a-f]+ d:0x[0-9a-f]+`)
-	ufsRoot = regexp.MustCompile(`(?:\.ufshc|/ufs@[^/]*)(?:/|$)`)
+	norBoot  = regexp.MustCompile(`(?m)^nor m:0x[0-9a-f]+ d:0x[0-9a-f]+`)
+	ufsRoot  = regexp.MustCompile(`(?:\.ufshc|/ufs@[^/]*)(?:/|$)`)
+	emmcDisk = regexp.MustCompile(`/mmc_host/mmc[0-9]+/mmc[0-9]+:[0-9a-fA-F]+/block/mmcblk[0-9]+$`)
+	scsiDisk = regexp.MustCompile(`/block/sd[a-z]+$`)
 )
+
+// Derive the disk from the mounted root, not a configured boot order or
+// the presence of an unused drive. Ambiguous/virtual roots fail closed.
+const readRootMedium = `
+root_id=$(findmnt -nr -o MAJ:MIN --target /) || exit 125
+part=$(readlink -f "/sys/dev/block/$root_id") || exit 125
+test -f "$part/partition" || exit 125
+disk=$(dirname "$part") || exit 125
+test "$(cat "$disk/removable")" = 0 || exit 125
+kind=$(cat "$disk/device/type") || exit 125
+printf '%s %s\n' "$kind" "$disk"`
+
+func rootMedium(line string) string {
+	kind, disk, _ := strings.Cut(line, " ")
+	if strings.HasPrefix(disk, "/sys/devices/") && !strings.ContainsAny(disk, " \t\r\n") {
+		switch {
+		case kind == "MMC" && emmcDisk.MatchString(disk):
+			return "emmc"
+		case kind == "0" && ufsRoot.MatchString(disk) && scsiDisk.MatchString(disk):
+			return "ufs"
+		}
+	}
+	return ""
+}
 
 func verifiedMedia(raw string) (stationtask.CaseMedia, error) {
 	values := map[string]string{}
@@ -57,16 +83,30 @@ func checkCaseEnvironment(parent context.Context, s *Station, d stationadb.Devic
 	}
 	defer channel.Close()
 	var stdout, stderr commandOutput
-	exit, err := channel.Run(ctx, caseIdentity(d)+stationcases.ReadCaseEnvironment, nil, &stdout, &stderr)
+	probe := caseIdentity(d) + stationcases.ReadCaseEnvironment
+	if req.Medium != "" {
+		probe += readRootMedium
+	}
+	exit, err := channel.Run(ctx, probe, nil, &stdout, &stderr)
 	data, truncated, _ := stdout.receipt("")
-	if err != nil || exit != 0 || truncated != 0 || d.BootID == "" || !s.config.ADB.Verify(d) {
+	if err != nil || exit != 0 || truncated != 0 || !stationadb.ValidBoot(d.BootID) || !s.config.ADB.Verify(d) {
 		return nil, unavailable
+	}
+	if req.Medium != "" {
+		lines := strings.Split(strings.TrimSuffix(strings.ReplaceAll(data, "\r\n", "\n"), "\n"), "\n")
+		if len(lines) != 5 || rootMedium(lines[4]) != req.Medium {
+			return nil, problem(409, "实读系统根盘与重启用例要求的板载介质不符，已停止下发")
+		}
+		data = strings.Join(lines[:4], "\n")
 	}
 	evidence, err := req.Check(data)
 	if err != nil {
 		return nil, err
 	}
 	evidence["boot_id"] = d.BootID
+	if req.Medium != "" {
+		evidence["medium"] = req.Medium
+	}
 	return evidence, nil
 }
 

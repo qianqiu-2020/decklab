@@ -270,6 +270,10 @@ func (h hardwareRoute) receipt() object {
 	return out
 }
 func (j *job) runHardware() error {
+	return j.runCheckedHardware(nil)
+}
+
+func (j *job) runCheckedHardware(slotCheck checkControl) error {
 	h, v := j.boardControl, j.target
 	check := func() error {
 		if e := j.ctx.Err(); e != nil {
@@ -280,6 +284,11 @@ func (j *job) runHardware() error {
 		}
 		if e := j.r.checkControlInput(v); e != nil {
 			return e
+		}
+		if slotCheck != nil {
+			if err := slotCheck(); err != nil {
+				return err
+			}
 		}
 		return j.s.grants.CheckActor(j.ctx, j.r.actor, j.r.generation)
 	}
@@ -346,6 +355,9 @@ func (j *job) runHardware() error {
 	result, e := h.dispatch(j.ctx, j.s, check, event)
 	if e != nil {
 		return e
+	}
+	if slotCheck != nil && child(state, "control")["acknowledged"] != true {
+		return problem(502, "槽位控制命令已写入，但控制器未确认，请核对原任务和板卡状态")
 	}
 	if j.download != nil {
 		if e = j.download.verify(j, check); e != nil {

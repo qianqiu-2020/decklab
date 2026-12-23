@@ -127,6 +127,15 @@ func (w *wiring) summary() object {
 }
 func (s *Station) listSlots(w *wiring, serial string) object {
 	out := w.summary()
+	if layout, err := s.rackLayout(); err != nil {
+		// A damaged drawing must not block access to the real bindings.
+		out["rack_unavailable"] = true
+	} else {
+		out["rack_revision"] = stationconfig.Digest(layout)
+		if layout != nil {
+			out["rack_layout"] = layout
+		}
+	}
 	var handoffs []object
 	uart := w.boards[serial]
 	network, bindings := []object{}, []object{}
@@ -181,6 +190,7 @@ func (s *Station) listSlots(w *wiring, serial string) object {
 		})
 	}
 	out["serial_bindings"], out["serial_controllers"], out["pending_uarts"], out["controllers"], out["bindings"] = serialBindings, serialControllers, w.pending, network, bindings
+	out["serial_slot_control"] = true
 	return out
 }
 func (s *Station) slots(r request) (object, error) {
@@ -191,12 +201,15 @@ func (s *Station) slots(r request) (object, error) {
 	if _, ok := r.data["action"]; !ok {
 		action = "list"
 	}
+	if action == "save-rack-layout" {
+		return s.saveRackLayout(r.data)
+	}
 	cfg, e := stationconfig.Load(s.settingsPath())
 	if e != nil {
 		return nil, problem(503, "无法读取工位接线")
 	}
 	switch action {
-	case "verify-slot", "identify-slot", "identify-serial-slot":
+	case "verify-slot", "identify-slot", "identify-serial-slot", "control-serial-slot":
 		return s.startSlot(r, cfg)
 	}
 	if action == "retry-slot-save" {

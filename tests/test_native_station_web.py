@@ -160,6 +160,93 @@ def native_process(test, root, directory, *extra):
 
 @unittest.skipUnless(BINARY and sys.platform == 'linux', 'requires native gateway and Unix sockets')
 class NativeWebTests(unittest.TestCase):
+    def test_offline_password_reset_and_browser_sessions(self):
+        from http.client import HTTPSConnection
+        import select
+        import termios
+
+        with tempfile.TemporaryDirectory(prefix='native-password-') as directory:
+            root = Path(directory)
+            cert, key = web_certificate(root)
+            trust = ssl.create_default_context(cafile=str(cert))
+            tls = ('--tls-cert', cert, '--tls-key', key)
+            original, replacement = (secrets.token_urlsafe(32) for _ in range(2))
+            path = root / 'web-settings.json'
+            settings = {'version': 1, 'environment': {'AUTH_TOKEN': original, 'UI_LANGUAGE': 'en'}, 'documents': {}}
+            with path.open('x') as out:
+                os.fchmod(out.fileno(), 0o600)
+                json.dump(settings, out)
+            command = [BINARY, 'station-admin', '--base', root, 'reset-password', '--apply']
+            env = {k: v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
+
+            def request(route, status, *, password=None, cookie=None, bearer=None):
+                headers = {'Origin': 'https://127.0.0.1:%d' % ready['port']}
+                body = None
+                if password is not None:
+                    headers['Content-Type'] = 'application/x-www-form-urlencoded'
+                    body = urlencode({'password': password})
+                if cookie:
+                    headers['Cookie'] = cookie
+                if bearer:
+                    headers['Authorization'] = 'Bearer ' + bearer
+                with closing(HTTPSConnection('127.0.0.1', ready['port'], timeout=5, context=trust)) as client:
+                    client.request('POST' if body else 'GET', route, body, headers)
+                    response = client.getresponse()
+                    self.assertEqual(response.status, status)
+                    data = response.read()
+                    self.assertFalse(any(value.encode() in data for value in (original, replacement)))
+                    if route == '/login' and status != 303:
+                        self.assertIn('忘记管理员密码'.encode(), data)
+                        self.assertIn(b'sudo -u decklab decklab-admin', data)
+                        self.assertIn(b'reset-password --apply', data)
+                        self.assertEqual(data.count(b'<form '), 1)
+                    return response.getheader('Set-Cookie', '').split(';')[0]
+
+            with web_process(BINARY, root, tls=tls) as (_, ready):
+                request('/login', 200)
+                cookie = request('/login', 303, password=original)
+                self.assertTrue(cookie)
+                request('/api/access', 200, cookie=cookie)
+                request('/setup', 403, password=replacement)
+                busy = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+                self.assertNotEqual(busy.returncode, 0)
+                self.assertIn('正在运行'.encode(), busy.stderr)
+            piped = subprocess.run(command, env=env, input=(replacement + '\n').encode(), capture_output=True, timeout=5)
+            self.assertNotEqual(piped.returncode, 0)
+            self.assertTrue(json.loads(path.read_bytes()) == settings)
+
+            master, slave = os.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
+            with subprocess.Popen(command, env=env, stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                try:
+                    for _ in range(2):
+                        self.assertTrue(select.select([proc.stderr], [], [], 5)[0])
+                        prompt = os.read(proc.stderr.fileno(), 4096)
+                        deadline = time.monotonic() + 5
+                        while termios.tcgetattr(slave)[3] & termios.ECHO:
+                            self.assertLess(time.monotonic(), deadline)
+                            time.sleep(0.01)
+                        self.assertFalse(any(value.encode() in prompt for value in (original, replacement)))
+                        os.write(master, (replacement + '\n').encode())
+                    stdout, stderr = proc.communicate(timeout=5)
+                    self.assertEqual(proc.returncode, 0)
+                    self.assertTrue(json.loads(stdout)['applied'])
+                    self.assertFalse(any(value.encode() in stdout + stderr for value in (original, replacement)))
+                    self.assertFalse(select.select([master], [], [], 0)[0])
+                    self.assertTrue(termios.tcgetattr(slave)[3] & termios.ECHO)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+            settings['environment']['AUTH_TOKEN'] = replacement
+            self.assertTrue(json.loads(path.read_bytes()) == settings)
+            with web_process(BINARY, root, tls=tls) as (_, ready):
+                request('/api/access', 401, cookie=cookie)
+                request('/api/access', 401, bearer=original)
+                request('/login', 401, password=original)
+                request('/api/access', 200, bearer=replacement)
+                request('/api/access', 200, cookie=request('/login', 303, password=replacement))
+
     def test_direct_https_negotiates_http2_and_keeps_http1(self):
         with tempfile.TemporaryDirectory(prefix='native-web-') as directory:
             root = Path(directory)

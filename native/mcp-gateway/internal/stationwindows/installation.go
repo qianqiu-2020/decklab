@@ -84,13 +84,14 @@ func (p Installation) Apply() error {
 
 type Options struct {
 	Bind      string
+	SetupBind string
 	Port      int
 	NoBrowser bool
 }
 
 // An upgrade can retain a LAN bind without an administrator password.
-// Restrict just this launch to local setup. Keep the saved address for
-// the next launch after setup, including when the Web child reads it again.
+// Keep HTTP on loopback during this launch. The Web service can start the
+// configured HTTPS listener once the administrator password has been saved.
 func StartupBind(bind string, hasPassword bool) string {
 	if ip := net.ParseIP(bind); ip != nil && !hasPassword && !ip.IsLoopback() {
 		return "127.0.0.1"
@@ -123,7 +124,9 @@ func Parse(role string, args []string, active map[string]string, saved func(stri
 	if fs.NArg() != 0 || e != nil || o.Port < 0 || o.Port > 65535 || net.ParseIP(o.Bind) == nil {
 		return o, errors.New("invalid station address or port")
 	}
-	o.Bind = StartupBind(o.Bind, active["AUTH_TOKEN"] != "")
+	if local := StartupBind(o.Bind, active["AUTH_TOKEN"] != ""); local != o.Bind {
+		o.SetupBind, o.Bind = o.Bind, local
+	}
 	return o, nil
 }
 
@@ -143,7 +146,9 @@ func (o Options) Prepare() (Bootstrap, error) {
 	if ports[0] == ports[1] || ports[0] == ports[2] {
 		return Bootstrap{}, errors.New("overlapping station ports")
 	}
-	return NewRun(o.Bind, ports[0], ports[1], ports[2])
+	b, e := NewRun(o.Bind, ports[0], ports[1], ports[2])
+	b.SetupBind = o.SetupBind
+	return b, e
 }
 
 // Existing registry and legacy audit settings still take precedence in OpenRegistry.

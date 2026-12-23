@@ -12,6 +12,10 @@ import (
 type WriteGuards struct {
 	BeforeOpen  func(context.Context) error
 	BeforeWrite func(context.Context, int) error
+	// Bytewise lets an interactive sender wait for the previous echo
+	// and revalidate the original grant before every byte. Keep the
+	// verified descriptor open for this one write.
+	Bytewise bool
 }
 
 var (

@@ -1,6 +1,6 @@
 //go:build decklab_registry_slice
 
-// Package stationadmin performs offline registry maintenance. Previews
+// Package stationadmin performs local workstation maintenance. Previews
 // never start a collector, acquire its lock or initialize a schema.
 package stationadmin
 
@@ -30,7 +30,7 @@ type cliError struct{ error }
 
 func (cliError) RegistryExitCode() int { return 2 }
 
-const usage = "usage: decklab-admin [--base PATH] {import-legacy,correct-serial,confirm-serial,resolve-conflict,export-legacy-registry} [options]"
+const usage = "usage: decklab-admin [--base PATH] {reset-password,import-legacy,correct-serial,confirm-serial,resolve-conflict,export-legacy-registry} [options]"
 
 type command struct {
 	base, action, serial, old, reason, source, mapping, output string
@@ -47,7 +47,7 @@ func parse(args []string, out io.Writer) (command, error) {
 	if e := root.Parse(args); e != nil {
 		if errors.Is(e, flag.ErrHelp) {
 			fmt.Fprintln(out, usage)
-			fmt.Fprintln(out, "Offline identity repair and archive import. Writes require --apply except export-legacy-registry.")
+			fmt.Fprintln(out, "Offline administrator password reset, identity repair and archive import. Writes require --apply except export-legacy-registry.")
 		}
 		return c, e
 	}
@@ -58,6 +58,8 @@ func parse(args []string, out io.Writer) (command, error) {
 	required := map[string]*string{}
 	require := func(name string, v *string, help string) { required[name] = v; sub.StringVar(v, name, "", help) }
 	switch c.action {
+	case "reset-password":
+		sub.BoolVar(&c.apply, "apply", false, "停止 Web 服务后在本机终端输入两次新管理员密码。--base 指向启动配置目录。")
 	case "import-legacy":
 		require("source", &c.source, "legacy data directory")
 		require("mapping", &c.mapping, "JSON array of serial/label/log_dirs mappings")
@@ -75,7 +77,7 @@ func parse(args []string, out io.Writer) (command, error) {
 	default:
 		return c, errors.New("choose a valid offline administration command")
 	}
-	if c.action != "export-legacy-registry" {
+	if c.action != "export-legacy-registry" && c.action != "reset-password" {
 		sub.BoolVar(&c.apply, "apply", false, "write offline after stopping the collector (default is dry-run)")
 	}
 	for _, arg := range root.Args()[1:] {
@@ -85,9 +87,16 @@ func parse(args []string, out io.Writer) (command, error) {
 	}
 	if e := sub.Parse(root.Args()[1:]); e != nil {
 		if errors.Is(e, flag.ErrHelp) {
+			if c.action == "reset-password" {
+				fmt.Fprintln(out, "usage: decklab-admin [--base PATH] reset-password [--apply]")
+				fmt.Fprintln(out, sub.Lookup("apply").Usage)
+				return c, e
+			}
 			fmt.Fprintf(out, "usage: decklab-admin [--base PATH] %s [options]\n", c.action)
 			sub.SetOutput(out)
 			sub.PrintDefaults()
+		} else if c.action == "reset-password" {
+			return c, errors.New("reset-password 仅接受 --apply，请勿在命令行中填写密码")
 		}
 		return c, e
 	}
@@ -121,7 +130,7 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 	encoder.SetEscapeHTML(false)
 	return encoder.Encode(result)
 }
-func defaultBase() (string, error) {
+func launchBase() (string, error) {
 	path := os.Getenv("DECKLAB_BASE")
 	if path == "" {
 		exe, e := os.Executable()
@@ -132,6 +141,14 @@ func defaultBase() (string, error) {
 		if runtime.GOOS == "windows" {
 			path = filepath.Join(path, "data")
 		}
+	}
+	return path, nil
+}
+
+func defaultBase() (string, error) {
+	path, e := launchBase()
+	if e != nil {
+		return "", e
 	}
 	saved, e := stationconfig.Saved(stationconfig.Path(path))
 	if e != nil {
@@ -144,6 +161,9 @@ func defaultBase() (string, error) {
 }
 func (c command) database() string { return filepath.Join(c.base, "registry.sqlite3") }
 func (c command) execute(ctx context.Context) (object, error) {
+	if c.action == "reset-password" {
+		return c.resetPassword(ctx, terminalPassword)
+	}
 	var e error
 	if c.base == "" {
 		c.base, e = defaultBase()

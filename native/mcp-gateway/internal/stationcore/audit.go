@@ -40,7 +40,7 @@ func (h *commandLines) lines(actor, client, tail, data string) []string {
 		case '\r', '\n', '\x03':
 			if c != '\x03' && !line.sensitive && len(line.value) > 0 && line.value[0] != ' ' {
 				command := strings.TrimSpace(string(line.value))
-				if command != "" && !sensitiveAssignment.MatchString(command) {
+				if !sensitiveAssignment.MatchString(command) && stationtask.AllowCommand(command) {
 					commands = append(commands, command)
 				}
 			}
@@ -68,7 +68,7 @@ func (h *commandLines) lines(actor, client, tail, data string) []string {
 	return commands
 }
 
-func (s *Station) prepareInput(ctx context.Context, serial, actor, sid string) (func([]string) error, error) {
+func (s *Station) prepareInput(ctx context.Context, serial, actor, sid string) (func([]string) (bool, error), error) {
 	if serial == "" {
 		return nil, nil
 	}
@@ -76,10 +76,10 @@ func (s *Station) prepareInput(ctx context.Context, serial, actor, sid string) (
 	if e != nil {
 		return nil, e
 	}
-	return func(commands []string) error {
+	return func(commands []string) (bool, error) {
 		// Even if the HTTP client goes away a completed write must be recorded.
 		_, e := s.registry.Audit(context.WithoutCancel(ctx), stationtask.AuditRequest{Action: "record", Serial: serial, Actor: actor, SID: sid, AuditKey: prepared.AuditKey, Commands: commands})
-		return e
+		return e == nil && len(commands) > 0, e
 	}, nil
 }
 func (s *Station) commands(r request, v view) (object, error) {

@@ -44,6 +44,7 @@ var (
 	errUnavailable  = errors.New("无法启动更新，请使用原渠道安装包")
 	errInput        = errors.New("无效的更新请求")
 	errInterrupted  = errors.New("更新过程意外中断")
+	ErrUnconfirmed  = errors.New("未收到更新回执，请先检查安装状态")
 )
 
 type Service struct {
@@ -57,6 +58,7 @@ type Service struct {
 	socket                                  string
 	collector                               string
 	temporary                               string
+	cache                                   string
 	gate                                    sync.Mutex
 	run                                     command
 }
@@ -182,9 +184,14 @@ func installationRecord(root string) object {
 func New(root, base, version string) *Service {
 	platform := runtime.GOOS
 	s := &Service{Root: root, Base: base, Platform: platform, Version: version, setupErr: errInstallation, statusPath: receiptPath, socket: installerSocket, collector: collectorSocket, temporary: "/var/tmp", run: execute}
+	s.cache = "/var/cache/decklab-update"
 	if platform == "windows" {
 		s.statusPath = filepath.Join(base, "windows-web-update.json")
 		s.temporary = ""
+		s.cache = ""
+		if dir, err := os.UserCacheDir(); err == nil && filepath.IsAbs(dir) {
+			s.cache = filepath.Join(dir, "decklab-update-"+digest([]byte(root))[:16])
+		}
 	}
 	if runtime.GOARCH != "amd64" || !filepath.IsAbs(root) || platform != "linux" && platform != "windows" {
 		return s
@@ -277,7 +284,7 @@ func (s *Service) Receipt(includeError bool) object {
 		(kind == "" || kind == "desktop" && s.Installed("desktop")) {
 		state = "installed"
 	}
-	if s.Platform == "windows" && (state == "downloading" || state == "installing") && float64(time.Now().Unix())-updated > 1500 {
+	if s.Platform == "windows" && inProgress(state) && float64(time.Now().Unix())-updated > 1500 {
 		state = "failed"
 		m["error"] = errInterrupted.Error()
 		m["exit_code"] = json.Number("1")
@@ -289,9 +296,12 @@ func (s *Service) Receipt(includeError bool) object {
 		}
 		if includeError && get(m, "error") != "" {
 			receipt["error"] = m["error"]
+			if id := get(m, "blocking_task_id"); taskID.MatchString(id) {
+				receipt["blocking_task_id"] = id
+			}
 		}
 		data["update_install_failure"] = receipt
-	case "downloading", "installing", "installed":
+	case "preparing", "prepared", "downloading", "installing", "installed":
 		receipt["state"] = state
 		data["update_install_status"] = receipt
 	}
@@ -315,12 +325,16 @@ func (s *Service) recordDownload(req request, state string, reason error, setup 
 		if errors.As(reason, &pathErr) {
 			m["error"] = "更新文件读写失败，请查看本机诊断"
 		}
+		var blocked *Blocker
+		if errors.As(reason, &blocked) && taskID.MatchString(blocked.TaskID) {
+			m["blocking_task_id"] = blocked.TaskID
+		}
 	}
 	return write(s.statusPath, m)
 }
 func (s *Service) interrupted() error {
 	m := child(s.Receipt(false), "update_install_status")
-	if m["state"] == "downloading" || m["state"] == "installing" {
+	if inProgress(get(m, "state")) {
 		return s.record(request{kind: get(m, "component"), version: get(m, "version")}, "failed", errInterrupted)
 	}
 	return nil

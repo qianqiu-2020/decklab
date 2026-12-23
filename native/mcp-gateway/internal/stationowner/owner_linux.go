@@ -9,6 +9,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// OwnsSettings prevents an offline reset as root from publishing a new
+// mode-0600 file that the unprivileged service can no longer read.
+func OwnsSettings(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Sys().(*syscall.Stat_t).Uid == uint32(os.Geteuid())
+}
+
 func openLock(path string) (*os.File, error) {
 	if os.Geteuid() != 0 {
 		return os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)

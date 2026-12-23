@@ -339,18 +339,26 @@ module.exports = async function checkFleetStation({address, fixture, evaluate, r
     assert.equal(await evaluate('!!document.querySelector(".station-scene canvas")'), false);
     await click('[data-guide-step=connect]');
     await wait('document.querySelector("#wiring-diagram-slot")?.options.length === 3', 'show the three wiring modes');
-    assert.equal(await evaluate('document.querySelector("#wiring-diagram-bay").value'), '4');
-    assert.equal(await evaluate('document.querySelector("#wiring-diagram-board").value'), 'com260');
-    assert.equal(await evaluate('document.querySelector("#wiring-diagram-slot").value'), '0');
+    const wiringChoice = () => evaluate(`['bay','board','slot'].map(id => document.querySelector('#wiring-diagram-' + id).value)`);
+    assert.deepEqual(await wiringChoice(), ['1','pico','1-3']);
+    assert.equal(await evaluate('document.querySelector("#wiring-diagram-board").checkVisibility()'), false);
+    await click('.wiring-bay-sequence .station-tools button:last-child');
+    assert.deepEqual(await wiringChoice(), ['2','pico','1-3']);
+    await click('.wiring-bay-sequence .station-tools button:last-child');
+    assert.deepEqual(await wiringChoice(), ['4','com260','0']);
+    assert.equal(await evaluate('document.querySelector("[data-photo=place]").getAttribute("aria-pressed")'), 'true');
     await click('[data-photo=controller]');
     await wait('document.querySelectorAll("[data-controller-slot]").length === 1 && document.querySelector("[data-controller-slot]").dataset.controllerSlot === "0"',
       'highlight only the selected Board0 socket even before binding a controller');
+    await click('.wiring-adjustments summary');
+    assert.equal(await evaluate('document.querySelector("#wiring-diagram-board").checkVisibility()'), true);
     await evaluate(`(() => {
       const select = document.querySelector("#wiring-diagram-bay");
       select.value = "1";
       select.dispatchEvent(new Event("change", {bubbles:true}));
     })()`);
     await wait('document.querySelector("#wiring-diagram-board").value === "pico"', 'use the planned first bay for Pico photos');
+    assert.equal(await evaluate('document.querySelector("#wiring-diagram-slot").checkVisibility()'), true);
     // A station without a configured controller can default to serial only.
     // The reset diagram must also be selectable before a controller is bound.
     assert.deepEqual(await evaluate(`(() => {

@@ -157,9 +157,10 @@ try {
     if ($LegacyComponents) { $legacyArguments += (Resolve-Path -LiteralPath $LegacyComponents).Path }
     & $python -c 'import sys; from tools.release_inputs.legacy_components import stage_legacy_components; stage_legacy_components(*sys.argv[1:])' @legacyArguments
     if ($LASTEXITCODE -ne 0) { throw 'Invalid legacy component configuration.' }
-    $defaultsArguments = @((Split-Path -Parent $updateChannel))
+    $requireTitanX = [int]($edition -eq 'internal' -and !$CoreOnly -and !$LocalFast)
+    $defaultsArguments = @($requireTitanX, (Split-Path -Parent $updateChannel))
     if ($StationDefaults) { $defaultsArguments += $StationDefaults }
-    & $python -c 'import sys; from tools.release_inputs.station_defaults import write_packaged_defaults; write_packaged_defaults(*sys.argv[1:])' @defaultsArguments
+    & $python -c 'import sys; from tools.release_inputs.station_defaults import write_packaged_defaults; write_packaged_defaults(*sys.argv[2:], require_titanx=bool(int(sys.argv[1])))' @defaultsArguments
     if ($LASTEXITCODE -ne 0) { throw 'Invalid private station defaults.' }
     $exampleArguments = @((Split-Path -Parent $updateChannel))
     if ($FastbootExamples) { $exampleArguments += (Resolve-Path -LiteralPath $FastbootExamples).Path }

@@ -1,8 +1,16 @@
-import {checkedOffer, releaseNotes, matches, failedAttempt, installedVersion, targetVersion,
+import {checkedOffer, releaseNotes, matches, failedAttempt, preparedAttempt, installedVersion, targetVersion,
   type Access, type CheckResponse, type Install, type Offer, type Receipt} from './model';
 import {UpdateDialog, RefreshNotice} from './view';
 
 const {h, render} = window.preact;
+const preparingStatus = '正在下载并校验安装包，准备完成后不会自动安装。';
+const preparedStatus = '安装包已准备好。工位空闲后，点“立即更新”安装。';
+const verifyingStatus = '正在核对发布渠道和已准备的安装包…';
+
+function blocker(receipt?: Receipt) {
+  const id = receipt?.blocking_task_id;
+  return typeof id === 'string' && /^[0-9a-f]{24}$/.test(id) ? id : undefined;
+}
 
 function message(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -18,7 +26,7 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
   let stationPackage: string | undefined;
   let backgroundCheck: AbortController | undefined, nextBackgroundCheck = 0;
   let installPoll: number | undefined;
-  let lastFailure: Receipt | undefined;
+  let lastFailure: Receipt | undefined, lastPrepared: Receipt | undefined;
   function showAvailability(checked?: Offer) {
     const candidate = checked?.pkg?.version !== stationPackage ? checked?.pkg?.version : undefined;
     const label = candidate ? '有新版本' : '检查 DeckLab 更新';
@@ -57,6 +65,7 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
   }
   function draw() {
     render(h(UpdateDialog, {offer, busy:!!checking || starting || !!installing, hidePackage, installStatus,
+      prepared:!!lastPrepared && offer.pkg?.version === lastPrepared.version,
       reviewBlockingTask:blockingTaskId && openTaskDetails ? reviewBlockingTask : undefined,
       following:!!installing, close, check, start, copy:command => { if (command) void copyText(command); }}), dialog);
   }
@@ -96,6 +105,12 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
       if (checking !== request || !dialog.open) return;
       if (!response.ok) throw new Error(update.error || '检查更新失败');
       offer = checkedOffer(update);
+      if (offer.pkg?.local && offer.pkg.version === lastFailure?.version) {
+        installStatus = lastFailure.error || '更新未完成，可以重试或下载安装包。';
+        blockingTaskId = blocker(lastFailure);
+      } else if (offer.pkg?.prepare && offer.pkg.version === lastPrepared?.version) {
+        installStatus = preparedStatus;
+      }
       showAvailability(offer);
       void formatPendingNotes(offer);
     } catch (error) {
@@ -105,32 +120,34 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
     }
   }
 
-  async function start() {
+  async function start(prepare: boolean) {
     const version = !hidePackage && offer.pkg?.local && offer.pkg.version;
     if (!dialog.open || !version || checking || starting || installing) return;
+    if (prepare && (!offer.pkg?.prepare || lastPrepared?.version === version)) return;
     starting = true;
     blockingTaskId = undefined;
-    installStatus = '正在下载并校验安装包…';
+    installStatus = prepare ? preparingStatus : lastPrepared?.version === version ? verifyingStatus : '正在下载并校验安装包…';
     draw();
-    const attempt: Install = {version, restart:offer.pkg?.windows ? 'windows' : 'linux', earlierFailure:lastFailure};
+    const attempt: Install = {version, prepare, restart:offer.pkg?.windows ? 'windows' : 'linux',
+      earlierFailure:lastFailure, earlierPrepared:lastPrepared};
     try {
       // The local installer accepts an exact payload with no board client ID.
       const response = await window.fetch('/api/update-install', {
-        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({version})});
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(prepare ? {prepare_version:version} : {version})});
       const result: Receipt = await response.json().catch(() => ({}));
       if (!response.ok && response.status < 500) {
         installStatus = result.error || '启动更新失败';
-        if (response.status === 423 && typeof result.blocking_task_id === 'string'
-            && /^[0-9a-f]{24}$/.test(result.blocking_task_id)) blockingTaskId = result.blocking_task_id;
+        if (response.status === 423) blockingTaskId = blocker(result);
         return;
       }
       if (!response.ok || (result.component || 'package') !== 'package'
           || (result.version && result.version !== version)
-          || (result.state !== 'installer-opened' && result.state !== 'install-started')) {
+          || (prepare ? result.state !== 'prepare-started'
+            : result.state !== 'installer-opened' && result.state !== 'install-started')) {
         throw new Error(result.error || '启动更新失败');
       }
-      installing = {...attempt, restart:result.state === 'installer-opened' ? 'windows' : 'linux'};
-      if (installing.restart === 'windows') installStatus = '正在安装更新，DeckLab 将自动重新启动。';
+      installing = attempt;
+      if (result.state === 'installer-opened') installStatus = '正在安装更新，DeckLab 将自动重新启动。';
       followInstallation();
     } catch {
       // The installer can outlive this HTTP response, including a Web restart.
@@ -167,11 +184,16 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
       }
     }
     if (failure && (!failure.component || failure.component === 'package')) lastFailure = failure;
-    const pending = receipt?.state === 'downloading' || receipt?.state === 'installing';
+    if (receipt && (!receipt.component || receipt.component === 'package')) {
+      if (receipt.state === 'prepared') lastPrepared = receipt;
+      if (receipt.state === 'prepared' || receipt.state === 'installed') lastFailure = undefined;
+    }
+    const preparing = receipt?.state === 'preparing';
+    const pending = preparing || receipt?.state === 'downloading' || receipt?.state === 'installing';
     if (!installing && !starting && pending && receipt.version && targetVersion.test(receipt.version)
         && (!receipt.component || receipt.component === 'package')) {
       discardCheck();
-      installing = {version:receipt.version, restart:'linux'};
+      installing = {version:receipt.version, restart:'linux', prepare:preparing, earlierPrepared:lastPrepared};
       const label = window.DeckLabI18n?.translate('正在更新') || '正在更新';
       offer = {status:label + ' v' + receipt.version};
       followInstallation();
@@ -179,20 +201,25 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
     if (validPackage && access.admin_signed_in === true && access.package_version) void probeAvailability();
     if (!installing) return;
     const {restart, version} = installing;
-    const matching = matches(receipt, installing);
+    const matching = matches(receipt, installing) && preparing === !!installing.prepare;
     const failed = failedAttempt(failure, installing);
-    const installed = restart === 'windows' ? packageVersion === version
-      : access.version === version && matching && receipt?.state === 'installed';
-    if (installed || failed) {
-      installStatus = installed ? '更新已安装。' : failure?.error || '更新未完成，可以重试或下载安装包。';
+    const prepared = preparedAttempt(receipt, installing);
+    const installed = !installing.prepare && (restart === 'windows' ? packageVersion === version
+      : access.version === version && matching && receipt?.state === 'installed');
+    if (installed || prepared || failed) {
+      if (installed) lastPrepared = undefined;
+      blockingTaskId = failed ? blocker(failure) : undefined;
+      installStatus = installed ? '更新已安装。' : prepared ? preparedStatus : failure?.error || '更新未完成，可以重试或下载安装包。';
       hidePackage = installed;
       installing = null;
       window.clearTimeout(installPoll);
       installPoll = undefined;
       draw();
+      if (prepared && dialog.open && !offer.pkg) void check();
     } else if (matching && pending) {
       installing.unconfirmed = false;
-      const next = receipt?.state === 'installing' ? '正在安装更新，DeckLab 将自动重新启动。' : '正在下载并校验安装包…';
+      const next = preparing ? preparingStatus : receipt?.state === 'installing'
+        ? '正在安装更新，DeckLab 将自动重新启动。' : lastPrepared?.version === version ? verifyingStatus : '正在下载并校验安装包…';
       if (installStatus !== next) { installStatus = next; draw(); }
     }
   }

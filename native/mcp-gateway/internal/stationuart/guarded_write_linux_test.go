@@ -291,3 +291,34 @@ func TestGuardedWriteReportsZeroProgressAndPartialErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardedBytewisePTYStopsBeforeFirstDeniedByte(t *testing.T) {
+	master, capture, req := guardedWritePTY(t)
+	before, err := unix.IoctlGetTermios(capture.fd, unix.TCGETS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied := errors.New("lease changed")
+	opens := 0
+	var offsets []int
+	n, err := WriteGuarded(t.Context(), req.Path, req.Identity, []byte("abc\r"), WriteGuards{
+		Bytewise:   true,
+		BeforeOpen: func(context.Context) error { opens++; return nil },
+		BeforeWrite: func(_ context.Context, at int) error {
+			guardedWriteFDs(t, req.Identity, 1, 1)
+			offsets = append(offsets, at)
+			if at == 2 {
+				return denied
+			}
+			return nil
+		},
+	})
+	if !errors.Is(err, denied) || n != 2 || opens != 1 || !slices.Equal(offsets, []int{0, 1, 2}) || string(readGuardedWritePTY(t, master, 2)) != "ab" {
+		t.Fatalf("wrote %d bytes with %d opens and guards %v: %v", n, opens, offsets, err)
+	}
+	guardedWriteFDs(t, req.Identity, 1, 0)
+	after, e := unix.IoctlGetTermios(capture.fd, unix.TCGETS)
+	if e != nil || *before != *after {
+		t.Fatal("writer changed host tty settings", e)
+	}
+}

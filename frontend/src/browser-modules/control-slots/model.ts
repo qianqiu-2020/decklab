@@ -1,3 +1,5 @@
+import type {RackPreferences, RackStorage} from './rack-storage';
+
 export interface Slot {
   slot_digest?: string;
   key: string;
@@ -44,7 +46,7 @@ interface SerialBinding {
 }
 export interface PendingUART {key: string; connection_id: string; port: string}
 interface ManagedPort {key: string; connection_id: string; port_ref: string; label: string; uart: string}
-export interface Inventory {
+export interface Inventory extends RackPreferences {
   revision: string;
   connections: string[];
   controllers: Controller[];
@@ -52,6 +54,7 @@ export interface Inventory {
   bindings: Binding[];
   serial_controllers?: SerialController[];
   serial_bindings?: SerialBinding[];
+  serial_slot_control?: boolean;
   pending_uarts?: PendingUART[];
   managed_ports?: ManagedPort[];
   handoff?: {origin: string; key: string};
@@ -188,12 +191,14 @@ export interface LocalPairing extends Pairing {
 }
 
 export interface WiringGuide {
+  rackStorage?: RackStorage;
   step: 'access' | 'overview' | 'rack' | 'connect' | 'identify';
   multiple?: boolean;
   photo?: 'place' | 'uart' | 'controller' | 'control' | 'usb';
   plan?: import('./station-planner').PlanSettings;
-  /** Illustrations only. Never a request to select or bind a real controller. */
+  /** Illustrations only. Zero is standalone, positive numbers are physical bays. */
   diagramBay?: number;
+  diagramChanges?: Partial<Record<number, {board: WiringBoard; mode: WiringMode}>>;
   watchRack?: import('./station-status').WatchRack;
   showRackStatus?: boolean;
   rackController?: import('./station-status').RackChoice;
@@ -202,6 +207,9 @@ export interface WiringGuide {
   accessChecked?: boolean;
   accessFailed?: boolean;
   httpsOrigin: string;
+  httpsHandoff?: boolean;
+  httpsStandalone?: boolean;
+  httpsUnavailable?: 'failed' | 'disabled';
   selfEnrollment?: boolean;
   enrolled?: boolean;
   enrolling?: boolean;
@@ -228,7 +236,6 @@ export interface WiringGuide {
   leaving?: boolean;
   /** The origin a rename retired; its name stops resolving. */
   retiredOrigin?: string;
-  boardType?: WiringBoard;
   wiringMode?: WiringMode;
   pendingKey: string;
   verified?: {serial: string; uart?: string; usb?: string};
@@ -261,6 +268,7 @@ export interface WiringState {
   local: SerialDraft;
   networkOpen: boolean;
   stationOverview: boolean;
+  controlOnly: boolean;
   guide?: WiringGuide;
   /** Diagnosis of the latest slot task, keyed by slot row or by local slot. */
   diagnoses?: Map<string, SlotDiagnosis>;
@@ -283,6 +291,7 @@ export interface WiringActions {
   undo: () => void;
   identify: (row: Slot) => void;
   identifyLocal: () => void;
+  controlLocal: (command: 'reset' | 'enter-download') => void;
   verify: (row: Slot) => void;
   restoreOS: (verified: {row: Slot}) => void;
   save: () => void;
@@ -295,6 +304,7 @@ export interface WiringActions {
   editNetwork: (binding: Binding) => void;
   details?: (id: string) => void;
   guideStep: (step: WiringGuide['step']) => void;
+  guideRetryHTTPS: () => void;
   guideMultiple: (multiple: boolean) => void;
   guidePhoto: (photo: NonNullable<WiringGuide['photo']>) => void;
   guideIdentify?: () => void;
@@ -302,8 +312,9 @@ export interface WiringActions {
   guideEnroll: () => void;
   guideRenameDraft: (name: string | null) => void;
   guideRename: () => void;
-  guideBay: (layer: number) => void;
-  guideDiagram: (boardType: WiringBoard, mode: WiringMode) => void;
+  guideBay: (layer: number, start?: boolean) => void;
+  guideDiagram: (boardType: WiringBoard, mode: WiringMode, standalone?: boolean) => void;
+  guideRestore: () => void;
   guideRefresh: () => void;
   guideChoose: (key: string) => void;
 }
@@ -345,6 +356,29 @@ export function localSlotAvailable(inventory: Inventory, draft: SerialDraft, slo
     binding.controller_key === draft.controller && binding.slot === slot && binding.serial !== draft.serial);
 }
 
+// The wiring editor still needs a free slot. Physical buttons only need a
+// current controller and an unambiguous assignment, even with all slots full.
+export function controlSlot(inventory: Inventory, draft: SerialDraft, slot = draft.slot) {
+  if (inventory.serial_slot_control !== true || slot === null) return null;
+  const controller = inventory.serial_controllers?.find(item => item.key === draft.controller);
+  if (!controller?.connection_id || !controller.slots.includes(slot)) return null;
+  const matches = inventory.serial_bindings?.filter(row => row.controller_key === controller.key && row.slot === slot);
+  if (!matches || matches.length > 1 || matches.length && (!matches[0].serial || matches[0].controller_current !== true)) return null;
+  const serial = matches[0]?.serial || '';
+  if (draft.serial && draft.serial !== serial) return null;
+  const board = wiringOptions(inventory).find(item => item.serial === serial);
+  if (serial && (!board || fixedPort(serial) && !board.uart)) return null;
+  return {controller, slot, serial, online:!!board?.uart,
+    ready:!draft.controllerNumber || draft.controllerNumber === controller.number?.toString()};
+}
+
+export function canIdentifyLocal(inventory: Inventory, draft: SerialDraft) {
+  if (draft.serial) return false;
+  if (inventory.serial_slot_control !== true) return canUseLocalSlot(inventory, draft);
+  const target = controlSlot(inventory, draft);
+  return !!target?.ready && !target.online && !fixedPort(target.serial);
+}
+
 export function canUseLocalSlot(inventory: Inventory, draft: SerialDraft) {
   const controller = inventory.serial_controllers?.find(item => item.key === draft.controller);
   const numberSaved = !draft.controllerNumber || draft.controllerNumber === controller?.number?.toString();
@@ -365,6 +399,8 @@ export function freeSlots(inventory: Inventory) {
 
 export function wiringMode({guide, inventory}: WiringState): WiringMode {
   if (guide?.wiringMode) return guide.wiringMode;
+  const edit = guide?.diagramChanges?.[guide.diagramBay ?? 0];
+  if (edit) return edit.mode;
   // Without any controller there is only the board's console to wire.
   const controlled = !inventory?.serial_controllers || inventory.serial_controllers.length > 0
     || inventory.connections.length > 0;

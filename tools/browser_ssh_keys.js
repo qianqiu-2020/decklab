@@ -45,6 +45,12 @@ module.exports = async function checkKeys({evaluate, rpc, out, board, beforeKey}
       f.requests.push(input);
       return new Promise((resolve, reject) => {
         f.finish = (status, lose = false, includeSetting = false) => {
+          if (status === 'no-address') {
+            f.task = {...task, state:'failed', outcome:'not-issued',
+              error:'未读到可用的 IPv4 地址，本次未写入公钥。请检查板上的有线或无线网络。'};
+            resolve(Response.json({task:f.task}));
+            return;
+          }
           const failed = status === 'verification-failed';
           const station = input.ssh_key_action === 'preference';
           f.task = {...task, state:failed ? 'failed' : 'completed', error:failed ? 'fixture verification error' : '',
@@ -183,11 +189,18 @@ module.exports = async function checkKeys({evaluate, rpc, out, board, beforeKey}
   board.ssh_settings = original;
   await evaluate('keyFixture.finish("removed")');
   await wait('keyFixture.byId("key-status")?.textContent === "已移除此工位的公钥。"');
+  await evaluate('keyFixture.byId("key-install").click()');
+  assert.ok(await evaluate('keyFixture.byId("key-status").textContent.includes("核对当前 IP")'));
+  await evaluate('keyFixture.finish("no-address")');
+  await wait('keyFixture.byId("key-status")?.textContent.includes("本次未写入公钥")');
+  assert.deepEqual(await evaluate('[keyFixture.byId("key-state").textContent,keyFixture.byId("key-install").disabled,!!keyFixture.byId("key-tasks"),keyFixture.requests.length]'),
+    ['未配置',false,true,beforeRemoval + 2], 'a failed address preflight must not claim a write or resubmit');
+  await capture('ui-ssh-key-no-address');
   await evaluate('keyFixture.byId("key-auto-restore").click();keyFixture.byId("key-install").click();keyFixture.finish("removed")');
   assert.equal(await evaluate('keyFixture.requests.at(-1).ssh_key_auto_restore'), false, 'first setup can opt out before writing');
   await wait('keyFixture.byId("key-state")?.textContent === "结果待核对"');
   assert.deepEqual(await evaluate('[keyFixture.byId("key-install").disabled, !!keyFixture.byId("key-tasks"), keyFixture.requests.length]'),
-    [true,true,beforeRemoval + 2], 'a mismatched receipt cannot enable another write or claim success');
+    [true,true,beforeRemoval + 3], 'a mismatched receipt cannot enable another write or claim success');
   await evaluate('keyFixture.byId("credentials-close").click();keyFixture.openSettings()');
   board.ssh_settings = beforeKey;
   await evaluate(`keyFixture.byId('key-install').click();
@@ -195,6 +208,6 @@ module.exports = async function checkKeys({evaluate, rpc, out, board, beforeKey}
     keyFixture.finish('verified');`);
   await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   assert.deepEqual(await evaluate('[keyFixture.requests.length,keyFixture.opens.length,keyFixture.byId("credentials-dialog").open]'),
-    [beforeRemoval + 3,1,false], 'a late key task cannot open a terminal or a prompt on another board');
+    [beforeRemoval + 4,1,false], 'a late key task cannot open a terminal or a prompt on another board');
   await evaluate('window.fetch = keyFixture.previous; delete window.keyFixture');
 };

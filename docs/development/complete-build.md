@@ -173,6 +173,8 @@ Linux 和 Windows 构建分别用 `--visual-cases` 和 `-VisualCases` 指向同�
 
 内部 Ubuntu 包可用 `--station-defaults <JSON>` 注入与 Windows `-StationDefaults` 相同的默认值。JSON 允许图形助手地址 `DECKLAB_DEVICE_AGENT_URL`、镜像浏览地址 `DECKLAB_IMAGE_INTERNAL_BROWSE`、TitanX 站点 `DECKLAB_TITANX_API_URL` 和消息服务器 `DECKLAB_TITANX_BROKER`。前三项使用 HTTPS，最后一项使用带端口的 `ssl://` 或 `tcp://` 地址。所有地址均不含凭据。已有用户设置及显式环境设置优先。
 
+Ubuntu 和 Windows 的内部正式工位包（含轻量工位）都需要两项 TitanX 地址。先从仓库外的私有 JSON 读取，缺项从构建机同名环境变量补齐，缺失或格式错误时停止构建。社区包不读取这些构建环境变量。本地快速构建（`--local-fast` 或 `-LocalFast`）和仅核心构建可省略两项，测试预填时请显式传入 JSON。个人密钥和节点令牌只在[工位接入](../modules/titanx-workbench.md#接入个人设备)时填写。
+
 [个人设备接入](../modules/titanx-workbench.md#接入个人设备)需要支持 `decklab-personal` 的 Edge。旧组件若不支持该模式，网页将提示更新。组装时只提供组件、摘要与站点默认值。MCP 密钥和节点令牌由用户在工位接入时填写。
 
 ## Windows x64
@@ -198,7 +200,7 @@ python tools/build_local_release.py --edition community --profile both `
 
 私有工位安装包可以通过 `-VisualCases <文件路径>` 和 `-VisualFixtures <素材目录>` 附带上述用例目录及媒体样例。新安装可以直接在设备页的「用例库 → 图形用例」读取该目录。
 
-私有 Windows 安装包可用 `-StationDefaults <JSON>` 填入 `DECKLAB_DEVICE_AGENT_URL` 和 `DECKLAB_IMAGE_INTERNAL_BROWSE` 的 HTTPS 默认地址。已有用户设置优先。
+私有 Windows 安装包用 `-StationDefaults <JSON>` 提供图形助手、镜像浏览和 TitanX 地址，与 Ubuntu 工位共用上述字段和检查。
 
 两种 Windows 安装包都按当前用户安装。新装优先选择 C 盘以外可用空间最大的本地 NTFS 固定盘。为兼容升级时的文件校验，跳过 SUBST 映射和已占用的目标目录，并确认当前账户能在新的 `decklab-installed` 目录里创建和删除文件。自动选择非 C 盘时，安装程序创建专用目录，只给所有者、系统和管理员授权。升级保留原目录的权限，手动另选路径时由用户管理目录权限。没有合适的盘时使用 `%LOCALAPPDATA%\Programs\DeckLab`。注册过的安装升级时沿用原目录，旧便携安装也可以在原位置升级。
 

@@ -630,8 +630,8 @@ SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用�
 | `get_station_settings` / `preview_station_settings` / `save_station_settings` | 读取隐藏了密码和令牌的工位配置，按当前配置版本预览和保存补丁 |
 | `export_station_settings` | 导出网页可导入的脱敏配置包。可选附带工位上的设备标签与端口探测偏好。浏览器语言、排序和含密钥备份在网页中处理 |
 | `activate_station_settings` | 应用已保存的版本。该操作可能重启工位服务，通过当前生效版本和应用状态核对结果 |
-| `check_station_update` | 检查工位配置的发布渠道，读取版本、发布说明和安装包信息。安装仍使用工位本机更新入口 |
-| `get_station_update_status` | 读取运行版本、安装包版本和安装回执。`local_web_actions` 中的 `install_package`、`install_desktop`、`install_titanx` 分别表示本机网页能否安装整包、桌面和 TitanX 组件。该查询不访问发布渠道，也不触发安装 |
+| `check_station_update` | 检查工位配置的发布渠道，读取版本、发布说明和安装包信息。准备和安装由工位本机网页发起 |
+| `get_station_update_status` | 读取运行版本、安装包版本和更新回执。`preparing` 表示正在准备，`prepared` 表示包已校验，需用户另行确认安装。`local_web_actions` 中的 `install_package`、`install_desktop`、`install_titanx` 分别表示本机网页能否安装整包、桌面和 TitanX 组件。该查询不访问发布渠道，也不触发准备或安装 |
 | `get_desktop_component` | 查询工位是否需要安装同版桌面组件。设 `include_package=true` 可读取网页提供的下载信息和 SHA-256。安装后用 `get_station_update_status` 查回执 |
 | `get_titanx_station` | 主用户和全设备维护者可核对个人工位节点、配置版本、已分配和实际生效的槽位、板号和可添加的板卡。主用户还可查看安装详情 |
 | `add_titanx_board` / `set_titanx_board_participation` | 主用户和全设备维护者按当前版本、槽位、板号添加、暂停或恢复板卡。添加时需核对节点。首次接入、更换密钥和断开由主用户在网页完成 |
@@ -642,7 +642,8 @@ SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用�
 | `send_device_agent_message` / `read_device_agent_turn` | 在网页设备助手的同一会话中发消息，按原消息编号读取流式文字、工具步骤和最终回执。读取图形用例时也返回归档的运行状态和截图编号，可用 `get_device_agent_frame` 读取原图 |
 | `get_fleet_station` / `enroll_fleet_station` | 查询工位注册与同步状态，使用一次性码登记到中心 |
 | `configure_fleet_sharing` / `unenroll_fleet_station` | 按当前配置版本选板共享、暂停、恢复或退出中心。用 `synced_revision` 核对中心确认的版本 |
-| `list_control_slots` | 查询工位接线、控制器、已绑定的槽位及当前配置版本 |
+| `list_control_slots` | 查询工位接线、控制器、已绑定的槽位及当前配置版本。可选的 `rack_layout` 仅供参考，不能代替实板绑定 |
+| `control_serial_slot` | 主用户按物理槽位复位或进入下载模式，无需先识别日志串口，不刷写 |
 | `bind_serial_control_slot` / `unbind_serial_control_slot` / `number_serial_controller` | 保存或移除串口接线，设置本地控制器编号 |
 | `scan_home_assistant_slots` / `save_home_assistant_slots` | 查询 Home Assistant 控制器、读取槽位并保存已核对的接线。首次接入时用 `controller=""` 和 `access_token` 列出控制器，选定控制器后再带令牌读取槽位。确认保存时才将新令牌写入工位。后续调用可沿用该控制器的令牌，也可按同一流程轮换。结果中不含令牌 |
 | `identify_board_at_control_slot` | 使用已核对的槽位让待识别板卡进入下载模式，按原任务查询 USB 和串口核对结果 |
@@ -746,7 +747,7 @@ Windows 只有 COM 名时，默认 `port_addressable=false`。管理员明确启
 
 同时核对占用时，调用 `read_boot(device="k1", connection_id="link1", boot_id="boot-…", offset=8192, include_status=true)` 或 `list_tasks(device="k1", include_status=true)`。返回的 `device_status` 是查询开始时的当前设备快照，含板号、连接、在线状态以及工位提供的公开 `input_owner`。缺少该字段时不能认定空闲。核对占用范围、代次和有效期后再决定是否继续。快照不能作为历史任务的板卡身份或写入授权。`read_boot` 的 `connection_id` 只核对当前连接，`archive_connection` 才选择历史采集。`list_tasks` 的 `connection_id` 仍会筛选任务，在请求状态时还会核对当前连接。
 
-串口任务会先核对带输入文件的包装命令、长命令和多行命令。用原请求号查 `get_task`，简版的 `phase` 或完整版的 `task.progress.phase` 为 `verifying-command` 时，工位正在比对板端拼好的字节。校验不符或超时会停止在这一步，不发送执行指令。`input-discarded` 表示临时输入文件已清理，`input-unconfirmed` 表示还需核对临时文件和原任务占用。只有收到完整退出回执才能按退出码判定结果。`waiting-probe-response` 表示已写出执行指令，正在等待回执。
+串口任务会先核对带输入文件的包装命令、长命令和多行命令。K1 的短命令也会[交替收发并校验](serial-and-ssh.md#串口命令的校验和回执)。用原请求号查 `get_task`，简版的 `phase` 或完整版的 `task.progress.phase` 为 `verifying-command` 时，工位正在比对板端拼好的字节。校验不符或超时会停止在这一步，不发送执行指令。`input-discarded` 表示临时输入文件已清理，`input-unconfirmed` 表示还需核对临时文件和原任务占用。只有收到完整退出回执才能按退出码判定结果。`waiting-probe-response` 表示已写出执行指令，正在等待回执。
 
 串口的 `alive=true` 表示工位仍在采集。若 `list_devices`、`read_terminal` 或 `device_status` 中有 `serial_health.no_rx_since`，该连接自一条超时的串口命令发出后还没有收到数据。请查主机串口和 USB 连接，并用 `get_task` 核对原任务。即使 `compact=true`，也能在 `result.serial_receipt.wait_rx_bytes` 看到从开始写出这一条命令到超时的接收字节数。0 表示没有数据，缺少字段表示没有这项统计。收到字节也可能只是回显，不能据此判断执行结果或重发命令。
 
@@ -781,6 +782,18 @@ SSH 会话仍可能被其他客户端使用，操作前应协调操作者，避�
 网络接线先用 `scan_home_assistant_slots` 读取选定控制器。首次只读扫描仍要传 `revision`，可以传空字符串以使用当前版本。保存时带上原 `scan`、`revision` 和逐槽位的改动。每项改动包含 `serial` 和 `allow_agent`，空序列号表示解除绑定。跨控制器移交时还需要原接线的 `move_from`，其中包含 `origin` 和 `key`。首次配置或更换 Home Assistant 凭据在网页「工位接线」中完成。
 
 **执行这些操作前，先让用户确认允许复位的板卡和槽位。** 只需要接线清单时使用 `list_control_slots`。以下工具仅对主访问身份开放。
+
+**只发一次控制指令时**，先确认 `list_control_slots` 返回 `serial_slot_control=true`。将 `serial_controllers` 的 `key`、`connection_id` 作为 `controller_key`、`controller_connection_id`，带上当前 `revision`、物理槽位整数 `slot`（0–3）、唯一 `request_id` 和 `expected_serial`。已绑定时应唯一命中该控制器和槽位的 `serial_bindings`，要求 `controller_current=true`，原样填写 `serial`。固定接口另传 `port_connections`，只包含该接口的 `port_ref` 到当前 `connection_id` 的映射。确实未绑定时填空字符串。控制器不明或旧版不支持时停下核对。
+
+例如，仅复位已核实接线的槽位可调用 `control_serial_slot`，示例中的身份和版本均需替换为刚读到的值。
+
+```json
+{"controller_key":"example-controller","controller_connection_id":"0123456789abcdef01234567","slot":0,"revision":"example-revision","expected_serial":"DEMO-BOARD","command":"reset","request_id":"example-slot-reset-01"}
+```
+
+`command="enter-download"` 只请求进入下载模式。两种操作都不自动探测 USB、不写盘、不保存接线。查 `get_task(request_id=…)` 时核对原任务、动作、槽位和 `result.control.acknowledged`。`observation="not-checked"` 表示启动或 USB 模式需另行核实。回执丢失只查原请求，不重发。
+
+若要将待识别串口与已绑定的离线原板重新核对，直接用下述 `identify_board_at_control_slot`，另带 `expected_serial`。新参数只用于支持 `serial_slot_control` 的串口控制器。旧的未绑定槽位识别参数不变。板号一致时原接线和授权保留，未取得原板号时停止，不得把仅配对当作成功。
 
 **已选串口。** 用 `list_devices` 中待识别串口的 `key` 和 `connection_id`，连同当前配置版本 `revision`、槽位 `slot` 和稳定的 `request_id` 调用 `identify_board_at_control_slot`。串口控制器还要传 `controller_key` 和 `controller_connection_id`，槽位用整数，识别成功后单独保存接线。Home Assistant 使用实时扫描的 `scan` 和槽位键，识别后检查 `slot_binding` 的自动保存结果。若得到 `pair-only-pending-serial`、空板号和 `paired`，只证明 USB 和串口已配对。请通过串口登录识别补上板号，不要用空板号保存或重新发起识别。
 

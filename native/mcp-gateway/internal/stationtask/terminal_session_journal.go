@@ -94,8 +94,8 @@ type terminalJournalReply struct {
 var terminalSessionID = regexp.MustCompile(`^(ssh|adb)[[:xdigit:]]{24}$`)
 var invalidTerminalJournal = &QueueFailure{400, "invalid terminal journal request"}
 
-func terminalJournal(ctx context.Context, conn *sql.Conn, req terminalJournalRequest) (terminalJournalReply, error) {
-	if !validRegistrySerial(req.Serial) && req.Action != "close" && req.Action != "capture-log" {
+func terminalHistory(ctx context.Context, conn journalReader, req terminalJournalRequest) (terminalJournalReply, error) {
+	if !validRegistrySerial(req.Serial) {
 		return terminalJournalReply{}, invalidTerminalJournal
 	}
 	switch req.Action {
@@ -105,6 +105,18 @@ func terminalJournal(ctx context.Context, conn *sql.Conn, req terminalJournalReq
 	case "capture":
 		events, err := readTerminalCapture(ctx, conn, req.Serial)
 		return terminalJournalReply{Capture: &events}, err
+	default:
+		return terminalJournalReply{}, invalidTerminalJournal
+	}
+}
+
+func terminalJournal(ctx context.Context, conn *sql.Conn, req terminalJournalRequest) (terminalJournalReply, error) {
+	if !validRegistrySerial(req.Serial) && req.Action != "close" && req.Action != "capture-log" {
+		return terminalJournalReply{}, invalidTerminalJournal
+	}
+	switch req.Action {
+	case "history", "capture":
+		return terminalHistory(ctx, conn, req)
 	case "capture-log":
 		err := storeTerminalCapture(ctx, conn, req.Capture)
 		saved := err == nil
@@ -193,7 +205,7 @@ func mutateTerminalSession(ctx context.Context, conn *sql.Conn, req terminalJour
 	return invalidTerminalJournal
 }
 
-func readTerminalHistory(ctx context.Context, conn *sql.Conn, req terminalJournalRequest) (*terminalHistoryPage, error) {
+func readTerminalHistory(ctx context.Context, conn journalReader, req terminalJournalRequest) (*terminalHistoryPage, error) {
 	if (req.Kind != "" && req.Kind != "ssh" && req.Kind != "adb") ||
 		req.SessionOffset < 0 || req.EventOffset < 0 || req.Limit < 1 || req.Limit > 50 {
 		return nil, invalidTerminalJournal
@@ -245,7 +257,7 @@ func scanTerminalRows[T any](rows *sql.Rows, result []T, scan func(*T) error) ([
 	return result, rows.Err()
 }
 
-func readTerminalCapture(ctx context.Context, conn *sql.Conn, serial string) ([]json.RawMessage, error) {
+func readTerminalCapture(ctx context.Context, conn journalReader, serial string) ([]json.RawMessage, error) {
 	rows, err := conn.QueryContext(ctx, `SELECT detail FROM events WHERE serial=? AND actor='collector'
 		AND action LIKE 'serial-%' ORDER BY id DESC LIMIT 24`, serial)
 	if err != nil {

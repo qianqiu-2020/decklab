@@ -14,6 +14,7 @@
     "configure_device_agent_model_endpoint",
     "configure_fleet_sharing",
     "confirm_device_archive_association",
+    "control_serial_slot",
     "create_agent_grant",
     "create_web_share_link",
     "disconnect_previous_desktop",
@@ -3580,7 +3581,7 @@
     },
     {
       "name": "get_team_test_case",
-      "description": "Read prerequisites, steps and review status. Use the catalogue case_id from list_team_test_cases or get_team_test_round, never a plan-specific task_case_id. Supply device and connection_id to check the board mapping and desktop access. For a personal ai_visual case review every step and the expected outcomes before passing visual_sha256 to run_team_test_case. For personal pc scripts, review the approved script in the authoring tools (view=script) and check content_sha against script_sha256. For a reviewed personal ai_visual case, choose run_team_test_case (TitanX plan) or start_visual_case_run (DeckLab local, stage=team-desktop, case_id=TX-<id>, revision from list_visual_cases). Use the same visual_sha256. For migrated setup or login cases use the matching team stage from start_visual_case_run. projects_explicit=false means the project list is inherited, not an explicit assignment. Review required_system and required_desktop when present. They are eligibility checks, not proof of the installed OS or a successful run.",
+      "description": "Read prerequisites, steps and review status. Use the catalogue case_id from list_team_test_cases or get_team_test_round, never a plan-specific task_case_id. Supply device and connection_id to check the board mapping and desktop access. For a personal ai_visual case review every step and the expected outcomes before passing visual_sha256 to run_team_test_case. For personal pc scripts, review the approved script in the authoring tools (view=script) and check content_sha against script_sha256. For a reviewed personal ai_visual case, choose run_team_test_case (TitanX plan) or start_visual_case_run (DeckLab local, stage=team-desktop, case_id=TX-<id>, revision from list_visual_cases). Use the same visual_sha256. For migrated setup or login cases use the matching team stage from start_visual_case_run. Use projects[].code. Only projects_explicit=true confirms the published assignment. Drafts cannot grant project eligibility. Review required_system and required_desktop when present. They are eligibility checks, not proof of the installed OS or a successful run.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -4448,7 +4449,7 @@
     },
     {
       "name": "run_test_plan",
-      "description": "Preview saved cases, OS checks and optional full flashes without writes. Start with the identical plan, per-board review and unique request_id. For multiple boards use targets. Identical previews share top-level steps. A missing reply never authorizes reissue. Follow the parent with get_task(compact=true, until=\"terminal\", wait_seconds=45). Use compact=false for steps and child IDs. Cancellation stops subsequent tests. A reviewed temporary_upload cleanup may still run once after confirmed preparation and stop. Check its separate report row and lease_released. dispatch_check and directory_retries track pre-dispatch checks of the original board and grant (up to two extra reads, no command replay). Only confirmed unissued transport failures may switch routes. For supported visual steps set desktop_transport=usb to require USB. Check report[].desktop_connection for the actual session. Adjacent team-login, team-login-desktop and login-desktop steps require no existing user desktop at the start. Review session_handoff (verify-empty, lock or logout) and check session_handoff_confirmed, desktop_cleanup_confirmed and lease_released. For one board, action=template and template.id=debian-release read pinned references and coverage. This does not run, approve or flash. Check the candidate, required tools and selected project before preview. Input kind=mixed expands saved script and AI steps.",
+      "description": "Preview saved cases, OS checks and optional full flashes without writes. Start with the identical plan, per-board review and unique request_id. For multiple boards use targets. Identical previews share top-level steps. A missing reply never authorizes reissue. Follow the parent with get_task(compact=true, until=\"terminal\", wait_seconds=45). Use compact=false for steps and child IDs. Cancellation stops subsequent tests. A reviewed temporary_upload cleanup may still run once after confirmed preparation and stop. Check its separate report row and lease_released. dispatch_check and directory_retries track pre-dispatch checks of the original board and grant (up to two extra reads, no command replay). Only confirmed unissued transport failures may switch routes. For supported visual steps set desktop_transport=usb to require USB. Check report[].desktop_connection for the actual session. Adjacent team-login, team-login-desktop and login-desktop steps require no existing user desktop at the start. Review session_handoff (verify-empty, lock or logout) and check session_handoff_confirmed, desktop_cleanup_confirmed and lease_released. For one board, action=template and template.id=debian-release read pinned references and coverage. This does not run, approve or flash. Check the candidate, required tools and per-step project before preview. chip identifies the physical board. Only approved shared Debian checks may use K3 on K1. Compare preview chip and required_medium with report[].environment on the original task. Input kind=mixed expands saved script and AI steps.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -10288,7 +10289,7 @@
     },
     {
       "name": "check_station_update",
-      "description": "Owner only. Check the configured release channel for this station's version, release notes and package metadata. Installation is handled from the station's local update interface.",
+      "description": "Owner only. Check the configured release channel for this station's version, release notes and package metadata. The local Web operator can prepare a package and choose when to install it.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -10309,7 +10310,7 @@
     },
     {
       "name": "get_station_update_status",
-      "description": "Owner only. Read the installed station version, package version and local installation progress. local_web_actions reports which package, desktop and TitanX installers the local user can start. Use check_station_update to query the release channel. This tool never starts an installation.",
+      "description": "Owner only. Read the installed station version, package version and update receipt. The prepared state means the package was verified and awaits an explicit installation request. local_web_actions reports which installers the local user can start. This read-only tool never starts preparation or installation.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -10900,7 +10901,7 @@
     },
     {
       "name": "list_control_slots",
-      "description": "Owner only. Read station wiring, available serial controllers and attachment IDs, saved Home Assistant bindings, and the current wiring revision. Optionally include the suspended slot matching one board. No action is sent to any board.",
+      "description": "Owner only. Read station wiring, available serial controllers and attachment IDs, saved Home Assistant bindings, and the current wiring revision. The optional rack_layout is a drawing only and cannot identify a physical board. Optionally include the suspended slot matching one board. No action is sent to any board. When serial_slot_control is true, inspect serial_controllers and serial_bindings before using control_serial_slot.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -11245,8 +11246,81 @@
       }
     },
     {
+      "name": "control_serial_slot",
+      "description": "Owner only. With explicit user approval for this controller, slot and action, reset or enter USB download mode once. Read list_control_slots first and require serial_slot_control=true. Use the exact serial_controllers key, connection_id, revision and slot. Confirm expected_serial from the matching serial_bindings row with controller_current=true, or use an empty string only for an unbound slot. No UART is needed. This can interrupt a running system. It does not pair, change wiring, probe USB or write board storage. Acknowledgement only confirms the controller command. Inspect boot output or USB separately. If uncertain, use get_task with the original request_id and do not repeat the action.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "controller_key": {
+            "type": "string",
+            "title": "Current serial controller key"
+          },
+          "controller_connection_id": {
+            "type": "string",
+            "title": "Current serial controller connection ID"
+          },
+          "slot": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3,
+            "title": "Physical slot"
+          },
+          "revision": {
+            "type": "string",
+            "title": "Current wiring revision"
+          },
+          "expected_serial": {
+            "type": "string",
+            "title": "Exact saved serial or port reference, empty string for an unbound slot"
+          },
+          "command": {
+            "type": "string",
+            "enum": [
+              "reset",
+              "enter-download"
+            ],
+            "title": "Physical action"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request ID",
+            "pattern": "^[A-Za-z0-9_-]{8,100}$"
+          },
+          "port_connections": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Only for a fixed port. Map exactly its port_ref to its current connection_id."
+          }
+        },
+        "additionalProperties": false,
+        "title": "control_serial_slotArguments",
+        "required": [
+          "controller_key",
+          "controller_connection_id",
+          "slot",
+          "revision",
+          "expected_serial",
+          "command",
+          "request_id"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true,
+        "title": "control_serial_slotDictOutput"
+      }
+    },
+    {
       "name": "identify_board_at_control_slot",
-      "description": "Owner only. With explicit user approval reset a pending board into USB download mode and verify the original UART. Select the exact pending key and connection_id from list_devices. For a serial controller pass its key, attachment ID and an integer slot. For Home Assistant pass a live scan ID and string slot key. Use get_task to poll the original request. Home Assistant identification automatically attempts to save the slot after binding. Check slot_binding for saved or identity-bound-slot-unsaved. A serial controller only pairs the board and does not save controller wiring. For Home Assistant without a preselected UART use identify_boards_at_control_slots with slots=[N]. No board storage is written. When the executor lacks eeprom_identity the task still completes with serial='' plus a paired object and diagnosis pair-only-pending-serial: the USB and serial are paired and the board serial is pending. Do not retry the identification or save wiring with an empty serial; a later serial-login identification adds the board serial.",
+      "description": "Owner only. With explicit user approval reset a pending board into USB download mode and verify the original UART. Select the exact pending key and connection_id from list_devices. For a serial controller pass its key, attachment ID and an integer slot. To reidentify a saved offline board also pass expected_serial from its current serial binding. This requires serial_slot_control and an EEPROM reader. A different serial will not replace the binding. For Home Assistant pass a live scan ID and string slot key. Use get_task to poll the original request. Home Assistant identification automatically attempts to save the slot after binding. Check slot_binding for saved or identity-bound-slot-unsaved. A serial controller only pairs the board and does not save controller wiring. For Home Assistant without a preselected UART use identify_boards_at_control_slots with slots=[N]. No board storage is written. When the executor lacks eeprom_identity the task still completes with serial='' plus a paired object and diagnosis pair-only-pending-serial: the USB and serial are paired and the board serial is pending. Do not retry the identification or save wiring with an empty serial; a later serial-login identification adds the board serial.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -11297,6 +11371,10 @@
             "type": "string",
             "title": "Controller Connection Id",
             "default": ""
+          },
+          "expected_serial": {
+            "type": "string",
+            "title": "Expected saved board serial"
           }
         },
         "additionalProperties": false,
@@ -11621,6 +11699,7 @@
       "confirm_prepared_stream_flash",
       "confirm_stream_flash_layout",
       "confirm_task_recovery",
+      "control_serial_slot",
       "copy_file",
       "create_agent_grant",
       "create_file_artifact",
@@ -11778,6 +11857,7 @@
       "confirm_prepared_stream_flash",
       "confirm_stream_flash_layout",
       "confirm_task_recovery",
+      "control_serial_slot",
       "create_agent_grant",
       "create_flash_artifact",
       "create_team_test_case",
@@ -11905,6 +11985,7 @@
       "configure_device_agent_model_endpoint",
       "configure_fleet_sharing",
       "confirm_device_archive_association",
+      "control_serial_slot",
       "create_agent_grant",
       "create_web_share_link",
       "disconnect_previous_desktop",
@@ -11973,6 +12054,7 @@
       "confirm_prepared_stream_flash",
       "confirm_stream_flash_layout",
       "confirm_task_recovery",
+      "control_serial_slot",
       "copy_file",
       "create_agent_grant",
       "create_file_artifact",
@@ -12130,6 +12212,7 @@
       "confirm_prepared_stream_flash",
       "confirm_stream_flash_layout",
       "confirm_task_recovery",
+      "control_serial_slot",
       "copy_file",
       "create_agent_grant",
       "create_flash_artifact",
@@ -12259,6 +12342,7 @@
       "configure_device_agent_model_endpoint",
       "configure_fleet_sharing",
       "confirm_device_archive_association",
+      "control_serial_slot",
       "copy_file",
       "create_agent_grant",
       "create_web_share_link",
@@ -12334,6 +12418,7 @@
       "confirm_prepared_stream_flash",
       "confirm_stream_flash_layout",
       "confirm_task_recovery",
+      "control_serial_slot",
       "copy_file",
       "create_agent_grant",
       "create_file_artifact",
@@ -12498,6 +12583,7 @@
       "confirm_prepared_stream_flash",
       "confirm_stream_flash_layout",
       "confirm_task_recovery",
+      "control_serial_slot",
       "copy_file",
       "create_agent_grant",
       "create_flash_artifact",
@@ -12650,6 +12736,7 @@
       "confirm_prepared_stream_flash",
       "confirm_stream_flash_layout",
       "confirm_task_recovery",
+      "control_serial_slot",
       "copy_file",
       "create_agent_grant",
       "create_team_test_case",

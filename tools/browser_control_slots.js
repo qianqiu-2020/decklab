@@ -23,6 +23,7 @@ const usbController = {key:'fixture-controller', connection_id:'fixture-usb-conn
 const usbBindings = new Map([['B', {serial:'B', controller_key:usbController.key, slot:3, allow_agent:false, fallback:false}]]);
 const usbRequests = [];
 let usbNetworkAvailable = false;
+let fullController = false;
 let handoff;
 let delayedScan;
 const server = http.createServer(async (req, res) => {
@@ -42,6 +43,10 @@ const server = http.createServer(async (req, res) => {
     res.setHeader('Content-Type','text/javascript; charset=utf-8');
     return res.end(source);
   }
+  if (req.url.startsWith('/api/tasks?')) {
+    res.setHeader('Content-Type','application/json');
+    return res.end('{"tasks":[]}');
+  }
   if (req.url !== '/api/control-slots') {
     res.setHeader('Content-Type','text/html; charset=utf-8');
     return res.end('<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
@@ -57,6 +62,19 @@ const server = http.createServer(async (req, res) => {
   const op = JSON.parse(body);
   if (usbOnly) {
     usbRequests.push(op);
+    if (fullController) {
+      res.setHeader('Content-Type','application/json');
+      if (op.action === 'list') return res.end(JSON.stringify({revision:'v2', connections:[], controllers:[], bindings:[],
+        serial_slot_control:true, serial_controllers:[usbController],
+        boards:usbController.slots.map(slot=>({serial:'DEMO-BOARD-'+slot, uart:slot ? 'COM'+slot : ''})),
+        serial_bindings:usbController.slots.map(slot=>({serial:'DEMO-BOARD-'+slot,
+          controller_key:usbController.key, slot, controller_current:true, allow_agent:false}))}));
+      if (op.action !== 'control-serial-slot') return res.writeHead(400).end('{"error":"unexpected action"}');
+      return res.end(JSON.stringify({task:{id:'c'.repeat(24), kind:'hardware-'+op.command,
+        targets:[{serial:op.expected_serial}], state:'completed', request_id:op.request_id, outcome:'acknowledged',
+        result:{action:op.command, control_result:'acknowledged', control:{slot:op.slot, provider:'esphome-board',
+          observation:'not-checked', transport:'serial', acknowledged:true}}}}));
+    }
     if (op.action === 'save-serial') {
       const {serial, controller_key, slot, allow_agent} = op;
       usbBindings.set(serial, {serial, controller_key, slot, allow_agent});
@@ -220,6 +238,54 @@ async function test() {
       assert.deepEqual(usbRequests.at(-1), {...serialSave, allow_agent:false});
       await evaluate('DeckLabControlSlots.open("A")');
       assert.equal(await evaluate(allowAI + '.checked'), false, 'manual opt-out survives reopening');
+      await evaluate('document.querySelector(".wiring-dialog").close()');
+      await wait(closed);
+      fullController = true;
+      const start = usbRequests.length;
+      const savedBeforeButtons = await evaluate('window.wiringSaved');
+      await evaluate('DeckLabControlSlots.open(null, {key:"pending",connection_id:"uart"}, null, "COM8")');
+      assert.deepEqual(await evaluate(`Array.from(${select('slot')}.options).slice(1).map(o=>o.disabled)`),
+        [false,false,false,false]);
+      await choose('#wiring-local-slot','0');
+      assert.equal(await evaluate(save + '.disabled'), false);
+      assert.ok(await evaluate(`${select('slot')}.selectedOptions[0].textContent.includes("DEMO-BOARD-0")`));
+      for (const width of [360, 1280]) {
+        await command('Emulation.setDeviceMetricsOverride', {width, height:844, deviceScaleFactor:1, mobile:width < 600});
+        assert.equal(await evaluate(`(() => {
+          const dialog = document.querySelector('.wiring-dialog');
+          const body = dialog.querySelector('.wiring-body');
+          return body.scrollWidth <= body.clientWidth && dialog.scrollWidth <= dialog.clientWidth
+            && [...dialog.querySelectorAll('.wiring-slot-control button')].every(button => button.offsetHeight && !button.disabled);
+        })()`), true, 'full slot controls fit the available width');
+      }
+      await evaluate('document.querySelector("#wiring-slot-reset").click()');
+      await wait('document.querySelector(".wiring-reset-receipt")?.textContent.includes("控制器已确认复位")');
+      await evaluate('document.querySelector("#wiring-slot-download").click()');
+      await wait('document.querySelector(".wiring-reset-receipt")?.textContent.includes("控制器已确认下载模式请求")');
+      assert.deepEqual(usbRequests.slice(start).map(row=>row.action), ['list','control-serial-slot','control-serial-slot']);
+      assert.deepEqual(usbRequests.slice(start+1).map(row=>row.command), ['reset','enter-download']);
+      assert.ok(usbRequests.slice(start+1).every(row=>row.expected_serial==='DEMO-BOARD-0' && row.slot===0 && !row.connection_id));
+      assert.notEqual(usbRequests.at(-2).request_id, usbRequests.at(-1).request_id);
+      assert.equal(await evaluate('window.wiringSaved'), savedBeforeButtons, 'physical commands do not edit wiring');
+      await evaluate('document.querySelector(".wiring-dialog").close()');
+      await wait(closed);
+      const quickStart = usbRequests.length;
+      await evaluate('DeckLabControlSlots.open({controlOnly:true})');
+      assert.equal(await evaluate('document.querySelector(".wiring-quick-slot").querySelectorAll("select").length'), 2);
+      assert.equal(await evaluate('document.querySelector("#wiring-slot-reset").disabled'), true);
+      assert.equal(await evaluate('document.querySelector("#wiring-slot-download").disabled'), true);
+      assert.doesNotMatch(await evaluate('document.querySelector(".wiring-quick-slot").textContent'), /批量识别|Home Assistant|允许 AI|保存接线/);
+      await choose('#wiring-local-slot','3');
+      for (const width of [360, 1280]) {
+        await command('Emulation.setDeviceMetricsOverride', {width, height:844, deviceScaleFactor:1, mobile:width < 600});
+        assert.equal(await evaluate(`(() => {
+          const dialog = document.querySelector('.wiring-quick-slot');
+          const body = dialog.querySelector('.wiring-body');
+          return [dialog,body].every(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)
+            && [...dialog.querySelectorAll('.wiring-slot-control button')].every(button => button.offsetHeight && !button.disabled);
+        })()`), true, 'single slot commands should be visible without scrolling');
+      }
+      assert.deepEqual(usbRequests.slice(quickStart).map(row => row.action), ['list']);
       console.log('Chromium passed USB-only wiring, zero-based slots, mobile layout and existing HA wiring');
       return;
     }

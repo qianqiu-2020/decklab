@@ -42,6 +42,9 @@ func WriteGuarded(ctx context.Context, path string, identity [3]uint64, data []b
 		return 0, err
 	}
 	return writeGuarded(ctx, data, guards.BeforeWrite, func(remaining []byte) (int, error) {
+		if guards.Bytewise {
+			remaining = remaining[:1]
+		}
 		n, err := unix.Write(fd, remaining)
 		if n < 0 && err != nil {
 			// The Unix syscall returns -1 on failure.

@@ -14,6 +14,7 @@ import (
 // scrollback must not truncate a full transfer frame or its echoed command.
 type internalCapture struct {
 	w            *window
+	start        int64
 	held         bool
 	pending      []byte
 	begin, end   string
@@ -35,7 +36,7 @@ func (c console) raw() *window {
 func (a *attachment) captureFrame(nonce string) *internalCapture {
 	a.dispatch.Lock()
 	defer a.dispatch.Unlock()
-	p := &internalCapture{w: newWindow(256 << 10), held: a.screen.BeginInternal(), begin: "__SD_B_" + nonce + "__", end: "__SD_E_" + nonce + "__"}
+	p := &internalCapture{w: newWindow(256 << 10), start: a.stream.cursor(), held: a.screen.BeginInternal(), begin: "__SD_B_" + nonce + "__", end: "__SD_E_" + nonce + "__"}
 	if a.display.ready() {
 		tail := a.display.tail
 		p.prompt = string(tail[bytes.LastIndexAny(tail, "\r\n")+1:])

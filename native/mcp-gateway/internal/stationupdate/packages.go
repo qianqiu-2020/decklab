@@ -133,10 +133,18 @@ func (s *Service) Check(ctx context.Context, local bool) (object, error) {
 		return m, nil
 	}
 	m["package"] = s.upgrade(r).metadata()
+	if local && s.cache != "" {
+		m["local_prepare"] = true
+	}
 	return m, nil
 }
+
+func validPackageName(name string) bool {
+	return name != "" && filepath.Base(name) == name && name != "." && name != ".." && !strings.ContainsAny(name, "\\/:")
+}
+
 func (p packages) download(ctx context.Context, dir string, item artifact) (string, error) {
-	if item.Name == "" || filepath.Base(item.Name) != item.Name || strings.ContainsAny(item.Name, "\\/:") {
+	if !validPackageName(item.Name) {
 		return "", errVersion
 	}
 	path := filepath.Join(dir, item.Name)

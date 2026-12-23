@@ -194,7 +194,7 @@ func prepareSlotEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest)
 	}
 	// A verified board's USB target may keep the serial of its last read.
 	known := ""
-	if parent.Binding.SlotControl.Verify {
+	if slot := parent.Binding.SlotControl; slot.Verify || slot.Provider == "esphome-board" {
 		known = parent.Binding.SlotControl.PriorSerial
 	}
 	if row == nil || row.ID != req.TargetID || row.Generation != req.Generation ||
@@ -288,7 +288,8 @@ func bindSlotControl(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, 
 	if err != nil {
 		return nil, err
 	}
-	if serial != req.Serial {
+	slot := parent.Binding.SlotControl
+	if serial != req.Serial || slot.Provider == "esphome-board" && slot.PriorSerial != "" && serial != slot.PriorSerial {
 		return nil, controlDownloadIdentity
 	}
 	target, _, endpoint, digest, err := readFlashEEPROMTarget(ctx, tx, d.Target)

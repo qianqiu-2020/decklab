@@ -34,7 +34,10 @@ export function createTerminalInput(options: Options) {
           options.showStatus(message);
         }
         if (receipt.code === 'session-controlled' && revision === ctx.inputOwnerRevision) options.controlChanged(ctx, receipt);
-      } else if (/[\r\n]/.test(item.data)) {
+      } else if (receipt.commands_changed === true ||
+          (receipt.commands_changed === undefined && /[\r\n]/.test(item.data))) {
+        // Only the collector knows whether earlier fragments formed a reusable
+        // command. Keep the newline fallback for collectors without this hint.
         options.loadCommands();
       }
     } catch (error) {

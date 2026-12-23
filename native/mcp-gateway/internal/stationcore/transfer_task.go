@@ -21,6 +21,8 @@ import (
 
 type filePlan struct {
 	cleanupUnknown      bool
+	inputAbsent         bool
+	singleInput         bool
 	source, destination fileEndpoint
 	owner               stationartifact.Owner
 	artifact            string
@@ -358,9 +360,15 @@ func (p *filePlan) copy(j *job, x *fileReceipt) (object, error) {
 		return nil, err
 	}
 	phase := "copying"
+	var sealed []byte
 	if dst.channel == "" {
 		artifact, err = store.Create(ctx, p.owner, "download", text(x.destination, "name"), x.total, &j.id)
 		phase = "downloading"
+	} else if p.singleInput && input != nil && x.total > 0 && x.total <= serialInputBatch {
+		// K1 command stdin only. Verify the entire sealed source before
+		// dispatch so the board can write and publish in a single frame.
+		phase = "uploading"
+		sealed = make([]byte, x.total)
 	} else {
 		outgoing, err = stationtransfer.Start(ctx, dst.link, "upload", dst.path, x.total, p.overwrite)
 		if src.channel == "" {
@@ -390,7 +398,10 @@ func (p *filePlan) copy(j *job, x *fileReceipt) (object, error) {
 				return nil, err
 			}
 		} else {
-			data = make([]byte, min(x.total-offset, int64(outgoing.BatchSize)))
+			data = sealed
+			if data == nil {
+				data = make([]byte, min(x.total-offset, int64(outgoing.BatchSize)))
+			}
 			if _, err = io.ReadFull(input, data); err != nil {
 				corrupt = true
 				return nil, problem(409, "staged upload length changed")
@@ -402,6 +413,9 @@ func (p *filePlan) copy(j *job, x *fileReceipt) (object, error) {
 		}
 		readTime += time.Since(before)
 		x.source["bytes"] = offset + int64(len(data))
+		if sealed != nil {
+			break
+		}
 		x.step("destination", "writing")
 		before = time.Now()
 		for len(data) != 0 {
@@ -433,8 +447,10 @@ func (p *filePlan) copy(j *job, x *fileReceipt) (object, error) {
 		writeTime += time.Since(before)
 	}
 	x.step("source", "verifying")
-	if err = x.report("verifying"); err != nil {
-		return nil, err
+	if sealed == nil {
+		if err = x.report("verifying"); err != nil {
+			return nil, err
+		}
 	}
 	if incoming != nil {
 		if err = incoming.Finish(ctx, expected); err != nil {
@@ -454,8 +470,25 @@ func (p *filePlan) copy(j *job, x *fileReceipt) (object, error) {
 		input = nil
 	}
 	x.complete("source")
+	if sealed != nil {
+		x.step("destination", "writing")
+		if err = dst.guard(ctx, j); err != nil {
+			return nil, err
+		}
+		x.destination["attempted_bytes"] = x.total
+		if err = x.report(""); err != nil {
+			return nil, err
+		}
+		outgoing, err = stationtransfer.PutInput(ctx, dst.link, dst.path, sealed, expected)
+		if err != nil {
+			p.inputAbsent = stationtransfer.InputAbsent(err)
+			p.cleanupUnknown = outgoing == nil && !p.inputAbsent
+			return nil, err
+		}
+		x.destination["bytes"] = x.total
+	}
 	x.step("destination", "verifying")
-	if err = x.report(""); err != nil {
+	if err = x.report("verifying"); err != nil {
 		return nil, err
 	}
 	rate := object{}
@@ -467,8 +500,10 @@ func (p *filePlan) copy(j *job, x *fileReceipt) (object, error) {
 		}
 		result["artifact_id"], result["name"], result["path"] = a.ID, a.Name, src.path
 	} else {
-		if err = outgoing.Finish(ctx, expected); err != nil {
-			return nil, err
+		if sealed == nil {
+			if err = outgoing.Finish(ctx, expected); err != nil {
+				return nil, err
+			}
 		}
 		outgoing = nil
 		result["path"] = dst.path

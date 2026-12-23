@@ -11,6 +11,13 @@ import (
 	"decklab/mcp-gateway/internal/stationcases"
 )
 
+func releaseBoardFixture(chip string) Attachment {
+	a := recipeBoard
+	model := map[string]string{"K1": "spacemit k1-x MUSE-Pi-Pro board", "K3": "SpacemiT K3 Pico-ITX"}[chip]
+	a.Row = Object{"alive": true, "serial": a.Serial, "key": a.Key, "connection_id": a.Connection, "info": Object{"serial": a.Serial, "model": model}}
+	return a
+}
+
 func releaseFixture() *stationcases.ReleaseIndex {
 	ref := func(n int, target string) *stationcases.ReleaseReference {
 		return &stationcases.ReleaseReference{ID: fmt.Sprint(n), Code: fmt.Sprintf("EXAMPLE_%02d", n), Target: target, SHA: fmt.Sprintf("%064x", n)}
@@ -43,6 +50,7 @@ func TestMCPReleaseTemplate(t *testing.T) {
 		for _, phase := range []string{"old", "migrating", "new"} {
 			t.Run(chip+"-"+phase, func(t *testing.T) {
 				calls := 0
+				recipeBoard := releaseBoardFixture(chip)
 				var s *Session
 				s = PlanSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					enc := json.NewEncoder(w)
@@ -166,19 +174,19 @@ func TestReleaseTemplateRejectsUnsafeInputs(t *testing.T) {
 		for k, v := range extra {
 			opts[k] = v
 		}
-		if _, e := s.ReleaseTemplate(t.Context(), recipeBoard, opts, idx, strings.Repeat("e", 64)); e == nil {
+		if _, e := s.ReleaseTemplate(t.Context(), releaseBoardFixture("K3"), opts, idx, strings.Repeat("e", 64)); e == nil {
 			t.Fatal(opts)
 		}
 	}
 	old := Object{"projects": []any{Object{"code": "K3"}}}
-	if _, err := releaseProject(old, "K3", true); err == nil {
+	if _, err := idx.Checks[3].Project("K3", old); err == nil {
 		t.Error("unproven label")
 	}
 	old["projects_explicit"] = false
-	if _, err := releaseProject(old, "K3", true); err == nil {
+	if _, err := idx.Checks[3].Project("K3", old); err == nil {
 		t.Error("unrestricted label")
 	}
-	if p, err := releaseProject(old, "K3", false); err != nil || p != "K3" {
+	if p, err := idx.Checks[0].Project("K3", old); err != nil || p != "K3" {
 		t.Error("shared label")
 	}
 	if _, err := s.ReleaseTemplate(t.Context(), recipeBoard, Object{}, nil, strings.Repeat("e", 64)); err == nil {

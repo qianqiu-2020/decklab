@@ -6,13 +6,14 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const vm = require('node:vm');
 const {buildSync} = require('../frontend/node_modules/esbuild');
+const preact = require('../frontend/node_modules/preact');
 const {outputFiles} = buildSync({
-  stdin:{contents:"export * from './station-status'; export * from './station-plan'; export * from './station-markers';",
+  stdin:{contents:"export * from './station-status'; export * from './station-plan'; export * from './station-markers'; export * from './station-monitor';",
     resolveDir:path.join(__dirname, '../frontend/src/browser-modules/control-slots')},
   bundle:true, format:'iife', globalName:'tools', write:false,
 });
-const {stationPlan, defaults, rackStatus, followController, jack, pcb1, markers, placeMarkers} =
-  vm.runInNewContext(outputFiles[0].text + ';tools', {window:{preact:{}}});
+const {stationPlan, defaults, rackStatus, followController, jack, pcb1, markers, placeMarkers, StationMonitor} =
+  vm.runInNewContext(outputFiles[0].text + ';tools', {window:{preact}});
 const array = value => JSON.parse(JSON.stringify(value));
 const plan = stationPlan(defaults);
 const a = {key:'a', connection_id:'ctlA', port:'COM1', slots:[0,1,2,3]};
@@ -175,13 +176,28 @@ assert.equal(signal(sample({...down,state:'disabled'})).lan.label,'网口未启�
 assert.equal(signal(sample({...down,state:'invalid'})).lan.tone,'idle');
 assert.equal(signal(sample({...down,name:'wlan0'})).lan.tone,'idle');
 assert.equal(signal(sample(up,up)).lan.tone,'idle');
-assert.equal(signal(sample(up,down)).lan.label,'选择网口');
+const pci = {...down,name:'enP2p1s0'};
+const otherUp = {...pci,state:'up',speed_mbps:100};
+for (const ports of [[up,pci],[pci,up],[down,up,{...pci,state:'disabled'}]]) {
+  const observed = signal(sample(...ports)).lan;
+  assert.equal(observed.label,'1 Gbps');
+  assert.equal(observed.picked,'end0');
+  assert.match(observed.detail,/^end0 · /);
+}
+for (const ports of [[up,otherUp],[pci,down],[up,{...pci,state:'unknown'}],[{...pci,state:'invalid'},up]]) {
+  const observed = signal(sample(...ports)).lan;
+  assert.equal(observed.label,'选择网口');
+  assert.equal(observed.picked,undefined);
+  assert.equal(observed.tone,'idle');
+}
+assert.equal(signal(sample({...up,speed_mbps:undefined},pci)).lan.label,'链路接通');
+assert.equal(signal(sample(up,pci),undefined,191).lan.picked,undefined);
 assert.equal(check(sample(up,down)).issues.length,0);
 const pick = new Map([['uart3','eth1']]);
 assert.equal(signal(sample(up,down),pick).lan.tone,'bad');
 assert.equal(signal(sample(down,up),pick).lan.tone,'bad');
 assert.equal(signal(sample(up),pick).lan.label,'网口已变化');
-assert.equal(signal({...sample(up,down),connection_id:'replacement'},pick).lan.label,'选择网口');
+assert.equal(signal({...sample(up,down),connection_id:'replacement'},pick).lan.label,'1 Gbps');
 assert.equal(signal(sample(up,down),new Map([['uart3','end0']])).lan.tone,'good');
 assert.equal(signal({},undefined,190).lan.tone,'bad');
 for (const result of [signal({},undefined,191),signal({},undefined,99),signal({capture_started:101}),
@@ -191,6 +207,49 @@ for (const result of [signal({},undefined,191),signal({},undefined,99),signal({c
   assert.equal(result.lan.tone,'idle');
 }
 const missing = {runtime_observation:undefined};
+// Exercise the inspector with a stream of synthetic observations. In automatic
+// mode, a fresh link change must never leave behind a manual selection.
+{
+  let update;
+  const monitor = new StationMonitor({plan,focus:3,selection:{rackPort:lan},
+    watch:receive => { update = receive; }, preview:() => null});
+  monitor.setState = patch => Object.assign(monitor.state,typeof patch === 'function' ? patch(monitor.state) : patch);
+  monitor.componentDidMount();
+  const push = fields => update({...base,serverTime:110,devices:[online(a),{...pico,...live,...fields}]});
+  const findSelect = node => node?.props?.id === 'station-nic' ? node :
+    preact.toChildArray(node?.props?.children).map(findSelect).find(Boolean);
+  const select = () => findSelect(monitor.render(monitor.props,monitor.state));
+  const options = () => preact.toChildArray(select().props.children);
+  const change = value => select().props.onChange({currentTarget:{value}});
+  push(sample(up,pci));
+  assert.equal(select().props.value,'');
+  assert.equal(options()[0].props.children.join(''),'自动 · end0');
+  push(sample({...up,state:'down'},otherUp));
+  assert.equal(options()[0].props.children.join(''),'自动 · enP2p1s0');
+  change('end0');
+  assert.equal(select().props.value,'end0');
+  push(sample(otherUp));
+  assert.equal(select().props.value,'end0');
+  assert.ok(options().some(o => o.props.disabled && o.props.value === 'end0'));
+  change('');
+  assert.equal(select(),undefined);
+  assert.equal(monitor.state.nics.size,0);
+  push(sample(up,otherUp));
+  assert.equal(options()[0].props.children.join(''),'选择网口');
+  change(pci.name);
+  push(missing);
+  assert.equal(select(),undefined);
+  push(sample(up,pci));
+  assert.equal(select().props.value,pci.name);
+  push({...sample(up,pci),serial:'replacement'});
+  assert.equal(monitor.state.nics.size,0);
+  push(sample(up,pci));
+  change(pci.name);
+  push({...sample(up,pci),connection_id:'next'});
+  assert.equal(select().props.value,'');
+  assert.equal(monitor.state.nics.size,0);
+  monitor.componentWillUnmount();
+}
 for (const bit of [0,1]) {
   const historical = signal({...missing,b0:bit,b1:bit,b2:bit,b3:bit,alive:true,info:{ips:['eth0 192.0.2.11/24'],sshd:'active'},
     links:{ssh:{state:'observed'},adb:{state:'last_seen'}},system_usage:{sampled_at:109,cpu:67},

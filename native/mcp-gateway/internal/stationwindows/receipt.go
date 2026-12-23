@@ -15,8 +15,9 @@ import (
 )
 
 const (
-	receipt  = stationowner.ProcessReceipt
-	shutdown = "station-shutdown.json"
+	receipt        = stationowner.ProcessReceipt
+	shutdown       = "station-shutdown.json"
+	shutdownDenied = "无法确认工位空闲，请检查任务、设备占用、终端、桌面和设备助手"
 )
 
 type record = map[string]any
@@ -125,7 +126,7 @@ func Stop(ctx context.Context, base string) error {
 			continue
 		}
 		if current["shutdown_result"] == "denied" {
-			return errors.New("采集器拒绝停止，请检查任务及设备占用状态")
+			return errors.New(shutdownDenied)
 		}
 		if current["state"] == "stop-failed" {
 			return errStopFailed

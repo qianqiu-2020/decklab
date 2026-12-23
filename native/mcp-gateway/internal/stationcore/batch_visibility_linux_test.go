@@ -37,7 +37,7 @@ func taskWeb(t *testing.T, f *apiFixture) (*stationaccess.Store, *httptest.Serve
 	link, stop := stationweb.DemoLink(t.Context(), f.s)
 	t.Cleanup(func() { stop() })
 	secret := randomID()
-	web, err := stationweb.New(stationweb.Config{Store: store, Password: secret, RequireLogin: true, Backend: link, StaticRoot: t.TempDir()})
+	web, err := stationweb.New(stationweb.Config{Store: store, Password: secret, RequireLogin: true, Backend: link, StaticRoot: t.TempDir(), Agent: stationweb.AgentOptions{Base: f.s.config.Base}})
 	if err != nil {
 		t.Fatal(err)
 	}

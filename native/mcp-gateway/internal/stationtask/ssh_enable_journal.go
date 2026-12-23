@@ -19,6 +19,7 @@ const (
 	SSHKeyVerifyFailed = "公钥已写入，SSH 登录验证未通过。请核对 IP、SSH 服务和公钥登录策略，再重新配置或移除密钥"
 	SSHKeyUnconfirmed  = "公钥操作结果未确认，请先核对原任务与板端状态"
 	SSHKeyNoConsole    = "无法使用串口核对本板身份，请检查 USB ADB 或串口登录状态"
+	SSHKeyNoAddress    = "未读到可用的 IPv4 地址，本次未写入公钥。请检查板上的有线或无线网络。"
 )
 
 var sshKeyUserPattern = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_.-]{0,63}$`)

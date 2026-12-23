@@ -83,6 +83,27 @@ func (s Station) personalDevices(ctx context.Context, cfg object) ([]object, err
 	return p.PersonalDevices(ctx)
 }
 
+// TitanX keeps the node's bindings after local disconnect. A user's proposed
+// numbering must not move a board that the same node still reports elsewhere.
+func (s Station) checkPersonalSlots(ctx context.Context, cfg, proposed object) error {
+	rows, err := s.personalDevices(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	prefix := code(cfg, "")
+	for _, row := range rows {
+		slot, sameNode := strings.CutPrefix(str(row["deviceCode"]), prefix)
+		sn := str(row["boardSn"])
+		if !sameNode || intKey(slot) < 1 || sn == "" || row["state"] == "unbound" {
+			continue
+		}
+		if proposed[slot] != sn && (proposed[slot] != nil || contains(proposed, sn)) {
+			return bad("TitanX 已有不同的槽位绑定，请在个人设备空间核对本机节点、板号和原槽位")
+		}
+	}
+	return nil
+}
+
 func (s Station) inspectPersonal(ctx context.Context, cfg, slots, result object) error {
 	boards, e := s.inventory(ctx)
 	if e != nil {

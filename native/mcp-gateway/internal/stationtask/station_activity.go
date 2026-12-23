@@ -31,7 +31,7 @@ func readStationActivity(ctx context.Context, db *sql.Conn) (stationActivity, er
 // Include all live tasks and unreleased holds in one snapshot, without reading
 // task documents. As in checkBoardHolds, an unbound flash target cannot be
 // proved to belong to a different board.
-func readBoardTaskActivity(ctx context.Context, db *sql.Conn) (map[string]bool, error) {
+func readBoardTaskActivity(ctx context.Context, db journalReader) (map[string]bool, error) {
 	rows, err := db.QueryContext(ctx, `WITH occupied(task_id) AS MATERIALIZED (
 		SELECT id FROM tasks WHERE state IN ('queued','running') AND kind IS NOT 'command-session'
 		UNION SELECT task_id FROM flash_resource_holds

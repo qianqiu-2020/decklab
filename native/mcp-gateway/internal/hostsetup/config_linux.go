@@ -15,6 +15,15 @@ import (
 
 type Environment map[string]string
 
+// The packaged admin wrapper supplies the default data root, but unlike the
+// systemd service it does not inherit the installed environment file.
+func PasswordDefaults(base string) (map[string]string, error) {
+	if base != dataRoot {
+		return nil, nil
+	}
+	return ReadEnvironment(configFile)
+}
+
 // Parse a single shell-style word. Only simple assignments participate in
 // the installed configuration. Never expand variables or evaluate commands.
 func word(line string) (string, error) {

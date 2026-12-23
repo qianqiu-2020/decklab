@@ -6,6 +6,26 @@
 
 ## [Unreleased]
 
+## [1.19.206] - 2026-12-23
+
+### Added
+
+- [首次设置](docs/operations/station-https.md)可在核对通过的 HTTPS 域名自动填入一次密码。点击「登录并继续」后可让浏览器为该域名保存密码。忘记管理员密码时，登录页提供在工位本机重置的步骤。
+- [工位全景](docs/modules/hardware-control.md#四层工位模拟与选线)自动将每层板型、底板和 Board0 对应层保存到工位。接线指引按层前进并跳过空层。3D 状态仅有一个明确在线的有线网口时自动显示速率，仍可手动改选。
+- 设备暂时未识别时，主用户可核对控制器与已有槽位，单独复位或进入下载模式识别，无需写入镜像。
+- [工位接入](docs/modules/titanx-workbench.md)提供密钥获取指引，可按控制器、层位、USB 路径或手填编号安排槽位。配套组件支持按平台顺序处理独立固件和系统镜像，逐包核对目标和结果。
+
+### Changed
+
+- 软件更新可先下载、校验，待工位空闲后再切换。安装前检查任务、预约和会话。
+- K1 串口用交替收发减少回显干扰，1 至 4096 字节的命令输入合并准备、写入和校验。校验通过后才提交命令。
+
+### Fixed
+
+- 减少终端回车时的历史查询和登记库读写竞争。设置 SSH 免密登录时会重新核对板号、启动实例和当前地址。
+- 兼容团队用例的新旧项目字段。Debian 发版模板按实板芯片和启动介质核验可复用的脚本。
+- 计划读取已受理任务遇到 HTTP 503 时限次重读原回执。串口暂存缺少可靠结束标记时停止后续输入，保留未确认状态。
+
 ## [1.19.205] - 2026-12-22
 
 ### Added
@@ -1355,7 +1375,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.205...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.206...HEAD
+[1.19.206]: https://github.com/qianqiu-2020/decklab/compare/v1.19.205...v1.19.206
 [1.19.205]: https://github.com/qianqiu-2020/decklab/compare/v1.19.204...v1.19.205
 [1.19.204]: https://github.com/qianqiu-2020/decklab/compare/v1.19.203...v1.19.204
 [1.19.203]: https://github.com/qianqiu-2020/decklab/compare/v1.19.202...v1.19.203

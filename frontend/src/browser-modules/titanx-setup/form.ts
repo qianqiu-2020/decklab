@@ -1,16 +1,11 @@
-import type {Candidate, Connection, InitialConfiguration} from './station';
+import type {Connection, InitialConfiguration} from './station';
 
 function value(values: FormData, name: string): string {
   const selected = values.get(name);
   return typeof selected === 'string' ? selected : '';
 }
 
-export function initialConfiguration(data: FormData, boards: Candidate[],
-                                     picks: ReadonlySet<string>): InitialConfiguration {
-  const slots: Record<number, string> = {};
-  boards.filter(board => picks.has(board.serial)).forEach((board, index) => {
-    slots[index + 1] = board.serial;
-  });
+export function initialConfiguration(data: FormData, slots: Record<number, string>): InitialConfiguration {
   const configuration: InitialConfiguration = {
     mode:'personal', slots, api_url:value(data, 'api_url').trim(), broker:value(data, 'broker').trim(),
     mcp_token:value(data, 'mcp_token').trim(), agent_key:value(data, 'agent_key').trim(),

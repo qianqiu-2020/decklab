@@ -7,22 +7,31 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationdb"
 )
 
 // LocalRegistry gives the collector typed access to the very same transactions
 // as the inherited protocol. The pinned single writer is never replaced after
 // an indeterminate failure. Serial reads do not enter this critical section.
 type LocalRegistry struct {
-	audit  *terminalInputAudit
-	key    [32]byte
-	hasKey bool
-	base   string
-	conn   *sql.Conn
-	token  chan struct{}
-	dead   atomic.Bool
-	slow   atomic.Int64
+	audit      *terminalInputAudit
+	key        [32]byte
+	hasKey     bool
+	base       string
+	conn       *sql.Conn
+	token      chan struct{}
+	readers    *sql.DB
+	readMu     sync.RWMutex
+	history    chan struct{}
+	auditSlots chan struct{}
+	auditJobs  sync.WaitGroup
+	timings    registryTimings
+	dead       atomic.Bool
+	slow       atomic.Int64
 }
 type DirectoryRequest = boardDirectoryRequest
 type DirectoryReply = boardDirectoryReply
@@ -42,7 +51,12 @@ type CaptureRecord = terminalCaptureRecord
 type CaptureDetail = terminalCaptureDetail
 
 func (r *LocalRegistry) Terminal(ctx context.Context, q TerminalRequest) (TerminalReply, error) {
-	read := q.Action == "history" || q.Action == "capture" || q.Action == "login-metadata" || q.Action == "identified"
+	if q.Action == "history" || q.Action == "capture" {
+		return readLocal(ctx, r, "terminal-history", func(ctx context.Context, db journalReader) (TerminalReply, error) {
+			return terminalHistory(ctx, db, q)
+		})
+	}
+	read := q.Action == "login-metadata" || q.Action == "identified"
 	return useLocal(ctx, r, !read, func(ctx context.Context, c *sql.Conn) (TerminalReply, error) { return terminalJournal(ctx, c, q) })
 }
 func AllowCommand(command string) bool { return reusableTerminalCommand(command) }
@@ -51,7 +65,19 @@ type AuditRequest = terminalInputAuditRequest
 type AuditReply = terminalInputAuditReply
 
 func (r *LocalRegistry) Audit(ctx context.Context, q AuditRequest) (AuditReply, error) {
-	return useLocal(ctx, r, q.Action != "commands", func(ctx context.Context, _ *sql.Conn) (AuditReply, error) {
+	if q.Action == "commands" {
+		return readLocal(ctx, r, "command-history", func(ctx context.Context, db journalReader) (AuditReply, error) {
+			return r.audit.commandReply(ctx, db, q)
+		})
+	}
+	op := "input-record"
+	if q.Action == "prepare" {
+		op = "input-prepare"
+	}
+	if !r.Lost() && r.audit.writeShards && (q.Action == "prepare" || q.Action == "record" && q.AuditKey != "") {
+		return r.auditFile(ctx, op, q)
+	}
+	return useLocalOp(ctx, r, true, op, func(ctx context.Context, _ *sql.Conn) (AuditReply, error) {
 		return r.audit.handle(ctx, q)
 	})
 }
@@ -72,7 +98,24 @@ func ConnectLocal(ctx context.Context, db *sql.DB, base string, perBoard bool, h
 		conn.Close()
 		return nil, err
 	}
-	return &LocalRegistry{conn: conn, base: base, audit: newTerminalInputAudit(conn, base, perBoard), token: make(chan struct{}, 1)}, nil
+	readers, err := stationdb.OpenRegistryReaders(ctx, conn)
+	if err == nil {
+		var reader *sql.Conn
+		if reader, err = readers.Conn(ctx); err == nil {
+			err = VerifyRegistry(ctx, reader)
+			reader.Close()
+		}
+	}
+	if err != nil {
+		if readers != nil {
+			readers.Close()
+		}
+		conn.Close()
+		return nil, err
+	}
+	return &LocalRegistry{conn: conn, base: base, audit: newTerminalInputAudit(conn, base, perBoard),
+		token: make(chan struct{}, 1), readers: readers, history: make(chan struct{}, 2),
+		auditSlots: make(chan struct{}, maxParallelTerminalAudits)}, nil
 }
 
 func (r *LocalRegistry) FinishHandoff(ctx context.Context, attached map[string]bool) error {
@@ -91,8 +134,11 @@ func (r *LocalRegistry) Close() error {
 	r.dead.Store(true)
 	r.token <- struct{}{}
 	defer func() { <-r.token }()
+	r.readMu.Lock()
+	defer r.readMu.Unlock()
+	r.auditJobs.Wait()
 	r.audit.close()
-	return r.conn.Close()
+	return errors.Join(r.readers.Close(), r.conn.Close())
 }
 
 // Fence stops further admission after a durable task could not be settled.
@@ -108,6 +154,10 @@ func (r *LocalRegistry) Degraded() bool {
 }
 
 func useLocal[T any](ctx context.Context, r *LocalRegistry, write bool, run func(context.Context, *sql.Conn) (T, error)) (result T, err error) {
+	return useLocalOp(ctx, r, write, "registry", run)
+}
+
+func useLocalOp[T any](ctx context.Context, r *LocalRegistry, write bool, op string, run func(context.Context, *sql.Conn) (T, error)) (result T, err error) {
 	if r.Lost() {
 		return result, ErrRegistryLost
 	}
@@ -116,8 +166,11 @@ func useLocal[T any](ctx context.Context, r *LocalRegistry, write bool, run func
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	started, acquired := time.Now(), time.Time{}
+	defer func() { r.timings.record(op, started, acquired, err) }()
 	select {
 	case r.token <- struct{}{}:
+		acquired = time.Now()
 	case <-ctx.Done():
 		return result, ctx.Err()
 	}
@@ -158,7 +211,11 @@ func (r *LocalRegistry) Identity(ctx context.Context, q IdentityRequest) (Identi
 }
 func (r *LocalRegistry) Lease(ctx context.Context, q LeaseRequest) (LeaseReply, error) {
 	mutation := q.Action != "status" && q.Action != "serial-access" && q.Action != "check"
-	return useLocal(ctx, r, mutation, func(ctx context.Context, c *sql.Conn) (LeaseReply, error) { return mutateBoardLease(ctx, c, q) })
+	op := "lease"
+	if q.Action == "serial-access" || q.Action == "serial-write-access" || q.Action == "check" {
+		op = "input-check"
+	}
+	return useLocalOp(ctx, r, mutation, op, func(ctx context.Context, c *sql.Conn) (LeaseReply, error) { return mutateBoardLease(ctx, c, q) })
 }
 func (r *LocalRegistry) StopActor(ctx context.Context, actor string) (bool, error) {
 	return useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (bool, error) {

@@ -202,10 +202,12 @@ body of at most 2 MiB. Supported actions:
   actions remain restricted to the owner.
 - `titanx-status` reads the standalone station, configured and applied board
   assignments, the next slot, and platform registration. Before setup it
-  offers `personal_supported` and optional site and broker defaults.
+  offers `personal_supported` and optional site and broker defaults. Owner
+  board rows may include a current `usb_path` and `usb_kind` (`adb` or
+  `serial`) as local sorting hints. These fields do not identify boards.
 - The owner sends `titanx-initialize` with `configuration.mode="personal"`,
   `api_url`, `broker`, `mcp_token`, `agent_key` and a `slots` object mapping
-  positive slot numbers to confirmed board serials. Plain MQTT requires
+  distinct slot numbers (1–65535) to unique confirmed board serials. Plain MQTT requires
   `allow_plain_mqtt:true`. No automatic station or account switch is supported.
   Credentials are independent. One all-device maintainer grant is issued
   locally for the worker. A successful save still requires a status readback
@@ -221,7 +223,12 @@ body of at most 2 MiB. Supported actions:
   A failed lookup sets `platform_error`. Missing boards do not establish
   whether the MQTT connection is live.
 - For a personal profile, `titanx-add-board` uses `revision`, `node_id`,
-  `serial` and `slot`. Maintenance supports pause, resume, individual
+  `serial` and the reported `next_slot` as `slot`. When the owner receives
+  `custom_slot_supported:true`, the owner can add `custom_slot:true` to
+  select another free slot (1–65535). Paused and applied slots stay reserved.
+  The station checks reported bindings for the same node before initial setup
+  or custom slot selection. Delegated and older clients keep using `next_slot`.
+  Maintenance supports pause, resume, individual
   credential rotation via `connection` and `operation:"disconnect"`.
   Disconnect revokes the worker grant and removes the local personal
   profile. Platform tokens and task history remain intact. Earlier station
@@ -652,10 +659,10 @@ begun: a truncated download or dropped SSE connection requires client recovery.
 | GET `/healthz` | Control-process health, not proof of board health |
 | GET `/api/components/desktop` | The primary Web operator can resolve the missing desktop component for the installed station version and release channel. The response gives the name, URL, SHA-256 and size. Use `?status=1` to check installation locally without contacting the repository. |
 | POST `/api/components/desktop/install` | Same-origin loopback and primary credential. Accepts only `{ "version": "…" }`. Linux installs the matching Debian add-on. Windows installs the matching desktop ZIP or opens the verified full installer when needed. |
-| GET `/api/update-check` | Primary Web credential. Returns the current and latest versions, release notes, installer metadata and `local_install`. Recognized local builds compare their base version only, omit `package` and return `local_install: false`. |
+| GET `/api/update-check` | Primary Web credential. Returns the current and latest versions, release notes, installer metadata and `local_install`. Offer preparation only when `local_install` and `local_prepare` are both true. Recognized local builds compare their base version only, omit `package` and return `local_install: false`. |
 | GET `/api/update-status` | Primary Web credential. Reports `version`, `package_version` and recorded progress or failures from local data. `local_web_actions` has `install_package`, `install_desktop` and `install_titanx`. These flags indicate local availability. Each request still checks origin, channel and version. |
 | POST `/api/components/titanx/install` | Primary credential and same-origin loopback. Accepts only `{ "version": "…" }` for the current internal station. Installs the hash-verified matching optional component and retains the station configuration. |
-| POST `/api/update-install` | Primary Web credential, direct loopback and same origin. Accepts only `{ "version": "…" }` for a full package, including Web assets. Success returns `state: "install-started"`. Check progress on local `/api/access` and verify the installed version after restart. |
+| POST `/api/update-install` | Primary Web credential, direct loopback and same origin. Send exactly one field. `{ "prepare_version": "…" }` downloads and verifies the full package and returns `state: "prepare-started"`. `{ "version": "…" }` requests installation and returns `state: "install-started"`. Check the receipt on local `/api/access` and verify the installed version after restart. |
 | GET `/api/health` | Collector uptime, version, device counts, disk and logging status; unavailable to single-board grants |
 | GET `/api/capabilities` | Protocol version/features; no board commands |
 | GET `/api/devices` | Online, pending and historical device snapshots; grants filter by serial or live connection. Each returned row carries `port_alias` and `port_addressable`, derived from its `by_path` or offline `last_path`; aliases are present only on rows the caller can already see. If the alias file is unreadable or damaged, rows get `port_alias: ""` and the list still returns 200. |
@@ -670,11 +677,22 @@ begun: a truncated download or dropped SSE connection requires client recovery.
 | POST `/api/identify-batch` | Owner-only. Resets the listed Home Assistant slots of one controller one at a time, identifies each board and saves each bound slot. Takes `scan`, `slots`, `revision`, `request_id` and optional `allow_agent` and `restore_os`; returns `{task}`. Poll `/api/task`, cancel with `/api/task-cancel`. See below. |
 | POST `/api/usb-download-resolve` | Owner-only. Given a bound board serial, reports how one-click download is available. A live serial console answers `{available: true, mode: "console"}` and starts nothing; a board with only USB answers `{task}` and runs the Go USB-only controlled download. Missing a verified flashing port, a slot controller or the Go capability answers 409 with a Chinese reason before any controller command. |
 | GET `/api/hardware` | Configured actions and provider names allowed for the caller; never executes tools |
-| GET `/api/diagnostics` | Sanitized platform diagnostic summary. `management` lists verification states for configured management targets, including unregistered targets; unavailable to single-board grants. |
+| GET `/api/diagnostics` | Sanitized platform diagnostic summary. `management` lists verification states for configured management targets, including unregistered targets. `registry_slow` contains recent slow registry operations. Unavailable to single-board grants. |
 
-The Linux whole-package updater holds a short-lived installation lease over
-the private collector socket via `GET /api/local-update-lease`. Only a local
-root process can acquire it.
+Preparation leaves the station open for work. Its receipt moves from
+`preparing` to `prepared`. Installation always requires a separate request.
+If the client loses a response, read the original receipt before retrying.
+Closing the dialog does not cancel a submitted request. At installation time
+the updater checks the current release channel and validates cached bytes again.
+
+The local Web installer checks station activity before starting, then requires
+a fresh exclusive lease at cutover. The private `GET /api/local-update-lease`
+requires a local root peer on Linux or the Windows supervisor's private TLS
+connection and lease credential. Tasks, recovery holds, input leases, active
+SSH or ADB terminals, remote desktops and transfers prevent shutdown. A busy or
+unverified Agent also prevents cutover. An early refusal returns HTTP 423.
+A late refusal appears in `update_install_failure` on local `/api/access`.
+When `blocking_task_id` is present, inspect that original task before retrying.
 
 `GET /api/session-events` sends an initial event even when the terminal has
 no output. If no valid first event arrives within three seconds, the Web client
@@ -756,6 +774,18 @@ absence. After a failure following dispatch, `not-started` indicates evidence
 that writing did not begin. If the result is `unknown`, inspect the original
 task and board state without resubmitting the sequence.
 
+The owner can read the four-bay drawing with `POST /api/control-slots` and
+`{"action":"list"}`. A supporting collector returns `rack_revision` and, when
+configured, `rack_layout`. The Web editor posts `action="save-rack-layout"` with
+that `rack_revision` and a `rack_layout` object. For example, use
+`{"bays":["Pico","CoM260","empty","K1 MUSE Pi Pro"],"acrylic":[true,false,false,false],"slot0":2}`.
+Arrays start at the bottom. `slot0` is an occupied bay numbered 1 to 4, or
+0 for automatic placement. The receipt includes the layout and its new
+revision. A conflicting edit returns 409. After a lost reply read the list
+again before editing. If `rack_unavailable` is true, the drawing cannot be
+read or replaced. Older collectors omit all three fields. Drawing changes
+never authorize or reassign hardware and leave the wiring revision intact.
+
 `/api/control-slots` lists saved controller IDs with their `origin`, `name`,
 `area` and `credential_saved`. A `discover` request with `origin` and a
 new `token` can preview controller IDs without returning a writable `scan`.
@@ -798,6 +828,30 @@ control advertise `timed_power`. The collector first sets the duration with
 sends a single button press. These are Home Assistant services, outside the
 workstation API.
 
+For direct physical access, the owner first reads `POST /api/control-slots`
+with `action="list"`. Require `serial_slot_control=true`. Older collectors
+without this field retain the original wiring and identification workflow.
+Select the controller by its current key and connection, and confirm the
+physical slot with the operator. Never infer it from the board's UART number.
+
+Send `action="control-serial-slot"` to the same endpoint with `command` set to
+`reset` or `enter-download`, the wiring `revision`, current `controller_key` and
+`controller_connection_id`, numeric `slot` (0–3), `request_id` and a required
+`expected_serial`. For a bound slot copy the exact `serial` from the unique
+matching `serial_bindings` row with `controller_current=true`. For a fixed
+port also send `port_connections` containing just that port reference and
+its current connection ID. Use an empty string only for an unbound slot.
+No target UART, image or storage parameters are accepted.
+
+The response contains the original `task`. A completed operation confirms
+the command with `outcome="acknowledged"`, `result.action` and
+`result.control` containing `provider="esphome-board"`, `transport="serial"`,
+`slot`, `acknowledged=true` and `observation="not-checked"`. Check boot or
+USB separately. These actions do not read or write board storage, change
+bindings or switch to a network controller. On a lost reply query
+`GET /api/task` by the original `request_id`. Do not issue a second action.
+Stale wiring fails with 409 and conflicting operations with 423.
+
 For a board without a registered identity, `identify-serial-slot` accepts the
 current wiring `revision`, the board's `key` and `connection_id`, the
 `controller_key` and `controller_connection_id` from the serial controller
@@ -807,6 +861,11 @@ for a newly enumerated download device. The station can load a temporary
 reader into RAM. The reader verifies the original UART with a one-time USB
 query before reading the EEPROM serial number. The task returns that verified
 serial and leaves the board in the download environment.
+On stations with `serial_slot_control=true` an existing offline serial
+binding may be reidentified with the same request plus `expected_serial`
+set to its saved serial. This requires a board EEPROM reader and an exact
+match. It preserves the existing binding and permissions. A live board,
+a fixed port or a different serial cannot be replaced this way.
 `save-serial` uses that serial number to save the wiring and requires an
 explicit boolean `allow_agent`. The Web form selects it by default for a
 new binding to a verified board. It preserves the saved value for an existing
@@ -896,6 +955,18 @@ historical hints. Never select a board or resume an old terminal on that basis.
 Check `flash_mode_current` for a verified current mode. `flash_mode` and
 `flash_last_seen` may describe an earlier observation. A stale, mismatched
 or degraded observation cannot establish a verified serial in the directory.
+
+The directory and the live terminal read committed ownership snapshots. An
+expired lease appears as `recovery` until an authorized operation settles it.
+Every write checks the current owner and attachment again. A directory row
+cannot authorize a write or confirm release. Missing optional SSH metadata
+does not by itself make a serial terminal read-only.
+
+`/api/diagnostics` keeps up to 32 entries in `registry_slow` since collector
+startup for operations lasting at least 250 ms. Each entry gives the UTC
+completion time (`at`), a fixed `operation` name, time spent waiting for access
+(`queue_ms`), time holding it (`work_ms`), and `failed`. Inputs, device IDs,
+credentials and SQL are excluded. Older collectors may omit this field.
 
 `/api/health` reports `registry_owner` and `registry.state`. A slow registry
 can report `degraded` while the collector still responds. Loss of the Go
@@ -1092,6 +1163,13 @@ characters are rejected.
 Optional fields are `timeout` (1–3600 seconds, default 60, or up to the advertised reserved_command_max_seconds with a current board lease) and `titanx`
 with the original `job_id`, `command_id`, optional `case_code`, and optional `round`.
 
+On a recognized K1 or K1-X console, the collector alternates writes and
+acknowledgements for short commands, long commands and staged input. This
+requires an echoing interactive shell with `stty` and `dd` on the board.
+During `verifying-command` the collector has yet to send the execution
+instruction. On a mismatch, query the original task and check its
+`cleanup_confirmed` field before attempting recovery.
+
 For a local Shell command on a managed port (`management_mode="port"`), the
 owner uses its `key`, `serial=""` and current `connection_id`. Omit
 `execution_lease`. The task reserves the UART and its physical path and uses
@@ -1142,7 +1220,7 @@ The command lease selector `session_name` does not select an interactive termina
 | POST route | Main additional fields |
 | --- | --- |
 | `/api/send` | `data`; literal serial input |
-| `/api/session-send` | `sid` and exactly one of `data` (text) or `data_b64` (standard padded Base64) for serial, SSH or ADB input. The decoded limit is 32 KiB on serial and 1 MiB on SSH or ADB. The response field `written` counts bytes. Never replay unconfirmed input. |
+| `/api/session-send` | `sid` and exactly one of `data` (text) or `data_b64` (standard padded Base64) for serial, SSH or ADB input. The decoded limit is 32 KiB on serial and 1 MiB on SSH or ADB. The response field `written` counts bytes. On success the optional boolean `commands_changed` indicates whether to refresh recorded commands. It gives no evidence of command execution. Never replay unconfirmed input. |
 | `/api/adb-connect` | Open an interactive USB shell for the selected board and current connection. Returns its session ID in `sid`. |
 | `/api/ssh-connect` | Optional `title`, `ssh_user`, `ssh_password`; returns sid, session persistence policy and credential-save status; authentication rejection uses `code=ssh-authentication-failed` and nonsecret `ssh_user` |
 | `/api/session-resize` | `sid`, `cols`, `rows`; serial also requires `observed_off`, with optional `automatic` boolean, `presentation` boolean and per-page `client_id` |
@@ -1378,6 +1456,15 @@ For a retry, preference change or removal, copy the current fingerprint from `ss
 Reuse an existing execution lease when held. Otherwise the collector requests
 a temporary board lease and refuses a conflicting operation. The direct
 `/api/ssh-enable` action retains its separate service setup behavior.
+
+For each `install`, the collector reads the board identity, boot ID, SSH host
+public keys and current IPv4 addresses together over the selected USB ADB or
+serial link. The request cannot supply an address. An empty or stale device
+list does not prevent this check. If no usable address is found, the task
+ends with `state=failed` and `outcome=not-issued` before a key edit, without
+an `ssh_enable_receipt`. A successful sign-in updates the address used by
+the device list and subsequent SSH operations on that same board connection.
+Removing a key does not require an IP address.
 
 Read the original task by ID or request ID if the response is lost.
 `result.ssh_enable_receipt` identifies the action, account, public fingerprint,
@@ -2133,8 +2220,9 @@ and command examples; do not call the collector's internal revocation endpoint.
 | Control route | Payload / response |
 | --- | --- |
 | GET `/api/access` | `version` (application), `package_version` (installation package or `null`), `share_enabled`, `agent_share_enabled`, `board_recovery_authorized`, `open_access`, `loopback_open` (false), `lan_hosts`, `public_origin` (configured HTTPS address or empty), `local_origin` (station loopback listener), `share_host_allowed` (the presented Host is recognized), `default_language` (`en`, `zh-CN` or empty), `mcp_enabled`, `mcp_url`, `mcp_error`. For the primary user, `internal_image_catalog` indicates a configured organization catalog independently of network reachability. For the primary user, `prefer_internal_images` is true when the internal edition has a configured catalog. An absent field keeps the public default. For an Agent grant, `grant_scope` is `all`, `device` or `connection` and `grant_expires` is its Unix expiry in seconds when set. Both are `null` for browser and owner access. |
-| GET / POST `/setup` | First-run password form and submission. Setup must use the station's direct loopback listener. |
-| GET / POST `/login` | Administrator sign-in from the station or over the network. The form submits `password` and starts a browser session. |
+| GET / POST `/setup` | First-run password form on the direct loopback listener. The optional `fill=domain` checkbox allows a single fill of the newly submitted password on the verified HTTPS name within five minutes. The browser receives a short-lived HttpOnly, SameSite=Strict cookie containing encrypted form input scoped to `/setup/https`. The temporary key stays in memory. Omit the field to continue with the session alone. |
+| GET / POST `/setup/https` | Browser-only continuation after local setup. A direct loopback administrator session receives `setup_https_origins` and `setup_https_state` in `/api/access`. With `https_center_managed=true`, only active center-issued origins qualify. An anonymous TLS GET proves the selected origin belongs to this Web process. A same-origin JSON POST on loopback checks the proof and issues a single-use ticket valid for 30 seconds. Only the ticket goes in the cross-origin form POST. For an eligible DNS name, the HTTPS document can POST its one-time `challenge` as same-origin JSON using the original active browser session to receive the temporary `key` once, within the ticket's remaining lifetime. IP destinations only continue the session. No credentials in URLs. |
+| GET / POST `/login` | Administrator sign-in from the station or over the network. The form submits `password` and starts a browser session. The initial HTTPS form at `/login?setup=wiring` verifies the password and keeps the existing session and expiry. Users may skip saving and continue to wiring. |
 | POST `/logout` | Ends the current administrator browser session. |
 | GET `/manage` | Uses administrator sign-in and opens System Settings. |
 | POST `/api/access-password` | Legacy development mode only. Returns the password to an authenticated direct loopback request with the matching `Origin` and an empty JSON object. |

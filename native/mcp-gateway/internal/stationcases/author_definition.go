@@ -215,12 +215,33 @@ func (p *Platform) definitionByCode(ctx context.Context, code string) (object, s
 	if err != nil {
 		return nil, selfReviewGate{}, err
 	}
-	return definitionSnapshot(code, raw)
+	return p.definitionSnapshot(ctx, code, raw)
 }
 
-func definitionSnapshot(code string, raw object) (object, selfReviewGate, error) {
+// The editor displays project names, while personal plans consume codes.
+// Resolve each snapshot separately, without changing the raw revision or
+// using the draft as a fallback for a missing active project.
+func (p *Platform) snapshotFields(ctx context.Context, code string, data object, rawLabels any) (object, error) {
+	item, err := definitionFields(code, data, rawLabels)
+	labels, _ := rawLabels.(object)
+	if _, single := labels["project"]; !single || err != nil {
+		return item, err
+	}
+	resolved := object{}
+	if err := p.personalPlanLabels(ctx, object{"caseLabels": labels}, resolved); err != nil {
+		return nil, err
+	}
+	projects, _ := resolved["projects"].([]object)
+	if resolved["projects_explicit"] != true || len(projects) != 1 {
+		return nil, &Error{409, "无法核对该用例的启用项目，请检查项目目录"}
+	}
+	item["projects"] = []string{str(projects[0]["name"])}
+	return item, nil
+}
+
+func (p *Platform) definitionSnapshot(ctx context.Context, code string, raw object) (object, selfReviewGate, error) {
 	main, _ := raw["caseInfo"].(object)
-	item, err := definitionFields(code, main, raw["caseLabels"])
+	item, err := p.snapshotFields(ctx, code, main, raw["caseLabels"])
 	if err != nil {
 		return nil, selfReviewGate{}, err
 	}
@@ -229,7 +250,7 @@ func definitionSnapshot(code string, raw object) (object, selfReviewGate, error)
 	// Never submit a review of a different draft than the one displayed.
 	if raw["pendingDraft"] != nil || main["hasDraft"] == true || raw["pendingDraftLabels"] != nil {
 		draft, _ := raw["pendingDraft"].(object)
-		entry, err := definitionFields(code, draft, raw["pendingDraftLabels"])
+		entry, err := p.snapshotFields(ctx, code, draft, raw["pendingDraftLabels"])
 		if err != nil || entry["case_id"] != item["case_id"] {
 			return nil, selfReviewGate{}, invalid
 		}
@@ -289,14 +310,9 @@ func (p *Platform) definitionProjectCodes(ctx context.Context, raw any) ([]strin
 		return nil, &Error{409, "无法核对项目，尚未创建用例。请重新读取项目列表"}
 	}
 	for i, key := range keys {
-		code := ""
-		for _, project := range projects {
-			if key == project["code"] || key == project["name"] {
-				if code != "" {
-					return nil, &Error{409, "项目名称不唯一，请使用项目标识"}
-				}
-				code = str(project["code"])
-			}
+		code, err := uniqueProjectCode(projects, key)
+		if err != nil {
+			return nil, err
 		}
 		if code == "" || slices.Contains(keys[:i], code) {
 			return nil, &Error{409, "项目不可用或重复，请重新选择"}

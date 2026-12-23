@@ -140,6 +140,14 @@ func checkListeners(env map[string]string) error {
 	return nil
 }
 
+// ValidAdminPassword is shared by first setup and offline password reset.
+// Existing credentials remain usable until explicitly replaced.
+func ValidAdminPassword(value string) bool {
+	n := utf8.RuneCountInString(value)
+	return utf8.ValidString(value) && n >= 12 && n <= 256 && strings.TrimSpace(value) != "" &&
+		strings.IndexFunc(value, func(r rune) bool { return r < 32 }) < 0
+}
+
 // AgentTokens is shared by the settings validator and authentication setup.
 func AgentTokens(doc Object, password string) (map[string]string, error) {
 	seen := map[string]bool{password: true}

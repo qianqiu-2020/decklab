@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "5f12cd5d434bcf0f3b72e6cc93c211c44a7eab76a69a6e24efb1d5df5243c6be",
+ "catalog_sha256": "53232155c68f71d6456a94ee9bbffc40e9817ee7297836a903b89003edf19c7c",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -1616,6 +1616,77 @@
      "type": "object",
      "additionalProperties": true,
      "title": "confirm_task_recoveryDictOutput"
+    }
+   },
+   "control_serial_slot": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "controller_key": {
+       "type": "string",
+       "title": "Current serial controller key"
+      },
+      "controller_connection_id": {
+       "type": "string",
+       "title": "Current serial controller connection ID"
+      },
+      "slot": {
+       "type": "integer",
+       "minimum": 0,
+       "maximum": 3,
+       "title": "Physical slot"
+      },
+      "revision": {
+       "type": "string",
+       "title": "Current wiring revision"
+      },
+      "expected_serial": {
+       "type": "string",
+       "title": "Exact saved serial or port reference, empty string for an unbound slot"
+      },
+      "command": {
+       "type": "string",
+       "enum": [
+        "reset",
+        "enter-download"
+       ],
+       "title": "Physical action"
+      },
+      "request_id": {
+       "type": "string",
+       "title": "Request ID",
+       "pattern": "^[A-Za-z0-9_-]{8,100}$"
+      },
+      "port_connections": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "string"
+       },
+       "title": "Only for a fixed port. Map exactly its port_ref to its current connection_id."
+      }
+     },
+     "additionalProperties": false,
+     "title": "control_serial_slotArguments",
+     "required": [
+      "controller_key",
+      "controller_connection_id",
+      "slot",
+      "revision",
+      "expected_serial",
+      "command",
+      "request_id"
+     ]
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "control_serial_slotDictOutput"
     }
    },
    "copy_file": {
@@ -4624,6 +4695,10 @@
        "type": "string",
        "title": "Controller Connection Id",
        "default": ""
+      },
+      "expected_serial": {
+       "type": "string",
+       "title": "Expected saved board serial"
       }
      },
      "additionalProperties": false,
@@ -11097,6 +11172,7 @@
    "configure_device_agent_model_endpoint",
    "configure_fleet_sharing",
    "confirm_device_archive_association",
+   "control_serial_slot",
    "create_agent_grant",
    "create_web_share_link",
    "disconnect_previous_desktop",
@@ -11214,6 +11290,7 @@
     "configure_device_agent_model_endpoint",
     "configure_fleet_sharing",
     "confirm_device_archive_association",
+    "control_serial_slot",
     "create_agent_grant",
     "create_web_share_link",
     "disconnect_previous_desktop",
@@ -11282,6 +11359,7 @@
     "confirm_prepared_stream_flash",
     "confirm_stream_flash_layout",
     "confirm_task_recovery",
+    "control_serial_slot",
     "copy_file",
     "create_agent_grant",
     "create_file_artifact",
@@ -11439,6 +11517,7 @@
     "confirm_prepared_stream_flash",
     "confirm_stream_flash_layout",
     "confirm_task_recovery",
+    "control_serial_slot",
     "create_agent_grant",
     "create_flash_artifact",
     "create_team_test_case",
@@ -11679,6 +11758,7 @@
     "confirm_prepared_stream_flash",
     "confirm_stream_flash_layout",
     "confirm_task_recovery",
+    "control_serial_slot",
     "copy_file",
     "create_agent_grant",
     "create_team_test_case",
@@ -11832,6 +11912,7 @@
     "confirm_prepared_stream_flash",
     "confirm_stream_flash_layout",
     "confirm_task_recovery",
+    "control_serial_slot",
     "copy_file",
     "create_agent_grant",
     "create_file_artifact",
@@ -11996,6 +12077,7 @@
     "confirm_prepared_stream_flash",
     "confirm_stream_flash_layout",
     "confirm_task_recovery",
+    "control_serial_slot",
     "copy_file",
     "create_agent_grant",
     "create_flash_artifact",
@@ -12193,6 +12275,7 @@
     "configure_device_agent_model_endpoint",
     "configure_fleet_sharing",
     "confirm_device_archive_association",
+    "control_serial_slot",
     "copy_file",
     "create_agent_grant",
     "create_web_share_link",
@@ -12266,6 +12349,7 @@
     "confirm_prepared_stream_flash",
     "confirm_stream_flash_layout",
     "confirm_task_recovery",
+    "control_serial_slot",
     "copy_file",
     "create_agent_grant",
     "create_file_artifact",
@@ -12423,6 +12507,7 @@
     "confirm_prepared_stream_flash",
     "confirm_stream_flash_layout",
     "confirm_task_recovery",
+    "control_serial_slot",
     "copy_file",
     "create_agent_grant",
     "create_flash_artifact",

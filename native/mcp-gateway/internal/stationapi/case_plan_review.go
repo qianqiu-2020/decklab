@@ -175,11 +175,16 @@ func (s *Session) reviewFlash(ctx context.Context, a Attachment, c CaseStep, r *
 // Preview reads definitions and current bindings. No task, shell probe,
 // USB mode change or remote plan is created by a review.
 func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (PlanReview, error) {
+	return s.ReviewPlanWithIndex(ctx, a, plan, nil)
+}
+
+func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan CasePlan, idx *stationcases.ReleaseIndex) (PlanReview, error) {
 	var r PlanReview
 	if err := plan.validateUploads(); err != nil {
 		return r, err
 	}
 	var visual, account Object
+	var releaseDevice string
 	calls := 0
 	for i, step := range plan.Steps {
 		var row, profile Object
@@ -277,6 +282,29 @@ func (s *Session) ReviewPlan(ctx context.Context, a Attachment, plan CasePlan) (
 		}
 		summary := fields(row, []string{"name", "title", "personal", "target", "code", "project", "required_system", "required_desktop", "execution_mode", "script_sha256", "visual_sha256", "revision", "image", "firmware", "wiring_revision", "target_storage", "verify", "skip_ec", "channels", "script_channels"})
 		summary["kind"] = step.Kind
+		if step.Kind == "titanx" {
+			chip := stationcases.BoardChip(str(obj(a.Row, "info"), "model"))
+			check := ""
+			if stationcases.DebianCheck(plan.Steps, i) >= 0 {
+				check, err = idx.ScriptCheck(step, chip, row)
+				if err != nil {
+					return r, fmt.Errorf("第 %d 步，%w", i+1, err)
+				}
+			}
+			if check != "" {
+				device := str(row, "device_code")
+				if !a.releaseBoard(chip) || device == "" || releaseDevice != "" && device != releaseDevice {
+					return r, fmt.Errorf("第 %d 步，无法核对发版计划的当前板型或 TitanX 槽位", i+1)
+				}
+				releaseDevice, summary["device_code"] = device, device
+				summary["release_check"], summary["chip"], summary["required_system"] = check, chip, "debian"
+				if medium := stationcases.ReleaseMedium(check, chip); medium != "" {
+					summary["required_medium"] = medium
+				}
+			} else if stationcases.OtherChip(str(row, "project"), chip) {
+				return r, fmt.Errorf("第 %d 步，项目与当前芯片不符，未核对到适用的发版脚本", i+1)
+			}
+		}
 		if step.CaseID != "" {
 			summary["case_id"] = step.CaseID
 		}

@@ -5,7 +5,6 @@ package stationcore
 import (
 	"context"
 	"errors"
-	"io"
 	"strings"
 	"time"
 
@@ -94,7 +93,7 @@ func (a *diskAttempt) restoreSSH(parent *job, result object, reset bool) *keyRes
 		r.Message = "原刷机预约或板卡连接失效，未恢复免密登录"
 		return r
 	}
-	v.a.restoredSSH.Store(nil)
+	v.a.verifiedSSH.Store(nil)
 	// Never display the old system as verified after the disk was replaced.
 	// An interrupted write may be inspected, but is not retried on reconnect.
 	key.Pins, key.VerifiedBefore = "", true
@@ -117,7 +116,7 @@ func (a *diskAttempt) restoreSSH(parent *job, result object, reset bool) *keyRes
 	if r.Status != "waiting" {
 		return r
 	}
-	var verified *restoredSSHLink
+	var verified *verifiedSSHLink
 	if a.restoreProgress(j, "waiting-ssh-restore", r) != nil {
 		r.Status, r.Message = "failed", "无法记录恢复进度，未发送公钥"
 	} else {
@@ -137,15 +136,13 @@ func (a *diskAttempt) restoreSSH(parent *job, result object, reset bool) *keyRes
 	if j.writeBoardKey(key) != nil {
 		r.Status, r.Message = "failed", stationtask.SSHKeyStorageError
 	} else if verified != nil {
-		v.a.restoredSSH.Store(verified)
+		v.a.verifiedSSH.Store(verified)
 	}
 	return r
 }
 
-// The previous IP address may already belong to somebody else. Capture
-// identity, Linux boot, host keys and addresses over the same local link.
-const restoreProbe = stationadb.HostKeyProbe + `ip -4 -o addr show scope global 2>/dev/null | awk '{print "IP="$2" "$4}'
-` + stationshell.SSHState + `
+// Restoration also waits for the newly booted SSH service to be ready.
+const restoreProbe = sshKeyProbe + stationshell.SSHState + `
 if command -v systemctl >/dev/null && systemctl is-active --quiet ssh.socket sshd.socket; then echo SSHD=active; fi
 `
 
@@ -154,7 +151,7 @@ type restoreReadiness struct {
 	serialFailed bool
 }
 
-func (j *job) waitForRestoration(key *boardKey, r *keyRestoreResult) *restoredSSHLink {
+func (j *job) waitForRestoration(key *boardKey, r *keyRestoreResult) *verifiedSSHLink {
 	v := j.target
 	registered := j.s.adbPort(v.serial())
 	until := time.Now().Add(3 * time.Minute)
@@ -216,10 +213,9 @@ func (j *job) waitForRestoration(key *boardKey, r *keyRestoreResult) *restoredSS
 
 // false means that only a readiness probe ran. After the public key edit
 // is issued, return a final result even when its response is lost.
-func (j *job) tryRestore(op *sshKeySetup, key *boardKey, r *keyRestoreResult, ready *restoreReadiness) (*restoredSSHLink, bool) {
+func (j *job) tryRestore(op *sshKeySetup, key *boardKey, r *keyRestoreResult, ready *restoreReadiness) (*verifiedSSHLink, bool) {
 	a, link := j.target.a, &op.link
 	var term console
-	var raw string
 	var err error
 	if j.checkRestore(j.ctx, link.device.Port) != nil || link.current(j) != nil {
 		r.Status, r.Message = "failed", "板卡连接或占用已变化，未发送公钥"
@@ -239,53 +235,31 @@ func (j *job) tryRestore(op *sshKeySetup, key *boardKey, r *keyRestoreResult, re
 			return nil, false
 		}
 		term.verifyProbe = true
-		raw, err = term.run(restoreProbe, 15*time.Second, false, nil, nil)
-	} else {
-		probe, openErr := link.open(j)
-		if openErr != nil {
-			ready.reason = "无法通过原 USB 连接核实新系统"
-			return nil, false
-		}
-		ctx, cancel := context.WithTimeout(j.ctx, 10*time.Second)
-		var out commandOutput
-		var code int
-		code, err = probe.Run(ctx, restoreProbe, nil, &out, io.Discard)
-		cancel()
-		probe.Close()
-		if code == 0 && out.size == int64(len(out.head)) {
-			raw = string(out.head)
-		}
 	}
+	raw, err := op.probe(j, term, restoreProbe)
 	if err != nil || raw == "" {
 		ready.reason = "无法读取新系统的 SSH 服务状态"
+		if !link.uart && err != nil {
+			ready.reason = "无法通过原 USB 连接核实新系统"
+		}
 		ready.serialFailed = ready.serialFailed || link.uart
 		return nil, false
 	}
-	device, err := stationadb.ParseIdentity(raw)
-	if err != nil || device.Serial != key.Serial || device.BootID == key.BootID || device.BootID == j.afterFlash.previousBoot ||
-		!link.uart && device.BootID != link.device.BootID {
+	if !link.acceptSSHIdentity(key.Serial, raw) || link.device.BootID == key.BootID || link.device.BootID == j.afterFlash.previousBoot {
 		r.Status, r.Message = "failed", "无法核实原板卡的新启动编号，未发送公钥"
 		return nil, true
 	}
-	if link.uart {
-		link.device = device
-	}
-	var ips []string
+	op.ips = sshKeyAddresses(raw)
 	active := false
 	for _, line := range strings.Split(raw, "\n") {
-		line = strings.TrimSpace(line)
-		if address, ok := strings.CutPrefix(line, "IP="); ok {
-			ips = append(ips, address)
-		}
-		active = active || line == "SSHD=active"
+		active = active || strings.TrimSpace(line) == "SSHD=active"
 	}
-	op.address = sshAddress(object{"ips": ips})
 	pins := stationadb.HostKeyPins(raw)
 	if !active || pins == "" {
 		ready.reason = "SSH 服务未启动或未生成主机公钥，请检查新系统的 SSH 服务"
 		return nil, false
 	}
-	if op.address == "" {
+	if op.address() == "" {
 		ready.reason = "新系统未取得可用的 SSH 地址，请检查网络"
 		return nil, false
 	}
@@ -321,6 +295,6 @@ func (j *job) tryRestore(op *sshKeySetup, key *boardKey, r *keyRestoreResult, re
 		return nil, true
 	}
 	r.Status, r.Message = "verified", "已恢复免密登录并通过 SSH 验证"
-	key.Pins, key.BootID = pins, device.BootID
-	return &restoredSSHLink{board: j.target.b, ips: ips}, true
+	key.Pins, key.BootID = pins, link.device.BootID
+	return &verifiedSSHLink{board: j.target.b, ips: op.ips}, true
 }

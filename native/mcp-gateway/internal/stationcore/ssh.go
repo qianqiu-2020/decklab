@@ -28,15 +28,15 @@ func parseLogin(m object, user, password string) (*credentials, error) {
 }
 
 // Only prefer the freshly verified addresses for this exact board and
-// attachment. The new system may have received a different DHCP lease.
-type restoredSSHLink struct {
+// attachment. The board may have received a different DHCP lease.
+type verifiedSSHLink struct {
 	board *board
 	ips   []string
 }
 
 func (v view) sshInfo() object {
 	if v.a != nil {
-		if live := v.a.restoredSSH.Load(); live != nil && live.board == v.b && v.b != nil {
+		if live := v.a.verifiedSSH.Load(); live != nil && live.board == v.b && v.b != nil {
 			info := object{}
 			maps.Copy(info, v.b.info)
 			info["ips"], info["sshd"] = live.ips, "active"
@@ -123,16 +123,25 @@ func (s *Station) boardLogin(ctx context.Context, v view, custom *credentials) (
 }
 
 func (s *Station) sshMetadata(ctx context.Context, v view) (object, error) {
+	var display stationtask.DisplayLogin
+	if v.serial() != "" {
+		var err error
+		display, err = s.registry.DisplayLoginFor(ctx, v.serial())
+		if err != nil {
+			return nil, err
+		}
+	}
+	return s.sshMetadataFrom(v, display), nil
+}
+
+func (s *Station) sshMetadataFrom(v view, display stationtask.DisplayLogin) object {
 	port := ""
 	if v.a != nil {
 		port = v.a.port.Key
 	} else if v.b != nil {
 		port = v.b.record.LastPath
 	}
-	p, family, e := s.loginProfile(ctx, v, s.localProfile(v.serial(), port))
-	if e != nil {
-		return nil, e
-	}
+	p, family := s.resolveLoginProfile(v, s.localProfile(v.serial(), port), display.FlashOS.Family, display.FlashOS.Updated)
 	m := object{"user": p.ssh.user, "saved": false}
 	if v.live() && v.b != nil && !v.byPort() {
 		m["key_auto_restore"] = true
@@ -162,24 +171,20 @@ func (s *Station) sshMetadata(ctx context.Context, v view) (object, error) {
 			}
 			if key.Pins != "" {
 				m["key_status"], m["saved"], m["user"] = "ready", true, key.User
-				return m, nil
+				return m
 			}
 			m["key_status"] = "pending"
 		}
-		state, e := s.registry.Terminal(ctx, stationtask.TerminalRequest{Action: "login-metadata", Serial: v.serial()})
-		if e != nil {
-			return nil, e
-		}
-		if state.Login != nil && state.Login.Saved {
+		if display.Login.Saved {
 			m["saved"] = true
-			m["user"] = state.Login.User
-			return m, nil
+			m["user"] = display.Login.User
+			return m
 		}
 	}
 	if needsLogin(v, p, family) {
 		m["needs_credentials"], m["user"] = true, ""
 	}
-	return m, nil
+	return m
 }
 
 func (j *job) serialKeys() (string, error) {
@@ -222,15 +227,25 @@ func (c *remoteCommand) hostKeys(j *job) (string, error) {
 		}
 		raw = string(out.head)
 	}
-	identity, e := stationadb.ParseIdentity(raw)
-	if e != nil || identity.Serial != j.target.serial() || !c.uart && identity.BootID != c.device.BootID {
+	if !c.acceptSSHIdentity(j.target.serial(), raw) {
 		return "", problem(409, "未读到与本板身份匹配的 SSH 主机公钥")
+	}
+	return raw, nil
+}
+
+// ADB discovery already fixed the USB device and its boot ID. On UART
+// the identity probe establishes the boot to guard subsequent commands.
+func (c *remoteCommand) acceptSSHIdentity(serial, raw string) bool {
+	identity, err := stationadb.ParseIdentity(raw)
+	if err != nil || identity.Serial != serial || !c.uart && identity.BootID != c.device.BootID {
+		return false
 	}
 	if c.uart {
 		c.device = identity
 	}
-	return raw, nil
+	return true
 }
+
 func (c *remoteCommand) openSSH(j *job) (stationadb.Channel, error) {
 	if sshAddress(j.target.sshInfo()) == "" {
 		j.transportUnavailable = true

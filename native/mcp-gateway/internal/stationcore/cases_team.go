@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationusb"
@@ -192,9 +193,11 @@ type teamCase struct {
 	item                      object
 	approvedSHA, approvedCode string
 	// A board script pin restricts the existing board route. It never authorizes host execution.
-	boardSHA    string
-	pcWorker    pcBinding
-	environment stationcases.CaseEnvironment
+	boardSHA      string
+	pcWorker      pcBinding
+	environment   stationcases.CaseEnvironment
+	releaseDevice stationadb.Device
+	uploadBoot    string
 }
 
 func (j *job) teamCase() (*string, error) {
@@ -279,6 +282,16 @@ func (c *teamCase) check(ctx context.Context, j *job, result object) error {
 	d, e := j.s.findADB(ctx, j.target, false, nil)
 	if e != nil || d.Serial != j.target.serial() || stationusb.ValidPath(d.Port) && !d.Generation.Known() || !j.s.config.ADB.Verify(d) {
 		return problem(409, "无法确认团队任务当前的板卡 USB 接线")
+	}
+	if c.environment.Release {
+		if d.Model != "" && !stationcases.ReleaseBoard(d.Model, c.environment.Chip) ||
+			!stationadb.ValidBoot(d.BootID) || c.uploadBoot != "" && d.BootID != c.uploadBoot ||
+			c.releaseDevice.Serial != "" && !c.releaseDevice.SameBoot(d) {
+			return problem(409, "发版步骤的实板、启动或 USB 连接已变化，已停止下发")
+		}
+		c.releaseDevice = stationadb.Device{Serial: d.Serial, BootID: d.BootID, Port: d.Port, Generation: d.Generation}
+	} else if stationcases.OtherChip(c.plan.Project, stationcases.BoardChip(d.Model)) {
+		return problem(409, "当前 ADB 板型与用例项目不符")
 	}
 	requirePC := c.approvedSHA != ""
 	e = c.platform.Match(ctx, c.mapping, d.Serial, d.Port, requirePC)
@@ -413,6 +426,9 @@ func (c *teamCase) prepare(j *job) error {
 	}
 	c.environment, e = p.CaseEnvironment(c.plan.CaseCode, text(c.item, "prerequisite"), c.plan.Project, c.plan.VisualSHA256 != "")
 	if e != nil {
+		return e
+	}
+	if e := c.bindPlan(j); e != nil {
 		return e
 	}
 	return c.check(ctx, j, nil)

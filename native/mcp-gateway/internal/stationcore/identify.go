@@ -242,6 +242,16 @@ func (j *job) readIdentity(p profile, marker string) (object, stationuart.Identi
 	}
 	// The simulated terminal decodes whole frames without a real shell.
 	c.verifyProbe = !j.s.config.simulated
+	// On first connection there may be no model or boot banner. An
+	// interactive Linux prompt with bracketed paste enabled is enough
+	// to select a conservative transport, never to infer board identity.
+	if c.verifyProbe && p.probe == "linux" && j.target.b == nil {
+		tail := a.stream.read(c.ctx, 0, "tail", 2048, 0).Data
+		line := tail[bytes.LastIndexAny(tail, "\r\n")+1:]
+		if bytes.Contains(line, []byte("\x1b[?2004h")) {
+			c.turns = true
+		}
+	}
 	// Identification protects the port from the first staging write, even
 	// if the prepared boot marker never reaches its execute line.
 	if err := j.stage("sending-probe"); err != nil {

@@ -83,7 +83,7 @@ function portHint(target:Target, reading:Reading, row?:BayStatus) {
     if (row?.download) return '下载模式下暂无网口读数';
     if (reading.tone === 'bad') return '检查网线两端和交换机';
     if (reading.tone === 'warn') return '先在板上启用网口';
-    if (reading.tone === 'good') return 'RJ45 · 链路接通';
+    if (reading.tone === 'good') return row?.lan.ports?.length === 1 ? 'RJ45 · 链路接通' : '链路接通';
     return row?.lan.ports && !row.lan.picked ? '选择实际接线的网口' : '需 ADB、SSH 或空闲串口采样';
   }
   if (target.kind === 'usb') return reading.tone === 'warn' ? '先核对板号和 USB 路径' :
@@ -104,7 +104,9 @@ export class StationMonitor extends Component<Props,State> {
       this.setState(before => {
         const nics = new Map(before.nics);
         for (const id of nics.keys()) {
-          if (snapshot.state !== 'ready' || !snapshot.devices.some(d => d.alive && d.connection_id === id))
+          const previous = before.snapshot.state === 'ready' && before.snapshot.devices.find(d => d.connection_id === id);
+          if (!previous || snapshot.state !== 'ready' || !snapshot.devices.some(d => d.alive && d.connection_id === id &&
+              d.key === previous.key && d.serial === previous.serial && d.capture_started === previous.capture_started))
             nics.delete(id);
         }
         return {snapshot,nics,controller:followController(snapshot,before.controller)};
@@ -134,6 +136,7 @@ export class StationMonitor extends Component<Props,State> {
     const {kind,layer} = selected;
     const reading = rack.reading(selected);
     const lan = row?.lan;
+    const manual = lan?.connection && state.nics.get(lan.connection);
     const portIndex = issues.findIndex(p => samePort(p,selected));
     const choose = (target:Target,angle:Inspection['angle'] = 'rack') =>
       this.setState({chosen:target,angle});
@@ -206,13 +209,20 @@ export class StationMonitor extends Component<Props,State> {
           h('div',{className:'station-reading','data-tone':reading.tone},
             h('strong',null,caption),
             h('span',null,portHint(selected,reading,row)),
-            kind === 'lan' && lan?.ports && lan.connection && (lan.ports.length > 1 || !lan.picked) &&
-              h('select',{id:'station-nic','aria-label':'选择网口',value:lan.picked || '',
+            kind === 'lan' && lan?.ports && lan.connection && (lan.ports.length > 1 || manual) &&
+              h('select',{key:lan.connection,id:'station-nic','aria-label':'选择网口',value:manual || '',
                 onChange:(e:Event) => {
                   const name = (e.currentTarget as HTMLSelectElement).value;
-                  this.setState({nics:new Map(state.nics).set(lan.connection!,name)});
+                  this.setState(before => {
+                    const nics = new Map(before.nics);
+                    if (name) nics.set(lan.connection!,name);
+                    else nics.delete(lan.connection!);
+                    return {nics};
+                  });
                 }},
-              h('option',{value:''},'选择网口'),
+              h('option',{value:''},manual || lan.picked ? '自动' : '选择网口',
+                !manual && lan.picked ? ' · '+lan.picked : ''),
+              manual && !lan.picked && h('option',{value:manual,disabled:true,'data-i18n-ignore':''},manual+' · —'),
               lan.ports.map(p => h('option',{key:p.name,value:p.name,'data-i18n-ignore':''},
                 p.name+' · '+(p.state === 'up' ? ethernetSpeed(p) || 'UP' :
                   p.state === 'down' ? 'DOWN' : p.state === 'disabled' ? 'OFF' : '—')))),

@@ -1,4 +1,6 @@
 import type {Candidate, ComponentStatus, Connection, DesktopAccess, InitializeStatus, StationChange, StationStatus, Status} from './station';
+import {assignments, ordered, selectBoards, validSlot, type SlotOrder} from './slots';
+import {bayPorts, layerNames} from '../control-slots/station-layout';
 
 export interface BoardScope {serial?: string; label?: string; key?: string}
 export type FormSubmit = import('preact').TargetedSubmitEvent<HTMLFormElement>;
@@ -23,11 +25,13 @@ export interface View {
   reload: boolean;
   saving: boolean;
   installing: boolean;
-  picks: Set<string>;
+  picks: Map<string, string>;
+  slotOrder: SlotOrder;
   addSerial: string;
+  addSlot?: string;
 }
 
-export type Draft = Partial<Pick<View, 'personalAddress' | 'personalBroker' | 'picks' | 'addSerial' | 'tab'>>;
+export type Draft = Partial<Pick<View, 'personalAddress' | 'personalBroker' | 'picks' | 'slotOrder' | 'addSerial' | 'addSlot' | 'tab'>>;
 
 interface Actions {
   updateDraft(view: View, draft: Draft): void;
@@ -39,6 +43,7 @@ interface Actions {
   refresh(view: View): void;
   install(view: View, component: ComponentStatus): void;
   close(view: View): void;
+  copyNode(view: View, node: string): void;
 }
 
 export function availableBoards(view: View, station: StationStatus) {
@@ -95,7 +100,8 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
   function siteOrigin(address?: string | null) {
     try {
       const url = new URL(address || '');
-      if (url.protocol === 'https:' && !url.username && !url.password) return url.origin;
+      if (url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash &&
+          ['/', '/open/mcp', '/open/mcp/'].includes(url.pathname)) return url.origin;
     } catch { /* The user may still be entering a site URL. */ }
     return '';
   }
@@ -117,63 +123,101 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
     const secret = {type:'password', autoComplete:'new-password', required:!connection,
       placeholder:connection ? '留空保留现有值' : '粘贴完整令牌'};
     return h('section', {className:'tx-section', key:'personal'},
-      h('h3', null, '个人设备空间'),
-      h('p', {className:'log-note'}, '在同一账号的 ', link('/mcp', 'MCP 服务'), ' 获取个人密钥，在 ',
-        link('/personal', '个人设备空间'), ' 查找本机。节点 ID 一致时沿用原节点令牌，新节点需要新令牌。'),
-      h(HostPlanNotice, null),
-      preview && h('p', {className:'log-note', id:'titanx-node-preview'}, '本机节点 ID ',
-        h('span', {className:'mono', 'data-i18n-ignore':''}, preview)),
+      h('div', {className:'tx-heading'}, h('h3', null, '个人设备空间'),
+        defaults && address && broker && currentAddress === address && (view.personalBroker ?? broker) === broker &&
+          h('small', {id:'titanx-prefilled'}, '已预填平台和 MQTT 地址')),
       h('div', {className:'settings-grid'},
         field('TitanX 平台或 MCP 地址', {name:'api_url', type:'url', required:true, readOnly:!!connection,
           placeholder:'https://titanx.example.test', defaultValue:address,
           onInput:(event: InputEvent) => actions.updateDraft(view, {personalAddress:event.currentTarget.value})}),
         field('MQTT 地址', {name:'broker', required:true, placeholder:'ssl://mqtt.example.test:8883',
           defaultValue:broker, onInput:(event: InputEvent) => actions.updateDraft(view, {personalBroker:event.currentTarget.value})}),
-        field('MCP 个人密钥', {name:'mcp_token', ...secret}),
-        field('本机节点令牌', {name:'agent_key', ...secret})),
-      plain && h('label', null, h('input', {type:'checkbox', name:'allow_plain_mqtt', required:true,
+        h('div', {className:'tx-key-step'},
+          field('MCP 个人密钥', {name:'mcp_token', ...secret, 'aria-describedby':'titanx-mcp-help'}),
+          h('p', {id:'titanx-mcp-help'}, '1. ', link('/mcp', 'MCP 服务'), ' → 生成密钥 → 复制密钥。已有密钥请填原件，前缀无效。')),
+        h('div', {className:'tx-key-step'},
+          field('本机节点令牌', {name:'agent_key', ...secret, 'aria-describedby':'titanx-node-help'}),
+          h('p', {id:'titanx-node-help'}, '2. ', '在同一账号的 ', link('/personal', '个人设备空间'),
+            ' 按节点 ID 查找本机。已绑定就用原令牌。首次接入点「生成令牌」→「生成」→「复制」。'))),
+      h('p', {className:'log-note', id:'titanx-key-visibility'}, '密钥和令牌只在生成时完整显示一次，请及时保存。'),
+      !siteOrigin(currentAddress) && h('p', {className:'log-note'}, '填写 TitanX 的 HTTPS 站点地址后即可打开两个密钥页面。'),
+      preview && h('p', {className:'log-note', id:'titanx-node-preview'}, '本机节点 ID ',
+        h('span', {className:'mono', 'data-i18n-ignore':''}, preview),
+        h('button', {type:'button', onClick:() => actions.copyNode(view, preview)}, '复制节点 ID')),
+      plain && h('label', null, h('input', {key:view.personalBroker ?? broker, type:'checkbox', name:'allow_plain_mqtt', required:true,
         defaultChecked:!!connection?.allow_plain_mqtt && (view.personalBroker ?? broker) === broker}),
         ' 仅限可信隔离网络，允许 tcp:// 明文传输节点令牌、终端输入、串口日志和用例输出。用例下发还可能包含脚本和板卡登录信息。'),
-      h(MqttCredentials, {connection}));
+      h(MqttCredentials, {connection}),
+      h(HostPlanNotice, null));
   }
 
   function HostPlanNotice() {
     return h('p', {className:'log-note'}, '从当前账号的 TitanX 计划下发已评审、已发布的上位机脚本时，脚本会直接在这台电脑上运行，可访问执行器账号的文件。');
   }
 
+  function Location({board}: {board: Candidate}) {
+    const {position, usb_path, usb_kind} = board;
+    if (!position && !usb_path) return null;
+    return h('small', {className:'tx-location'},
+      position && h('span', null, position.number ? ['控制器 ', position.number, ' · '] : null,
+        'Board' + position.slot, position.layer && [' · ', '机架方案 ', layerNames[position.layer], ' · ', bayPorts(position.layer)]),
+      usb_path && h('span', null, usb_kind === 'adb' ? 'ADB USB ' : 'UART USB ', usb_path));
+  }
+
+  function SlotInput({serial, value, change}: {serial: string; value: string; change: (next: string) => void}) {
+    return h('label', {className:'tx-slot-input'}, '槽位',
+      h('input', {type:'number', value, step:1, min:1, max:65535, required:true, inputMode:'numeric',
+        'aria-label':'TitanX 槽位 · ' + serial, 'data-serial':serial, autoComplete:'off',
+        onInput:(event: InputEvent) => change(event.currentTarget.value)}));
+  }
+
   function InitializeForm({view, status}: {view: View; status: InitializeStatus}) {
     const count = view.picks.size, all = count > 0 && count === status.boards.length;
-    let line = 0;
-    const rows = status.boards.map(candidate => {
+    const boards = ordered(status.boards, view.slotOrder);
+    function sortButton(order: SlotOrder, label: string, enabled: boolean) {
+      return h('button', {type:'button', 'data-order':order, disabled:!count || !enabled,
+        'aria-pressed':view.slotOrder === order, onClick:() => {
+          const sorted = ordered(status.boards, order).filter(board => view.picks.has(board.serial));
+          actions.updateDraft(view, {slotOrder:order, picks:selectBoards(sorted)});
+        }}, label);
+    }
+    const rows = boards.map(candidate => {
       const chosen = view.picks.has(candidate.serial);
-      const slot = chosen ? ++line : 0;
       return h('div', {key:candidate.serial, className:'tx-pick-board'},
         h('label', null, h('input', {type:'checkbox', checked:chosen, onChange:(event: InputEvent) => {
-          const picks = new Set(view.picks);
-          if (event.currentTarget.checked) picks.add(candidate.serial);
-          else picks.delete(candidate.serial);
+          const picks = event.currentTarget.checked ? selectBoards([candidate], view.picks) : new Map(view.picks);
+          if (!event.currentTarget.checked) picks.delete(candidate.serial);
           actions.updateDraft(view, {picks});
         }}), ' ', h('span', {'data-i18n-ignore':''},
           candidate.label && candidate.label !== candidate.serial ? candidate.label + ' · ' : '', candidate.serial),
-        ' · ', candidate.online ? '本机在线' : '本机离线'),
-        h('span', null, chosen ? '槽位 ' + slot : ''),
+        ' · ', candidate.online ? '本机在线' : '本机离线', h(Location, {board:candidate})),
+        chosen ? h(SlotInput, {serial:candidate.serial, value:view.picks.get(candidate.serial) || '', change:value => {
+          actions.updateDraft(view, {picks:new Map(view.picks).set(candidate.serial, value)});
+        }}) : h('span', null),
         h(DesktopPolicy, {access:candidate.desktop_access}));
     });
-    return h('form', {id:'titanx-form', inert:view.saving || view.loading || view.reload,
+    return h('form', {key:view.formId, id:'titanx-form', inert:view.saving || view.loading || view.reload,
       onSubmit:(event: FormSubmit) => actions.initialize(view, status, event)},
       h(PersonalConnection, {view, defaults:status}),
       h('section', {className:'tx-section'}, h('h3', null, '允许远程操作的板卡'),
+        boards.length > 1 && h('div', {id:'titanx-slot-order', role:'group', 'aria-label':'槽位顺序'},
+          h('span', null, '重新编号'),
+          sortButton('controller', '控制器 / Board', boards.some(board => !!board.position)),
+          sortButton('layer', '机架层位', boards.some(board => !!board.position?.layer)),
+          sortButton('usb', 'USB 路径', boards.some(board => !!board.usb_path)),
+          sortButton('board', '板号', true)),
+        boards.length > 1 && h('p', {className:'log-note'},
+          '点选顺序会从 1 重新编号，位置未知的板排在最后。也可直接填写槽位。',
+          boards.some(board => board.position?.layer) && '层位和接口取自机架方案，请核对实物。'),
         h('label', {className:'tx-select-all'},
           h('input', {type:'checkbox', id:'titanx-all', checked:all, ref:(node: HTMLInputElement | null) => {
             if (node) node.indeterminate = count > 0 && !all;
           }, onChange:(event: InputEvent) => {
-            actions.updateDraft(view, {picks:new Set(event.currentTarget.checked ? status.boards.map(item => item.serial) : [])});
+            actions.updateDraft(view, {picks:event.currentTarget.checked ? selectBoards(boards, view.picks) : new Map()});
           }}), ' 全选已确认板卡'),
         h('div', {id:'titanx-boards'}, rows),
         h(DesktopHelp, null),
-        h('p', {className:'log-note'}, 'DeckLab 为本机组件签发一份全部设备的维护者授权。仅勾选的板卡接收 TitanX 用例和远程操作。关闭网页后仍会持续上报新增串口输出，暂停接入后停止上报。')),
-      h('div', {className:'tx-submit'}, h('button', {type:'submit', className:'pri', id:'titanx-submit',
-        disabled:!count}, '接入个人设备')));
+        h('p', {className:'log-note'}, 'DeckLab 为本机组件签发一份全部设备的维护者授权。仅勾选的板卡接收 TitanX 用例和远程操作。关闭网页后仍会持续上报新增串口输出，暂停接入后停止上报。')));
   }
 
   function BoardIdentity({serial, board, label, unknown}: {
@@ -182,6 +226,7 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
     const name = board?.label || label || serial;
     return h('div', {className:'tx-identity', id:'tx-board-' + serial}, h('strong', {'data-i18n-ignore':''}, name),
       name !== serial && h('small', {className:'mono', 'data-i18n-ignore':''}, serial),
+      board && h(Location, {board}),
       unknown ? h('small', {className:'tx-channel-warning'}, '本机未确认板号') : board &&
         h('small', {className:'tx-local', 'data-state':!board.online ? 'offline' : board.busy ? 'busy' : 'online'},
           !board.online ? '本机离线' : board.busy ? '本机占用中' : '本机在线'));
@@ -218,10 +263,13 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
   }
 
   function AddBoard({view, station, board}: {view: View; station: StationStatus; board: Candidate}) {
-    const slot = station.next_slot || 0;
-    const canAdd = station.personal_supported !== false && !!station.revision && Number.isInteger(slot) && slot > 0
+    const suggested = station.next_slot || 0;
+    const canAdd = station.personal_supported !== false && !!station.revision && Number.isInteger(suggested) && suggested > 0
       && !view.loading && !!station.available_boards;
     const expanded = canAdd && view.addSerial === board.serial;
+    const value = station.custom_slot_supported ? view.addSlot ?? String(suggested) : String(suggested);
+    const slot = Number(value);
+    const valid = validSlot(value) && !station.slots[value] && !station.applied_slots?.[value];
     return h('li', {className:'tx-candidate'},
       h(BoardIdentity, {board, serial:board.serial}),
       h('div', {className:'tx-mapping'}, h(DesktopPolicy, {access:board.desktop_access})),
@@ -229,21 +277,25 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
       h('button', {type:'button', disabled:!canAdd, 'aria-expanded':expanded, 'aria-describedby':'tx-board-' + board.serial,
         'aria-controls':expanded ? 'titanx-add-panel' : undefined,
         onClick:(event: ButtonClick) => {
-          actions.updateDraft(view, {addSerial:expanded ? '' : board.serial});
+          actions.updateDraft(view, {addSerial:expanded ? '' : board.serial, addSlot:undefined});
           if (!expanded) event.currentTarget.closest('li')?.scrollIntoView({block:'nearest'});
         }},
         expanded ? '取消添加' : '添加板卡'),
       expanded && h('div', {id:'titanx-add-panel'},
         h('form', {key:view.formId, id:'titanx-add-form', onSubmit:(event: FormSubmit) => {
           event.preventDefault();
-          if (view.addSerial !== board.serial) return;
-          actions.apply(view, station, {action:'add-board', node_id:station.node_id, serial:board.serial, slot},
+          if (view.addSerial !== board.serial || !valid) return;
+          actions.apply(view, station, {action:'add-board', node_id:station.node_id, serial:board.serial, slot,
+            ...(station.custom_slot_supported && {custom_slot:true as const})},
             '配置已保存，正在核对平台上的板卡。');
         }},
         h('div', {className:'tx-heading'},
-          h('strong', {id:'titanx-add-preview'}, '槽位 ' + slot),
-          h('button', {className:'pri', type:'submit', id:'titanx-add-submit',
+          h('div', {id:'titanx-add-preview'}, station.custom_slot_supported
+            ? h(SlotInput, {serial:board.serial, value, change:addSlot => actions.updateDraft(view, {addSlot})})
+            : '槽位 ' + slot),
+          h('button', {className:'pri', type:'submit', id:'titanx-add-submit', disabled:!valid,
             'aria-describedby':'tx-board-' + board.serial + ' titanx-add-preview'}, '接入个人设备')),
+        !valid && h('p', {role:'alert', className:'tx-channel-warning'}, '请选择 1–65535 中尚未分配的槽位。已暂停的板卡保留原槽位。'),
         h('p', {className:'log-note'}, '接入后可远程操作这块板，关闭网页后仍会持续上报新增串口输出。',
           '添加时会重新连接工位执行器。请在工位空闲时操作。'))));
   }
@@ -330,6 +382,9 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
     const status = view.status;
     const component = status && 'component' in status ? status.component : null;
     const station = status && 'configured' in status ? status : null;
+    const initial = station?.configured === false && station.personal_supported ? station : null;
+    const valid = initial && assignments(initial.boards, view.picks);
+    const invalidSlot = initial && view.picks.size > 0 && !valid;
     const unsupported = station?.configured && station.personal_supported === false;
     const warning = station?.worker_warning;
     return h(Fragment, null,
@@ -338,13 +393,18 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
         h('button', {type:'button', id:'titanx-close', className:'icon-button', 'aria-label':'关闭', title:'关闭',
           onClick:() => { actions.close(view); }}, icon('close'))),
       h('div', {className:'board-tests-body'},
-        station?.configured === false && station.personal_supported ? h(InitializeForm, {view, status:station}) : h('form', {id:'titanx-form', hidden:true}),
+        initial ? h(InitializeForm, {view, status:initial}) : h('form', {id:'titanx-form', hidden:true}),
         station?.configured ? h(Readback, {view, station}) : h('section', {id:'titanx-readback', hidden:true})),
       h('footer', {className:'tx-feedback'},
-        h('p', {role:'status', id:'titanx-message', className:'settings-status', 'data-error':String(!!(view.error || unsupported || warning))},
+        h('p', {role:'status', id:'titanx-message', className:'settings-status', 'data-error':String(!!(view.error || unsupported || warning || invalidSlot))},
           unsupported && h('span', null, '请先更新 TitanX 组件。当前只能暂停接入或断开个人节点。'),
           unsupported && warning && ' ', warning && h('span', null, warning),
-          (unsupported || warning) && view.message && ' ', view.message),
+          (unsupported || warning) && view.message && ' ', view.message,
+          invalidSlot && '请为每块已选板卡填写不重复的槽位号，范围为 1–65535。',
+          initial && !invalidSlot && !view.message && !warning &&
+            h('span', null, '允许远程操作的板卡', ' ', view.picks.size, ' / ', initial.boards.length)),
+        initial && !view.reload && h('button', {type:'submit', form:'titanx-form', className:'pri', id:'titanx-submit',
+          disabled:!valid || view.loading || view.saving}, '接入个人设备'),
         h('button', {type:'button', id:'titanx-component-install', className:'pri',
           hidden:!component?.local_install || componentInstalling(component) || view.loading, disabled:view.installing,
           onClick:() => { if (component) actions.install(view, component); }}, '安装 TitanX 组件'),

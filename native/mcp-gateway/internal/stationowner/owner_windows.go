@@ -7,6 +7,19 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func OwnsSettings(path string) bool {
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	if err != nil {
+		return false
+	}
+	security, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return false
+	}
+	owner, _, err := security.Owner()
+	return err == nil && owner != nil && owner.Equals(user.User.Sid)
+}
+
 func openLock(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 }

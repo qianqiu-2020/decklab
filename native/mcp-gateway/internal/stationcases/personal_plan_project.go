@@ -11,6 +11,21 @@ var planProjectCode = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
 
 func ValidProjectCode(code string) bool { return planProjectCode.MatchString(code) }
 
+// A key may identify one enabled project by code, display name, or both.
+// A code must never silently win over another project's name.
+func uniqueProjectCode(projects []object, key string) (string, error) {
+	var code string
+	for _, project := range projects {
+		if key == project["code"] || key == project["name"] {
+			if code != "" {
+				return "", &Error{409, "TitanX 项目名称或标识不唯一，请核对项目目录"}
+			}
+			code = str(project["code"])
+		}
+	}
+	return code, nil
+}
+
 // Only expose enabled projects and the fields needed to choose one. In
 // particular, remarks and device metadata don't belong in a case definition.
 func (p *Platform) personalPlanProjects(ctx context.Context) ([]object, error) {
@@ -25,6 +40,14 @@ func (p *Platform) personalPlanProjects(ctx context.Context) ([]object, error) {
 	out := make([]object, 0, len(rows))
 	seen := make(map[string]bool)
 	for _, row := range rows {
+		// listProjects normally returns enabled rows only. Do not revive a
+		// disabled project if a server includes it with an explicit flag.
+		if enabled, ok := row["enabled"]; ok && enabled != true {
+			continue
+		}
+		if enabled, ok := row["isEnabled"]; ok && enabled != true {
+			continue
+		}
 		code, name := str(row["code"]), str(row["name"])
 		if !planProjectCode.MatchString(code) || seen[code] || strings.TrimSpace(name) == "" || utf8.RuneCountInString(name) > 64 {
 			return nil, invalid
@@ -35,47 +58,79 @@ func (p *Platform) personalPlanProjects(ctx context.Context) ([]object, error) {
 	return out, nil
 }
 
-// getCase returns applicable project names with the active labels, not
-// project codes in caseInfo. Pending draft labels never govern a run.
+// getCase can return one name or code, or the older array of names.
+// Never take a project from caseInfo, a draft or the device's own project.
 func (p *Platform) personalPlanLabels(ctx context.Context, data, item object) error {
 	labels, ok := data["caseLabels"].(object)
 	if !ok && data["caseLabels"] != nil {
 		return invalid
 	}
-	raw, present := labels["projects"]
-	if !present {
-		// Older endpoints have no project dimension on plans or cases.
+	raw, plural := labels["projects"]
+	one, single := labels["project"]
+	item["projects_explicit"] = false
+	if !plural && !single {
+		// Older endpoints have no project dimension. Keep their no-project
+		// requests working without making the case eligible for a release.
 		return nil
 	}
-	names, ok := raw.([]any)
-	if !ok {
-		return invalid
-	}
-	allowed := make(map[string]bool)
-	for _, v := range names {
-		if strings.TrimSpace(str(v)) == "" {
-			return invalid
+	var names []string
+	if plural {
+		var err error
+		if names, err = definitionStrings(raw); err != nil {
+			return err
 		}
-		allowed[str(v)] = true
+	}
+	if single && (str(one) == "" || strings.TrimSpace(str(one)) != one || strings.ContainsRune(str(one), 0) || plural && len(names) != 1) {
+		return invalid
 	}
 	projects, err := p.personalPlanProjects(ctx)
 	if err != nil {
 		return err
 	}
+	// Resolve each label independently. Counts alone cannot distinguish a
+	// missing name plus a duplicate from two distinct enabled projects.
+	allowed := make(map[string]bool)
+	explicit := len(names) > 0 || single
+	for _, name := range names {
+		matches := 0
+		for _, project := range projects {
+			if name == project["name"] {
+				code := str(project["code"])
+				explicit = explicit && !allowed[code]
+				allowed[code] = true
+				matches++
+			}
+		}
+		explicit = explicit && matches == 1
+	}
+	if single {
+		code, err := uniqueProjectCode(projects, str(one))
+		if err != nil {
+			return err
+		}
+		if plural && (!explicit || !allowed[code]) {
+			return &Error{409, "TitanX 生效项目与旧项目列表不一致"}
+		}
+		if code != "" {
+			allowed[code] = true
+		}
+		explicit = code != ""
+	}
 	options := make([]object, 0, len(projects))
-	dedicated := len(allowed) > 0
+	dedicated := explicit
 	for _, project := range projects {
-		if len(allowed) == 0 || allowed[str(project["name"])] {
+		code := str(project["code"])
+		if !single && len(names) == 0 || allowed[code] {
 			options = append(options, project)
-			dedicated = dedicated && debianProject(str(project["code"]))
+			dedicated = dedicated && debianProject(code)
 		}
 	}
-	item["projects_explicit"] = len(allowed) > 0
-	if dedicated && len(options) == len(allowed) {
+	item["projects_explicit"] = explicit
+	if dedicated {
 		item["required_system"] = "debian"
 	}
 	item["projects"], item["project"] = options, ""
-	if len(options) == 1 {
+	if len(options) == 1 && (explicit || !single && len(names) == 0) {
 		item["project"] = options[0]["code"]
 	}
 	return nil
@@ -125,6 +180,11 @@ func (p *Platform) DefaultProject(ctx context.Context, m *Mapping, item object) 
 // CheckProject runs before admitting the task and again on the refreshed
 // definition before starting the exact platform plan.
 func (plan Plan) CheckProject(item object) error {
+	if plan.release != nil {
+		if err := plan.release.validate(item); err != nil {
+			return err
+		}
+	}
 	projects, required := item["projects"].([]object)
 	if !required && plan.Project == "" {
 		return nil

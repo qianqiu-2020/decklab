@@ -1,4 +1,4 @@
-interface PackageOffer {version: string; url: string; windows: boolean; local: boolean}
+interface PackageOffer {version: string; url: string; windows: boolean; local: boolean; prepare: boolean}
 export type Notes = {text: string} | {html: string};
 export interface Offer {status: string; notes?: Notes; pkg?: PackageOffer}
 export interface CheckResponse {
@@ -10,6 +10,7 @@ export interface CheckResponse {
   notes?: string;
   package?: {url?: string};
   local_install?: boolean;
+  local_prepare?: boolean;
   error?: string;
 }
 export interface Receipt {
@@ -29,6 +30,8 @@ export interface Install {
   restart: 'linux' | 'windows';
   unconfirmed?: boolean;
   earlierFailure?: Receipt;
+  prepare?: boolean;
+  earlierPrepared?: Receipt;
 }
 type MarkdownLoader = (options: {html: boolean; linkify: boolean}) => Markdown;
 
@@ -48,6 +51,13 @@ export function failedAttempt(failure: Receipt | undefined, install: Install) {
     return failure.updated > earlier.updated;
   }
   return !install.unconfirmed || failure.exit_code !== earlier.exit_code || failure.error !== earlier.error;
+}
+
+export function preparedAttempt(receipt: Receipt | undefined, install: Install) {
+  if (!install.prepare || receipt?.state !== 'prepared' || !matches(receipt, install)) return false;
+  const earlier = install.earlierPrepared;
+  return !earlier || !matches(earlier, install) ||
+    (typeof receipt.updated === 'number' && typeof earlier.updated === 'number' && receipt.updated > earlier.updated);
 }
 
 export function releaseNotes(text: string): Notes {
@@ -72,7 +82,9 @@ export function checkedOffer(update: CheckResponse): Offer {
   } else if (!platform || typeof url !== 'string' || !secureUrl.test(url)) {
     offer.status += ' · ' + translate('当前平台暂无可校验的安装包');
   } else {
-    offer.pkg = {version:update.latest, url, windows:update.platform === 'windows', local:update.local_install === true};
+    const local = update.local_install === true;
+    offer.pkg = {version:update.latest, url, windows:update.platform === 'windows', local,
+      prepare:local && update.local_prepare === true};
   }
   return offer;
 }

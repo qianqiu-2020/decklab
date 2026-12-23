@@ -6,8 +6,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +19,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/stationtask"
+	"decklab/mcp-gateway/internal/stationtransfer"
 )
 
 func TestLostADBPreparationBlocksSerialUpload(t *testing.T) {
@@ -149,20 +152,59 @@ func TestSerialUploadTimeoutRetainsOriginalBoard(t *testing.T) {
 	f.expect(t, "")
 }
 
+// Run each staging assignment in one persistent shell. It must return an
+// acknowledgement before the next write. Intercept the trigger so the
+// simulated board can map /tmp into the fixture's private directory.
+func (f *apiFixture) stagedInput(t *testing.T, task string) string {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "/bin/sh")
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = in.Close(); _ = cmd.Wait() }()
+	reader := bufio.NewReader(out)
+	for {
+		line := f.readWire(t, task, "\r")
+		if line == stationshell.RunTransfer+"\r" {
+			if _, err := io.WriteString(in, `printf '%b' "$__decklab_transfer";exit`+"\n"); err != nil {
+				t.Fatal(err)
+			}
+			frame, e := io.ReadAll(reader)
+			if e != nil {
+				t.Fatal(e)
+			}
+			return string(frame)
+		}
+		if len(line) > 256 || strings.Count(line, "\r") != 1 || strings.Contains(line, "eval ") {
+			t.Fatal("unexpected staging line", len(line))
+		}
+		if _, err := io.WriteString(in, strings.TrimSuffix(line, "\r")+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		if blank, e := reader.ReadString('\n'); blank != "\n" || e != nil {
+			t.Fatal("missing acknowledgement prefix", e)
+		}
+		ack, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.v.feed(t, "\r\n"+ack+"# ")
+	}
+}
+
 func (f *apiFixture) serialFrame(t *testing.T, task, dir string, transfer bool) string {
 	t.Helper()
 	var raw string
 	if transfer {
-		raw = strings.ReplaceAll(f.readWire(t, task, "unset __decklab_transfer __decklab_transfer_nl\r"), "\r", "\n")
-		if !strings.HasPrefix(raw, "__decklab_transfer=''") {
-			t.Fatal("unexpected transfer helper")
-		}
-		raw, _, _ = strings.Cut(raw, `eval "$__decklab_transfer"`)
-		b, e := exec.CommandContext(t.Context(), "/bin/sh", "-c", raw+`printf %s "$__decklab_transfer"`).Output()
-		if e != nil {
-			t.Fatal(e)
-		}
-		raw = string(b)
+		raw = f.stagedInput(t, task)
 	} else {
 		payload := f.stagedProbe(t, task, false)
 		b, err := exec.CommandContext(t.Context(), "/bin/sh", "-c", `printf '%b' "$1"`, "sh", payload).Output()
@@ -184,7 +226,7 @@ func (f *apiFixture) serialFrame(t *testing.T, task, dir string, transfer bool) 
 }
 
 func TestSerialCommandWithFile(t *testing.T) {
-	for _, scenario := range []string{"ok", "cancel", "lost-cleanup", "lost-exit", "session-ok", "session-cancel"} {
+	for _, scenario := range []string{"ok", "cancel", "cancel-data", "rejected", "lost-cleanup", "lost-exit", "session-ok", "session-cancel", "session-cancel-data"} {
 		t.Run(scenario, func(t *testing.T) {
 			mode, session := strings.CutPrefix(scenario, "session-")
 			f := apiStation(t, false)
@@ -202,15 +244,24 @@ func TestSerialCommandWithFile(t *testing.T) {
 				t.Fatal("not testing initial prompt")
 			}
 			f.v.feed(t, "\r\nroot@fixture:~# ")
+			missing := mode == "cancel" || mode == "cancel-data"
+			rejected := mode == "rejected" || mode == "lost-cleanup"
 			for step := range 3 {
 				reply := f.serialFrame(t, task, dir, true)
-				if step == 2 && (mode == "cancel" || mode == "lost-cleanup") {
+				if step == 2 && mode == "cancel" || step == 1 && mode == "cancel-data" {
+					// All bytes were written, but the shell returned no end frame.
+					f.v.feed(t, "\r\n> \r\n> ")
 					f.call(t, "task-cancel", object{"id": task}, 200)
-				} else {
-					f.v.feed(t, reply)
+					break
 				}
+				if step == 2 && rejected {
+					// Unlike a missing frame, an explicit failure leaves the
+					// shell ready for checked cleanup of this task's own file.
+					reply = strings.ReplaceAll(reply, "SD_OK=1", "SD_ERROR=promote")
+				}
+				f.v.feed(t, reply)
 			}
-			if mode == "cancel" || mode == "lost-cleanup" {
+			if rejected {
 				// First verify that the uncertain publish left no stage, then
 				// reconcile the distinct command input file before releasing the UART.
 				f.v.feed(t, f.serialFrame(t, task, dir, true))
@@ -219,7 +270,7 @@ func TestSerialCommandWithFile(t *testing.T) {
 					cleanup = strings.ReplaceAll(cleanup, "SD_OK=1", "SD_ERROR=missing")
 				}
 				f.v.feed(t, cleanup)
-			} else {
+			} else if !missing {
 				reply := f.serialFrame(t, task, dir, false)
 				if !strings.Contains(reply, string(data)) {
 					t.Fatal("unexpected stdin")
@@ -234,8 +285,8 @@ func TestSerialCommandWithFile(t *testing.T) {
 			}
 			result := row["result"].(object)
 			receipt := result["serial_receipt"].(object)
-			want := map[string]string{"ok": "exited", "cancel": "input-discarded", "lost-exit": "unconfirmed", "lost-cleanup": "input-unconfirmed"}[mode]
-			if receipt["state"] != want || result["cleanup_confirmed"] != (!strings.HasPrefix(mode, "lost")) {
+			want := map[string]string{"ok": "exited", "rejected": "input-discarded", "cancel": "input-unconfirmed", "cancel-data": "input-unconfirmed", "lost-exit": "unconfirmed", "lost-cleanup": "input-unconfirmed"}[mode]
+			if receipt["state"] != want || result["cleanup_confirmed"] != (mode == "ok" || mode == "rejected") {
 				t.Fatal(row["state"], row["error"], receipt["state"], result["cleanup_confirmed"])
 			}
 			if mode == "ok" {
@@ -244,8 +295,11 @@ func TestSerialCommandWithFile(t *testing.T) {
 					t.Fatal("receipt missing evidence")
 				}
 			}
-			if items, e := os.ReadDir(filepath.Clean(dir)); e != nil || len(items) != 0 {
-				t.Fatal("fixture files remain", e)
+			if missing && (row["outcome"] != "unknown" || receipt["started_at"] != nil || receipt["exit_code"] != nil) {
+				t.Fatal("incomplete upload counted as execution")
+			}
+			if items, e := os.ReadDir(filepath.Clean(dir)); e != nil || missing && len(items) != 1 || !missing && len(items) != 0 {
+				t.Fatal("unexpected remaining fixture files", len(items), e)
 			}
 			if task != f.submitFile(t, args) {
 				t.Fatal("duplicate command")
@@ -345,8 +399,59 @@ func TestSerialVerifiedShell(t *testing.T) {
 	}
 }
 
+func TestSerialInputNoEnd(t *testing.T) {
+	for _, mode := range []string{"short-write", "no-reply", "continuation", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			f := apiStation(t, false)
+			f.a.write.Lock()
+			defer f.a.write.Unlock()
+			f.a.newline = "\r"
+			guards := 0
+			stop := errors.New("second burst refused")
+			c := console{a: f.a, guard: func(context.Context) error {
+				guards++
+				if mode == "short-write" && guards == 3 {
+					return stop
+				}
+				return nil
+			}}
+			link := c.inputLink(false)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if mode == "short-write" {
+				if _, err := link.Eval(ctx, strings.Repeat("x", 1348), time.Second); !errors.Is(err, stop) {
+					t.Fatal("did not stop before the second write", err)
+				}
+				f.expect(t, "command -v sha256sum >/d")
+			} else {
+				done := make(chan error, 1)
+				go func() {
+					_, err := link.Eval(ctx, ":", time.Second)
+					done <- err
+				}()
+				f.stagedInput(t, "")
+				if mode == "cancel" {
+					cancel()
+				} else if mode == "continuation" {
+					f.v.feed(t, "SD_OK=1\r\n__SD_E_old__\r\n> ")
+				}
+				if err := <-done; err == nil || mode != "cancel" && err.Error() != stationtask.SerialInputFrameTimeout {
+					t.Fatal("expected a missing end frame", err)
+				}
+			}
+			before := guards
+			for range 3 {
+				if _, err := link.Eval(t.Context(), ":", time.Millisecond); err == nil || guards != before {
+					t.Fatal("another write after an incomplete staging frame")
+				}
+			}
+			f.expect(t, "")
+		})
+	}
+}
+
 func TestSerialVerifiedInput(t *testing.T) {
-	for _, mode := range []string{"ok", "damage", "cancel", "partial-exit"} {
+	for _, mode := range []string{"ok", "damage", "cancel", "partial-exit", "multi-batch"} {
 		t.Run(mode, func(t *testing.T) {
 			f := apiStation(t, false)
 			dir := t.TempDir()
@@ -354,6 +459,19 @@ func TestSerialVerifiedInput(t *testing.T) {
 				t.Fatal(e)
 			}
 			payload := strings.Repeat("#", 1347) + "\n"
+			frames := 3
+			if mode == "multi-batch" {
+				// Exercise the original maximum with poorly compressible bytes.
+				// A single write at command pacing would exceed its deadline.
+				r := rand.New(rand.NewPCG(1, 2))
+				body := make([]byte, stationtransfer.Batch)
+				for i := range body {
+					body[i] = byte(33 + r.IntN(94))
+				}
+				body[0], body[len(body)-1] = '#', '\n'
+				payload = string(body)
+				frames = 2 + (len(body)+serialInputBatch-1)/serialInputBatch
+			}
 			source := f.stageNamed(t, "titanx-case-script", []byte(payload))
 			args := f.serialArgs(t)
 			args["command"] = "file='/tmp/shell-cases/sample.sh'\nif [ ! -f \"$file\" ]; then { cat > \"$file\"; }; fi\n#" + strings.Repeat("a", 440)
@@ -362,7 +480,7 @@ func TestSerialVerifiedInput(t *testing.T) {
 			id := f.submitFile(t, args)
 			f.readWire(t, id, "\r")
 			f.v.feed(t, "\r\n# ")
-			for range 3 {
+			for range frames {
 				f.v.feed(t, f.serialFrame(t, id, dir, true))
 			}
 			switch mode {
@@ -375,7 +493,7 @@ func TestSerialVerifiedInput(t *testing.T) {
 				f.call(t, "task-cancel", object{"id": id}, 200)
 			default:
 				reply := f.serialFrame(t, id, dir, false)
-				if mode == "ok" {
+				if mode == "ok" || mode == "multi-batch" {
 					f.v.feed(t, reply)
 				} else {
 					f.v.feed(t, strings.Repeat("x", 5277))
@@ -417,7 +535,7 @@ func TestSerialVerifiedInput(t *testing.T) {
 				if step != "waiting-probe-response" || row["outcome"] != "unknown" || rc["state"] != "unconfirmed" || rc["wait_rx_bytes"] != float64(5277) || rc["exit_code"] != nil || result["cleanup_confirmed"] != false {
 					t.Fatal("staging bytes confused with exit", row["outcome"], rc["wait_rx_bytes"])
 				}
-			case "ok":
+			case "ok", "multi-batch":
 				if row["state"] != "completed" || rc["exit_code"] != float64(0) || result["cleanup_confirmed"] != true {
 					t.Fatal("did not confirm exit", row["error"])
 				}

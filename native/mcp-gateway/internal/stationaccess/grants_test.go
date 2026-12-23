@@ -184,6 +184,9 @@ func TestAdminSessionExpires48HoursAfterLogin(t *testing.T) {
 	}
 	for _, elapsed := range []time.Duration{8 * time.Hour, 48*time.Hour - time.Second, 48 * time.Hour} {
 		now = start.Add(elapsed)
+		if remaining := s.AdminRemaining(t.Context(), token, key); remaining != AdminSessionSeconds-int(elapsed/time.Second) {
+			t.Fatalf("browser continuation extended the login: %d seconds remaining after %v", remaining, elapsed)
+		}
 		if got := s.Admin(t.Context(), token, key); got != (elapsed < 48*time.Hour) {
 			t.Fatalf("admin session after %v: accepted=%v", elapsed, got)
 		}

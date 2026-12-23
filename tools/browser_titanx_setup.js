@@ -44,6 +44,18 @@ module.exports = async function titanxSetup({evaluate, rpc, until, saveScreensho
     window.confirm = message => { fixture.confirmation = message; return fixture.allowPause; };
     window.fetch = async (input, options) => {
       const url = new URL(typeof input === 'string' ? input : input.url, location.origin);
+      if (url.pathname === '/api/control-slots') {
+        const {client_id, ...body} = JSON.parse(options.body);
+        fixture.wiring = body;
+        if (fixture.phase !== 'layout') return reply({error:'No controller data'}, 403);
+        return reply({
+          rack_revision:'demo-layout',
+          rack_layout:{bays:['Pico','CoM260','Pico','K1 MUSE Pi Pro'],acrylic:[false,false,true,false],slot0:4},
+          serial_controllers:[2,10].map(number => ({number, key:'key-' + number, connection_id:'id-' + number, slots:[0,1,2,3]})),
+          serial_bindings:[['A',2,0,true], ['B',2,3,true], ['C',2,1,false], ['Z',10,0,true]]
+            .map(([serial, number, slot, controller_current]) => ({serial, controller_key:'key-' + number, slot, controller_current})),
+        });
+      }
       if (url.pathname === '/api/team-test-cases') return reply({configured:fixture.phase === 'linked',personal:fixture.phase === 'linked',
         page:1,page_size:20,total:0,cases:[]});
       if (url.pathname === '/api/components/titanx/install') {
@@ -62,10 +74,9 @@ module.exports = async function titanxSetup({evaluate, rpc, until, saveScreensho
       if (fixture.phase === 'overview' && body.action !== 'titanx-status') {
         const profile = fixture.overview;
         if (body.revision !== profile.revision) return reply({error:'stale station'},409);
-        if (body.action === 'titanx-add-board' && body.slot === profile.next_slot && body.serial === 'DEMO-004') {
+        if (body.action === 'titanx-add-board' && body.custom_slot === true && body.slot === 12 && body.serial === 'DEMO-004') {
           profile.slots[body.slot] = body.serial;
           profile.available_boards = [];
-          profile.next_slot++;
         } else if (body.action === 'titanx-maintain' && profile.slots[body.slot] === body.serial) {
           if (body.operation === 'pause') {
             profile.paused_slots.push(body.slot);
@@ -93,6 +104,13 @@ module.exports = async function titanxSetup({evaluate, rpc, until, saveScreensho
           if (fixture.phase === 'overview') return reply(fixture.overview);
           if (fixture.phase === 'linked') return reply(fixture.personalStation);
           if (fixture.phase === 'configured') return reply(station);
+          if (fixture.phase === 'layout') return reply({configured:false,personal_supported:true,
+            api_url:${JSON.stringify(platform)},broker:${JSON.stringify(broker)},boards:[
+              {serial:'A',label:'A',online:true,usb_kind:'adb',usb_path:'1-2.10'},
+              {serial:'B',label:'B',online:true,usb_kind:'serial',usb_path:'1-2.2'},
+              {serial:'C',label:'C',online:false},
+              {serial:'Z',label:'Z',online:true,usb_kind:'adb',usb_path:'1-2.1'},
+            ]});
           return reply({configured:false,personal_supported:true,personal_node_id:fixture.phase === 'unconfigured' ? 'pc-settings' : 'pc-fixture',
             api_url:${JSON.stringify(platform)},broker:fixture.phase === 'plain' ? 'tcp://mqtt.example.test:1883' : ${JSON.stringify(broker)},boards:candidates});
         case 'titanx-initialize':
@@ -172,7 +190,22 @@ module.exports = async function titanxSetup({evaluate, rpc, until, saveScreensho
     await evaluate(`document.querySelectorAll('${boardChecks}')[1].click()`);
     assert.equal(await evaluate("!!document.querySelector('#titanx-labs,#titanx-form [name=lab_id],#titanx-form [name=first_com],#titanx-form [name=project],#titanx-form [name=api_token]')"), false);
     assert.doesNotMatch(await text(initial), /实验室|COM |服务器 100/);
-    assert.match(await text('#titanx-boards'), /槽位 1.*槽位 2/s);
+    const slotInputs = '#titanx-boards .tx-slot-input input';
+    const readSlots = () => evaluate(`[...document.querySelectorAll('${slotInputs}')].map(el => [el.dataset.serial,el.value])`);
+    assert.deepEqual(await readSlots(), [['DEMO-002','1'],['DEMO-001','2']]);
+    assert.match(await text('#titanx-prefilled'), /已预填/);
+    assert.match(await text('#titanx-mcp-help'), /生成密钥.*复制密钥.*前缀无效/);
+    assert.match(await text('#titanx-key-visibility'), /只在生成时完整显示一次/);
+    await evaluate(`(() => {
+      const copy = DeckLabUI.copyText;
+      try {
+        DeckLabUI.copyText = value => { titanxSetupFixture.copied = value; return true; };
+        document.querySelector('#titanx-node-preview button').click();
+      } finally { DeckLabUI.copyText = copy; }
+    })()`);
+    assert.equal(await evaluate('titanxSetupFixture.copied'), 'pc-settings');
+    assert.match(await text(message), /已复制节点 ID/);
+    assert.equal(await evaluate("document.querySelector('#titanx-slot-order button[data-order=controller]').disabled"), true);
     await fill(input('mcp_token'), 'settings-mcp');
     await fill(input('agent_key'), 'settings-node');
     await click('#titanx-submit');
@@ -256,7 +289,7 @@ module.exports = async function titanxSetup({evaluate, rpc, until, saveScreensho
         {serial:'UNCONFIRMED',label:'Provisional board',online:true,identity_status:'provisional'},
         {serial:'DUPLICATE',label:'Duplicate one',online:true},{serial:'DUPLICATE',label:'Duplicate two',online:true},
       ];
-      fixture.overview = {configured:true,personal:true,node_id:'pc-demo-workstation',
+      fixture.overview = {configured:true,personal:true,node_id:'pc-demo-workstation',custom_slot_supported:true,
         connection:{mode:'personal',api_url:${JSON.stringify(platform)},broker:${JSON.stringify(broker)}},
         slots:{1:'DEMO-001',2:'DEMO-002',3:'DEMO-003'},applied_slots:{1:'DEMO-001',2:'DEMO-002'},
         registered:['DEMO-001','DEMO-002'],paused_slots:['3'],reported_slots:['1','2','3'],
@@ -293,11 +326,17 @@ module.exports = async function titanxSetup({evaluate, rpc, until, saveScreensho
     await evaluate('DeckLabI18n.setLocale("zh-CN")');
     await rpc('Emulation.setEmulatedMedia',{features:[]});
     await click(availableButton);
-    await waitText('#titanx-add-preview','槽位 4','show the proposed slot before committing the board');
+    const customSlot = '#titanx-add-preview input';
+    assert.equal(await evaluate(`document.querySelector('${customSlot}').value`), '4');
+    await fill(customSlot, '3');
+    assert.equal(await evaluate("document.querySelector('#titanx-add-submit').disabled"), true, 'paused slots remain assigned');
+    await fill(customSlot, '12');
     if (saveScreenshot) await saveScreenshot('titanx-access-add.png');
     await click(availableButton);
     assert.equal((await requests('titanx-add-board')).length, 1, 'cancelling did not add a board');
     await click(availableButton);
+    assert.equal(await evaluate(`document.querySelector('${customSlot}').value`), '4');
+    await fill(customSlot, '12');
     await evaluate('titanxSetupFixture.dropReply = true');
     await click('#titanx-add-submit');
     await waitText(message,'模拟配置回执丢失','a lost response leaves the old revision unusable');
@@ -307,7 +346,7 @@ module.exports = async function titanxSetup({evaluate, rpc, until, saveScreensho
     await waitText(boards + ':nth-child(4)','等待执行器应用','only add the chosen serial');
     assert.equal((await requests('titanx-add-board')).length, 2, 'the original add is reconciled without replay');
     assert.deepEqual((await requests('titanx-add-board')).at(-1), {action:'titanx-add-board',
-      node_id:'pc-demo-workstation',serial:'DEMO-004',slot:4,revision:'overview'});
+      node_id:'pc-demo-workstation',serial:'DEMO-004',slot:12,custom_slot:true,revision:'overview'});
     await click(boards + ':nth-child(3) button');
     await waitText(boards + ':nth-child(3)','暂停接入','resume the original personal slot');
     await click(boards + ':nth-child(3) button');
@@ -328,7 +367,7 @@ module.exports = async function titanxSetup({evaluate, rpc, until, saveScreensho
     await click('#titanx-refresh');
     await until(() => evaluate("!document.querySelector('#titanx-match-help')"), 'wait for heartbeat');
     await click(availableButton);
-    await waitText('#titanx-add-preview','槽位 5','select the existing USB board');
+    assert.equal(await evaluate(`document.querySelector('${customSlot}').value`), '4');
     await evaluate(`titanxSetupFixture.overview.available_boards[0].serial = 'DEMO-006'`);
     await waitText(message,'板卡或槽位已变化','a replacement at the same port cancels the old preview');
     assert.match(await text('#titanx-available'), /DEMO-006/);
@@ -356,6 +395,50 @@ module.exports = async function titanxSetup({evaluate, rpc, until, saveScreensho
       [true,true,true,false]);
     assert.equal(await text(message), '只有主访问凭证可以管理系统配置');
     await click('#titanx-close');
+
+    await evaluate("titanxSetupFixture.phase = 'layout'");
+    await openFromSettings();
+    await waitText('#titanx-boards','Board3','physical position hints for current controllers only');
+    assert.deepEqual(await readSlots(), [['A','1'],['B','2'],['Z','3'],['C','4']]);
+    assert.doesNotMatch(await text('#titanx-boards'), /Board1/);
+    assert.match(await text('#titanx-boards'), /Board0.*第 4 层.*OTG 07.*UART 08/s);
+    assert.match(await text('#titanx-boards'), /控制器 2.*Board3.*第 1 层.*OTG 01.*UART 02/s);
+    await click('#titanx-slot-order button[data-order=usb]');
+    assert.deepEqual(await readSlots(), [['Z','1'],['B','2'],['A','3'],['C','4']]);
+    await click('#titanx-slot-order button[data-order=layer]');
+    assert.deepEqual(await readSlots(), [['B','1'],['A','2'],['Z','3'],['C','4']]);
+    await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:1200,deviceScaleFactor:1,mobile:false});
+    await evaluate("document.querySelector('#titanx-form').scrollIntoView({block:'start'})");
+    await paint();
+    if (saveScreenshot) await saveScreenshot('titanx-slot-order.png');
+    await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await evaluate("document.querySelector('#titanx-slot-order').scrollIntoView({block:'start'})");
+    await paint();
+    assert.ok(await evaluate(`['#titanx-slot-order','#titanx-boards','#titanx-submit'].every(selector => {
+      const el = document.querySelector(selector);
+      return el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth;
+    }) && document.querySelector('#titanx-submit').getBoundingClientRect().bottom <= innerHeight`));
+    if (saveScreenshot) await saveScreenshot('titanx-slot-order-mobile.png');
+    await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
+    await fill(input('mcp_token'), 'layout-mcp');
+    await fill(input('agent_key'), 'layout-node');
+    await fill(slotInputs + '[data-serial=A]', '1');
+    assert.equal(await evaluate("document.querySelector('#titanx-submit').disabled"), true);
+    assert.match(await text(message), /不重复的槽位号/);
+    await fill(slotInputs + '[data-serial=A]', '65536');
+    assert.equal(await evaluate("document.querySelector('#titanx-submit').disabled"), true);
+    await fill(slotInputs + '[data-serial=A]', '21');
+    await evaluate(`document.querySelectorAll('${boardChecks}')[0].click()`);
+    assert.deepEqual(await readSlots(), [['A','21'],['Z','3'],['C','4']]);
+    assert.deepEqual(await evaluate('titanxSetupFixture.wiring'), {action:'list'});
+    assert.equal((await requests('titanx-initialize')).length, 1, 'draft edits never transmit credentials');
+    await click('#titanx-submit');
+    await waitText('#titanx-summary', 'pc-fixture', 'saved manual numbering');
+    assert.deepEqual((await requests('titanx-initialize')).at(-1).configuration, {
+      mode:'personal',api_url:platform,broker,allow_plain_mqtt:false,agent_key:'layout-node',mcp_token:'layout-mcp',
+      slots:{3:'Z',4:'C',21:'A'},
+    });
+    await click('#titanx-close');
     await click('.settings-header button:last-child');
 
     await evaluate(`titanxSetupFixture.phase = 'unconfigured'`);
@@ -377,10 +460,12 @@ module.exports = async function titanxSetup({evaluate, rpc, until, saveScreensho
     assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#titanx-boards .tx-desktop-policy'), el => el.textContent)"),
       ['桌面未授权', '桌面未配置']);
     assert.match(await text(initial), /全部设备的维护者授权/);
-    assert.match(await text(initial), /节点 ID 一致时沿用原节点令牌，新节点需要新令牌/);
+    assert.match(await text('#titanx-node-help'), /按节点 ID 查找本机。已绑定就用原令牌。首次接入点「生成令牌」.*「生成」.*「复制」/);
     assert.match(await text('#titanx-node-preview'), /pc-fixture/);
     await fill(input('api_url'), 'https://other.example.test');
     assert.equal(await evaluate("!!document.querySelector('#titanx-node-preview')"), false);
+    await fill(input('api_url'), 'https://example.test/private?token=fixture');
+    assert.equal(await evaluate("document.querySelectorAll('#titanx-form a').length"), 0);
     await fill(input('api_url'), platform + '/open/mcp');
     assert.match(await text('#titanx-node-preview'), /pc-fixture/);
     await fill(input('api_url'), platform);
@@ -497,6 +582,10 @@ module.exports = async function titanxSetup({evaluate, rpc, until, saveScreensho
     const before = (await requests('titanx-initialize')).length;
     await click('#titanx-submit');
     assert.equal((await requests('titanx-initialize')).length, before, 'TCP requires consent');
+    await click(plain);
+    await fill(input('broker'), 'tcp://other.example.test:1883');
+    assert.equal(await evaluate(`document.querySelector('${plain}').checked`), false, 'consent cannot move to another broker');
+    await fill(input('broker'), 'tcp://mqtt.example.test:1883');
     await click(plain);
     await click('#titanx-submit');
     await waitText('#titanx-summary', 'pc-fixture', 'personal connection');

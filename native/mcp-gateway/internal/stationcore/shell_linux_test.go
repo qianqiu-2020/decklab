@@ -121,10 +121,14 @@ func TestInteractiveAccess(t *testing.T) {
 				t.Fatal("creator did not acquire PTY")
 			}
 			q := object{"sid": sid, "client_id": "first", "serial": "BOARD-1", "connection_id": f.a.id, "data": "uptime\n"}
-			f.call(t, "session-send", q, 200)
-			if <-p.input != "uptime\n" {
+			if f.call(t, "session-send", q, 200)["commands_changed"] != true || <-p.input != "uptime\n" {
 				t.Fatal("write")
 			}
+			q["data"] = "\r"
+			if f.call(t, "session-send", q, 200)["commands_changed"] != false || <-p.input != "\r" {
+				t.Fatal("empty return refreshed command history")
+			}
+			q["data"] = "uptime\n"
 			q["client_id"] = "second"
 			f.call(t, "session-send", q, 409)
 			q["rows"], q["cols"] = 40, 132

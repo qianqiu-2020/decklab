@@ -213,18 +213,32 @@ func (s *Station) resizeSerial(r request, v view) (object, error) {
 		}
 		return nil
 	}
-	line := []byte(command + ending)
-	n, e := a.device.Write(ctx, line, stationuart.WriteGuards{BeforeOpen: guard, BeforeWrite: before})
-	if e != nil && n == 0 {
-		return nil, e
-	}
-	if e != nil || n != len(line) {
-		return object{"outcome": "unknown"}, problem(502, "serial setup unconfirmed")
-	}
 	c := console{ctx: ctx, a: a, capture: capture.w}
+	var start int64
+	if !s.config.simulated && serialTurns(v) {
+		c.guard = guard
+		c.beforeFirst = func(ctx context.Context) error { return before(ctx, 0) }
+		var err error
+		start, err = c.typeSetup(command, ending)
+		if err != nil {
+			if !prepared {
+				return nil, err
+			}
+			return object{"outcome": "unknown"}, problem(502, "serial setup unconfirmed")
+		}
+	} else {
+		line := []byte(command + ending)
+		n, e := a.device.Write(ctx, line, stationuart.WriteGuards{BeforeOpen: guard, BeforeWrite: before})
+		if e != nil && n == 0 {
+			return nil, e
+		}
+		if e != nil || n != len(line) {
+			return object{"outcome": "unknown"}, problem(502, "serial setup unconfirmed")
+		}
+	}
 	// Complete the hidden exchange on the one reader's fresh prompt. In
 	// particular a matching geometry marker cannot release queued keys early.
-	_, _ = c.wait(0, 3*time.Second, promptTail)
+	_, _ = c.wait(start, 3*time.Second, promptTail)
 	return object{"pending": true, "error": ""}, nil
 }
 func (a *attachment) finishSetup(capture *internalCapture) {

@@ -68,6 +68,7 @@ export interface ResizeReceipt {
 export interface SendReceipt {
   ok?: boolean;
   written?: number;
+  commands_changed?: boolean;
   outcome?: string;
   blocking_task_id?: string;
   code?: string;

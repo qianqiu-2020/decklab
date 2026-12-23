@@ -42,19 +42,26 @@ func (s Station) initialize(ctx context.Context, cfg object) error {
 	if e != nil {
 		return e
 	}
-	boards, e := s.inventory(ctx)
-	if e != nil {
-		return e
-	}
-	for _, sn := range slots {
-		if !slices.ContainsFunc(boards, func(b object) bool { return b["serial"] == sn }) {
-			return conflict("板卡身份已变化，请关闭并重新打开初始化窗口")
+	checkSelection := func() error {
+		boards, err := s.inventory(ctx)
+		if err != nil {
+			return err
 		}
+		for _, sn := range slots {
+			if !slices.ContainsFunc(boards, func(b object) bool { return b["serial"] == sn }) {
+				return conflict("板卡身份已变化，请关闭并重新打开初始化窗口")
+			}
+		}
+		return localIdle(boards, affected(cfg, slots, nil))
 	}
-	if e = localIdle(boards, affected(cfg, slots, nil)); e != nil {
+	if e = checkSelection(); e != nil {
 		return e
 	}
-	if _, e = s.personalDevices(ctx, cfg); e != nil {
+	if e = s.checkPersonalSlots(ctx, cfg, slots); e != nil {
+		return e
+	}
+	// A platform round trip can outlast a reconnect or a new task admission.
+	if e = checkSelection(); e != nil {
 		return e
 	}
 	// Publish a complete private file only if the station is still unconfigured.
@@ -133,6 +140,10 @@ func (s Station) update(ctx context.Context, payload, cfg object) error {
 		for k := range payload {
 			switch k {
 			case "action", "actor", "revision", "node_id", "slot", "serial":
+			case "custom_slot":
+				if !s.OwnerSetup || payload[k] != true {
+					return bad("请由工位主用户选择空闲槽位")
+				}
 			default:
 				return bad("添加板卡字段无效，请刷新工位配置")
 			}
@@ -141,22 +152,30 @@ func (s Station) update(ctx context.Context, payload, cfg object) error {
 	} else if op == "add" {
 		return bad("未知的工位操作")
 	}
+	sn := str(payload["serial"])
+	k := number(num(payload["slot"])).String()
+	if op == "add" {
+		if str(payload["node_id"]) != cfg["node_id"] || intKey(k) < 1 || slots[k] != nil || applied[k] != nil ||
+			payload["custom_slot"] != true && nextPersonalSlot(slots) != payload["slot"] {
+			return changed
+		}
+		if !text(sn, 128) || contains(slots, sn) || contains(applied, sn) {
+			return conflict("板卡无效或已分配，请刷新查看登记状态")
+		}
+		if payload["custom_slot"] == true {
+			if e := s.checkPersonalSlots(ctx, cfg, object{k: sn}); e != nil {
+				return e
+			}
+		}
+	}
 	boards, e := s.inventory(ctx)
 	if e != nil {
 		return e
 	}
-	sn := str(payload["serial"])
-	k := number(num(payload["slot"])).String()
 	switch op {
 	case "add":
-		if str(payload["node_id"]) != cfg["node_id"] || intKey(k) < 1 || nextPersonalSlot(slots) != payload["slot"] {
-			return changed
-		}
-		if !text(sn, 128) || !slices.ContainsFunc(boards, func(b object) bool { return b["serial"] == sn }) {
+		if !slices.ContainsFunc(boards, func(b object) bool { return b["serial"] == sn }) {
 			return conflict("板卡身份已变化，请刷新后重新选择")
-		}
-		if contains(slots, sn) {
-			return conflict("此板已分配，请刷新查看登记状态")
 		}
 		set[sn] = true
 		slots[k] = sn
@@ -259,6 +278,9 @@ func (s Station) status(ctx context.Context, cfg object, check bool) (object, er
 		"configured": true, "personal": true, "node_id": cfg["node_id"], "revision": revision(cfg),
 		"slots": slots, "applied_slots": applied, "paused_slots": pausedSlots(cfg), "worker_state": s.State(ctx),
 		"connection": filter(cfg, "mode", "api_url", "broker", "username", "allow_plain_mqtt"),
+	}
+	if s.OwnerSetup {
+		result["custom_slot_supported"] = true
 	}
 	if check {
 		if e := s.inspectPersonal(ctx, cfg, slots, result); e != nil {

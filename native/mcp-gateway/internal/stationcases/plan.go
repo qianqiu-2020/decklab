@@ -29,6 +29,7 @@ type Plan struct {
 	VisualSHA256, Project              string
 	CaseID, ID                         int64
 	Rounds                             int
+	release                            *releaseScript
 }
 
 func Terminal(status int) bool { return status == 2 || status == -2 || status == -3 }

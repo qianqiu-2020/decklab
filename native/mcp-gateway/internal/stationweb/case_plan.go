@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationapi"
+	"decklab/mcp-gateway/internal/stationcases"
 )
 
 var planRequestID = regexp.MustCompile(`^[A-Za-z0-9_-]{8,100}$`)
@@ -116,7 +118,17 @@ func (s *Server) casePlan(w http.ResponseWriter, r *http.Request, c *invocation)
 		failure(w, 409, err.Error(), "plan-review-required")
 		return
 	}
-	reviewed, err := client.ReviewPlan(r.Context(), a, expanded)
+	var index *stationcases.ReleaseIndex
+	if slices.ContainsFunc(expanded.Steps, func(step stationapi.CaseStep) bool {
+		return step.Kind == "titanx"
+	}) {
+		index, err = stationcases.InstalledReleaseIndex(s.cfg.Agent.Base, s.cfg.Agent.Root)
+		if err != nil {
+			failure(w, 409, err.Error(), "plan-review-required")
+			return
+		}
+	}
+	reviewed, err := client.ReviewPlanWithIndex(r.Context(), a, expanded, index)
 	if err != nil {
 		failure(w, 409, err.Error(), "plan-review-required")
 		return

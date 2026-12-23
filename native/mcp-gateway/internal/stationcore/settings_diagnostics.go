@@ -56,5 +56,5 @@ func (s *Station) settingsDiagnostics() object {
 	if platform == "windows" {
 		platform = "win32"
 	}
-	return object{"format_version": 1, "version": s.config.Version, "platform": platform, "go": runtime.Version(), "uptime": time.Since(s.started).Seconds(), "storage": s.storage(), "retention": s.retentionStatus(), "boards": boards, "management": s.managementDiagnostics()}
+	return object{"format_version": 1, "version": s.config.Version, "platform": platform, "go": runtime.Version(), "uptime": time.Since(s.started).Seconds(), "storage": s.storage(), "retention": s.retentionStatus(), "boards": boards, "management": s.managementDiagnostics(), "registry_slow": s.registry.SlowOperations()}
 }

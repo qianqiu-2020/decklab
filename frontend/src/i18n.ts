@@ -293,7 +293,7 @@
     "远程运行图形用例前，请先设置并应用主访问密码。": "Set and apply an administrator password before running visual cases remotely.",
     "已复制访问密码，登录用户名为 decklab。": "Password copied. Use decklab as the username.",
     "复制失败，可以设置新的主访问密码。": "Could not copy the password. You can set a new administrator password.",
-    "远程管理时使用用户名 decklab 和此密码。保存并应用后生效。清空后，能访问此地址的人可以打开 DeckLab。": "Use decklab and this password for remote administration. Save and apply to activate it. Clearing it allows anyone who can reach the station to open DeckLab.",
+    "HTTP 和 HTTPS 共用管理员密码。保存并应用后，用新密码重新登录。忘记密码时，请查看登录页的重置指引。": "HTTP and HTTPS share the administrator password. After saving and applying, sign in with the new password. For reset instructions, see the sign-in page.",
     "正在读取插件目录…": "Loading plugins…", "正在提交安装请求…": "Requesting installation…",
     "查询当前版本的插件包…": "Looking up the plugin for this version…", "下载并校验插件包…": "Downloading and verifying the plugin…",
     "解压插件包…": "Extracting the plugin…", "安装插件文件…": "Installing plugin files…",
@@ -795,6 +795,18 @@
     '下载安装包': 'Download installer', '复制安装命令': 'Copy install command',
     '请先结束正在运行的板卡任务，再在运行 DeckLab 的控制机上安装。': 'Finish active board tasks before updating on the DeckLab host.',
     '立即更新': 'Update now',
+    '仅准备更新': 'Prepare update only',
+    '安装前请等任务、SSH、ADB 和远程桌面会话结束。重启时连接可能短暂中断。':
+      'Wait for tasks and SSH, ADB and remote desktop sessions to finish. Connections may drop briefly during restart.',
+    '点“仅准备更新”可先下载并校验安装包，现有连接可继续使用。':
+      'Select “Prepare update only” to download and verify the package while connections stay open.',
+    '正在核对发布渠道和已准备的安装包…': 'Checking the release channel and the prepared package…',
+    '正在下载并校验安装包，准备完成后不会自动安装。': 'Downloading and verifying the package. Installation requires a separate action.',
+    '安装包已准备好。工位空闲后，点“立即更新”安装。': 'Package ready. Click Update now when the station is idle.',
+    'SSH 或 ADB 终端仍在使用，请在会话结束后再更新': 'Wait for active SSH or ADB terminals to close before updating.',
+    '远程桌面仍在使用，请在会话结束后再更新': 'Wait for remote desktop sessions to end before updating.',
+    '工位仍有任务、文件传输或串口操作，请在结束后再更新': 'Wait for tasks, file transfers and serial operations to finish before updating.',
+    '暂时无法确认工位空闲，请检查采集器状态后再更新': 'Could not confirm the station is idle. Check the collector before updating.',
     '下载安装后，DeckLab 会自动重新启动。': 'DeckLab restarts automatically after downloading and installing the update.',
     '在运行 DeckLab 的 Windows 控制机下载，从浏览器的下载列表打开安装包。': 'On the Windows PC running DeckLab, download the package and open it from the browser’s downloads.',
     '正在下载并校验安装包…': 'Downloading and verifying the installer…',
@@ -1429,15 +1441,17 @@
     '缺少系统工具': 'Missing system tools', '工位存储异常': 'Station storage error', '公钥记录已变化': 'Public key entry changed',
     '工位将公钥写入板上账号，私钥只保存在本工位。验证通过后，终端和已授权任务优先用密钥登录。':
       'The station adds a public key to the board account and keeps the private key here. After verification, terminals and authorized tasks use this key first.',
-    '优先使用已授权的 USB ADB，不可用时尝试串口。需要目标账号、root 或免密 sudo 权限。保留已有密码和 SSH 服务配置。':
-      'Setup uses authorized USB ADB first, then the serial console if needed. It requires the target account, root or passwordless sudo. Existing passwords and SSH server settings stay unchanged.',
+    '工位先通过已授权的 USB ADB 读取当前 IP，ADB 不可用时尝试串口。写入公钥需要目标账号、root 或免密 sudo 权限。原密码和 SSH 服务配置保持不变。':
+      'The station reads the current IP over authorized USB ADB or, if unavailable, the serial console. Adding a key requires the target account, root or passwordless sudo. Existing passwords and SSH settings stay unchanged.',
     '密码连接成功后，服务端会保存此账号和密码。已启用的密钥仍优先使用。':
       'A successful password sign-in saves the account and password on the server. An enabled key still takes priority.',
     '只移除此工位在该账号下的公钥。已建立的会话保持连接，后续连接恢复使用原有登录设置。':
       'Only this station’s public key will be removed from the account. Existing sessions stay connected. New sessions will use the previous sign-in settings.',
     '无法读取工位密钥。请检查工位存储权限，再打开 SSH 设置。':
       'Could not read the station key. Check station storage permissions and reopen SSH settings.',
-    '正在配置公钥并验证 SSH 登录…': 'Setting up the public key and verifying SSH sign-in…',
+    '正在核对当前 IP、配置公钥并验证 SSH 登录…': 'Checking the current IP, setting up the public key and verifying SSH sign-in…',
+    '未读到可用的 IPv4 地址，本次未写入公钥。请检查板上的有线或无线网络。':
+      'No usable IPv4 address was found. The public key was not written. Check the board’s Ethernet or Wi-Fi connection.',
     '正在移除本工位的公钥…': 'Removing this station’s public key…',
     '公钥尚未验证。请核对 SSH 服务和账号权限，再重新配置或移除。':
       'The public key is unverified. Check the SSH service and account permissions, then retry or remove the key.',
@@ -1859,8 +1873,34 @@
     '控制板本地编号': 'Local controller number', '保存编号': 'Save number',
     '已保存控制板编号': 'Controller number saved', '电源按键': 'Power button',
     '请选择开发板': 'Select a board', '请选择槽位': 'Select a slot', '槽位': 'Slot',
+    '仅操作槽位，无需选择开发板': 'Control a slot without selecting a board',
+    '请选择实际接线的槽位。已绑定的槽位也可以直接复位或进入下载模式。':
+      'Select the physical slot. A bound slot can also be reset or put in download mode.',
+    '按物理槽位操作，不改接线、不写盘。复位后可从串口查看启动情况。':
+      'Control the physical slot without changing wiring or writing storage. Check serial output after reset.',
+    '原板卡在线。若要重新识别，请先核对原板卡和串口。':
+      'The original board is online. Check the board and serial port before identifying it again.',
+    '需要识别板号时，直接选择「进入下载模式并识别」，无需先进入下载模式。':
+      'To read the board serial, use “Enter download mode and identify” directly. It also enters download mode.',
+    '确认按槽位复位？': 'Reset this slot?',
+    '按槽位复位或进入下载模式': 'Reset or enter download mode by slot',
+    '确认按槽位进入下载模式？': 'Put this slot in download mode?',
+    '请核对实际接线。该槽位的板卡会重启，不会写盘或修改绑定。':
+      'Check the physical wiring. The board in this slot will restart. Its storage and bindings will stay unchanged.',
+    '正在等待控制器应答…': 'Waiting for the controller to respond…',
+    '控制器已确认复位，请从串口核对系统启动。': 'The controller acknowledged the reset. Check serial output for boot progress.',
+    '控制器已确认下载模式请求，请在刷机工作区核对 USB 目标。':
+      'The controller acknowledged the request. Check the USB target in the flash workspace.',
+    '请先核对原任务。请求编号 ': 'Check the original task first. Request ID ',
+    '原板已核实，保留原槽位接线和授权。': 'Original board verified. Wiring and permissions are unchanged.',
+    '返回的板号与原槽位不符，请核对接线。': 'The reported board serial differs from the slot binding. Check the wiring.',
+    '请选择按槽位复位或进入下载模式': 'Select reset or enter download mode for this slot.',
+    '槽位控制命令已写入，但控制器未确认，请核对原任务和板卡状态':
+      'Command written without controller acknowledgement. Check the original task and board state.',
+    '该槽位已绑定固定接口，不能按板卡识别': 'This slot is bound to a fixed port. Board identification is unavailable.',
     '已绑定的控制器未连接': 'The bound controller is disconnected',
     '未检测到可绑定的 USB 串口控制器。': 'No USB serial controller is available to bind.',
+    '未检测到可按槽位操作的 USB 串口控制器。': 'No USB serial controller with per-slot controls is available.',
     '槽位 0 电源键按 1 秒唤醒、3 秒开机、8 秒关机。':
       'Hold the slot 0 power button for 1 second to wake, 3 to turn on, or 8 to turn off.',
     '唤醒': 'Wake', '硬件唤醒': 'Hardware wake',
@@ -2015,6 +2055,9 @@
     '正在核对板端拼好的命令，本步尚未执行': 'Checking the assembled command on the board before execution',
     '串口回读与原命令不一致，未发送本步执行指令': 'Serial readback mismatch. The execute line for this step was not sent.',
     '串口命令校验超时，未发送本步执行指令': 'Serial readback timed out. The execute line for this step was not sent.',
+    '串口输入分片核对不符，已停止发送，请检查原任务和串口': 'Serial input chunk mismatch. Sending stopped. Check the original task and console.',
+    '串口输入未收到完整结束标记，已停止发送，请检查原任务和串口': 'Serial input end marker missing or incomplete. Sending stopped. Check the original task and console.',
+    '串口输入分片回执超时，已停止发送，请检查原任务和串口': 'Serial input chunk acknowledgement timed out. Sending stopped. Check the original task and console.',
     '已清理临时输入文件，本步未执行': 'Temporary input removed. This step did not run.',
     '临时输入文件清理未确认，请核对原任务': 'Temporary input cleanup unconfirmed. Check the original task.',
     '串口未收到板端退出回执，请从原串口核对': 'Exit receipt missing. Check the original serial console.',
@@ -2382,8 +2425,24 @@
     "个人设备空间": "Personal device space",
     "在同一账号的 ": "Using the same account, open ",
     "MCP 服务": "MCP service",
-    " 获取个人密钥，在 ": " to get your personal key, then open ",
-    " 查找本机。节点 ID 一致时沿用原节点令牌，新节点需要新令牌。": " to find this computer. Reuse the original node token if the node ID matches. A new node needs a new token.",
+    " → 生成密钥 → 复制密钥。已有密钥请填原件，前缀无效。": " → Generate key → Copy key. For an existing key, enter the full value. The prefix will not work.",
+    "密钥和令牌只在生成时完整显示一次，请及时保存。": "Save the key and token when you generate them. You can only see each full value once.",
+    "已预填平台和 MQTT 地址": "Platform and MQTT addresses filled in",
+    "填写 TitanX 的 HTTPS 站点地址后即可打开两个密钥页面。": "Enter the TitanX HTTPS site URL to open both credential pages.",
+    "复制节点 ID": "Copy node ID",
+    "已复制节点 ID。": "Node ID copied.",
+    "复制失败，请选中节点 ID 手动复制。": "Copy failed. Select the node ID and copy it manually.",
+    "槽位顺序": "Slot order", "重新编号": "Renumber by",
+    "控制器 / Board": "Controller / Board", "机架层位": "Rack level", "USB 路径": "USB path",
+    "控制器 ": "Controller ", "机架方案 ": "Layout ",
+    "点选顺序会从 1 重新编号，位置未知的板排在最后。也可直接填写槽位。": "Choose an order to start numbering at 1. Boards without a known position come last. You can also enter slot numbers directly.",
+    "层位和接口取自机架方案，请核对实物。": "Verify the levels and ports against the rack. They come from the rack layout.",
+    "请为每块已选板卡填写不重复的槽位号，范围为 1–65535。": "Assign each selected board a unique slot from 1 to 65535.",
+    "请选择 1–65535 中尚未分配的槽位。已暂停的板卡保留原槽位。": "Choose a free slot from 1 to 65535. Paused boards keep their slots.",
+    "TitanX 已有不同的槽位绑定，请在个人设备空间核对本机节点、板号和原槽位": "There is a different binding on TitanX. Check this node, the board serial and its original slot in Personal device space.",
+    "请由工位主用户选择空闲槽位": "The station owner can select a free slot.",
+    "板卡无效或已分配，请刷新查看登记状态": "The board is invalid or already assigned. Refresh the station status.",
+    " 按节点 ID 查找本机。已绑定就用原令牌。首次接入点「生成令牌」→「生成」→「复制」。": " and find this computer by node ID. Reuse its original token. For a new node, choose Generate token → Generate → Copy.",
     "本机节点 ID ": "Local node ID ",
     "TitanX 平台或 MCP 地址": "TitanX platform or MCP URL",
     "MCP 个人密钥": "Personal MCP key",
@@ -3353,8 +3412,25 @@
       'Use the outer row on J24. Connect pin 6 to ground, 8 to adapter RX and 10 to TX. Leave VCC disconnected.',
     '网口与 USB-A 朝前，左侧 USB-C 供电及刷机，右侧 J24 接串口。':
       'Ethernet and USB-A face forward. Use USB-C on the left for power and flashing, and J24 on the right for UART. ',
+    '正在读取工位布局…': 'Loading the rack layout…',
+    '修改后自动保存到工位': 'Layout changes are saved to the station automatically.',
+    '保存当前布局': 'Save current layout',
+    '正在保存工位布局…': 'Saving the rack layout…',
+    '布局已保存到工位': 'Layout saved to the station',
+    '其他窗口已更新布局，请重新打开查看。': 'Layout updated in another window. Reopen the guide to see the latest layout.',
+    '其他窗口已更新布局，本次未保存。请重新打开后再修改。':
+      'The layout changed in another window. Your changes were not saved. Reopen the guide before editing.',
+    '无法确认工位布局是否已保存，请重新打开核对。': 'Save unconfirmed. Reopen the guide to check the layout.',
+    '无法读取工位布局，本次修改不会保存。': 'Cannot read the station layout. Changes will not be saved.',
+    '布局仅保存在当前浏览器': 'Layout saved in this browser only',
+    '浏览器无法保存布局，关闭后修改将丢失。': 'Browser storage unavailable. Changes will be lost when you close the guide.',
     '每层放什么板': 'Board layout', '恢复示例': 'Reset layout', '空层': 'Empty',
     '按机架层查看': 'Use rack layout', '手动选板': 'Manual selection', '按层接线表': 'Connections by bay',
+    '按层接线': 'Wire by bay', '上一层': 'Previous bay', '下一层': 'Next bay', '继续接线': 'Continue wiring',
+    '手动修改': 'Adjust wiring', '本层已修改': 'Adjusted for this bay', '恢复本层': 'Reset this bay',
+    '电源键': 'Power button', '复位键': 'Reset button',
+    '只调整本次接线图。长期换板请在工位全景修改。':
+      'Changes apply only to this guide. Update the overview to save a board replacement.',
     'Board0 对应层': 'Bay for Board0', '自动': 'Auto',
     '两版机架各含 4 只相同的一体托盘。三种板都从正上方放入，无需另加螺钉、插框或锁板卡扣。':
       'Both kits include four identical one-piece trays. Lower any of the three boards straight in. No extra screws, inserts or board clips are needed. ',
@@ -3633,6 +3709,18 @@
     '可以再接板卡。只看日志时接日志串口即可，不占槽位。': 'You can connect more boards. Reading logs needs only the log UART and no slot.',
     '先接日志串口，就能看日志和登录终端。': 'Connect the log UART first to read logs and use the terminal.',
     '证书已签发，正在确认这个浏览器能打开工位 HTTPS…': 'Certificate issued. Checking that this browser can open the workstation over HTTPS…',
+    '正在确认 HTTPS 地址和本机是同一个工位…': 'Checking that the HTTPS address belongs to this workstation…',
+    '正在转到工位 HTTPS，保留本次登录。': 'Opening workstation HTTPS with your current sign-in.',
+    '工位 HTTPS 已启动。': 'Workstation HTTPS is running.',
+    '重新检查 HTTPS': 'Retry HTTPS check', '工位 HTTPS': 'Workstation HTTPS',
+    'HTTPS 仅限本机访问。若需局域网访问，请在系统配置中检查监听地址。':
+      'HTTPS is limited to this computer. For LAN access, check the listening address in Settings.',
+    'HTTPS 启动失败。请在系统配置中检查监听地址、端口和证书。可以先在本机接线。':
+      'HTTPS did not start. Check the listening address, port and certificate in Settings. You can start wiring here.',
+    'HTTPS 已关闭。可在系统配置中启用，也可以先在本机接线。':
+      'HTTPS is off. You can turn it on in Settings or start wiring here.',
+    '暂时无法确认工位 HTTPS。请检查域名、网络、防火墙和浏览器对根证书的信任设置。可以先在本机接线。':
+      'Could not verify workstation HTTPS. Check DNS, network access, the firewall and browser trust in the root certificate. You can start wiring here.',
     '证书已签发，正在等待工位域名生效。约一分钟后仍无法连接时，会尝试证书中的 IP 地址。':
       'Certificate issued. Waiting for the workstation name to resolve. If it is still unreachable in about a minute, setup will try the certified IP address.',
     '证书已签发，但这个浏览器暂时打不开工位 HTTPS。请检查网络，并确认浏览器已信任组织的根证书。可以先在本机接线。':

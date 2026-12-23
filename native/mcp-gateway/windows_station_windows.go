@@ -123,7 +123,7 @@ func (app windowsInstallation) launch(ctx context.Context, command string, args 
 		setup := active["AUTH_TOKEN"] == ""
 		if target := r.BrowserURL(setup); target != "" {
 			if setup {
-				fmt.Fprintln(output, "Open", target, "on this computer to set the administrator password. Restart DeckLab after setup to enable the configured listener.")
+				fmt.Fprintln(output, "Open", target, "on this computer to set the administrator password. Configured HTTPS starts after setup.")
 			} else {
 				fmt.Fprintln(output, "Open", target, "on this computer to sign in.")
 			}
@@ -210,7 +210,7 @@ func windowsChild(exe string, args []string, out io.Writer) error {
 	case "agent":
 		e = app.agent(ctx, b, ready)
 	case "web":
-		opts := stationwindows.Options{Bind: b.Bind, Port: b.Port, NoBrowser: true}
+		opts := stationwindows.Options{Bind: b.Bind, SetupBind: b.SetupBind, Port: b.Port, NoBrowser: true}
 		e = app.web(ctx, opts, &b, nil, again, func(r stationwindows.Ready) error { return json.NewEncoder(out).Encode(r) })
 	default:
 		return invalid
@@ -222,6 +222,9 @@ func windowsChild(exe string, args []string, out io.Writer) error {
 }
 
 func (app windowsInstallation) web(ctx context.Context, opts stationwindows.Options, b *stationwindows.Bootstrap, local *stationweb.Link, restart func(), ready func(stationwindows.Ready) error) error {
+	if opts.SetupBind != "" {
+		opts.Bind = opts.SetupBind
+	}
 	args := []string{"--base", app.Base, "--static", app.Static, "--catalog", filepath.Join(app.Internal, "mcp-catalog.json"), "--bind", opts.Bind, "--port", strconv.Itoa(opts.Port)}
 	if b == nil && local == nil {
 		return errors.New("local collector required")

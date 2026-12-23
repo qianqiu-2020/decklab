@@ -376,7 +376,8 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         gateway_inventory = json.loads((gateway_notices / 'inventory.json').read_text(encoding='utf-8'))
         write_packaged_update_channel(update_dir, nexus_update_base, nexus_update_ca)
         write_packaged_center(update_dir, fleet_center_url, fleet_center_ca)
-        write_packaged_defaults(update_dir, station_defaults)
+        write_packaged_defaults(update_dir, station_defaults,
+                                require_titanx=edition == 'internal' and complete and not local_fast)
         if fastboot_examples is not None:
             from tools.release_inputs.fastboot_examples import stage_examples
             stage_examples(update_dir, fastboot_examples)
@@ -612,7 +613,7 @@ if __name__ == '__main__':
     parser.add_argument('--nexus-update-ca', type=Path, help='PEM CA for the packaged private Nexus update directory')
     parser.add_argument('--fleet-center-url', help='default resource center origin for an internal station')
     parser.add_argument('--fleet-center-ca', type=Path, help='additional PEM CA for that HTTPS center only')
-    parser.add_argument('--station-defaults', type=Path, help='organization model and image URLs for an internal release')
+    parser.add_argument('--station-defaults', type=Path, help='organization model, image and TitanX URLs for an internal release')
     parser.add_argument('--fastboot-examples', type=Path, help='reviewed RAM diagnostics catalogue for the internal release')
     args = parser.parse_args()
     if args.core_only and any((args.components_manifest, args.flash_executor, args.flash_notices, args.flash_loaders)):

@@ -90,6 +90,20 @@ func (l *Line) Write(ctx context.Context, p []byte, guards WriteGuards) (int, er
 	if e := guards.BeforeOpen(ctx); e != nil {
 		return 0, e
 	}
+	if guards.Bytewise {
+		for i := range p {
+			n, err := l.com.WriteGuarded(ctx, p[i:i+1], func(c context.Context, off int) error {
+				return guards.BeforeWrite(c, i+off)
+			})
+			if err != nil {
+				return i + n, err
+			}
+			if n != 1 {
+				return i, io.ErrShortWrite
+			}
+		}
+		return len(p), nil
+	}
 	return l.com.WriteGuarded(ctx, p, guards.BeforeWrite)
 }
 func (l *Line) Close() {

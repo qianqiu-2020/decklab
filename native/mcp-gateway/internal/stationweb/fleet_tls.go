@@ -27,8 +27,17 @@ import (
 
 type dedicatedTLS struct{}
 type webTLS struct {
-	local                *localCertificate
-	dedicated, localOnly bool
+	local                        *localCertificate
+	dedicated, localOnly, center bool
+	loopback                     []string
+}
+
+// A first-run Windows station adds HTTPS after the local password is saved.
+// Once published, both the listener policy and its status are immutable.
+func (s *Server) tlsState() (*webTLS, object) {
+	s.httpsMu.RLock()
+	defer s.httpsMu.RUnlock()
+	return s.https, s.cfg.HTTPS
 }
 
 func (s *Server) publicOrigin() string {
@@ -49,15 +58,24 @@ func (s *Server) managedOrigins() []string {
 // An enrollment and its certificate can survive a restart into local setup.
 // Only advertise their destinations when a network HTTPS listener is running.
 func (s *Server) navigationOrigins() []string {
-	if s.cfg.HTTPS["state"] != "active" || (s.https != nil && s.https.localOnly) {
+	policy, status := s.tlsState()
+	if status["state"] != "active" || (policy != nil && policy.localOnly) {
+		return nil
+	}
+	if policy != nil && policy.center {
+		if s.cfg.Fleet != nil {
+			if active, _ := s.cfg.Fleet.Active(); active != nil {
+				return active.Origins
+			}
+		}
 		return nil
 	}
 	return s.managedOrigins()
 }
 
 func (s *Server) httpsStatus() object {
-	status := s.cfg.HTTPS
-	if s.https != nil && s.https.local != nil && s.cfg.Fleet != nil {
+	policy, status := s.tlsState()
+	if policy != nil && policy.local != nil && s.cfg.Fleet != nil {
 		c, message := s.cfg.Fleet.Active()
 		if message != "" {
 			status = maps.Clone(status)
@@ -70,8 +88,9 @@ func (s *Server) httpsStatus() object {
 	return status
 }
 func (s *Server) serveCA(w http.ResponseWriter, r *http.Request) bool {
-	if s.https != nil && s.https.local != nil {
-		root := s.https.local.authority()
+	policy, _ := s.tlsState()
+	if policy != nil && policy.local != nil {
+		root := policy.local.authority()
 		if s.cfg.Fleet != nil {
 			if active, _ := s.cfg.Fleet.Active(); active != nil {
 				root = active.Root
@@ -156,13 +175,14 @@ func (s *Server) listenerTLS(ctx context.Context, base string, addresses []strin
 		config.Certificates = []tls.Certificate{pair}
 		return config, func() {}, nil
 	}
+	policy.center = s.cfg.Fleet.UsesCenterCertificate(mode)
 	hosts := []string{"localhost", "127.0.0.1", "::1"}
 	if name, err := os.Hostname(); err == nil {
 		if ascii, err := idna.ToASCII(name); err == nil && ascii != "" {
 			hosts = append(hosts, ascii)
 		}
 	}
-	if public, err := url.Parse(s.cfg.PublicOrigin); err == nil && public.Hostname() != "" {
+	if public, err := url.Parse(s.cfg.PublicOrigin); !policy.center && err == nil && public.Hostname() != "" {
 		hosts = append(hosts, public.Hostname())
 	}
 	wildcard := len(addresses) == 1 && net.ParseIP(addresses[0]).IsUnspecified()
@@ -197,6 +217,35 @@ func (s *Server) listenerTLS(ctx context.Context, base string, addresses []strin
 	return config, stop, nil
 }
 
+// StartHTTPSAfterSetup keeps even a retained certificate off the network
+// until the loopback setup has committed. No collector or Web restart is
+// needed, and a bind or certificate failure leaves HTTP available locally.
+func (s *Server) StartHTTPSAfterSetup(ctx context.Context, base, bind string, env map[string]string) func() {
+	var stop func()
+	s.afterSetup = func() {
+		if ctx.Err() == nil {
+			stop = s.StartHTTPS(ctx, base, bind, env)
+		}
+	}
+	return func() {
+		s.httpsMu.Lock()
+		s.afterSetup = nil
+		s.httpsMu.Unlock()
+		if stop != nil {
+			stop()
+		}
+	}
+}
+
+func (s *Server) activateSetupHTTPS() {
+	s.httpsMu.Lock()
+	defer s.httpsMu.Unlock()
+	if s.afterSetup != nil {
+		s.afterSetup()
+		s.afterSetup = nil
+	}
+}
+
 // StartHTTPS attaches the station's optional secondary HTTPS listeners to
 // the same authenticated handler before the primary listener starts. Failure
 // is reported via healthz and must leave the local management page usable.
@@ -225,7 +274,7 @@ func (s *Server) StartHTTPS(ctx context.Context, base, bind string, env map[stri
 		return noop
 	}
 	network := slices.ContainsFunc(addresses, func(addr string) bool { return !net.ParseIP(addr).IsLoopback() })
-	policy := &webTLS{dedicated: dedicated != "", localOnly: !network}
+	policy := &webTLS{dedicated: dedicated != "", localOnly: !network, loopback: loopbackHTTPSOrigins(addresses, port)}
 	status["phase"] = "bind"
 	var listeners []net.Listener
 	closeAll := func() {

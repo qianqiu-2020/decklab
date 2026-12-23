@@ -22,6 +22,11 @@ type DownloadResult = controlDownloadReply
 type WorkerCapacity = workerCapacity
 
 func (r *LocalRegistry) Flash(ctx context.Context, q FlashQuery) (FlashReply, error) {
+	if q.Action == "presence" && q.BoardSerial == "" && !q.LiveScan {
+		return readLocal(ctx, r, "usb-presence", func(ctx context.Context, db journalReader) (FlashReply, error) {
+			return readFlashObservations(ctx, db, true)
+		})
+	}
 	return useLocal(ctx, r, q.Action == "snapshot", func(c context.Context, db *sql.Conn) (FlashReply, error) { return observeFlashRegistry(c, db, q) })
 }
 func (r *LocalRegistry) Probe(ctx context.Context, q FlashProbe) (ProbeResult, error) {

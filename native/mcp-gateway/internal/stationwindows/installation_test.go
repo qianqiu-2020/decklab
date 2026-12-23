@@ -87,11 +87,29 @@ func TestWindowsSetupRespectsSavedPortAndDefersLAN(t *testing.T) {
 			if err != nil || first.Bind != want || first.Port != 18898 || env["BIND"] != addr {
 				t.Fatalf("local setup on %s: %+v, %v", addr, first, err)
 			}
+			if (addr != want && first.SetupBind != addr) || (addr == want && first.SetupBind != "") {
+				t.Fatalf("incorrect HTTPS setup binding on %s: %+v", addr, first)
+			}
 			env["AUTH_TOKEN"] = "fixture-password"
 			next, err := Parse(command, args, env, saved)
-			if err != nil || next.Bind != addr || next.Port != 18898 {
+			if err != nil || next.Bind != addr || next.Port != 18898 || next.SetupBind != "" {
 				t.Fatalf("configured launch on %s: %+v, %v", addr, next, err)
 			}
 		}
+	}
+}
+
+func TestWindowsFirstRunWebBinding(t *testing.T) {
+	env := map[string]string{"BIND": "127.0.0.1", "PORT": "8898"}
+	options, err := Parse("station", []string{"--bind", "0.0.0.0", "--port", "0"}, env, func(string) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := options.Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Bind != "127.0.0.1" || b.For("web").SetupBind != "0.0.0.0" || b.For("backend").SetupBind != "" || b.For("agent").SetupBind != "" {
+		t.Fatal("launcher did not preserve the requested Web binding for HTTPS after setup")
 	}
 }

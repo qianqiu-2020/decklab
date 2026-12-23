@@ -15,14 +15,14 @@ func TestUpdateMCPReadOnly(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/update-check":
-			json.NewEncoder(w).Encode(Object{"local_install": true, "web_component": Object{"can_install": true}})
+			json.NewEncoder(w).Encode(Object{"local_install": true, "local_prepare": true, "web_component": Object{"can_install": true}})
 		case "/api/components/desktop":
 			if calls == 2 && r.URL.Query().Get("status") != "1" || calls == 3 && r.URL.RawQuery != "" {
 				t.Fatal("wrong package lookup")
 			}
 			json.NewEncoder(w).Encode(Object{"needed": true, "local_install": true})
 		case "/api/update-status":
-			json.NewEncoder(w).Encode(Object{"update_install_failure": Object{"error": "local message", "exit_code": 1}})
+			json.NewEncoder(w).Encode(Object{"update_install_failure": Object{"error": "local message", "blocking_task_id": "0123456789abcdef01234567", "exit_code": 1}})
 		default:
 			t.Fatal("unexpected route")
 		}
@@ -37,7 +37,7 @@ func TestUpdateMCPReadOnly(t *testing.T) {
 			t.Fatal("non-owner update access")
 		}
 		result, e := client.Session("Bearer fixture", "web", "").Action(t.Context(), Attachment{}, name, args)
-		if e != nil || calls != i+1 || result["local_install"] == true || has(result, "web_component") || obj(result, "update_install_failure")["error"] != nil {
+		if e != nil || calls != i+1 || result["local_install"] == true || has(result, "local_prepare") || has(result, "web_component") || obj(result, "update_install_failure")["error"] != nil || obj(result, "update_install_failure")["blocking_task_id"] != nil {
 			t.Fatal(name, result, e)
 		}
 	}

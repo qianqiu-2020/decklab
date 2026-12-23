@@ -38,7 +38,7 @@ func TestTemporaryPlanRoundTrip(t *testing.T) {
 		return
 	}
 	for _, chip := range []string{"K1", "K3"} {
-		for _, scenario := range []string{"debian", "failed", "bianbu", "changed"} {
+		for _, scenario := range []string{"debian", "failed", "bianbu", "changed", "release-debian", "release-failed", "release-bianbu", "release-changed", "release-project", "release-board"} {
 			t.Run(chip+"/"+scenario, func(t *testing.T) { testUploadRun(t, chip, scenario) })
 		}
 	}
@@ -46,6 +46,9 @@ func TestTemporaryPlanRoundTrip(t *testing.T) {
 
 type uploadBoard struct {
 	os, chip             string
+	model                string
+	medium               string
+	changeDisk           bool
 	changeAfterCreate    bool
 	env, prepare, remove atomic.Int32
 }
@@ -61,11 +64,26 @@ func (b *uploadBoard) Run(ctx context.Context, script string, _ io.Reader, out, 
 		if b.env.Add(1) > 1 && b.changeAfterCreate {
 			system = "bianbu"
 		}
-		fmt.Fprintf(out, "%s\ngnome\nSpacemiT %s example\npresent\n", system, b.chip)
+		model := b.model
+		if model == "" {
+			model = "SpacemiT " + b.chip + " example"
+		}
+		fmt.Fprintf(out, "%s\ngnome\n%s\npresent\n", system, model)
+		if strings.Contains(script, readRootMedium) {
+			if b.changeDisk && b.env.Load() > 1 {
+				fmt.Fprintln(out, "SD /sys/devices/platform/mmc_host/mmc0/mmc0:0001/block/mmcblk0")
+			} else {
+				fmt.Fprintln(out, b.medium)
+			}
+		}
 		return 0, nil
 	}
 	token := regexp.MustCompile(`DECKLAB-ADB-[0-9a-f]{24}`).FindString(script)
 	mark := regexp.MustCompile(`DECKLAB_(READY|REMOVED)_[0-9a-f]{32}`).FindString(script)
+	if mark == "" && token != "" && strings.Contains(script, "/etc/os-release") {
+		fmt.Fprintf(out, "debian\n\x1e%s:0\n", token)
+		return 0, nil
+	}
 	if mark == "" || token == "" {
 		return -1, fmt.Errorf("unknown command")
 	}
@@ -78,14 +96,20 @@ func (b *uploadBoard) Run(ctx context.Context, script string, _ io.Reader, out, 
 	return 0, nil
 }
 
-func testUploadRun(t *testing.T, chip, mode string) {
-	const code = "OS_DEBIAN_EXAMPLE_0001"
+type planSimulation struct {
+	mode, chip, project, code, source, digest string
+	id, rounds                                int
+	release, pc                               bool
+	creates, starts                           atomic.Int32
+}
+
+func (cfg *planSimulation) connect(t *testing.T, f *apiFixture) *stationapi.Session {
+	t.Helper()
 	const slot = "pc-example:1"
-	const source = "echo example"
-	project := "Debian-" + chip
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
+	chip, mode, project, code := cfg.chip, cfg.mode, cfg.project, cfg.code
+	source, digest, releasePlan := cfg.source, cfg.digest, cfg.release
 	var mu sync.Mutex
-	var starts, creates atomic.Int32
+	starts, creates := &cfg.starts, &cfg.creates
 	var planName string
 	remote := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "DELETE" {
@@ -127,15 +151,35 @@ func testUploadRun(t *testing.T, chip, mode string) {
 			var value any
 			switch req.Params.Name {
 			case "listPersonalDevices":
-				value = []object{{"deviceCode": slot, "boardSn": "BOARD-1", "state": "idle", "online": true, "model": "Example"}}
+				row := object{"deviceCode": slot, "boardSn": "BOARD-1", "state": "idle", "online": true, "model": "Example"}
+				if cfg.pc {
+					row["capabilities"], row["present"] = []string{"decklab-pc-shell-v1"}, true
+				}
+				if mode == "slot" && creates.Load() > 0 {
+					row["deviceCode"] = "pc-example:9"
+				}
+				value = []object{row}
 			case "listProjects":
 				value = []object{{"code": project, "name": project}}
+				if mode == "project" {
+					value = []object{{"code": "K3", "name": "K3"}, {"code": "K1", "name": "K1"}}
+				}
 			case "getCase":
-				value = object{"caseInfo": object{"caseId": 21, "caseName": "Example", "caseCode": code, "executionMode": "script", "isAutomated": true, "isAutomationCompleted": true, "reviewStatus": 2, "steps": []object{{"stepInfo": "test", "expectedResult": "ok"}}}, "caseLabels": object{"projects": []string{project}}}
+				labels := object{"projects": []string{project}}
+				if releasePlan {
+					labels = object{"project": project}
+				}
+				if mode == "project" && creates.Load() > 0 {
+					labels = object{"project": "K1"}
+					if chip == "K1" {
+						labels = object{"projects": []string{"K1", "K3"}}
+					}
+				}
+				value = object{"caseInfo": object{"caseId": cfg.id, "caseName": "Example", "caseCode": code, "executionMode": "script", "isAutomated": true, "isAutomationCompleted": true, "reviewStatus": 2, "steps": []object{{"stepInfo": "test", "expectedResult": "ok"}}}, "caseLabels": labels}
 			case "getCaseScript":
 				value = object{"found": true, "engine": "shell", "caseCode": code, "content": source, "contentSha": digest}
 			case "createTestPlan":
-				if a["project"] != project || a["timeoutMinutes"] != float64(10080) || fmt.Sprint(a["deviceCodes"]) != "["+slot+"]" {
+				if a["project"] != project || a["restartDeviceBeforeTest"] != false || a["autoCommitBug"] != false || fmt.Sprint(a["cases"]) != fmt.Sprintf("[map[caseCode:%s times:%d]]", code, cfg.rounds) || a["timeoutMinutes"] != float64(10080) || fmt.Sprint(a["deviceCodes"]) != "["+slot+"]" {
 					t.Error("wrong project, timeout or slot")
 				}
 				creates.Add(1)
@@ -145,10 +189,16 @@ func testUploadRun(t *testing.T, chip, mode string) {
 				starts.Add(1)
 				value = object{"success": true, "taskId": 91}
 			case "getTaskOverview":
-				item := object{"caseOnlyId": 15, "caseCode": code, "times": 1, "totalRounds": 1, "failedRounds": []int{}, "status": 3}
+				item := object{"caseOnlyId": 15, "caseCode": code, "times": cfg.rounds, "totalRounds": cfg.rounds, "failedRounds": []int{}, "status": 3}
 				row := object{"taskId": 91, "taskName": planName, "status": 0, "isPass": true,
 					"config":    object{"deviceCodes": []string{slot}, "restartDeviceBeforeTest": false, "autoCommitBug": false, "projectCode": project, "timeoutMinutes": 10080},
 					"caseTotal": 1, "cases": []object{item}, "jobTotal": 0, "jobs": []object{}}
+				if mode == "wrong-device" {
+					row["config"].(object)["deviceCodes"] = []string{"pc-example:9"}
+				}
+				if mode == "wrong-project" {
+					row["config"].(object)["projectCode"] = "UNRELATED"
+				}
 				if starts.Load() > 0 {
 					if mode == "failed" {
 						row["isPass"], item["status"], item["failedRounds"] = false, 4, []int{1}
@@ -169,7 +219,7 @@ func testUploadRun(t *testing.T, chip, mode string) {
 		}
 		_ = json.NewEncoder(w).Encode(object{"jsonrpc": "2.0", "id": req.ID, "result": reply})
 	}))
-	defer remote.Close()
+	t.Cleanup(remote.Close)
 	dir := t.TempDir()
 	cert := filepath.Join(dir, "fixture.pem")
 	if err := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: remote.Certificate().Raw}), 0600); err != nil {
@@ -178,8 +228,6 @@ func testUploadRun(t *testing.T, chip, mode string) {
 	t.Setenv("SSL_CERT_FILE", cert)
 	t.Setenv("SSL_CERT_DIR", dir)
 
-	ctx := t.Context()
-	f := apiStation(t, false)
 	path := f.s.config.workbench.PersonalPath()
 	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
 		t.Fatal(e)
@@ -194,9 +242,30 @@ func testUploadRun(t *testing.T, chip, mode string) {
 		t.Fatal(err)
 	}
 	api := client.Session("Bearer "+secret, "web", "mcpc-0123456789abcdef")
+	return api
+}
+
+func testUploadRun(t *testing.T, chip, mode string) {
+	mode, releasePlan := strings.CutPrefix(mode, "release-")
+	code := "OS_DEBIAN_EXAMPLE_0001"
+	const source = "echo example"
+	project := "Debian-" + chip
+	model := map[string]string{"K1": "spacemit k1-x MUSE-Pi-Pro board", "K3": "SpacemiT K3 CoM260 IFX"}[chip]
+	if releasePlan {
+		code, project = "EXAMPLE_MEMORY_0001", "K3"
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
+	ctx := t.Context()
+	f := apiStation(t, false)
+	if releasePlan {
+		installReleaseFixture(t, f, model, code, digest)
+	}
+	cfg := &planSimulation{mode: mode, chip: chip, project: project, code: code, source: source, digest: digest, id: 21, rounds: 1, release: releasePlan}
+	api := cfg.connect(t, f)
+	starts, creates := &cfg.starts, &cfg.creates
 	a := stationapi.Attachment{Serial: f.a.serial(), Connection: f.a.id, Key: f.a.key()}
 	file := f.fileClient(t, "adb")
-	file.runDir = dir
+	file.runDir = t.TempDir()
 	input := []byte("sample tool")
 	artifact := f.stageFile(t, input)
 	id := strings.Repeat("b", 32)
@@ -209,6 +278,9 @@ func testUploadRun(t *testing.T, chip, mode string) {
 	}
 	plan := stationapi.CasePlan{Name: "Offline tool", Steps: []stationapi.CaseStep{makeStep("READY"),
 		{Kind: "titanx", CaseID: "21", CaseCode: code, BoardSHA: digest, Project: project, Rounds: 1, Temporary: u}, makeStep("REMOVED")}}
+	if releasePlan {
+		plan.Steps = append([]stationapi.CaseStep{{Kind: "check", Systems: []string{"debian"}, Channels: []string{"adb"}}}, plan.Steps...)
+	}
 	args := object{"plan": plan, "connection_id": a.Connection, "action": "preview"}
 	preview, err := api.Case(ctx, a, "run_test_plan", args)
 	if err != nil {
@@ -243,6 +315,12 @@ func testUploadRun(t *testing.T, chip, mode string) {
 		t.Fatal("did not confirm original upload release", err)
 	}
 	b := &uploadBoard{os: "debian", chip: chip, changeAfterCreate: mode == "changed"}
+	if releasePlan {
+		b.model = model
+	}
+	if mode == "board" {
+		b.model = map[string]string{"K1": "SpacemiT K3 CoM260 IFX", "K3": "spacemit k1-x MUSE-Pi-Pro board"}[chip]
+	}
 	if mode == "bianbu" {
 		b.os = mode
 	}
@@ -257,17 +335,37 @@ func testUploadRun(t *testing.T, chip, mode string) {
 	if parent["id"] != accepted["task_id"] || b.prepare.Load() != 1 {
 		t.Fatal("parent", parent["state"], parent["error"])
 	}
+	if releasePlan {
+		if len(rows) < 3 {
+			t.Fatal("missing test step", parent["error"], rows)
+		}
+		rows = rows[1:]
+		test := rows[1].(object)
+		if test["chip"] != chip || test["project"] != project || test["release_check"] != "SYS-09" {
+			t.Fatal("lost release binding", test)
+		}
+		if creates.Load() > 0 {
+			env := child(test, "environment")
+			if env["chip"] != chip || env["debian"] != true || env["memtester"] != true || env["boot_id"] != sampleBoot {
+				t.Fatal("missing observed environment", test)
+			}
+		}
+	}
 	// The platform object exists but its script must never start if the OS
 	// changes during verification. Do not clean files on the changed system.
-	if mode == "changed" {
-		if creates.Load() != 1 || starts.Load() != 0 || b.env.Load() != 2 || b.remove.Load() != 0 ||
+	if mode == "changed" || mode == "project" {
+		checks := int32(2)
+		if mode == "project" {
+			checks = 1
+		}
+		if creates.Load() != 1 || starts.Load() != 0 || b.env.Load() != checks || b.remove.Load() != 0 ||
 			parent["state"] != "interrupted" || len(rows) != 2 || rows[1].(object)["platform_task_id"] == nil ||
 			rows[1].(object)["platform_created"] == false || rows[1].(object)["temporary_stopped"] == true {
 			t.Fatalf("changed system: %v %v checks=%d creates=%d starts=%d removals=%d rows=%d", parent["state"], parent["error"], b.env.Load(), creates.Load(), starts.Load(), b.remove.Load(), len(rows))
 		}
 		return
 	}
-	if mode == "bianbu" {
+	if mode == "bianbu" || mode == "board" {
 		if creates.Load() != 0 || starts.Load() != 0 || b.env.Load() != 1 || parent["state"] != "failed" ||
 			len(rows) != 3 || rows[1].(object)["platform_created"] != false || rows[1].(object)["temporary_stopped"] != true ||
 			b.remove.Load() != 1 || rows[2].(object)["lease_released"] != true {

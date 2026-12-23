@@ -177,13 +177,24 @@ func (s *Station) checkSerialHealth(v view) {
 	}
 	// Use a shell no-op, not a login attempt or input to an unknown console.
 	// The full sent command never contains the expected markers contiguously.
-	line := []byte(stationshell.Frame(":", nonce, a.newline, false))
-	n, e := a.device.Write(ctx, line, stationuart.WriteGuards{BeforeOpen: guard, BeforeWrite: before})
-	if e != nil || n != len(line) {
-		return
-	}
 	c := console{a: a, ctx: ctx, capture: capture.w}
-	if _, err := c.wait(0, 8*time.Second, func(data []byte) bool {
+	var start int64
+	if !s.config.simulated && serialTurns(v) {
+		c.guard = guard
+		c.beforeFirst = func(ctx context.Context) error { return before(ctx, 0) }
+		var err error
+		start, err = c.typeSetup(stationshell.HealthLine(nonce), a.newline)
+		if err != nil {
+			return
+		}
+	} else {
+		line := []byte(stationshell.Frame(":", nonce, a.newline, false))
+		n, e := a.device.Write(ctx, line, stationuart.WriteGuards{BeforeOpen: guard, BeforeWrite: before})
+		if e != nil || n != len(line) {
+			return
+		}
+	}
+	if _, err := c.wait(start, 8*time.Second, func(data []byte) bool {
 		_, ok := stationshell.Response(data, nonce)
 		return ok
 	}); err == nil {

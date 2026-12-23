@@ -1,6 +1,6 @@
 import {wiringMode, type WiringActions, type WiringBoard, type WiringMode, type WiringState} from './model';
 import {musePiPro, rackBoards} from './station-plan';
-import {bayPorts, layerNames, museModel, RackDiagram, trayDownload, trayPlacement, traySafety} from './station-layout';
+import {bayPorts, layerNames, museModel, port, RackDiagram, trayDownload, trayPlacement, traySafety} from './station-layout';
 
 const {h, Fragment} = window.preact;
 
@@ -141,25 +141,31 @@ function illustration(state: WiringState) {
   const guide = state.guide!;
   const rack = guide.plan && rackBoards(guide.plan);
   const installed = rack?.filter(b => b.board !== 'empty') ?? [];
-  const bay = installed.find(b => b.layer === guide.diagramBay);
-  const mode: WiringMode = bay ? bay.slot === 0 ? 'power' : 'reset' : wiringMode(state);
+  const index = installed.findIndex(b => b.layer === guide.diagramBay);
+  const current = installed[index];
+  const edit = guide.diagramChanges?.[guide.diagramBay ?? 0];
+  // Retain the physical position when previewing a replacement. The original
+  // power path and PCB1 socket may no longer apply to a manual combination.
+  const bay = edit ? undefined : current;
+  const board: WiringBoard = bay ? bay.board === musePiPro ? 'muse-pi-pro' : bay.board === 'Pico' ? 'pico' : 'com260'
+    : edit?.board ?? 'pico';
+  const mode: WiringMode = bay ? bay.slot === 0 ? 'power' : 'reset' : edit?.mode ?? wiringMode(state);
   const photo = guide.photo ?? 'place';
   const page = mode === 'serial' && photo !== 'place' ? 'uart' : photo;
-  return {rack, installed, bay, mode, page};
+  const photos = diagrams(mode);
+  const next = photos[photos.findIndex(([id]) => id === page) + 1];
+  return {rack, installed, index, current, bay, board, mode, page, photos, next,
+    previousBay:installed[index - 1], nextBay:current && installed[index + 1]};
 }
 
 export function nextDiagram(state: WiringState) {
-  const {mode, page} = illustration(state);
-  const photos = diagrams(mode);
-  const index = photos.findIndex(([id]) => id === page);
-  return index >= 0 ? photos[index + 1] : undefined;
+  const {next, nextBay} = illustration(state);
+  return {photo:next, layer:nextBay?.layer};
 }
 
 export function WiringDiagram({state, actions}: {state: WiringState; actions: WiringActions}) {
   const guide = state.guide!;
-  const {rack, installed, bay, mode, page} = illustration(state);
-  const board: WiringBoard = bay ? bay.board === musePiPro ? 'muse-pi-pro' : bay.board === 'Pico' ? 'pico' : 'com260'
-    : guide.boardType ?? 'pico';
+  const {rack, installed, index, current, bay, board, mode, page, photos, previousBay, nextBay} = illustration(state);
   const power = mode === 'power';
   const leads = controlLeads(board, power);
   const serial = serialPhotos[board];
@@ -167,23 +173,21 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
     ? [{wire:'black', at:[513, 242], pin:'第 2 针 GND → 转串口 GND'}, ...serial.leads.slice(1)]
     : serial.leads;
   const flash = flashPhotos[board];
-  const physicalSlots = controllerPositions.filter(port => bay ? port.slot === bay.slot : (port.slot === 0) === power);
+  // A board-only swap keeps the planned socket. A different control mode
+  // needs the generic pinout until the user updates the rack assignment.
+  const socket = current && mode === (current.slot === 0 ? 'power' : 'reset') ? current : undefined;
+  const physicalSlots = controllerPositions.filter(p => socket ? p.slot === socket.slot : (p.slot === 0) === power);
 
-  return h('section', {className:'wiring-guide wiring-diagram'},
-    h('div', {className:'wiring-stage-head'},
-      h('h2', {id:'wiring-guide-step-title', tabIndex:-1}, guide.multiple ? '全部接好后再识别' : '接好一块，识别一块'),
-      h('div', {className:'station-tools', role:'group', 'aria-label':'接线顺序'},
-        [false, true].map(multiple => h('button', {type:'button', key:String(multiple), 'aria-pressed':!!guide.multiple === multiple,
-          onClick:() => actions.guideMultiple(multiple)}, multiple ? '一次接多块' : '逐块接线')))),
-    h('div', {className:'wiring-guide-picker'},
+  const picker = h('div', {className:'wiring-guide-picker'},
       !!installed.length && h('label', {className:'ft-field'}, '按机架层查看',
-        h('select', {id:'wiring-diagram-bay', value:bay?.layer ?? 0,
+        h('select', {id:'wiring-diagram-bay', value:current?.layer ?? 0,
           onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => {
             const item = installed.find(b => b.layer === Number(event.currentTarget.value));
-            if (!item) return actions.guideDiagram(board, mode);
+            if (!item) return actions.guideDiagram(board, mode, true);
             actions.guideBay(item.layer);
           }}, h('option', {value:0}, '手动选板'),
-        installed.map(b => h('option', {key:b.layer, value:b.layer}, layerNames[b.layer]+' · '+b.board+' · Board'+b.slot)))),
+        installed.map(b => h('option', {key:b.layer, value:b.layer}, layerNames[b.layer], ' · ',
+          guide.diagramChanges?.[b.layer] ? '本层已修改' : b.board+' · Board'+b.slot)))),
       h('label', {className:'ft-field'}, '接线图板型',
         h('select', {id:'wiring-diagram-board', value:board, onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) =>
           actions.guideDiagram(event.currentTarget.value as WiringBoard, mode)},
@@ -194,15 +198,34 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
           actions.guideDiagram(board, modeOf(event.currentTarget.value))},
         h('option', {value:'serial'}, '只接日志串口'),
         h('option', {value:'0'}, '槽位 0 · 电源键'),
-        h('option', {value:'1-3'}, '槽位 1–3 · 复位键（接法相同）')))),
+        h('option', {value:'1-3'}, '槽位 1–3 · 复位键（接法相同）'))));
+
+  return h('section', {className:'wiring-guide wiring-diagram'},
+    h('div', {className:'wiring-stage-head'},
+      h('h2', {id:'wiring-guide-step-title', tabIndex:-1}, guide.multiple ? '全部接好后再识别' : '接好一块，识别一块'),
+      h('div', {className:'station-tools', role:'group', 'aria-label':'接线顺序'},
+        [false, true].map(multiple => h('button', {type:'button', key:String(multiple), 'aria-pressed':!!guide.multiple === multiple,
+          onClick:() => actions.guideMultiple(multiple)}, multiple ? '一次接多块' : '逐块接线')))),
+    current ? h('div', {className:'wiring-bay-sequence'},
+      h('div', {className:'wiring-strip'},
+        h('strong', {'aria-live':'polite'}, (index+1)+' / '+installed.length+' · ', layerNames[current.layer],
+          ' · '+boards[board]+' · ', mode === 'serial' ? '只接日志串口' : power ? '电源键' : '复位键'),
+        h('div', {className:'station-tools', role:'group', 'aria-label':'按层接线'},
+          h('button', {type:'button', disabled:!previousBay, onClick:() => actions.guideBay(previousBay.layer, true)}, '上一层'),
+          h('button', {type:'button', disabled:!nextBay, onClick:() => actions.guideBay(nextBay.layer, true)}, '下一层'),
+          !bay && h('button', {type:'button', onClick:actions.guideRestore}, '恢复本层'))),
+      h('details', {className:'wiring-adjustments'},
+        h('summary', null, '手动修改'), picker,
+        h('p', {className:'log-note'}, '只调整本次接线图。长期换板请在工位全景修改。'))) : picker,
     h('div', {className:'wiring-strip'},
-      bay && h('strong', {className:'wiring-bay-note'}, layerNames[bay.layer],
-        ' · '+bayPorts(bay.layer)+' · Board'+bay.slot),
+      current && h('strong', {className:'wiring-bay-note'}, layerNames[current.layer],
+        ' · '+(mode === 'serial' ? 'UART '+port(2*current.layer) : bayPorts(current.layer)),
+        socket && ' · Board'+socket.slot, !bay && [' · ', '本层已修改']),
       h('p', {id:'wiring-diagram-slot-help', className:'log-note'}, guide.multiple
         ? '断电接线，每块板标好串口。'
         : mode === 'serial' ? '日志串口可看日志、登录终端。' : '断电接线 · 识别时再选实际槽位')),
     h('div', {className:'station-tools wiring-photos', role:'group', 'aria-label':'查看接线图'},
-      diagrams(mode).map(([id, name]) =>
+      photos.map(([id, name]) =>
         h('button', {key:id, type:'button', 'data-photo':id, 'aria-pressed':page === id, onClick:() => actions.guidePhoto(id)}, name))),
     h('div', {className:'wiring-board-illustrated', key:page},
       page === 'place' ? h(Fragment, null,
@@ -230,7 +253,7 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
       page === 'controller' ? h(Fragment, null,
         h(WiringPhoto, {photo:controllerPhoto, ports:physicalSlots}),
         h('div', null,
-          h('h3',null, bay ? [layerNames[bay.layer], ' → PCB1 · ', physicalSlots[0].pin, ' Board'+bay.slot] : 'PCB1'),
+          h('h3',null, socket ? [layerNames[socket.layer], ' → PCB1 · ', physicalSlots[0].pin, ' Board'+socket.slot] : 'PCB1'),
           h('div',{className:'wiring-jacks'},
             [2,0,3,1].map(slot => h('span',{key:slot,'data-match':physicalSlots.some(p=>p.slot === slot)},
               controllerPositions[slot].pin,' Board'+slot))))) :

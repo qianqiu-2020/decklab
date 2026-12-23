@@ -214,12 +214,14 @@ func (h *shell) apply(r request) (object, error) {
 			h.stop()
 			return object{"outcome": "unknown"}, problem(502, "terminal input unconfirmed; inspect the original terminal")
 		}
+		changed := false
 		if audit != nil {
-			if e = audit(h.commands.lines(r.actor, r.client, string(tail.Data), data)); e != nil {
+			changed, e = audit(h.commands.lines(r.actor, r.client, string(tail.Data), data))
+			if e != nil {
 				return object{"code": "input-audit-unconfirmed", "outcome": "unknown"}, problem(503, "终端可能已收到输入，审计未确认。请查看原会话输出。")
 			}
 		}
-		return object{"written": len(data), "error": ""}, nil
+		return object{"written": len(data), "error": "", "commands_changed": changed}, nil
 	}
 	return nil, problem(404, "unknown terminal action")
 }

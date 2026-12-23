@@ -59,6 +59,7 @@ func TestTitanXDelegatedOperationsDoNotGrantSettingsAccess(t *testing.T) {
 		"", "{}", `{"action":"export"}`, `{"action":"titanx-status","actor":"web"}`,
 		`{"action":"titanx-initialize"}`, `{"action":"titanx-labs"}`,
 		`{"action":"titanx-add-board","configuration":{}}`,
+		`{"action":"titanx-add-board","slot":5,"serial":"ok","revision":"rev","node_id":"station","custom_slot":true}`,
 		`{"action":"titanx-add-board","lab_id":42,"com":1}`,
 		`{"action":"titanx-maintain","operation":"pause","connection":{}}`,
 		`{"action":"titanx-maintain","operation":"connection"}`,
@@ -70,6 +71,7 @@ func TestTitanXDelegatedOperationsDoNotGrantSettingsAccess(t *testing.T) {
 	private["available_boards"] = []object{{"serial": "candidate"}}
 	private["applied_slots"] = object{"1": "ok"}
 	private["worker_warning"] = "private"
+	private["custom_slot_supported"] = "private"
 	private["personal_supported"] = false
 	view := titanxBoardStatus(private)
 	raw, _ := json.Marshal(view)

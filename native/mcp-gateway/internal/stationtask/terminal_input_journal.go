@@ -86,12 +86,21 @@ func (a *terminalInputAudit) handle(ctx context.Context, req terminalInputAuditR
 	case "record":
 		return terminalInputAuditReply{}, a.report(a.record(ctx, req))
 	default:
-		if req.Limit == 0 {
-			req.Limit = terminalCommandDefaultLimit
-		}
-		commands, err := a.commands(ctx, req.Serial, req.Limit)
-		return terminalInputAuditReply{Commands: &commands}, a.report(err)
+		a.mainLock.Lock()
+		defer a.mainLock.Unlock()
+		return a.commandReply(ctx, a.main, req)
 	}
+}
+
+func (a *terminalInputAudit) commandReply(ctx context.Context, main journalReader, req terminalInputAuditRequest) (terminalInputAuditReply, error) {
+	if req.Action != "commands" || !validTerminalAuditRequest(req) {
+		return terminalInputAuditReply{}, terminalAuditInvalid
+	}
+	if req.Limit == 0 {
+		req.Limit = terminalCommandDefaultLimit
+	}
+	commands, err := a.commands(ctx, main, req.Serial, req.Limit)
+	return terminalInputAuditReply{Commands: &commands}, a.report(err)
 }
 
 func validTerminalAuditRequest(req terminalInputAuditRequest) bool {
@@ -374,36 +383,30 @@ func recordTerminalInput(ctx context.Context, conn *sql.Conn, req terminalInputA
 	return err
 }
 
-func (a *terminalInputAudit) commands(ctx context.Context, serial string, limit int) ([]terminalInputCommand, error) {
-	a.mainLock.Lock()
-	defer a.mainLock.Unlock()
+func (a *terminalInputAudit) commands(ctx context.Context, main journalReader, serial string, limit int) ([]terminalInputCommand, error) {
 	var version int
-	if err := a.main.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+	if err := main.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return nil, err
 	}
 	key := ""
 	if version >= terminalAuditSchema {
 		var err error
-		if key, err = terminalAuditRoute(ctx, a.main, serial); err != nil {
+		if key, err = terminalAuditRoute(ctx, main, serial); err != nil {
 			return nil, err
 		}
 	}
 	if key == "" {
-		rows, err := a.main.QueryContext(ctx, `SELECT command,first_used,last_used,use_count FROM commands
+		rows, err := main.QueryContext(ctx, `SELECT command,first_used,last_used,use_count FROM commands
 			WHERE serial=? ORDER BY use_count DESC,last_used DESC`, serial)
 		return scanTerminalCommands(rows, limit, err)
 	}
-	return a.combinedCommands(ctx, serial, key, limit)
-}
-
-func (a *terminalInputAudit) combinedCommands(ctx context.Context, serial, key string, limit int) ([]terminalInputCommand, error) {
 	db, err := a.files.open(ctx, key, "ro")
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
 	const query = `SELECT command,first_used,last_used,use_count FROM commands WHERE serial=? ORDER BY command`
-	legacy, err := a.main.QueryContext(ctx, query, serial)
+	legacy, err := main.QueryContext(ctx, query, serial)
 	if err != nil {
 		return nil, err
 	}

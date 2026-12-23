@@ -90,6 +90,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   let maintainerRecoveryAuthorized = false;
   const canRecoverHolds = () => boardRecoveryAuthorized || maintainerRecoveryAuthorized;
   const wiringEntry = mountWiringEntry(window, $('wiring-entry'), inspect => { void openWiringGuide(inspect ? 'status' : 'wiring'); });
+  let setupOpened = false;
   const access = stationAccess(fetch, result => {
     sharing.updateAccess(result);
     archives.setLogShareRole(result.collaboration_enabled ? result.log_share_role : undefined);
@@ -137,10 +138,15 @@ import {mountWorkbenchToolbar} from './toolbar';
       if (isCurrent(terminalView.current)) inputMode.render(terminalView.current);
     }
     const setup = recovery ? new URLSearchParams(window.location.search).get('setup') : '';
-    if (setup === 'workstation' || setup === 'wiring') {
-      const entryURL = new URL(window.location.href);
-      entryURL.searchParams.delete('setup');
-      window.history.replaceState(window.history.state, '', entryURL);
+    if (!setupOpened && (setup === 'workstation' || setup === 'wiring')) {
+      setupOpened = true;
+      // Keep the local setup entry refreshable until the user closes it or
+      // starts wiring. A bare HTTP home page may redirect before the probe.
+      if (setup === 'wiring') {
+        const entryURL = new URL(window.location.href);
+        entryURL.searchParams.delete('setup');
+        window.history.replaceState(window.history.state, '', entryURL);
+      }
       // Only the guide right after first-run setup moves itself to HTTPS. Elsewhere other drafts may be open.
       void openWiringGuide(setup === 'wiring' ? 'wiring' : 'access', setup === 'workstation');
     }

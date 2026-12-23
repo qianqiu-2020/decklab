@@ -133,6 +133,7 @@ func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body obj
 	}
 	base := s.cfg.Settings.Environment()["BASE"]
 	station := titanXStation(base, s.cfg.Backend)
+	station.OwnerSetup = owner
 	worker := titanXInstalledWorker(station.Workbench, s.cfg.Version)
 	if base == "" || worker == "" {
 		if action == "titanx-status" {

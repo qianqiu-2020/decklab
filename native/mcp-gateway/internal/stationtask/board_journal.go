@@ -213,7 +213,8 @@ func (binding boardTaskBinding) valid(serial, kind string) bool {
 		return false
 	}
 	if binding.SlotControl != nil {
-		return serial == "" && kind == controlDownloadKind && binding.SlotControl.valid() &&
+		return serial == "" && binding.SlotControl.supports(kind) &&
+			(!binding.SlotControl.ControlOnly || binding.SlotEvidence == nil && binding.Batch == nil) &&
 			requestIDPattern.MatchString(binding.Attempt) && binding.LeaseID == "" && binding.LeaseRevision == 0 &&
 			binding.Remote == nil && binding.CaseRun == nil && binding.InputArtifact == "" &&
 			binding.USBPort == "" && !binding.Offline && !binding.ResolveDownload && binding.Download == nil &&
@@ -410,9 +411,9 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		}
 	}
 	if req.SlotControl != nil {
-		if req.Kind != controlDownloadKind || req.Actor != "web" || req.Serial != "" ||
+		if req.Actor != "web" || req.Serial != "" ||
 			req.Proof != nil || req.Offline || req.ResolveDownload || req.Remote != nil ||
-			!req.SlotControl.valid() || !taskReceiptID.MatchString(req.ConnectionID) {
+			!req.SlotControl.supports(req.Kind) || !taskReceiptID.MatchString(req.ConnectionID) {
 			return desktopAdmissionResult{}, &QueueFailure{400, "invalid pending slot control target"}
 		}
 		// The ordinary validator still checks the actor, client, request ID,
@@ -879,11 +880,13 @@ func boardRecordedError(value string, cancelled bool) string {
 		return value
 	}
 	switch value {
+	case SerialInputMismatch, SerialInputCheckTimeout, SerialInputFrameTimeout:
+		return value
 	case SerialCommandMismatch, SerialCheckTimeout, SerialInputBusy, "串口用例命令退出码非零", "串口用例未找到预期输出", "请先在接口串口终端手动登录 Shell", "用例已更新，重新选择后再运行":
 		return value
 	case "SSH 服务状态回执未确认", "串口未进入可用 Shell，SSH 启用命令未执行",
 		SSHKeyStorageError, SSHKeyLoginDenied, SSHKeyWriteFailed, SSHKeyPermissions, SSHKeyNoUser, SSHKeyChanged,
-		SSHKeyUnsupported, SSHKeyVerifyFailed, SSHKeyUnconfirmed, SSHKeyNoConsole:
+		SSHKeyUnsupported, SSHKeyVerifyFailed, SSHKeyUnconfirmed, SSHKeyNoConsole, SSHKeyNoAddress:
 		return value
 	case "板卡串口连接已变化，命令未执行", "USB 调试接线配置已变化，命令未执行", "原 USB 调试连接不可用，命令未执行",
 		"板卡已重新启动，命令未执行", "控制机无法准备 ADB 原生命令通道，命令未执行", "控制机无法启动 ADB，命令未执行",

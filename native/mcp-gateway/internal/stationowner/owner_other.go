@@ -7,6 +7,8 @@ import (
 	"os"
 )
 
+func OwnsSettings(string) bool { return false }
+
 func openLock(_ string) (*os.File, error) {
 	return nil, errors.New("station ownership is supported on Linux and Windows")
 }

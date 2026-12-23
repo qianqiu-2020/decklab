@@ -51,13 +51,16 @@ func (j *job) serialCommand() (object, error) {
 }
 
 type console struct {
+	turns       bool
 	verifyProbe bool
+	staging     bool
 	observe     func([]byte, string)
 	capture     *window
 	idleAt      *int64
 	ctx         context.Context
 	a           *attachment
 	guard       func(context.Context) error
+	beforeFirst func(context.Context) error
 	settings    consoleSettings
 }
 type consoleSettings struct {
@@ -74,15 +77,21 @@ func (c console) write(line string) error {
 
 	// The shell's line length and the UART's receive capacity are different
 	// limits. Private idle samples can overrun the same port just after
-	// identification. User input and file transfers keep their own pacing.
-	const burst, quiet = 32, 10 * time.Millisecond
+	// identification. A staged stdin frame also contains many shell lines.
+	// Pace that link separately from interactive input and standalone transfers.
+	burst := 32
+	quiet := 10 * time.Millisecond
+	if c.staging {
+		burst = 24
+		quiet = 4 * time.Millisecond
+	}
 	idleSample := c.idleAt != nil && c.capture != nil
-	if !c.verifyProbe && !idleSample || len(line) <= burst {
+	if !c.verifyProbe && !idleSample && !c.staging || len(line) <= burst {
 		return c.writeBurst(line, 0)
 	}
 	baud := time.Duration(max(1, c.a.settings.Baud))
-	// Do not start a background command which cannot fit the write budget.
-	if idleSample {
+	// Refuse before the first byte if this frame cannot fit the write budget.
+	if idleSample || c.staging {
 		need := time.Duration(len(line))*10*time.Second/baud + time.Duration((len(line)-1)/burst)*quiet
 		if deadline, _ := ctx.Deadline(); time.Until(deadline) <= need {
 			return context.DeadlineExceeded
@@ -96,9 +105,23 @@ func (c console) write(line string) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(burst*10*time.Second/baud + quiet):
+		case <-time.After(time.Duration(burst)*10*time.Second/baud + quiet):
 		}
 	}
+}
+
+func (c console) checkWrite(ctx context.Context, offset int) error {
+	if err := c.guard(ctx); err != nil {
+		return err
+	}
+	// Once a byte has been sent, a new cursor can be our own echo.
+	if c.idleAt != nil && (c.a.input.owner() != nil || offset == 0 && c.a.stream.cursor() != *c.idleAt) {
+		return problem(409, "console no longer idle")
+	}
+	if c.beforeFirst != nil && offset == 0 {
+		return c.beforeFirst(ctx)
+	}
+	return nil
 }
 
 func (c console) writeBurst(line string, offset int) error {
@@ -107,15 +130,7 @@ func (c console) writeBurst(line string, offset int) error {
 	}
 	c.a.preventProbe()
 	beforeWrite := func(ctx context.Context, written int) error {
-		if err := c.guard(ctx); err != nil {
-			return err
-		}
-		// Recheck after admission and opening the writer. Once a byte has
-		// been sent, a new cursor can be our own command echo.
-		if c.idleAt != nil && (c.a.input.owner() != nil || offset+written == 0 && c.a.stream.cursor() != *c.idleAt) {
-			return problem(409, "console no longer idle")
-		}
-		return nil
+		return c.checkWrite(ctx, offset+written)
 	}
 	n, e := c.a.device.Write(c.ctx, []byte(line), stationuart.WriteGuards{BeforeOpen: c.guard, BeforeWrite: beforeWrite})
 	if e != nil {
@@ -172,6 +187,9 @@ func (c console) prompt(base int64, timeout time.Duration, patterns ...*regexp.R
 }
 func (c console) ensure() error {
 	a := c.a
+	if err := c.checkPendingTurn(false); err != nil {
+		return err
+	}
 	if c.settings.manual {
 		// An explicit command or file transfer can use an already open
 		// shell. Never send login details or a probe to an unknown board.
@@ -199,9 +217,9 @@ func (c console) ensure() error {
 			endings[0], endings[1] = endings[1], endings[0]
 		}
 		for _, end := range endings {
-			start := a.stream.cursor()
-			if e := c.write(end); e != nil {
-				return e
+			start, err := c.writeLogin("", end, nil)
+			if err != nil {
+				return err
 			}
 			i, e := c.prompt(start, 4*time.Second, shellPrompt, loginPrompt, secretPrompt)
 			if errors.Is(e, context.DeadlineExceeded) {
@@ -231,11 +249,11 @@ func (c console) ensure() error {
 	if e != nil {
 		return e
 	}
-	start := a.stream.cursor()
 	if account.user == "" || !loginPrompt.MatchString(stationshell.Clean(a.stream.read(c.ctx, 0, "tail", 2048, 0).Data)) {
 		return problem(409, "serial shell not ready")
 	}
-	if e := c.write(account.user + a.newline); e != nil {
+	start, e := c.writeLogin(account.user, a.newline, loginPrompt)
+	if e != nil {
 		return e
 	}
 	i, e := c.prompt(start, 12*time.Second, deniedPrompt, shellPrompt, secretPrompt)
@@ -248,8 +266,8 @@ func (c console) ensure() error {
 	if i != 2 {
 		return problem(409, stationtask.SerialLoginRefused)
 	}
-	start = a.stream.cursor()
-	if e := c.write(account.password + a.newline); e != nil {
+	start, e = c.writeLogin(account.password, a.newline, secretPrompt)
+	if e != nil {
 		return e
 	}
 	i, e = c.prompt(start, 20*time.Second, deniedPrompt, shellPrompt)
@@ -262,22 +280,21 @@ func (c console) ensure() error {
 	return nil
 }
 
-func (c console) run(command string, timeout time.Duration, transfer bool, before, after func() error) (string, error) {
-	if c.a.newline == "" {
-		return "", problem(409, "no confirmed console line ending")
+func (c console) sendFrame(command, nonce string, transfer bool, before func() error) (int64, error) {
+	if c.turns {
+		return c.sendTurns(command, nonce, before)
 	}
-	nonce := randomID()
-	if transfer {
-		capture := c.a.captureFrame(nonce)
-		defer c.a.finishFrame(capture)
-		c.capture = capture.w
-	}
-	if c.verifyProbe {
+	if c.staging {
+		if err := c.stageTransfer(command, nonce); err != nil {
+			return 0, err
+		}
+		command = stationshell.RunTransfer + c.a.newline
+	} else if c.verifyProbe {
 		if e := c.stageProbe(command, nonce); e != nil {
-			return "", e
+			return 0, e
 		}
 		if err := c.ctx.Err(); err != nil {
-			return "", err
+			return 0, err
 		}
 		command = stationshell.RunProbe + c.a.newline
 	} else {
@@ -288,10 +305,24 @@ func (c console) run(command string, timeout time.Duration, transfer bool, befor
 	start := c.raw().cursor()
 	if before != nil {
 		if e := before(); e != nil {
-			return "", e
+			return 0, e
 		}
 	}
-	if e := c.write(command); e != nil {
+	return start, c.write(command)
+}
+
+func (c console) run(command string, timeout time.Duration, transfer bool, before, after func() error) (string, error) {
+	if c.a.newline == "" {
+		return "", problem(409, "no confirmed console line ending")
+	}
+	nonce := randomID()
+	if transfer {
+		capture := c.a.captureFrame(nonce)
+		defer c.a.finishFrame(capture)
+		c.capture = capture.w
+	}
+	start, e := c.sendFrame(command, nonce, transfer, before)
+	if e != nil {
 		return "", e
 	}
 	if after != nil {
@@ -313,6 +344,9 @@ func (c console) run(command string, timeout time.Duration, transfer bool, befor
 	reply, ok := stationshell.Response(raw, nonce)
 	if !ok {
 		return "", problem(502, "incomplete serial frame")
+	}
+	if c.turns {
+		c.a.turnPending = nil
 	}
 	return reply, nil
 }
@@ -420,7 +454,7 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 		}
 		defer func() {
 			if !issued && !j.s.registry.Lost() {
-				if e := j.discardSerialInput(c, plan, receipt, result, !checking); e != nil {
+				if e := j.discardSerialInput(plan, receipt, result, !checking); e != nil {
 					err = e
 				}
 			}
@@ -436,7 +470,7 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 	if !hidden && j.commandLog != nil {
 		c.observe = j.commandLog.serialObserver(nonce)
 	}
-	before := func() error {
+	protect := func() error {
 		if issued {
 			return j.change("update", result, "")
 		}
@@ -448,7 +482,7 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 			return e
 		}
 		issued = true
-		return j.stage("sending-probe")
+		return nil
 	}
 	if test != nil {
 		// One timeout and one lock for the entire case, including the gaps
@@ -471,7 +505,28 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 		// consoles decode a complete frame and do not run a shell.
 		cc := c
 		cc.verifyProbe = !j.s.config.simulated && (input.file != nil || len(script) > 256 || strings.Contains(script, "\n"))
-		if cc.verifyProbe {
+		startStep := func() {
+			if test != nil && test.Steps[i].Started == nil {
+				started := epoch()
+				test.Steps[i].Started = &started
+			}
+		}
+		if cc.turns && input.file == nil && !issued {
+			// A partial receiver line also needs recovery protection.
+			// Wait for a quiet shell and a verified writer first.
+			// File-backed commands already hold it from stage-input.
+			cc.beforeFirst = func(ctx context.Context) error {
+				if issued {
+					return nil
+				}
+				startStep()
+				if err := protect(); err != nil {
+					return err
+				}
+				return c.guard(ctx)
+			}
+		}
+		if cc.verifyProbe || cc.turns {
 			if err := j.stage("verifying-command"); err != nil {
 				return err
 			}
@@ -480,14 +535,14 @@ func (j *job) runSerial(command string, timeout time.Duration, input *commandInp
 		var window serialCommandWindow
 		waiting := false
 		answer, e := cc.run(script, timeout, false, func() error {
-			checking = false
-			if test != nil {
-				started := epoch()
-				test.Steps[i].Started = &started
-			}
-			if err := before(); err != nil {
+			startStep()
+			if err := protect(); err != nil {
 				return err
 			}
+			if err := j.stage("sending-probe"); err != nil {
+				return err
+			}
+			checking = false
 			window = serialCommandWindow{sentAt: epoch(), start: a.bytes.Load()}
 			return nil
 		}, func() error {

@@ -99,6 +99,11 @@ func (s *Station) loginProfile(ctx context.Context, v view, p profile) (profile,
 		}
 		family, written = saved.FlashOS.Family, saved.FlashOS.Updated
 	}
+	p, family = s.resolveLoginProfile(v, p, family, written)
+	return p, family, nil
+}
+
+func (s *Station) resolveLoginProfile(v view, p profile, family string, written float64) (profile, string) {
 	var recent *banner
 	if v.a != nil {
 		recent = v.a.banners.last.Load()
@@ -116,7 +121,7 @@ func (s *Station) loginProfile(ctx context.Context, v view, p profile) (profile,
 	if !stationshell.LoginOS(family) && (book == nil || book.logins[family] == nil) {
 		family = ""
 	}
-	return book.login(p, family), family, nil
+	return book.login(p, family), family
 }
 
 func (j *job) consoleLogin(ctx context.Context, v view, p profile) (credentials, error) {
@@ -159,7 +164,7 @@ func (j *job) consoleForProfile(p profile) console {
 	settings := consoleSettings{ending: p.ending, manual: p.probe == "manual", login: func(ctx context.Context) (credentials, error) {
 		return j.consoleLogin(ctx, v, p)
 	}}
-	return console{ctx: j.ctx, a: v.a, settings: settings, guard: func(ctx context.Context) error {
+	return console{ctx: j.ctx, a: v.a, settings: settings, turns: !j.s.config.simulated && serialTurns(v), guard: func(ctx context.Context) error {
 		if j.afterFlash != nil {
 			return j.checkRestore(ctx, "")
 		}

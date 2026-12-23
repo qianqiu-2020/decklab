@@ -20,13 +20,23 @@ type Lock struct {
 }
 
 func Acquire(base string) (*Lock, error) {
+	return acquireDirectoryFile(base, lockName)
+}
+
+func acquireDirectoryFile(base, name string) (*Lock, error) {
 	if base == "" {
 		return nil, errors.New("station runtime directory is required")
 	}
 	if err := os.MkdirAll(base, 0o700); err != nil {
 		return nil, err
 	}
-	return AcquireFile(filepath.Join(base, lockName))
+	return AcquireFile(filepath.Join(base, name))
+}
+
+// AcquireWeb keeps the Web service and local password reset mutually exclusive.
+// The Linux collector and Agent can continue to run while the listener is down.
+func AcquireWeb(base string) (*Lock, error) {
+	return acquireDirectoryFile(base, ".web-owner.lock")
 }
 
 // AcquireFile also serializes updates of a single persistent settings file.

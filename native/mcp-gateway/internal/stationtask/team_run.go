@@ -439,6 +439,10 @@ func validTeamEnvironment(raw json.RawMessage) bool {
 			if !debian || v != true {
 				return false
 			}
+		case "medium":
+			if !debian || !(v == "emmc" && evidence["chip"] == "K1" || v == "ufs" && evidence["chip"] == "K3") {
+				return false
+			}
 		default:
 			return false
 		}

@@ -308,12 +308,16 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 				data["device_status"] = status
 			}
 		}
-	case "identify_board_at_control_slot", "identify_boards_at_control_slots":
+	case "control_serial_slot", "identify_board_at_control_slot", "identify_boards_at_control_slots":
 		args, e := stationapi.Decode(raw)
 		if e != nil {
 			return toolError("Invalid tool arguments")
 		}
-		data, err = session.IdentifySlots(ctx, args, name == "identify_boards_at_control_slots")
+		if name == "control_serial_slot" {
+			data, err = session.ControlSerialSlot(ctx, args)
+		} else {
+			data, err = session.IdentifySlots(ctx, args, name == "identify_boards_at_control_slots")
+		}
 	case "list_control_slots", "scan_home_assistant_slots":
 		args, e := stationapi.Decode(raw)
 		if e != nil {

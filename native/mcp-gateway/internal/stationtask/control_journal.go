@@ -367,13 +367,15 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				if err := validateControlDownloadHolds(ctx, tx, req.TaskID, serial, connection, binding); err != nil {
 					return false, err
 				}
-				baseline, err := controlDownloadBaseline(ctx, tx, "", nil)
-				if err != nil {
-					return false, err
-				}
-				if err := saveSlotControlEvidence(ctx, tx, req.TaskID, &slotControlEvidence{
-					IssuedAt: now, Baseline: baseline}); err != nil {
-					return false, err
+				if !binding.SlotControl.ControlOnly {
+					baseline, err := controlDownloadBaseline(ctx, tx, "", nil)
+					if err != nil {
+						return false, err
+					}
+					if err := saveSlotControlEvidence(ctx, tx, req.TaskID, &slotControlEvidence{
+						IssuedAt: now, Baseline: baseline}); err != nil {
+						return false, err
+					}
 				}
 			} else {
 				if err := validateControlAttachment(ctx, tx, serial, connection, binding.Offline || binding.USBOnly); err != nil {
@@ -441,7 +443,7 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				return false, err
 			}
 		case "complete":
-			if binding.SlotControl != nil || req.Result == nil || req.Outcome != "" || !before.dispatched(outcome) ||
+			if binding.SlotControl != nil && !binding.SlotControl.ControlOnly || req.Result == nil || req.Outcome != "" || !before.dispatched(outcome) ||
 				binding.ControlCleanupFailed || !after.completed(action) || before.SerialWritten != after.Control.SerialWritten ||
 				before.Acknowledged != after.Control.Acknowledged {
 				return false, &QueueFailure{409, "hardware task has no matching dispatch receipt"}
@@ -480,7 +482,7 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				}
 				acknowledged := outcome == "acknowledged" && before.Acknowledged
 				outcome, message = "unknown", "board control outcome unknown; inspect the original task and board before another action"
-				if binding.SlotControl != nil && before.Acknowledged {
+				if binding.SlotControl != nil && !binding.SlotControl.ControlOnly && before.Acknowledged {
 					message = "控制器已确认请求，但尚未核实 USB 与原串口的板卡身份，请查看原任务和读取回执"
 					if req.Entered && acknowledged && !binding.ControlCleanupFailed {
 						stopped, err := stoppedSlotIdentification(ctx, tx, req.TaskID, binding.SlotEvidence)

@@ -63,15 +63,15 @@ func (b Bootstrap) Supervise(ctx context.Context, config Supervisor) (err error)
 	if config.Start == nil {
 		config.Start = b.Start
 	}
-	if config.Lease == nil {
-		config.Lease = b.AcquireLease
-	}
 	j, e := b.Begin(config.Base, os.Getpid())
 	if e != nil {
 		return e
 	}
 	var lease io.Closer
 	var backend, agent, web Child
+	if config.Lease == nil {
+		config.Lease = func(ctx context.Context) (io.Closer, error) { return b.stopLease(ctx, agent) }
+	}
 	defer func() {
 		if config.Close != nil {
 			config.Close()
@@ -168,7 +168,7 @@ func (b Bootstrap) Supervise(ctx context.Context, config Supervisor) (err error)
 			if e == nil && lease != nil {
 				return j.Publish(record{"state": "stopping", "shutdown_id": id, "shutdown_result": "accepted", "shutdown_error": nil})
 			}
-			if e = j.Publish(record{"shutdown_id": id, "shutdown_result": "denied", "shutdown_error": "无法取得采集器的停止许可，请先检查任务及设备占用状态"}); e != nil {
+			if e = j.Publish(record{"shutdown_id": id, "shutdown_result": "denied", "shutdown_error": shutdownDenied}); e != nil {
 				return e
 			}
 			continue

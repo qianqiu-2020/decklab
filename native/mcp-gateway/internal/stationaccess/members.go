@@ -164,14 +164,23 @@ func (s *Store) OpenAdmin(ctx context.Context, password string) (string, error) 
 	return token, nil
 }
 func (s *Store) Admin(ctx context.Context, token, password string) bool {
+	return s.AdminRemaining(ctx, token, password) > 0
+}
+
+// AdminRemaining preserves the original login deadline when a browser
+// continues that same session on the station's HTTPS origin.
+func (s *Store) AdminRemaining(ctx context.Context, token, password string) int {
 	if password == "" || !sessionFormat.MatchString(token) {
-		return false
+		return 0
 	}
 	var proof string
-	if err := s.db.QueryRowContext(ctx, "SELECT password_proof FROM administrator_sessions WHERE token_hash=? AND expires>?", hash(token), s.now().Unix()).Scan(&proof); err != nil {
-		return false
+	var expires int64
+	now := s.now().Unix()
+	if err := s.db.QueryRowContext(ctx, "SELECT password_proof,expires FROM administrator_sessions WHERE token_hash=? AND expires>?", hash(token), now).Scan(&proof, &expires); err != nil ||
+		subtle.ConstantTimeCompare([]byte(proof), []byte(passwordProof(password, token))) != 1 {
+		return 0
 	}
-	return subtle.ConstantTimeCompare([]byte(proof), []byte(passwordProof(password, token))) == 1
+	return int(expires - now)
 }
 func (s *Store) Logout(ctx context.Context, token string) error {
 	if !sessionFormat.MatchString(token) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -61,7 +62,10 @@ func (s *Session) ExecutePlan(a Attachment, id string, plan CasePlan, review Pla
 		if code := str(review.Items[i], "code"); code != "" {
 			r.row["case_code"] = code
 		}
-		for _, key := range []string{"temporary_role", "temporary_upload", "temporary_command_sha256", "mixed_id", "mixed_revision", "mixed_name", "mixed_step", "project", "required_system", "required_desktop", "script_channels", "script_sha256", "visual_sha256", "execution_mode", "stage", "desktop_transport", "session_handoff", "fixture", "image", "firmware", "verify", "skip_ec", "target_storage", "revision", "wiring_revision"} {
+		if device := str(review.Items[i], "device_code"); device != "" {
+			r.row["device_code"] = device
+		}
+		for _, key := range []string{"temporary_role", "temporary_upload", "temporary_command_sha256", "mixed_id", "mixed_revision", "mixed_name", "mixed_step", "project", "release_check", "chip", "required_medium", "required_system", "required_desktop", "script_channels", "script_sha256", "visual_sha256", "execution_mode", "stage", "desktop_transport", "session_handoff", "fixture", "image", "firmware", "verify", "skip_ec", "target_storage", "revision", "wiring_revision"} {
 			if v := review.Items[i][key]; v != nil {
 				r.row[key] = v
 			}
@@ -121,7 +125,7 @@ func (r *planRun) checkpoint(state, outcome, message string) error {
 			}
 		}
 		if attempts, _ := r.row["attempts"].([]Object); len(attempts) > 0 {
-			for _, k := range []string{"channel", "task_id", "run_id", "platform_task_id", "status"} {
+			for _, k := range []string{"channel", "task_id", "run_id", "platform_task_id", "status", "receipt_retries", "receipt_http_status"} {
 				if v := attempts[len(attempts)-1][k]; v != nil {
 					progress[k] = v
 				}
@@ -174,6 +178,9 @@ func (r *planRun) current() error {
 			return unavailable()
 		}
 		if !next.registryDegraded {
+			if chip := str(r.row, "chip"); chip != "" && !next.releaseBoard(chip) {
+				return stop("identity-changed", "当前板卡型号与发版预检不一致，已停止下发")
+			}
 			if r.row["dispatch_check"] == "directory-retrying" {
 				if err := r.directoryCheckpoint("directory-recovered"); err != nil {
 					return err
@@ -321,6 +328,9 @@ func (r *planRun) runCase(step CaseStep, channel, tool string, caseID any) error
 	if task["state"] != "completed" || !observed(task) || result["ok"] == false || result["cleanup_confirmed"] == false {
 		return errors.New("用例未通过，请查看原任务和逐轮结果")
 	}
+	if meta["release_check"] != nil && result["cleanup_confirmed"] != true {
+		return r.unknown(attempt)
+	}
 	rounds, ok := number64(result, "completed_rounds")
 	if !ok || rounds != int64(max(1, step.Rounds)) {
 		return errors.New("通过轮数与计划不一致，请查看原任务")
@@ -359,9 +369,19 @@ func (r *planRun) caseProgress(step CaseStep, attempt, task Object) error {
 			return r.unknown(attempt)
 		}
 		attempt["platform_task_id"], r.row["platform_task_id"] = result["platform_task_id"], result["platform_task_id"]
+		if chip := str(meta, "chip"); chip != "" {
+			env := obj(result, "environment")
+			if result["platform_device"] != meta["device_code"] || env["chip"] != chip || env["debian"] != true || !stationadb.ValidBoot(str(env, "boot_id")) ||
+				step.Temporary != nil && env["boot_id"] != step.Temporary.BootID ||
+				str(env, "medium") != str(meta, "required_medium") || meta["release_check"] == "SYS-09" && env["memtester"] != true {
+				return r.unknown(attempt)
+			}
+			r.row["environment"] = env
+		}
 	}
 	if has(result, "completed_rounds") {
-		if n, ok := number64(result, "completed_rounds"); !ok || n < 0 || n > want {
+		if n, ok := number64(result, "completed_rounds"); !ok || n < 0 || n > want ||
+			meta["release_check"] != nil && !has(result, "platform_task_id") {
 			return r.unknown(attempt)
 		}
 		r.row["completed_rounds"] = result["completed_rounds"]
@@ -442,6 +462,38 @@ func (r *planRun) rejected(attempt Object, err error) error {
 	}
 }
 
+// A child that has already been accepted may still be running while the
+// collector is unavailable. Retry only its GET, with the same caller and ID.
+// The normal wait loop revalidates the entire receipt before using it.
+func (r *planRun) readChild(attempt Object, id string) (Object, error) {
+	query := Object{"id": id}
+	reply, err := r.session.Get(r.ctx, r.board, "/api/task", query)
+	var failure *Failure
+	if !errors.As(err, &failure) || failure.Status != http.StatusServiceUnavailable {
+		return reply, err
+	}
+	attempt["receipt_http_status"] = failure.Status
+	ctx, cancel := context.WithTimeout(r.ctx, 25*time.Second)
+	defer cancel()
+	for _, delay := range [...]time.Duration{250 * time.Millisecond, time.Second, 3 * time.Second, 6 * time.Second, 12 * time.Second} {
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(delay):
+		}
+		if ctx.Err() != nil {
+			return nil, err
+		}
+		retries, _ := attempt["receipt_retries"].(int)
+		attempt["receipt_retries"] = retries + 1
+		reply, err = r.session.Get(ctx, r.board, "/api/task", query)
+		if !errors.As(err, &failure) || failure.Status != http.StatusServiceUnavailable {
+			break
+		}
+	}
+	return reply, err
+}
+
 func (r *planRun) wait(attempt, reply Object, err error, usb Object, step *CaseStep) (Object, error) {
 	defer func() { attempt["finished"] = time.Now().UnixMilli() }()
 	if err != nil {
@@ -512,7 +564,7 @@ func (r *planRun) wait(attempt, reply Object, err error, usb Object, step *CaseS
 			return nil, r.unknown(attempt)
 		}
 		delay = min(5*time.Second, delay*2)
-		reply, e = r.session.Get(r.ctx, r.board, "/api/task", Object{"id": result.id})
+		reply, e = r.readChild(attempt, result.id)
 		if e != nil {
 			return nil, r.unknown(attempt)
 		}

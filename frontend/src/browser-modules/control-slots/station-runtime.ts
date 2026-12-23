@@ -26,9 +26,12 @@ function ethernet(ports:EthernetLink[]|undefined, connection:string, at:number, 
   if (!Array.isArray(ports) || !ports.length || ports.length > 8 ||
       ports.some(p => !p || typeof p.name !== 'string' || !/^(eth|en|lan)[a-zA-Z0-9_-]+$/.test(p.name) || p.name.length > 15) ||
       new Set(ports.map(p => p.name)).size !== ports.length) return quiet().lan;
-  // Never infer a physical jack from the default route or the first link up.
+  // Only the current sample can suggest a live interface. Unknown peers
+  // prevent that inference, and the result never becomes a jack binding.
   const picked = choices?.get(connection);
-  const port = picked ? ports.find(p => p.name === picked) : ports.length === 1 ? ports[0] : undefined;
+  const candidates = ports.filter(p => p.state !== 'down' && p.state !== 'disabled');
+  const port = picked ? ports.find(p => p.name === picked) : ports.length === 1 ? ports[0] :
+    candidates.length === 1 && candidates[0].state === 'up' ? candidates[0] : undefined;
   const attributes = {connection, ports, picked:port?.name};
   if (!port) return {...attributes,tone:'idle',label:picked ? '网口已变化' : '选择网口'};
   const detail = port.name+' · '+sampleTime(at);

@@ -142,7 +142,12 @@ func TestPersonalPlanAndLog(t *testing.T) {
 			if number(args["timeoutMinutes"]) != 10080 {
 				t.Errorf("personal plan timeout = %v", args["timeoutMinutes"])
 			}
-			if args["project"] != "P2" || fmt.Sprint(args["deviceCodes"]) != "["+personalCode+"]" || args["imageUrl"] != nil || args["restartDeviceBeforeTest"] != false || args["autoCommitBug"] != false || fmt.Sprint(args["cases"]) != "[map[caseCode:TC-1 times:2]]" {
+			for _, key := range []string{"imageUrl", "imageUrls", "images", "imageOverrides", "versionId"} {
+				if _, present := args[key]; present {
+					t.Errorf("case-only plan sent %s", key)
+				}
+			}
+			if args["project"] != "P2" || fmt.Sprint(args["deviceCodes"]) != "["+personalCode+"]" || args["restartDeviceBeforeTest"] != false || args["autoCommitBug"] != false || fmt.Sprint(args["cases"]) != "[map[caseCode:TC-1 times:2]]" {
 				t.Error("unsafe plan")
 			}
 			return object{"success": true, "name": "DeckLab-sample", "taskId": 91, "caseCount": 1}
@@ -152,6 +157,7 @@ func TestPersonalPlanAndLog(t *testing.T) {
 			}
 			row := exampleOverview(int(started.Load()) * 2)
 			row["config"].(object)["projectCode"] = "P2"
+			row["config"].(object)["images"] = []object{}
 			if oldTimeout.Load() {
 				row["config"].(object)["timeoutMinutes"] = 60
 			}
@@ -429,6 +435,60 @@ func TestPersonalVisualLiveRoundAndLogInterval(t *testing.T) {
 		if _, _, err := f.VisualLogs(ctx, r, 2, "TC-1"); (err != nil) != tc.reject || r["started_at"] != nil || r["ended_at"] != nil {
 			t.Errorf("unsafe interval %v %v", r, err)
 		}
+	}
+}
+
+func TestPersonalPlanRequiresNoImages(t *testing.T) {
+	const url = "https://example.test/os.zip"
+	images := []object{{"imageUrl": "https://example.test/nor.zip", "overrides": nil}, {"imageUrl": url, "overrides": []object{}}}
+	for _, test := range []struct {
+		name   string
+		fields object
+		allow  bool
+	}{
+		{"absent", object{}, true},
+		{"legacy", object{"imageUrl": "", "versionName": nil}, true},
+		{"null", object{"images": nil, "imageUrl": nil}, true},
+		{"empty", object{"images": []object{}, "imageUrls": []string{}, "imageOverrides": nil}, true},
+		{"single", object{"images": images[1:]}, false},
+		{"two", object{"images": images, "imageUrl": ""}, false},
+		{"legacy-conflict", object{"images": []object{}, "imageUrl": url}, false},
+		{"list", object{"imageUrls": []string{url}}, false},
+		{"replacement", object{"imageOverrides": []object{{"image": url}}}, false},
+		{"version", object{"versionName": "candidate"}, false},
+		{"version-id", object{"versionId": 42}, false},
+		{"blank-entry", object{"images": []object{{}}}, false},
+		{"wrong-type", object{"images": ""}, false},
+		{"wrong-list", object{"imageUrls": object{}}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plan := Plan{Name: "DeckLab-sample", Code: personalCode, CaseCode: "TC-1", Rounds: 2, ID: 91}
+			for _, state := range []int{0, 2} {
+				if state == 0 && test.allow {
+					// TestPersonalPlanAndLog covers the full pre-start case review.
+					continue
+				}
+				p := personalFixture(t, func(name string, _ object) any {
+					if name != "getTaskOverview" {
+						t.Errorf("unexpected mutation or lookup: %s", name)
+					}
+					row := exampleOverview(state)
+					for key, value := range test.fields {
+						row["config"].(object)[key] = value
+					}
+					return row
+				})
+				id, _, err := p.Verify(t.Context(), plan, state != 0)
+				if (err == nil) != test.allow || test.allow && id != remoteCase {
+					t.Errorf("verify state=%d id=%d err=%v", state, id, err)
+				}
+				if state == 2 {
+					if _, err := p.Records(t.Context(), plan, remoteCase); (err == nil) != test.allow {
+						t.Errorf("receipt err=%v", err)
+					}
+				}
+			}
+		})
 	}
 }
 

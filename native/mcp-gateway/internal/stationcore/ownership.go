@@ -475,11 +475,13 @@ func (s *Station) control(r request, v view) (object, error) {
 		a.probes.Add(1)
 		defer a.serialNote("手动探测:已发送回车")
 	}
+	changed := false
 	if n > 0 && audit != nil {
 		tail := a.stream.read(s.ctx, 0, "tail", 2048, 0)
-		if e := audit(a.commands.lines(r.actor, r.client, string(tail.Data), data)); e != nil {
+		changed, e = audit(a.commands.lines(r.actor, r.client, string(tail.Data), data))
+		if e != nil {
 			return object{"written": n, "code": "input-audit-unconfirmed", "outcome": "unknown"}, problem(503, "input audit unconfirmed; inspect the original terminal")
 		}
 	}
-	return object{"written": n, "dev": a.port.Device, "error": ""}, nil
+	return object{"written": n, "dev": a.port.Device, "error": "", "commands_changed": changed}, nil
 }

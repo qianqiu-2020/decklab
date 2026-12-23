@@ -47,6 +47,132 @@ func (f *apiFixture) runKeyJob(t *testing.T, args object) object {
 	return row
 }
 
+func TestBoardKeyFreshAddress(t *testing.T) {
+	for _, mode := range []string{"bridge-only", "stale-ip", "no-ip", "invalid-ip", "no-pins", "wrong-board",
+		"wrong-boot", "reboot-before-edit", "swap-before-edit", "truncated"} {
+		t.Run(mode, func(t *testing.T) {
+			f := apiStation(t, false)
+			f.interactive()
+			f.ip()
+			if mode == "bridge-only" {
+				f.s.mu.Lock()
+				f.a.board.info["ips"] = []any{"docker0 192.0.2.101/24"}
+				f.s.mu.Unlock()
+			}
+			host := testHostKey()
+			var probes, edits, logins atomic.Int32
+			adb := f.s.config.ADB
+			identify := adb.Identify
+			adb.Identify = func(ctx context.Context, id string) (stationadb.Device, error) {
+				d, err := identify(ctx, id)
+				if mode == "reboot-before-edit" && probes.Load() > 0 {
+					d.BootID = "11234567-0123-4567-8901-0123456789ab"
+				}
+				if mode == "swap-before-edit" && probes.Load() > 0 {
+					d.Serial = "BOARD-2"
+				}
+				return d, err
+			}
+			adb.Prepare = func(context.Context, stationadb.Device) (stationadb.Channel, error) {
+				var used atomic.Bool
+				return remoteSample{func(script string, out io.Writer) error {
+					if used.Swap(true) {
+						return stationadb.ErrDispatch
+					}
+					if strings.HasPrefix(script, stationadb.HostKeyProbe) {
+						probes.Add(1)
+						serial, boot, pins := "BOARD-1", sampleBoot, host
+						ips := "IP=lo 127.0.0.1/8\nIP=docker0 192.0.2.101/24\n"
+						if strings.Contains(script, "ip -4 -o addr show") && mode != "no-ip" {
+							ips += "IP=end0 192.0.2.42/24\n"
+						}
+						switch mode {
+						case "invalid-ip":
+							ips = "IP=end0 192.0.2.42/xyz\nIP=end1 0.0.0.0/0\nIP=wlan0 169.254.5.4/16\n"
+						case "no-pins":
+							pins = ""
+						case "wrong-board":
+							serial = "BOARD-2"
+						case "wrong-boot":
+							boot = "11234567-0123-4567-8901-0123456789ab"
+						case "truncated":
+							ips += strings.Repeat("x", 4096)
+						}
+						_, err := fmt.Fprintf(out, "serial=%s\nboot_id=%s\n%s%s", serial, boot, pins, ips)
+						return err
+					}
+					edits.Add(1)
+					marker := regexp.MustCompile("DECKLAB-KEY-[0-9a-f]{24}").FindString(script)
+					_, err := fmt.Fprintln(out, marker+":0")
+					return err
+				}, "native-adb-shell-v2"}, nil
+			}
+			f.s.config.OpenSSH = func(_ context.Context, cfg stationadb.SSHOptions, pins string) (stationadb.Channel, error) {
+				logins.Add(1)
+				if cfg.Address != "192.0.2.42" || cfg.HostKeys != host || pins != host || cfg.Signer == nil {
+					return nil, stationadb.ErrSSHHost
+				}
+				return remoteSample{func(_ string, out io.Writer) error {
+					_, err := io.WriteString(out, sampleBoot+"\nlab\n")
+					return err
+				}, "native-ssh-exec"}, nil
+			}
+			row := f.runKeyJob(t, f.keyRequest("install", ""))
+			f.expect(t, "")
+			if probes.Load() != 1 {
+				t.Fatal("expected a single read of the original board", probes.Load())
+			}
+			v := view{f.a, f.a.board}
+			if mode == "bridge-only" || mode == "stale-ip" {
+				if row["state"] != "completed" || edits.Load() != 1 || logins.Load() != 1 {
+					t.Fatal("did not verify current address", row["state"], row["error"], edits.Load(), logins.Load())
+				}
+				device := f.call(t, "devices", nil, 200)["devices"].([]any)[0].(object)
+				cfg, err := f.s.boardLogin(t.Context(), v, nil)
+				if err != nil || cfg.Address != "192.0.2.42" || sshAddress(child(device, "info")) != cfg.Address || cfg.LoginSource != "key" {
+					t.Fatal("verified address was not used by directory and later SSH commands", err)
+				}
+				if sshAddress(v.b.info) == cfg.Address || sshAddress((view{b: v.b}).sshInfo()) == cfg.Address {
+					t.Fatal("live address escaped the original attachment")
+				}
+				return
+			}
+			key, err := f.s.readBoardKey(v.serial())
+			if row["state"] != "failed" || row["outcome"] != "not-issued" || edits.Load() != 0 || logins.Load() != 0 || key != nil || err != nil {
+				t.Fatal("unconfirmed probe allowed side effects", row["state"], row["outcome"], edits.Load(), logins.Load(), err)
+			}
+			if (mode == "no-ip" || mode == "invalid-ip") && row["error"] != stationtask.SSHKeyNoAddress {
+				t.Fatal("missing address not explained", row["error"])
+			}
+		})
+	}
+}
+
+func TestBoardKeyCancelDuringProbe(t *testing.T) {
+	f := apiStation(t, false)
+	probe := &simulatedCommand{mode: "cancel", sent: make(chan string, 2)}
+	f.s.config.ADB = probe.client()
+	args := f.keyRequest("install", "")
+	id := text(child(f.call(t, "task-start", args, 202), "task"), "id")
+	select {
+	case script := <-probe.sent:
+		if script != sshKeyProbe {
+			t.Fatal("first command was not the read-only SSH probe")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing SSH preflight")
+	}
+	f.call(t, "task-cancel", object{"id": id}, 200)
+	row := f.waitJob(t, id)
+	if row["state"] != "cancelled" || row["outcome"] != "not-issued" || probe.count.Load() != 1 || probe.closed.Load() != 1 {
+		t.Fatal("unexpected cancellation", row["state"], row["outcome"], probe.count.Load(), probe.closed.Load())
+	}
+	if key, err := f.s.readBoardKey(f.a.serial()); key != nil || err != nil {
+		t.Fatal("cancelled preflight changed key storage", err)
+	}
+	f.expect(t, "")
+}
+
 func TestBoardKeyLifecycle(t *testing.T) {
 	f := apiStation(t, false)
 	f.ip()
@@ -59,11 +185,16 @@ func TestBoardKeyLifecycle(t *testing.T) {
 	}
 	host := string(ssh.MarshalAuthorizedKey(newBoardKey("host", "lab").signer().PublicKey()))
 	var writes, attempts atomic.Int32
+	var offline atomic.Bool
 	var public atomic.Value
 	f.s.config.ADB.Prepare = func(context.Context, stationadb.Device) (stationadb.Channel, error) {
 		return remoteSample{func(script string, out io.Writer) error {
-			if script == stationadb.HostKeyProbe {
-				_, err := io.WriteString(out, "serial=BOARD-1\nboot_id="+sampleBoot+"\n"+host)
+			if script == stationadb.HostKeyProbe || script == sshKeyProbe {
+				info := "serial=BOARD-1\nboot_id=" + sampleBoot + "\n" + host
+				if script == sshKeyProbe && !offline.Load() {
+					info += "IP=end0 192.0.2.1/24\n"
+				}
+				_, err := io.WriteString(out, info)
 				return err
 			}
 			marker := regexp.MustCompile(`DECKLAB-KEY-[0-9a-f]{24}`).FindString(script)
@@ -82,7 +213,7 @@ func TestBoardKeyLifecycle(t *testing.T) {
 		}, "native-adb-shell-v2"}, nil
 	}
 	accepts := func(o stationadb.SSHOptions) bool {
-		return o.User == "lab" && o.LoginSource == "key" && o.Password == "" && o.HostKeys == host &&
+		return o.Address == "192.0.2.1" && o.User == "lab" && o.LoginSource == "key" && o.Password == "" && o.HostKeys == host &&
 			o.Signer != nil && strings.TrimSpace(string(ssh.MarshalAuthorizedKey(o.Signer.PublicKey()))) == public.Load()
 	}
 	f.s.config.OpenSSH = func(ctx context.Context, o stationadb.SSHOptions, live string) (stationadb.Channel, error) {
@@ -127,7 +258,7 @@ func TestBoardKeyLifecycle(t *testing.T) {
 	}
 	view := view{f.a, f.a.board}
 	opts, err := f.s.boardLogin(t.Context(), view, nil)
-	if err != nil || opts.LoginSource != "saved" || opts.Signer != nil || opts.Password != password {
+	if err != nil || opts.Address != "192.0.2.12" || opts.LoginSource != "saved" || opts.Signer != nil || opts.Password != password {
 		t.Fatal("pending key took precedence", err)
 	}
 	args = f.keyRequest("install", key.fingerprint())
@@ -151,6 +282,18 @@ func TestBoardKeyLifecycle(t *testing.T) {
 	if stat, err := os.Stat(path); err != nil || stat.Mode().Perm() != 0600 {
 		t.Fatal("private key permissions", err)
 	}
+	// A verified address from a prior operation is still not evidence for
+	// another edit. A failed preflight must preserve the previous key.
+	offline.Store(true)
+	args = f.keyRequest("install", key.fingerprint())
+	args["ssh_key_auto_restore"] = false
+	row = f.runKeyJob(t, args)
+	saved := metadata()
+	if row["state"] != "failed" || row["outcome"] != "not-issued" || attempts.Load() != 2 || writes.Load() != 2 ||
+		saved["key_status"] != "ready" || saved["key_fingerprint"] != key.fingerprint() || saved["key_auto_restore"] != true {
+		t.Fatal("failed reconfiguration changed the key or dispatched a write", row["state"], row["error"], saved)
+	}
+	offline.Store(false)
 	stale := f.runKeyJob(t, f.keyRequest("remove", newBoardKey("other", "lab").fingerprint()))
 	if stale["state"] != "failed" || stale["error"] != stationtask.SSHKeyChanged || writes.Load() != 2 {
 		t.Fatal("stale request", stale["error"])
@@ -180,6 +323,7 @@ func TestBoardKeyLifecycle(t *testing.T) {
 		attempts.Load() != 3 {
 		t.Fatal("job did not use key", command["state"], command["error"])
 	}
+	offline.Store(true)
 	remove := f.keyRequest("remove", key.fingerprint())
 	remove["client_id"], remove["execution_lease"] = "first", proof["execution_lease"]
 	row = f.runKeyJob(t, remove)
@@ -201,7 +345,7 @@ func TestBoardKeyAdmission(t *testing.T) {
 	f.ip()
 	m := &simulatedCommand{}
 	f.s.config.ADB = m.client()
-	for _, field := range []string{"ssh_password", "private_key", "command", "ssh_login", "ssh_user", "ssh_key_action", "ssh_key_fingerprint"} {
+	for _, field := range []string{"ip", "ssh_address", "ssh_password", "private_key", "command", "ssh_login", "ssh_user", "ssh_key_action", "ssh_key_fingerprint"} {
 		args := f.keyRequest("install", "")
 		args[field] = "invalid input"
 		f.call(t, "task-start", args, 400)
@@ -301,8 +445,8 @@ func TestBoardKeyInterrupted(t *testing.T) {
 			var writes atomic.Int32
 			adb.Prepare = func(context.Context, stationadb.Device) (stationadb.Channel, error) {
 				return remoteSample{func(script string, w io.Writer) error {
-					if script == stationadb.HostKeyProbe {
-						_, err := io.WriteString(w, "serial=BOARD-1\nboot_id="+sampleBoot+"\n"+host)
+					if script == sshKeyProbe {
+						_, err := io.WriteString(w, "serial=BOARD-1\nboot_id="+sampleBoot+"\n"+host+"IP=end0 192.0.2.12/24\n")
 						return err
 					}
 					writes.Add(1)
@@ -362,13 +506,12 @@ func TestBoardKeyInterrupted(t *testing.T) {
 
 func TestBoardKeySerialSetup(t *testing.T) {
 	f := apiStation(t, false)
-	f.ip()
 	adb := (&simulatedCommand{}).client()
 	adb.Listing = func(context.Context) (string, error) { return "", nil }
 	f.s.config.ADB = adb
 	host := string(ssh.MarshalAuthorizedKey(newBoardKey("host", "lab").signer().PublicKey()))
 	f.s.config.OpenSSH = func(_ context.Context, cfg stationadb.SSHOptions, live string) (stationadb.Channel, error) {
-		if cfg.Signer == nil || live != host || cfg.HostKeys != host {
+		if cfg.Signer == nil || live != host || cfg.HostKeys != host || cfg.Address != "192.0.2.42" {
 			return nil, errors.New("unverified host")
 		}
 		return remoteSample{func(_ string, w io.Writer) error { _, err := io.WriteString(w, sampleBoot+"\nlab\n"); return err }, "native-ssh-exec"}, nil
@@ -376,12 +519,12 @@ func TestBoardKeySerialSetup(t *testing.T) {
 	id := text(child(f.call(t, "task-start", f.keyRequest("install", ""), 202), "task"), "id")
 	f.readWire(t, id, "\r")
 	f.v.feed(t, "root@fixture:~# ")
-	probe := f.readWire(t, id, "}\r")
+	probe := f.stagedProbe(t, id, false)
 	nonce := regexp.MustCompile(`[0-9a-f]{24}__`).FindString(probe)
-	if nonce == "" || !strings.Contains(probe, "ssh_host_") {
+	if nonce == "" || !strings.Contains(probe, "ssh_host_") || !strings.Contains(probe, "IP=") {
 		t.Fatal("no key proof")
 	}
-	f.v.feed(t, "\r\n__SD_B_"+nonce+"\r\nserial=BOARD-1\r\nboot_id="+sampleBoot+"\r\n"+strings.TrimSpace(host)+"\r\n__SD_E_"+nonce+"\r\n# ")
+	f.v.feed(t, "\r\n__SD_B_"+nonce+"\r\nserial=BOARD-1\r\nboot_id="+sampleBoot+"\r\n"+strings.TrimSpace(host)+"\r\nIP=end0 192.0.2.42/24\r\n__SD_E_"+nonce+"\r\n# ")
 	// The public-key script is longer than the identification probe. Allow
 	// the same paced UART staging budget as the real console.
 	script := f.stagedProbeTimeout(t, id, false, 30*time.Second)

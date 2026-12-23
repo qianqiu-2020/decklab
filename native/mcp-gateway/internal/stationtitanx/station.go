@@ -21,6 +21,7 @@ import (
 	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationowner"
+	"decklab/mcp-gateway/internal/stationusb"
 	"decklab/mcp-gateway/internal/strictjson"
 )
 
@@ -40,6 +41,7 @@ type Station struct {
 	stationcases.Workbench
 	Devices        func(context.Context) ([]object, error)
 	State          func(context.Context) string
+	OwnerSetup     bool        // Physical position hints and explicit empty-slot selection.
 	client         personalAPI // tests only
 	RevokePersonal func(context.Context, string) error
 }
@@ -254,6 +256,18 @@ func (s Station) inventory(ctx context.Context) ([]object, error) {
 		}
 		if obj(obj(row["links"])["serial"])["state"] == "connected" && obj(obj(row["usb_wiring"])["serial"])["current"] == true {
 			board["serial_current"] = true
+		}
+		// A last-seen or registered USB port may now belong to another board.
+		// Only the owner gets a current path as a local sorting hint.
+		if s.OwnerSetup && board["online"] == true {
+			for _, kind := range []string{"adb", "serial"} {
+				link := obj(obj(row["usb_wiring"])[kind])
+				if path := str(link["path"]); board[kind+"_current"] == true && stationusb.ValidPath(path) &&
+					(kind == "adb" && link["state"] == "verified" || kind == "serial" && link["state"] == "identified") {
+					board["usb_path"], board["usb_kind"] = path, kind
+					break
+				}
+			}
 		}
 		out = append(out, board)
 	}

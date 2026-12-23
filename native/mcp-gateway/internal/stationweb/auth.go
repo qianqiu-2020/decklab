@@ -54,7 +54,10 @@ type Config struct {
 type Server struct {
 	agentRequests sync.RWMutex
 	visual        stationvisual.Service
+	httpsMu       sync.RWMutex
 	https         *webTLS
+	afterSetup    func()
+	setupSessions setupSessions
 	cfg           Config
 	passwordMu    sync.RWMutex
 	password      string

@@ -26,6 +26,7 @@ import (
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/stationcore"
+	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationweb"
 	"decklab/mcp-gateway/internal/stationwindows"
 	"decklab/mcp-gateway/internal/strictjson"
@@ -48,7 +49,7 @@ func nativeTool(name string) bool {
 		return true
 	}
 	switch name {
-	case "list_devices", "get_capabilities", "compare_boots", "get_usb_diagnostics", "get_task", "list_tasks", "list_control_slots", "scan_home_assistant_slots", "enter_bound_board_download", "verify_control_slot", "identify_board_at_control_slot", "identify_boards_at_control_slots":
+	case "list_devices", "get_capabilities", "compare_boots", "get_usb_diagnostics", "get_task", "list_tasks", "list_control_slots", "scan_home_assistant_slots", "enter_bound_board_download", "verify_control_slot", "control_serial_slot", "identify_board_at_control_slot", "identify_boards_at_control_slots":
 		return true
 	}
 	return false
@@ -160,6 +161,14 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 	}
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Windows already holds the supervisor lock across all Web child restarts.
+	if runtime.GOOS != "windows" {
+		lock, err := stationowner.AcquireWeb(*base)
+		if err != nil {
+			return errors.New("cannot lock station Web settings. Check the launch directory and any running Web service or password reset")
+		}
+		defer lock.Close()
+	}
 	cfg, e := stationweb.ReadConfig(*base, *root)
 	if e != nil {
 		return e
@@ -198,6 +207,7 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 	if net.ParseIP(*bind) == nil {
 		return errors.New("invalid station-web address")
 	}
+	httpsBind := *bind
 	if runtime.GOOS == "windows" {
 		*bind = stationwindows.StartupBind(*bind, cfg.Password != "")
 	}
@@ -264,7 +274,11 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 	}
 	defer h.CloseAgent()
 	if *cert == "" {
-		stopHTTPS := h.StartHTTPS(ctx, *base, *bind, env)
+		start := h.StartHTTPS
+		if runtime.GOOS == "windows" && cfg.Password == "" {
+			start = h.StartHTTPSAfterSetup
+		}
+		stopHTTPS := start(ctx, *base, httpsBind, env)
 		defer stopHTTPS()
 	}
 	srv := &http.Server{Handler: h, TLSConfig: tlsConfig, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 65536, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}

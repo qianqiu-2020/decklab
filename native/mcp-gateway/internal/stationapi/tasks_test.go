@@ -410,6 +410,23 @@ func TestCompactTeamTaskIdentifiesOriginalCase(t *testing.T) {
 	}
 }
 
+func TestCompactReleaseEnvironment(t *testing.T) {
+	env := Object{"debian": true, "chip": "K1", "boot_id": "01234567-0123-4567-8901-0123456789ab", "memtester": true, "raw": "private"}
+	row := Object{"kind": "titanx", "release_check": "SYS-09", "project": "K3", "chip": "K1", "total_rounds": 1, "environment": env}
+	parent := Object{"kind": "case-plan", "state": "completed", "result": Object{"report": []any{row}}}
+	child := Object{"kind": "team-plan", "state": "completed", "result": Object{"source": "titanx", "project": "K3", "environment": env}}
+	step := obj(taskView(Object{"task": parent}, true), "result")["case_results"].([]Object)[0]
+	for _, v := range []Object{step, obj(taskView(Object{"task": child}, true), "result")} {
+		data := obj(v, "environment")
+		if v["project"] != "K3" || data["chip"] != "K1" || data["memtester"] != true || has(data, "raw") {
+			t.Fatal(v)
+		}
+	}
+	if step["release_check"] != "SYS-09" || step["chip"] != "K1" {
+		t.Fatal(step)
+	}
+}
+
 func TestCompactLongPlan(t *testing.T) {
 	data := Object{"source": "titanx", "total_rounds": 1000, "completed_rounds": 499, "first_issue": Object{"round": 500, "status": "failed", "command": "private"}, "recent_rounds": []any{Object{"round": 1000}}}
 	task := Object{"kind": "team-plan", "state": "failed", "result": data}

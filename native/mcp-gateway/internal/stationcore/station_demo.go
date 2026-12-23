@@ -169,7 +169,7 @@ func (s *Station) serveDemo(w http.ResponseWriter, r request) bool {
 			// has to pass this demo's own allowlist, including task-start.
 			return false
 		case "control-slots":
-			if r.data["action"] == nil || r.data["action"] == "list" {
+			if r.data["action"] == nil || r.data["action"] == "list" || r.data["action"] == "save-rack-layout" {
 				return false
 			}
 		case "task-start":

@@ -86,9 +86,12 @@ func planRecovery(row recoverySnapshot) recoveryPlan {
 				split && boardLeaseID.MatchString(lease) && serial != ""
 			download := row.Kind == controlDownloadKind && operation.Download &&
 				(strings.HasPrefix(hold.Resource, "flash-target:") || strings.HasPrefix(hold.Resource, "flash-usb:local:"))
-			slot := row.Kind == controlDownloadKind && operation.SlotControl &&
-				(strings.HasPrefix(hold.Resource, "control-slot:") || strings.HasPrefix(hold.Resource, "control-uart:") ||
-					strings.HasPrefix(hold.Resource, "flash-target:") || strings.HasPrefix(hold.Resource, "flash-usb:local:"))
+			// A direct reset of an unassigned slot holds only the physical
+			// slot and controller connection. It has no USB probe to recover.
+			control := strings.HasPrefix(hold.Resource, "control-slot:") || strings.HasPrefix(hold.Resource, "control-uart:")
+			slot := operation.SlotControl && (row.Kind == "hardware-reset" && control ||
+				row.Kind == controlDownloadKind && (control || strings.HasPrefix(hold.Resource, "flash-target:") ||
+					strings.HasPrefix(hold.Resource, "flash-usb:local:")))
 			probe := (pendingUARTTaskKind(row.Kind) && operation.PendingIdentify || operation.ManagedPort && (row.Kind == serialBoardTask || controlTaskKind(row.Kind))) &&
 				(strings.HasPrefix(hold.Resource, "control-uart:") || strings.HasPrefix(hold.Resource, "probe-uart:"))
 			slotReset := row.Kind == uartIdentifyKind && operation.PendingIdentify &&

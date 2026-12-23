@@ -48,6 +48,9 @@ func TestTitanXMCP(t *testing.T) {
 	if _, e = owner.TitanX(t.Context(), "add_titanx_board", Object{"revision": rev, "lab_id": 42}); e == nil {
 		t.Fatal("lab setting accepted")
 	}
+	if _, e = owner.TitanX(t.Context(), "add_titanx_board", Object{"revision": rev, "node_id": "pc-test", "serial": "SAMPLE", "slot": 12, "custom_slot": true}); e == nil || calls != 1 {
+		t.Fatal("MCP forwarded owner-only custom slot selection")
+	}
 	_, e = owner.TitanX(t.Context(), "add_titanx_board", Object{"revision": rev, "node_id": "pc-test", "serial": "SAMPLE", "slot": 1})
 	var f *Failure
 	if !errors.As(e, &f) || f.Detail["code"] != "titanx-change-unconfirmed" || calls != 2 {

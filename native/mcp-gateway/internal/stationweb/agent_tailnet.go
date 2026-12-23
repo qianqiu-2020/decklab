@@ -29,6 +29,10 @@ func privateHeaders(r *http.Request) bool {
 	if r.Header.Get("Sec-Fetch-Site") == "cross-site" || len(r.Header.Values("Origin")) > 1 {
 		return false
 	}
+	return unforwardedHeaders(r)
+}
+
+func unforwardedHeaders(r *http.Request) bool {
 	for key := range r.Header {
 		k := strings.ToLower(key)
 		if k == "forwarded" || k == "x-real-ip" || strings.HasPrefix(k, "x-forwarded-") || strings.HasPrefix(k, "tailscale-") {

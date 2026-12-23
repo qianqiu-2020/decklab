@@ -229,32 +229,36 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 	devices := make([]object, 0, len(rows))
 	degraded := s.degrading()
 	var presence map[string]usbPresence
+	var owners map[string]stationtask.LeaseReply
+	var logins map[string]stationtask.DisplayLogin
+	// Check all input owners before optional link metadata can consume the
+	// directory deadline. Missing lease evidence must still fail closed.
+	if !degraded && len(rows) > 0 {
+		read, stop := context.WithTimeout(ctx, 500*time.Millisecond)
+		var err error
+		owners, err = s.registry.DisplayLeases(read, "")
+		stop()
+		degraded = err != nil
+	}
 	if !degraded && !restricted && len(rows) > 0 {
+		// Login suggestions do not grant access. Withhold them on a read
+		// failure without revoking an unrelated live serial console.
+		logins, _ = s.registry.DisplayLogins(ctx)
 		presence = s.usbFlashPresence(ctx)
 	}
 	for _, v := range rows {
 		var inputOwner any
 		var channels map[string][]*stationtask.LeaseOwner
 		if !degraded && v.b != nil {
-			read, stop := context.WithTimeout(ctx, 500*time.Millisecond)
-			status, e := s.owners(read, v)
-			stop()
-			if e == nil {
-				inputOwner = visibleOwner(status, v, true)
-				channels = status.ChannelOwners
-			} else {
-				degraded = true
-			}
+			status := owners[v.serial()]
+			inputOwner = visibleOwner(status, v, true)
+			channels = status.ChannelOwners
 		}
 		ssh := object{}
-		if !degraded && !restricted && !v.byPort() && (v.live() || owner && v.b != nil) {
-			if settings, err := s.sshMetadata(ctx, v); err == nil {
-				ssh = settings
-				if owner && v.b != nil && v.live() && !s.config.simulated {
-					ssh["key_management"] = true
-				}
-			} else {
-				degraded = true
+		if logins != nil && !v.byPort() && (v.live() || owner && v.b != nil) {
+			ssh = s.sshMetadataFrom(v, logins[v.serial()])
+			if owner && v.b != nil && v.live() && !s.config.simulated {
+				ssh["key_management"] = true
 			}
 		}
 		r := s.snapshotWithSSH(v, owner, restricted, ssh)

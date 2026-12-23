@@ -72,6 +72,24 @@ func (p *Platform) overview(ctx context.Context, id int64) (object, error) {
 	return row, nil
 }
 
+// Personal case steps never authorize an image. TitanX has used both a
+// scalar URL and ordered image lists. Check every representation, including
+// on recovery, so an empty legacy field cannot mask a new flash sequence.
+func caseOnlyConfig(cfg object) bool {
+	if cfg["imageUrl"] != nil && cfg["imageUrl"] != "" ||
+		cfg["versionId"] != nil || cfg["versionName"] != nil && cfg["versionName"] != "" {
+		return false
+	}
+	for _, key := range []string{"images", "imageUrls", "imageOverrides"} {
+		if cfg[key] != nil {
+			if list, ok := cfg[key].([]any); !ok || len(list) != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (plan Plan) checkOverview(row object) (int64, error) {
 	cfg, _ := row["config"].(object)
 	if plan.Project != "" && cfg["projectCode"] != plan.Project {
@@ -82,7 +100,7 @@ func (plan Plan) checkOverview(row object) (int64, error) {
 	if e != nil || number(row["taskId"]) != plan.ID || row["taskName"] != plan.Name ||
 		len(devices) != 1 || devices[0] != plan.Code || number(row["caseTotal"]) != 1 || len(cases) != 1 ||
 		plan.CaseCode == "" || cases[0]["caseCode"] != plan.CaseCode || number(cases[0]["times"]) != int64(plan.Rounds) ||
-		number(cases[0]["caseOnlyId"]) <= 0 || cfg["imageUrl"] != nil && cfg["imageUrl"] != "" ||
+		number(cases[0]["caseOnlyId"]) <= 0 || !caseOnlyConfig(cfg) ||
 		cfg["restartDeviceBeforeTest"] != false || cfg["autoCommitBug"] != false {
 		return 0, badPlan
 	}

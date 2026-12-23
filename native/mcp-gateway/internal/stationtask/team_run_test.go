@@ -518,6 +518,7 @@ func TestTeamRunKeepsCheckedEnvironment(t *testing.T) {
 	extras := fmt.Sprintf(`,"personal":true,"target":"board","script_sha256":%q,"environment":`, strings.Repeat("e", 64))
 	const env = `{"boot_id":"11223344-0000-4000-8000-000000000001","debian":true,"gnome":true,"chip":"K3","memtester":true}`
 	for _, bad := range []string{"null", "{}", strings.Replace(env, "K3", "other", 1), strings.Replace(env, "11223344", "x", 1),
+		strings.Replace(env, "}", `,"medium":"emmc"}`, 1), strings.Replace(env, "}", `,"medium":"sd"}`, 1),
 		strings.Replace(env, "true", "null", 1), strings.Replace(env, "}", `,"output":"unexpected"}`, 1)} {
 		q := teamRunRequest{Action: "creating", TaskID: req.TaskID, Actor: req.Actor, Result: teamStartResult(req, extras+bad)}
 		if _, err := teamRunJournal(t.Context(), conn, q); err != invalidTeamRun {

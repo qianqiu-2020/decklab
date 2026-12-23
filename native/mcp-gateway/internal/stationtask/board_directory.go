@@ -125,7 +125,11 @@ func validDirectoryKey(key *string) bool {
 	return key != nil && len(*key) > 0 && len(*key) <= 2048 && !strings.ContainsRune(*key, 0)
 }
 
-func lookupLatestFlashOS(ctx context.Context, conn *sql.Conn, serial string) (*boardFlashOS, error) {
+const latestFlashOSFilter = `t.kind='flash' AND t.state NOT IN ('queued','running')
+		  AND json_type(f.document,'$.system_os')='text'
+		  AND json_extract(f.document,'$.write_result') <> 'not-started'`
+
+func lookupLatestFlashOS(ctx context.Context, conn journalReader, serial string) (*boardFlashOS, error) {
 	var result boardFlashOS
 	// Match Store.latest_flash_os, including an empty family from a partial write.
 	err := conn.QueryRowContext(ctx, `
@@ -133,9 +137,7 @@ func lookupLatestFlashOS(ctx context.Context, conn *sql.Conn, serial string) (*b
 		FROM task_board_targets AS b
 		JOIN tasks AS t ON t.id=b.task_id
 		JOIN flash_details AS f ON f.task_id=t.id
-		WHERE b.serial=? AND t.kind='flash' AND t.state NOT IN ('queued','running')
-		  AND json_type(f.document,'$.system_os')='text'
-		  AND json_extract(f.document,'$.write_result') <> 'not-started'
+		WHERE b.serial=? AND `+latestFlashOSFilter+`
 		ORDER BY t.created DESC, t.id DESC LIMIT 1`, serial).Scan(&result.Family, &result.Updated)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err

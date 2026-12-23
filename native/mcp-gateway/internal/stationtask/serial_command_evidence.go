@@ -49,6 +49,9 @@ func (test *serialCaseContext) valid() bool {
 
 var serialInputPath = regexp.MustCompile(`^/tmp/\.decklab-stdin-[a-f0-9]{24}$`)
 
+const SerialInputMismatch = "串口输入分片核对不符，已停止发送，请检查原任务和串口"
+const SerialInputFrameTimeout = "串口输入未收到完整结束标记，已停止发送，请检查原任务和串口"
+const SerialInputCheckTimeout = "串口输入分片回执超时，已停止发送，请检查原任务和串口"
 const SerialCommandMismatch = "串口回读与原命令不一致，未发送本步执行指令"
 const SerialCheckTimeout = "串口命令校验超时，未发送本步执行指令"
 const SerialInputBusy = "串口输入忙，命令未下发"

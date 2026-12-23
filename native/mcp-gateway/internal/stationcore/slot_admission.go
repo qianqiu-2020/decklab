@@ -98,7 +98,8 @@ func (s *Station) startSlot(r request, cfg *stationconfig.Snapshot) (object, err
 	m := r.data
 	action, id := text(m, "action"), text(m, "request_id")
 	anyUART := m["connection_id"] == nil && m["key"] == nil
-	serial, verify := action == "identify-serial-slot", action == "verify-slot"
+	direct := action == "control-serial-slot"
+	serial, verify := action == "identify-serial-slot" || direct, action == "verify-slot"
 	connection := text(m, "connection_id")
 	if !requestPattern.MatchString(id) || verify && !anyUART || !anyUART && (connection == "" || text(m, "key") == "") {
 		return nil, problem(400, "请选择槽位和当前串口连接")
@@ -107,12 +108,23 @@ func (s *Station) startSlot(r request, cfg *stationconfig.Snapshot) (object, err
 	var number int
 	if serial {
 		n, ok := boundedInt(m["slot"], 0, 3)
-		if !ok || anyUART || text(m, "controller_key") == "" || text(m, "controller_connection_id") == "" || !fieldsOnly(m, "action", "actor", "key", "connection_id", "client_id", "request_id", "revision", "controller_key", "controller_connection_id", "slot") {
+		fields := []string{"action", "actor", "client_id", "request_id", "revision", "controller_key", "controller_connection_id", "slot", "expected_serial"}
+		if direct {
+			fields = append(fields, "command", "port_connections")
+			if !anyUART || m["command"] != "reset" && m["command"] != "enter-download" {
+				return nil, problem(400, "请选择按槽位复位或进入下载模式")
+			}
+		} else {
+			fields = append(fields, "key", "connection_id")
+		}
+		if !ok || !direct && anyUART || text(m, "controller_key") == "" || text(m, "controller_connection_id") == "" || !fieldsOnly(m, fields...) {
 			return nil, problem(400, "请选择当前待识别串口和控制器槽位")
 		}
 		number = n
 		input = r.operationInput()
-		input["kind"], input["serial"] = "identify", ""
+		if !direct {
+			input["kind"], input["serial"] = "identify", ""
+		}
 	} else {
 		if !fieldsOnly(m, "action", "actor", "key", "scan", "slot", "revision", "request_id", "connection_id", "client_id") || text(m, "scan") == "" || text(m, "slot") == "" {
 			return nil, problem(400, "槽位识别请求无效")
@@ -148,7 +160,23 @@ func (s *Station) startSlot(r request, cfg *stationconfig.Snapshot) (object, err
 			return nil, staleWiring()
 		}
 		identity := controller.controller.identity
-		plan = &slotPlan{slotSave: slotSave{revision: w.revision}, route: hardwareRoute{provider: espProvider, action: "enter-download", identity: identity, key: k, slot: number, wiring: live}, port: controller, admission: stationtask.SlotAdmission{Provider: espProvider, Controller: identity, SlotNumber: number, SlotDigest: espDigest(identity, number)}}
+		prior, err := w.serialSlotOwner(k, identity, number)
+		if err != nil {
+			return nil, err
+		}
+		if (direct || prior != "" || m["expected_serial"] != nil) && m["expected_serial"] != prior {
+			return nil, staleWiring()
+		}
+		plan = &slotPlan{slotSave: slotSave{revision: w.revision},
+			route: hardwareRoute{provider: espProvider, action: "enter-download", identity: identity, key: k, slot: number, wiring: live},
+			port:  controller, admission: stationtask.SlotAdmission{Provider: espProvider, Controller: identity, SlotNumber: number, SlotDigest: espDigest(identity, number)}}
+		if direct {
+			return s.startSerialSlotControl(r, plan, w, prior, digest)
+		}
+		if stationtask.IsPortControlKey(prior) {
+			return nil, problem(409, "该槽位已绑定固定接口，不能按板卡识别")
+		}
+		plan.admission.PriorSerial = prior
 	} else {
 		scan, e := s.scans.get(text(m, "scan"), cfg.Revision)
 		if e != nil {
@@ -163,9 +191,9 @@ func (s *Station) startSlot(r request, cfg *stationconfig.Snapshot) (object, err
 		if verify && p.PriorSerial == "" {
 			return nil, problem(409, "该槽位尚未绑定板卡，无法复位核对")
 		}
-		if !verify && p.PriorSerial != "" && w.online(p.PriorSerial) {
-			return s.slotConflict(r, s.registry.Occupant(r.ctx, p.PriorSerial), problem(423, "该槽位的原板卡在线或仍被任务占用"))
-		}
+	}
+	if sn := plan.admission.PriorSerial; !verify && sn != "" && w.online(sn) {
+		return s.slotConflict(r, s.registry.Occupant(r.ctx, sn), problem(423, "该槽位的原板卡在线或仍被任务占用"))
 	}
 	if anyUART {
 		d := sha256.Sum256([]byte("slot-any-uart\x00" + id + "\x00" + digest))
@@ -185,7 +213,7 @@ func (s *Station) startSlot(r request, cfg *stationconfig.Snapshot) (object, err
 		return nil, problem(409, "请安装支持板载身份读取的刷机执行器")
 	}
 	pair := !capabilities["eeprom_identity"]
-	if verify && pair {
+	if (verify || serial && plan.admission.PriorSerial != "") && pair {
 		return nil, problem(409, "复位核对需要能读取板载序列号的刷机执行器")
 	}
 	j := &job{r: r, s: s, kind: "hardware-enter-download", boardControl: &plan.route, target: plan.selected}

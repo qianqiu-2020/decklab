@@ -56,7 +56,7 @@ func (s *Service) submit(ctx context.Context, r request) error {
 		s.gate.Unlock()
 		return errUnavailable
 	}
-	if e := s.record(r, "downloading", nil); e != nil {
+	if e := s.record(r, r.initial(), nil); e != nil {
 		s.gate.Unlock()
 		return errUnavailable
 	}
@@ -64,12 +64,7 @@ func (s *Service) submit(ctx context.Context, r request) error {
 		defer s.gate.Unlock()
 		job, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
 		defer cancel()
-		e := s.installPackages(job, r, func() error { return s.record(r, "installing", nil) }, true)
-		if e != nil {
-			_ = s.record(r, "failed", e)
-		} else {
-			_ = s.record(r, "installed", nil)
-		}
+		_ = s.finish(job, r)
 	}()
 	return nil
 }
@@ -78,7 +73,7 @@ func (s *Service) installWindows(ctx context.Context, r request, p packages, mar
 	if e != nil {
 		return e
 	}
-	path, e := p.download(ctx, dir, p.main)
+	path, e := s.downloadPackage(ctx, dir, p, p.main, online && r.kind == "")
 	if e != nil {
 		if path != "" {
 			_ = os.Remove(path)
@@ -138,6 +133,7 @@ func (s *Service) FinishSetup() {
 		return
 	}
 	go func() {
+		s.removePrepared(get(setup, "sha256"))
 		// The installer resumes the host before its executable is unlocked.
 		for attempt := range 4 {
 			time.Sleep(time.Second << attempt)

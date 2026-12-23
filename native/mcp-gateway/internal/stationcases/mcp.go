@@ -294,8 +294,13 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 	default:
 		item["runnable"] = false
 	}
-	if item["required_system"] == "debian" && item["projects_explicit"] == false {
-		item["runnable"] = false
+	if item["projects_explicit"] == false {
+		labels, _ := data["caseLabels"].(object)
+		names, _ := labels["projects"].([]any)
+		// A partially matched label set isn't an unrestricted legacy case.
+		if item["required_system"] == "debian" || labels["project"] != nil || len(names) > 0 {
+			item["runnable"] = false
+		}
 	}
 	return item, nil
 }

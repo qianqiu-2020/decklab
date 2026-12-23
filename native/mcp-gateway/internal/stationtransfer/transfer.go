@@ -34,6 +34,8 @@ const (
 type Link struct {
 	Eval func(context.Context, string, time.Duration) (string, error)
 	Pipe func(context.Context, string, io.Reader, io.Writer) error
+	// Optional upload cap for paced links. Never enlarge a negotiated batch.
+	MaxBatch int
 }
 type Transfer struct {
 	link                                     Link
@@ -156,19 +158,14 @@ func Start(ctx context.Context, link Link, direction, path string, size int64, o
 	if size < 0 {
 		return nil, fail(400, "上传文件大小无效")
 	}
-	split := strings.LastIndex(path, "/") + 1
-	parent, name := path[:split], path[split:]
-	if name == "" || name == "." || name == ".." {
-		return nil, fail(409, "板端目标必须是文件")
+	cmd, err := t.stageCommand()
+	if err != nil {
+		return nil, err
 	}
-	dir := parent + ".decklab-" + t.ID + ".part"
-	proof := ".owner"
-	if name == proof {
-		proof = ".owner-proof"
-	}
-	t.parent, t.dir, t.file, t.proof, t.cookie = q(parent), q(dir), q(dir+"/"+name), q(dir+"/"+proof), newID()
-	cmd := "umask 077; if " + t.conflict() + "; then echo SD_ERROR=exists; elif mkdir -- " + t.dir + `; then if (set -C; printf '%s\n' ` + t.cookie + " > " + t.proof + " && : > " + t.file + "); then echo SD_OK=1; else echo SD_ERROR=create; fi; else echo SD_ERROR=create; fi"
 	out, e := t.prepare(ctx, cmd, 45*time.Second)
+	if link.MaxBatch > 0 {
+		t.BatchSize = min(t.BatchSize, link.MaxBatch)
+	}
 	if e != nil || field(out, "SD_OK") != "1" {
 		if e != nil && field(out, "SD_MISSING") != "" {
 			// The probe exited before mkdir. There is no stage to clean up.
@@ -185,6 +182,22 @@ func Start(ctx context.Context, link Link, direction, path string, size int64, o
 		return t, e
 	}
 	return t, nil
+}
+
+func (t *Transfer) stageCommand() (string, error) {
+	q := stationshell.Quote
+	split := strings.LastIndex(t.Path, "/") + 1
+	parent, name := t.Path[:split], t.Path[split:]
+	if name == "" || name == "." || name == ".." {
+		return "", fail(409, "板端目标必须是文件")
+	}
+	dir := parent + ".decklab-" + t.ID + ".part"
+	proof := ".owner"
+	if name == proof {
+		proof = ".owner-proof"
+	}
+	t.parent, t.dir, t.file, t.proof, t.cookie = q(parent), q(dir), q(dir+"/"+name), q(dir+"/"+proof), newID()
+	return "umask 077; if " + t.conflict() + "; then echo SD_ERROR=exists; elif mkdir -- " + t.dir + `; then if (set -C; printf '%s\n' ` + t.cookie + " > " + t.proof + " && : > " + t.file + "); then echo SD_OK=1; else echo SD_ERROR=create; fi; else echo SD_ERROR=create; fi", nil
 }
 
 func (t *Transfer) active(direction string, offset int64) error {
@@ -278,12 +291,17 @@ func (t *Transfer) Finish(ctx context.Context, expected string) error {
 	return nil
 }
 
-func (t *Transfer) publish(ctx context.Context, digest string) error {
+func (t *Transfer) publishCommand(check string) string {
 	tmp := t.file
 	move := "ln -Tn -- " + tmp + " " + t.target + " && rm -f -- " + tmp
 	if t.overwrite {
 		move = "mv -f -- " + tmp + " " + t.parent
 	}
+	return "if ! { " + t.staged() + "; }; then echo SD_ERROR=stage; elif " + t.conflict() + "; then echo SD_ERROR=exists; elif " + check + "; then if " + move + "; then rm -f -- " + t.proof + "; rmdir -- " + t.dir + " 2>/dev/null; echo SD_OK=1; else echo SD_ERROR=promote; fi; else echo SD_ERROR=checksum; fi"
+}
+
+func (t *Transfer) publish(ctx context.Context, digest string) error {
+	tmp := t.file
 	size := strconv.FormatInt(t.Size, 10)
 	check := stats(tmp) + ` && [ "$size" = ` + size + ` ] && [ "${checksum%% *}" = ` + digest + " ]"
 	if t.serial.hostHash {
@@ -296,7 +314,7 @@ func (t *Transfer) publish(ctx context.Context, digest string) error {
 		}
 		check = `[ "$(wc -c < ` + tmp + `)" = ` + size + " ]"
 	}
-	command := "if ! { " + t.staged() + "; }; then echo SD_ERROR=stage; elif " + t.conflict() + "; then echo SD_ERROR=exists; elif " + check + "; then if " + move + "; then rm -f -- " + t.proof + "; rmdir -- " + t.dir + " 2>/dev/null; echo SD_OK=1; else echo SD_ERROR=promote; fi; else echo SD_ERROR=checksum; fi"
+	command := t.publishCommand(check)
 	out, e := t.link.Eval(ctx, command, 300*time.Second)
 	if e != nil && !uncertain(e) {
 		return e

@@ -113,3 +113,39 @@ func TestGuardedCOMWaitDrainsCancelCallbackButKeepsSuccessfulCompletion(t *testi
 		t.Fatalf("A confirmed completion must remain successful: %v", err)
 	}
 }
+
+type bytewiseCOM struct {
+	COMPort
+	written []byte
+}
+
+func (p *bytewiseCOM) WriteGuarded(ctx context.Context, b []byte, guard func(context.Context, int) error) (int, error) {
+	return writeCOMGuarded(ctx, b, guard, func(part []byte) (int, error) {
+		if len(part) != 1 {
+			return 0, io.ErrShortWrite
+		}
+		p.written = append(p.written, part[0])
+		return len(part), nil
+	})
+}
+
+func TestBytewiseCOMChecksAbsoluteOffsets(t *testing.T) {
+	p := new(bytewiseCOM)
+	line := Line{com: p}
+	denied := errors.New("connection changed")
+	var offsets []int
+	n, err := line.Write(t.Context(), []byte("abc\r"), WriteGuards{
+		Bytewise:   true,
+		BeforeOpen: func(context.Context) error { return nil },
+		BeforeWrite: func(_ context.Context, at int) error {
+			offsets = append(offsets, at)
+			if at == 2 {
+				return denied
+			}
+			return nil
+		},
+	})
+	if n != 2 || !errors.Is(err, denied) || string(p.written) != "ab" || !slices.Equal(offsets, []int{0, 1, 2}) {
+		t.Fatalf("wrote %d bytes with guards %v: %v", n, offsets, err)
+	}
+}

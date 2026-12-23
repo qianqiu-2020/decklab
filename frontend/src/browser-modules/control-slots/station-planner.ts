@@ -1,5 +1,5 @@
 import {defaults, musePiPro, usbLengths, lineColor, stationPlan, cableList, type Layout, type RackLayout, type Route} from './station-plan';
-import {bayPorts, baySupply, diagramLayer, initialRackPlan, layerNames, mixedBays, museModel, port as label, RackDiagram, RackSetup, saveRack,
+import {bayPorts, baySupply, firstDiagramBay, initialRackPlan, layerNames, mixedBays, museModel, port as label, RackDiagram, RackSetup,
   trayDownload, trayNote, trayPlacement} from './station-layout';
 
 import {StationMonitor, type Example} from './station-monitor';
@@ -28,22 +28,23 @@ function lengthCell(r: Route, detail: boolean) {
 export class StationPlanner extends Component<Props, State> {
   state = {...(this.props.guide.plan ?? initialRackPlan().plan), estimating:false, monitor:!!this.props.guide.showRackStatus};
 
-  componentDidUpdate(_: Props, before: State) {
-    const {focus, bays, acrylic, slot0} = this.state;
-    const changed = bays !== before.bays || acrylic !== before.acrylic || slot0 !== before.slot0;
-    if (changed) {
-      saveRack(this.state);
-      this.props.guide.rackPort = undefined;
-    }
+  componentDidUpdate() {
     const {estimating, monitor, ...settings} = this.state;
     const {guide} = this.props;
     guide.plan = settings;
     guide.showRackStatus = monitor;
-    if (changed || focus !== before.focus) guide.diagramBay = diagramLayer(settings, focus);
   }
 
   private change(layout: RackLayout, focus: number) {
+    // The last board edited or inspected in 3D need not be the first one to fit.
+    const {guide} = this.props;
+    guide.diagramBay = firstDiagramBay(layout);
+    guide.diagramChanges = undefined;
+    guide.wiringMode = undefined;
+    guide.photo = undefined;
+    guide.rackPort = undefined;
     this.setState({...layout, focus});
+    guide.rackStorage?.save(layout);
   }
 
   render({guide, example, locate}: Props, state: State) {
@@ -95,6 +96,7 @@ export class StationPlanner extends Component<Props, State> {
                 const acrylic = [...state.acrylic];
                 acrylic[focus-1] = (event.currentTarget as HTMLSelectElement).value === 'acrylic';
                 this.setState({acrylic});
+                guide.rackStorage?.save({...state, acrylic});
               }}, h('option', {value:'acrylic'}, '保留亚克力底板'), h('option', {value:'posts'}, '仅铜柱'))),
           h('div',{className:'station-hub-strip','aria-label':'拓展坞端口'},
             plan.boards.map(b => h('button',{type:'button',key:b.layer,'data-pair':b.layer,

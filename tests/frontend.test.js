@@ -353,7 +353,14 @@ function harness(options = {}) {
   if (options.i18n) sandbox.DeckLabI18n = options.i18n;
   loadPreact(sandbox);
   const resizeListeners = [];
-  sandbox.addEventListener = function (type, listener) { if (type === 'resize') resizeListeners.push(listener); };
+  const unload = new Set();
+  sandbox.addEventListener = function (type, listener) {
+    if (type === 'resize') resizeListeners.push(listener);
+    if (type === 'beforeunload') unload.add(listener);
+  };
+  sandbox.removeEventListener = function (type, listener) {
+    if (type === 'beforeunload') unload.delete(listener);
+  };
   sandbox.confirm = text => {
     dialogs.push({kind: 'confirm', text});
     return typeof options.confirm === 'function' ? options.confirm(text) : options.confirm === true;
@@ -415,7 +422,7 @@ function harness(options = {}) {
   const timer = delay => [...timers.entries()].find(([, t]) => t.delay === delay);
   const fire = id => { const t = timers.get(id); timers.delete(id); assert.ok(t); t.fn(); };
   return { get, findId, check, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
-    resize: () => resizeListeners.forEach(fn => fn()),
+    resize: () => resizeListeners.forEach(fn => fn()), unload,
     clientId: sandbox.DeckLabUI.clientId, clientFetch:sandbox.DeckLabUI.fetch,
     showTerminalStatus:sandbox.DeckLabUI.showTerminalStatus, transfer: sandbox.DeckLabFileTransfer,
     wiring: sandbox.DeckLabControlSlots, diagnosis: sandbox.DeckLabWiringDiagnosis,
@@ -1424,6 +1431,33 @@ test('rejected serial interrupt opens only the blocking identification and never
   assert.match(h.get('diagnostics-body').textContent, /确认停止并释放串口/);
   assert.deepEqual(h.sends().map(r => r.body.data), ['\x03']);
   assert.ok(!h.requests.some(r => r.url === '/api/task-recovery'));
+});
+
+test('command refresh follows the acknowledged write, including split input and legacy collectors', async () => {
+  const h = await setup(), terminal = h.select('A');
+  const historyRequests = () => h.requests.filter(r => r.url.startsWith('/api/commands?')).length;
+  const initial = historyRequests();
+  const send = async (data, reply) => {
+    terminal.data(data);
+    h.take('/api/session-send').resolve(reply);
+    await drain();
+  };
+  await send('\r', {ok:true, commands_changed:false});
+  await send('echo ok', {ok:true, commands_changed:false});
+  assert.equal(historyRequests(), initial);
+  await send('\r', {ok:true, commands_changed:true});
+  assert.equal(historyRequests(), initial + 1);
+  await send('\r', {ok:false, outcome:'unknown'});
+  assert.equal(historyRequests(), initial + 1);
+  await send('legacy\r', {ok:true});
+  assert.equal(historyRequests(), initial + 2);
+  terminal.data('\r');
+  const stale = h.take('/api/session-send');
+  h.select('B');
+  const switched = historyRequests();
+  stale.resolve({ok:true, commands_changed:true});
+  await drain();
+  assert.equal(historyRequests(), switched);
 });
 
 test('registry degradation overrides a pending claim, drops queued input and rejects late owners after recovery', async () => {
@@ -8174,6 +8208,183 @@ test('a stored pair-only task keeps 板号待定 in the serial form without a sa
     'a pairing from another controller must not follow the selection');
 });
 
+async function fullSerialSlots({accept = true, capability = true, stale = false, pending = true, controlOnly = false} = {}) {
+  const confirmations = [], details = [];
+  const h = harness({wiring:true, confirm:msg => { confirmations.push(msg); return accept; }});
+  const controller = {key:'controller', connection_id:'ctrl-uart', label:'Control', port:'COM14',
+    slots:[0,1,2,3], power_slots:[0]};
+  const request = action => h.take('/api/control-slots', req => req.body.action === action);
+  const writes = () => h.requests.filter(r => r.url === '/api/control-slots' && r.body.action !== 'list');
+  void h.wiring.open(controlOnly ? {controlOnly:true} : null, pending ? {key:'pending', connection_id:'target-uart'} : null,
+    id => details.push(id), pending ? 'COM8' : '');
+  request('list').resolve({revision:'revision-a', connections:[], controllers:[], bindings:[],
+    serial_slot_control:capability || undefined, serial_controllers:[controller],
+    boards:controller.slots.map(n => ({serial:'DEMO-'+n, uart:n ? 'COM'+n : ''})),
+    serial_bindings:controller.slots.map(slot => ({slot, controller_key:controller.key, allow_agent:false,
+      controller_current:!stale, serial:'DEMO-'+slot}))});
+  await drain();
+  if (pending) {
+    h.take('/api/tasks', r => r.url.includes('connection_id=target-uart')).resolve({tasks:[]});
+    await drain();
+  }
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const button = label => children(dialog).find(node => node.tagName === 'button' && node.textContent === label);
+  const byId = id => children(dialog).find(node => node.getAttribute?.('id') === id);
+  const select = async n => {
+    const picker = byId('wiring-local-slot');
+    picker.value = String(n);
+    picker.emit('change');
+    await drain();
+  };
+  const task = (req, command = 'reset') => ({id:'a'.repeat(24), state:'completed', outcome:'acknowledged',
+    kind:'hardware-'+command, request_id:req.body.request_id, targets:[{serial:'DEMO-0'}],
+    result:{action:command, control_result:'acknowledged', control:{provider:'esphome-board', transport:'serial',
+      observation:'not-checked', acknowledged:true, slot:0}}});
+  return {h, request, writes, confirmations, details, dialog, button, byId, select, task};
+}
+
+test('flash shortcut opens just a slot picker without a saved wiring form or discovery', async () => {
+  const p = await fullSerialSlots({pending:false, controlOnly:true});
+  assert.match(p.dialog.textContent, /按槽位复位或进入下载模式/);
+  assert.doesNotMatch(p.dialog.textContent, /批量识别|Home Assistant|保存接线|允许 AI|进入下载模式并识别/);
+  assert.ok(!p.byId('wiring-local-board') && !p.byId('wiring-controller-number'));
+  assert.equal(p.byId('wiring-local-slot').value, '');
+  assert.ok(p.byId('wiring-slot-reset').disabled && p.byId('wiring-slot-download').disabled);
+  await p.select(3);
+  assert.ok(!p.byId('wiring-slot-reset').disabled && !p.byId('wiring-slot-download').disabled);
+  assert.equal(p.writes().length, 0);
+  const older = await fullSerialSlots({pending:false, controlOnly:true, capability:false});
+  assert.ok(!older.byId('wiring-local-slot') && !older.byId('wiring-slot-reset'));
+  assert.match(older.dialog.textContent, /未检测到可按槽位操作/);
+  assert.equal(older.writes().length, 0);
+});
+
+test('full wiring offers independent physical reset and download without submitting a probe, binding or flash', async () => {
+  for (const options of [{pending:true}, {pending:false}, {pending:false,controlOnly:true}]) for (const command of ['reset','enter-download']) {
+    const p = await fullSerialSlots(options);
+    const choices = p.byId('wiring-local-slot').children.slice(1);
+    assert.equal(choices.length, 4);
+    assert.ok(choices.every((o, i) => !o.disabled && o.textContent.includes('DEMO-'+i)));
+    await p.select(0);
+    assert.equal(p.writes().length, 0);
+    const reset = command === 'reset';
+    p.byId(reset ? 'wiring-slot-reset' : 'wiring-slot-download').click();
+    const req = p.request('control-serial-slot');
+    assert.match(p.confirmations[0], /Control.*COM14.*槽位 0.*DEMO-0/);
+    assert.match(req.body.request_id, /^[0-9a-f]{32}$/);
+    assert.deepEqual(req.body, {action:'control-serial-slot', controller_key:'controller', controller_connection_id:'ctrl-uart',
+      expected_serial:'DEMO-0', slot:0, revision:'revision-a', command, request_id:req.body.request_id});
+    assert.equal(p.byId('wiring-slot-reset').disabled, true);
+    assert.equal(p.byId('wiring-slot-download').disabled, true);
+    if (reset) {
+      req.reject(new Error('lost reply'));
+      await drain();
+      p.h.take('/api/task', r => r.url.includes('request_id='+req.body.request_id)).resolve({task:p.task(req)});
+    } else req.resolve({task:p.task(req, command)});
+    await drain();
+    assert.match(p.dialog.textContent, reset ? /控制器已确认复位/ : /控制器已确认下载模式请求/);
+    assert.equal(p.writes().length, 1);
+    assert.ok(!p.h.requests.some(req => req.url.includes('flash') || req.url === '/api/task-start'));
+    p.button('任务详情').click();
+    assert.deepEqual(p.details, ['a'.repeat(24)]);
+  }
+});
+
+test('slot controls reject stale, uncertain or cancelled actions and keep legacy forms unchanged', async () => {
+  for (const opt of [{capability:false}, {stale:true}]) {
+    const p = await fullSerialSlots(opt);
+    assert.ok(p.byId('wiring-local-slot').children.slice(1).every(o => o.disabled));
+    await p.select(0);
+    assert.ok(!p.byId('wiring-slot-reset'));
+    assert.ok(p.button('进入下载模式并识别').disabled);
+  }
+  const declined = await fullSerialSlots({accept:false});
+  await declined.select(0);
+  declined.byId('wiring-slot-reset').click();
+  assert.equal(declined.writes().length, 0);
+  for (const fault of ['busy','timeout','other','not-issued','unknown','no-ack']) {
+    const p = await fullSerialSlots();
+    await p.select(0);
+    p.byId('wiring-slot-reset').click();
+    const req = p.request('control-serial-slot');
+    const task = p.task(req);
+    if (fault === 'busy') req.resolve({error:'slot in use'}, 423);
+    else if (fault === 'timeout') {
+      req.resolve({error:'no response'}, 503);
+      await drain();
+      p.h.take('/api/task').resolve({error:'unavailable'}, 503);
+    } else {
+      if (fault === 'other') task.result.control.slot = 1;
+      if (fault === 'no-ack') task.result.control.acknowledged = false;
+      if (['not-issued','unknown'].includes(fault)) Object.assign(task, {state:'failed', outcome:fault, error:'controller changed'});
+      req.resolve({task});
+    }
+    await drain();
+    const uncertain = !['busy','not-issued'].includes(fault);
+    assert.doesNotMatch(p.dialog.textContent, /控制器已确认复位/);
+    assert.equal(!!p.byId('wiring-slot-download').disabled, uncertain, fault);
+    if (uncertain) assert.ok(p.dialog.textContent.includes(req.body.request_id));
+    assert.equal(p.writes().length, 1);
+  }
+});
+
+test('pending UART can only reidentify its saved offline board on a full serial controller', async () => {
+  for (const same of [true, false]) {
+    const p = await fullSerialSlots();
+    await p.select(2);
+    assert.ok(p.button('进入下载模式并识别').disabled);
+    assert.equal(p.byId('wiring-slot-reset').disabled, false);
+    await p.select(0);
+    p.button('进入下载模式并识别').click();
+    const req = p.request('identify-serial-slot');
+    assert.equal(req.body.key, 'pending');
+    assert.equal(req.body.connection_id, 'target-uart');
+    assert.equal(req.body.expected_serial, 'DEMO-0');
+    req.resolve({task:{...p.task(req,'enter-download'), targets:[{connection_id:'target-uart'}],
+      result:{serial:same ? 'DEMO-0' : 'DIFFERENT'}}});
+    await drain();
+    assert.match(p.dialog.textContent, same ? /原板已核实/ : /返回的板号与原槽位不符/);
+    assert.equal(p.writes().length, 1);
+    if (same) assert.equal(p.byId('wiring-local-allow-agent').checked, false);
+  }
+});
+
+test('reidentifying a bound slot checks the original request when the response is lost and never repeats the reset', async () => {
+  for (const mode of ['recovered', 'lost', 'wrong-target', 'unknown', 'busy']) {
+    const p = await fullSerialSlots();
+    await p.select(0);
+    p.button('进入下载模式并识别').click();
+    const req = p.request('identify-serial-slot');
+    if (mode === 'busy') {
+      req.reject(Object.assign(new Error('slot busy'), {status:423}));
+    } else {
+      req.reject(new Error('connection closed'));
+      await drain();
+      const lookup = p.h.take('/api/task', r => r.url.includes('request_id='+req.body.request_id));
+      const task = {...p.task(req, 'enter-download'),
+        targets:[{connection_id:mode === 'wrong-target' ? 'unrelated' : 'target-uart'}],
+        result:{serial:'DEMO-0'}};
+      if (mode === 'unknown') Object.assign(task, {state:'failed', outcome:'unknown', error:'lost acknowledgement'});
+      if (mode === 'lost') lookup.reject(new Error('unavailable'));
+      else lookup.resolve({task});
+    }
+    await drain();
+    if (mode === 'recovered') {
+      assert.match(p.dialog.textContent, /原板已核实/);
+    } else if (mode === 'busy') {
+      assert.equal(p.byId('wiring-slot-reset').disabled, false);
+      assert.ok(!p.h.requests.some(r => r.url.includes('request_id=')));
+    } else {
+      assert.doesNotMatch(p.dialog.textContent, /原板已核实/);
+      assert.ok(p.dialog.textContent.includes(req.body.request_id), mode);
+      assert.ok(p.byId('wiring-slot-reset').disabled && p.byId('wiring-slot-download').disabled, mode);
+      assert.ok(p.button('进入下载模式并识别').disabled, mode);
+    }
+    assert.equal(p.writes().length, 1, mode);
+  }
+});
+
 test('the wiring diagnosis page only calls routes in the contract snapshot', async () => {
   const contract = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'tests/contracts/station-contract.json'), 'utf8'));
   const routes = new Set(contract.api_routes);
@@ -8582,6 +8793,216 @@ test('direct wiring from access restores the saved rack without loading the 3D v
   }
 });
 
+test('single-board wiring continues from a saved rack without reusing the previous binding', async () => {
+  const key = 'decklab.u4f.layout.v1';
+  const layout = {bays:['empty','CoM260','empty','K1 MUSE Pi Pro'], acrylic:[false,false,false,false], slot0:4};
+  const storage = new Map([[key,JSON.stringify(layout)]]);
+  const h = harness({wiring:true, storage});
+  const inventory = {revision:'r1', connections:[], controllers:[], bindings:[], serial_bindings:[], pending_uarts:[],
+    boards:[{serial:'SAMPLE-1',uart:'COM8'}], serial_controllers:[{key:'pcb', connection_id:'ctl', slots:[0,1,2,3], power_slots:[0]}]};
+  const request = action => h.take('/api/control-slots', req => req.body.action === action);
+  void h.wiring.openGuide();
+  h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({managed_https_origins:[]}));
+  h.take('/api/fleet-node').resolve({enrolled:false});
+  request('list').resolve(inventory);
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const button = label => children(dialog).find(node => node.tagName === 'button' && node.textContent === label);
+  const field = id => h.findId(dialog, id);
+  const select = (id,value) => { const element = field(id); element.value = value; element.emit('change'); };
+  button('放板接线').click();
+  assert.equal(Number(field('wiring-diagram-bay').value),2);
+  assert.equal(field('wiring-diagram-slot').value,'1-3');
+  button('控制器槽位').click();
+  assert.match(dialog.textContent,/第 2 层 → PCB1 · 右下 Board1/);
+  button('已接好，去识别').click();
+  request('list').resolve(inventory);
+  await drain();
+  assert.equal(field('wiring-local-slot').value,'');
+  select('wiring-local-board','SAMPLE-1');
+  select('wiring-local-slot','3');
+  assert.equal(button('继续接线 · 第 4 层'), undefined);
+  button('返回接线图').click();
+  button('下一层').click();
+  button('上一层').click();
+  button('识别与绑定').click();
+  assert.equal(field('wiring-local-slot').value,'3');
+  button('保存串口接线').click();
+  const save = request('save-serial');
+  assert.equal(save.body.slot,3,'use the explicitly chosen real slot, not the planned socket');
+  save.resolve({ok:true});
+  await drain();
+  const saved = {...inventory, revision:'r2', serial_bindings:[{serial:'SAMPLE-1',controller_key:'pcb',slot:3}]};
+  request('list').resolve(saved);
+  await drain();
+  button('继续接线 · 第 4 层').click();
+  assert.equal(Number(field('wiring-diagram-bay').value),4);
+  assert.equal(field('wiring-diagram-board').value,'muse-pi-pro');
+  assert.equal(field('wiring-diagram-slot').value,'0');
+  assert.match(dialog.textContent,/四根短铜柱/);
+  select('wiring-diagram-board','pico');
+  button('已接好，去识别').click();
+  request('list').resolve(saved);
+  await drain();
+  assert.equal(field('wiring-local-board').value,'');
+  assert.equal(field('wiring-local-slot').value,'');
+  button('返回接线图').click();
+  assert.equal(field('wiring-diagram-board').value,'pico');
+  assert.deepEqual(JSON.parse(storage.get(key)), layout);
+  assert.deepEqual(h.requests.filter(req => req.url === '/api/control-slots').map(req => req.body.action),
+    ['list','list','save-serial','list','list']);
+  h.wiring.setDegraded(true);
+  h.wiring.setDegraded(false);
+  request('list').resolve(saved);
+  await drain();
+  assert.equal(Number(field('wiring-diagram-bay').value),4);
+  assert.equal(field('wiring-diagram-board').value,'pico');
+  button('关闭').click();
+  dialog.emit('close');
+  void h.wiring.openGuide(undefined,'wiring');
+  request('list').resolve(saved);
+  await drain();
+  const reopened = h.document.body.children.at(-1);
+  children(reopened).find(node => node.getAttribute?.('data-guide-step') === 'connect').click();
+  assert.equal(Number(h.findId(reopened,'wiring-diagram-bay').value),2);
+  children(reopened).find(node => node.tagName === 'button' && node.textContent === '下一层').click();
+  assert.equal(h.findId(reopened,'wiring-diagram-board').value,'muse-pi-pro');
+});
+
+test('the rack editor uses station layout, serializes changes and reads back a lost receipt before reopening', async () => {
+  const key = 'decklab.u4f.layout.v1';
+  const stale = {bays:['Pico','empty','empty','empty'],acrylic:[true,true,true,true],slot0:1};
+  const saved = {bays:['empty','CoM260','Pico','empty'],acrylic:[false,false,true,false],slot0:2};
+  const storage = new Map([[key,JSON.stringify(stale)]]);
+  const h = harness({wiring:true, storage});
+  const inventory = {revision:'wiring-9', connections:[], controllers:[], bindings:[], boards:[],
+    serial_bindings:[], serial_controllers:[], rack_revision:'layout-1', rack_layout:saved};
+  const request = action => h.take('/api/control-slots', r => r.body.action === action);
+  const begin = () => {
+    void h.wiring.openGuide(undefined,'wiring');
+    h.requests.filter(r => r.url === '/api/access').forEach(r => r.resolve({managed_https_origins:[]}));
+    h.take('/api/fleet-node').resolve({enrolled:false});
+  };
+  const dialog = () => h.document.body.children.at(-1);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const attr = (key,value) => children(dialog()).find(item => item.getAttribute?.(key) === String(value));
+  const choose = async (field, value) => { field.value = value; field.emit('change'); await drain(); };
+  const writes = () => h.requests.filter(r => r.body?.action === 'save-rack-layout');
+  begin();
+  request('list').resolve(inventory);
+  await drain();
+  assert.equal(attr('data-bay',2).value,'CoM260');
+  assert.equal(Number(attr('id','station-slot0').value),2);
+  assert.ok(attr('data-rack-save','saved'));
+  assert.equal(writes().length,0);
+  await choose(attr('data-bay',1),'K1 MUSE Pi Pro');
+  const first = request('save-rack-layout');
+  assert.equal(first.body.rack_revision,'layout-1');
+  assert.deepEqual(first.body.rack_layout,{...saved,bays:['K1 MUSE Pi Pro','CoM260','Pico','empty']});
+  assert.equal(first.options.keepalive,true);
+  assert.ok(attr('data-rack-save','saving'));
+  assert.equal(h.unload.size,1);
+  const event = {preventDefault() { this.prevented = true; }};
+  for (const listener of h.unload) listener(event);
+  assert.equal(event.prevented,true);
+  await choose(attr('data-bay',3),'Pico');
+  await choose(attr('aria-label','本层 Pico 底部安装方式'),'posts');
+  await choose(attr('id','station-slot0'),'3');
+  assert.equal(writes().length,1);
+  first.resolve({rack_revision:'layout-2',rack_layout:first.body.rack_layout});
+  await drain();
+  const last = request('save-rack-layout');
+  assert.deepEqual(last.body,{action:'save-rack-layout',rack_revision:'layout-2',
+    rack_layout:{bays:['K1 MUSE Pi Pro','CoM260','Pico','empty'],acrylic:[false,false,false,false],slot0:3}});
+  attr('data-guide-step','connect').click();
+  attr('data-guide-step','overview').click();
+  await drain();
+  assert.ok(attr('data-rack-save','saving'));
+  assert.equal(h.unload.size,1);
+  const latest = {...inventory,rack_revision:'layout-3',rack_layout:last.body.rack_layout};
+  dialog().close();
+  dialog().emit('close');
+  await drain();
+  begin();
+  assert.equal(h.requests.filter(r => r.body?.action === 'list' && !r.taken).length,0);
+  last.reject(new Error('lost'));
+  await drain();
+  const recovery = request('list');
+  assert.deepEqual(recovery.body,{action:'list'});
+  recovery.resolve(latest);
+  await drain();
+  request('list').resolve(latest);
+  await drain();
+  assert.equal(attr('data-bay',1).value,'K1 MUSE Pi Pro');
+  assert.equal(Number(attr('id','station-slot0').value),3);
+  assert.ok(attr('data-rack-save','saved'));
+  assert.equal(writes().length,2);
+  assert.equal(h.unload.size,0);
+  h.document.emit('visibilitychange');
+  const late = request('list');
+  await choose(attr('data-bay',2),'empty');
+  late.resolve(inventory);
+  await drain();
+  assert.ok(attr('data-rack-save','saving'));
+  request('save-rack-layout').resolve({error:'stale'},409);
+  await drain();
+  request('list').resolve({...latest,rack_revision:'layout-4',rack_layout:stale});
+  await drain();
+  assert.ok(attr('data-rack-save','conflict'));
+  await choose(attr('data-bay',3),'empty');
+  assert.equal(writes().length,3);
+  assert.equal(h.unload.size,0);
+  assert.equal(storage.get(key),JSON.stringify(stale));
+  dialog().close();
+  dialog().emit('close');
+  await drain();
+  begin();
+  request('list').resolve(latest);
+  await drain();
+  h.document.emit('visibilitychange');
+  request('list').resolve({...latest,rack_revision:'layout-5',rack_layout:stale});
+  await drain();
+  assert.ok(attr('data-rack-save','changed'));
+  await choose(attr('data-bay',1),'Pico');
+  assert.ok(attr('data-rack-save','conflict'));
+  assert.equal(writes().length,3);
+});
+
+test('layout migration needs an edit or explicit save and the old browser-only path surfaces write errors', async () => {
+  const layout = {bays:['Pico','empty','empty','CoM260'],acrylic:[true,true,false,false],slot0:4};
+  for (const snapshot of [{rack_revision:'empty'}, {}, {rack_unavailable:true}]) {
+    const storage = new Map([['decklab.u4f.layout.v1',JSON.stringify(layout)]]);
+    const h = harness({wiring:true,storage});
+    void h.wiring.openGuide(undefined,'wiring');
+    h.requests.filter(r => r.url === '/api/access').forEach(r => r.resolve({managed_https_origins:[]}));
+    h.take('/api/fleet-node').resolve({enrolled:false});
+    h.take('/api/control-slots').resolve({...snapshot,revision:'w',connections:[],controllers:[],bindings:[],boards:[]});
+    await drain();
+    const dialog = h.document.body.children.at(-1);
+    const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+    const start = h.requests.length;
+    if (snapshot.rack_revision) {
+      assert.equal(h.requests.filter(r => r.body?.action === 'save-rack-layout').length,0);
+      children(dialog).find(el => el.tagName === 'button' && el.textContent === '保存当前布局').click();
+      const save = h.take('/api/control-slots');
+      assert.deepEqual(save.body,{action:'save-rack-layout',rack_revision:'empty',rack_layout:layout});
+      save.reject(new Error('lost'));
+      await drain();
+      h.take('/api/control-slots').reject(new Error('still offline'));
+      await drain();
+      assert.match(dialog.textContent,/无法确认工位布局/);
+      assert.equal(h.requests.length,start+2);
+    } else {
+      storage.set = () => { throw new Error('quota'); };
+      h.findId(dialog,'station-reset').click();
+      await drain();
+      assert.match(dialog.textContent,snapshot.rack_unavailable ? /无法读取工位布局/ : /浏览器无法保存布局/);
+      assert.equal(h.requests.length,start);
+    }
+  }
+});
+
 test('reordering and emptying rack bays changes diagrams and estimates without choosing or writing a real slot', async () => {
   const h = harness({wiring:true});
   void h.wiring.openGuide(undefined, 'wiring');
@@ -8597,6 +9018,9 @@ test('reordering and emptying rack bays changes diagrams and estimates without c
   const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
   const attr = (key, value) => children(dialog).find(item => item.getAttribute?.(key) === String(value));
   const field = id => attr('id', id);
+  const button = label => children(dialog).find(node => node.tagName === 'button' && node.textContent === label);
+  const diagram = () => [Number(field('wiring-diagram-bay').value), field('wiring-diagram-board').value,
+    field('wiring-diagram-slot').value];
   const choose = async (node, value) => {
     node.value = value;
     node.emit('change');
@@ -8626,15 +9050,30 @@ test('reordering and emptying rack bays changes diagrams and estimates without c
   assert.equal(kit.length,5);
   assert.equal(attr('href','/static/wiring/u4f-tray.3mf').getAttribute('download'),'DeckLab-U4F-Tray.3mf');
   step('connect');
-  assert.equal(Number(field('wiring-diagram-bay').value),4);
-  assert.equal(field('wiring-diagram-board').value,'com260');
-  assert.equal(field('wiring-diagram-slot').value,'0');
+  assert.deepEqual(diagram(), [1,'pico','1-3'], 'start at the bottom, not the last edited bay');
+  assert.equal(button('上一层').disabled, true);
+  attr('data-photo','controller').click();
+  assert.ok(attr('data-controller-slot',3));
+  button('一次接多块').click();
+  button('接刷机 USB').click();
+  attr('data-next-bay',2).click();
+  assert.deepEqual(diagram(), [2,'pico','1-3']);
+  assert.equal(attr('data-photo','place').getAttribute('aria-pressed'),'true');
+  attr('data-photo','usb').click();
+  assert.equal(attr('data-next-bay',3), undefined);
+  attr('data-next-bay',4).click();
+  assert.deepEqual(diagram(), [4,'com260','0']);
+  assert.equal(button('下一层').disabled, true);
   assert.equal(field('wiring-diagram-bay').children.length,4);
   assert.match(dialog.textContent,/从正上方放入板卡.*保留原装黑底座.*外圈托面/);
   assert.deepEqual(downloads(),[['/static/wiring/u4f-tray.3mf','DeckLab-U4F-Tray.3mf']]);
   attr('data-photo','controller').click();
   assert.ok(attr('data-controller-slot',0));
   assert.equal(attr('data-controller-slot',1),undefined);
+  attr('data-photo','usb').click();
+  assert.equal(button('已全部接好，去识别').className, 'pri');
+  assert.equal(attr('data-next-bay',1), undefined);
+  attr('data-photo','controller').click();
   await choose(field('wiring-diagram-bay'),'2');
   assert.equal(field('wiring-diagram-board').value,'pico');
   assert.equal(field('wiring-diagram-slot').value,'1-3');
@@ -8653,8 +9092,29 @@ test('reordering and emptying rack bays changes diagrams and estimates without c
   await choose(field('wiring-diagram-bay'),'4');
   assert.match(dialog.textContent,/第 6 针 GND/);
   await choose(field('wiring-diagram-board'),'muse-pi-pro');
-  assert.equal(Number(field('wiring-diagram-bay').value),0);
+  assert.deepEqual(diagram(), [4,'muse-pi-pro','0']);
   assert.match(dialog.textContent,/第 8 针 DEBUG_TX/);
+  attr('data-photo','controller').click();
+  assert.match(dialog.textContent,/第 4 层 → PCB1 · 右上 Board0/);
+  await choose(field('wiring-diagram-slot'),'serial');
+  assert.equal(attr('data-photo','control'), undefined);
+  assert.match(dialog.textContent,/第 4 层 · UART 08 · 本层已修改/);
+  button('上一层').click();
+  assert.deepEqual(diagram(), [2,'pico','1-3']);
+  button('下一层').click();
+  assert.deepEqual(diagram(), [4,'muse-pi-pro','serial']);
+  step('overview');
+  attr('data-layer',1).click();
+  await drain();
+  step('connect');
+  assert.deepEqual(diagram(), [4,'muse-pi-pro','serial'], 'inspecting a different bay must not overwrite a manual edit');
+  button('恢复本层').click();
+  assert.deepEqual(diagram(), [4,'com260','0']);
+  await choose(field('wiring-diagram-bay'),'0');
+  assert.deepEqual(diagram(), [0,'com260','0']);
+  assert.equal(button('下一层'), undefined);
+  await choose(field('wiring-diagram-bay'),'4');
+  assert.deepEqual(diagram(), [4,'com260','0']);
   step('overview');
   field('station-k1').click();
   await drain();
@@ -8689,8 +9149,11 @@ test('reordering and emptying rack bays changes diagrams and estimates without c
     assert.equal(attr('src','/static/wiring/u4f-lite-assembly.jpg').getAttribute('alt'),attr('data-assembly',index).title);
   }
   step('connect');
-  assert.equal(field('wiring-diagram-board').value,'muse-pi-pro');
-  assert.equal(Number(field('wiring-diagram-bay').value),4);
+  assert.deepEqual(diagram(), [1,'pico','1-3']);
+  for (const expected of [[2,'com260','0'], [3,'pico','1-3'], [4,'muse-pi-pro','1-3']]) {
+    button('下一层').click();
+    assert.deepEqual(diagram(), expected);
+  }
   attr('data-photo','place').click();
   assert.match(dialog.textContent,/从正上方放入板卡.*USB-C 在左，J24 在右.*四根短铜柱.*尺寸未经实测.*左前弹扣只锁抽屉，板卡未固定/);
   assert.deepEqual(downloads(),[['/static/wiring/u4f-tray.3mf','DeckLab-U4F-Tray.3mf']]);
@@ -8707,6 +9170,11 @@ test('reordering and emptying rack bays changes diagrams and estimates without c
   assert.doesNotMatch(dialog.textContent, /NaN|Infinity|第 2 层 · slot0/);
   field('wiring-station-toggle').click();
   await drain();
+  step('connect');
+  assert.equal(field('wiring-diagram-bay'), undefined);
+  assert.equal(button('下一层'), undefined);
+  assert.ok(field('wiring-diagram-board'));
+  step('overview');
   field('station-reset').click();
   await drain();
   assert.equal(attr('data-bay',2).value,'CoM260');
@@ -8847,6 +9315,8 @@ test('the initialization guide registers by name and shows board-specific pin po
   assert.equal(children(dialog).find(node => node.getAttribute?.('data-photo') === 'usb').getAttribute('aria-pressed'), 'true');
   assert.equal(h.requests.length, beforePlan);
   photo('controller');
+  field('wiring-diagram-bay').value = '0';
+  field('wiring-diagram-bay').emit('change');
   for (const [mode, positions] of [['0', ['0']], ['1-3', ['1', '2', '3']]]) {
     field('wiring-diagram-slot').value = mode;
     field('wiring-diagram-slot').emit('change');
@@ -10272,8 +10742,10 @@ test('the 3D guide follows current connections and discards late, stale and revo
   await drain();
   const dialog = h.document.body.children.at(-1);
   const find = id => h.findId(dialog,id);
-  const observe = read();
+  assert.match(dialog.textContent,/正在读取工位布局/);
   h.take('/api/control-slots', r=>'serial' in r.body).resolve(inventory);
+  await drain();
+  const observe = read();
   h.take('/api/access').resolve({board_recovery_authorized:true});
   h.take('/api/fleet-node').resolve({enrolled:false});
   observe.resolve(inventory);

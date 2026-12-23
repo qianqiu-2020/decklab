@@ -43,6 +43,8 @@ type CaseEnvironment struct {
 	GNOME      bool
 	Chip       string
 	MemoryTool bool
+	Release    bool
+	Medium     string
 }
 
 // A missing index is a supported legacy installation. Never drop checks
@@ -123,8 +125,7 @@ func (e CaseEnvironment) Check(raw string) (object, error) {
 	}
 	evidence := object{"debian": lines[0] == "debian", "gnome": lines[1] == "gnome"}
 	if e.Chip != "" {
-		fields := strings.Fields(strings.ToLower(lines[2]))
-		if len(fields) < 2 || fields[0] != "spacemit" || !(e.Chip == "K1" && (fields[1] == "k1-x" || fields[1] == "k1") || e.Chip == "K3" && fields[1] == "k3") {
+		if BoardChip(lines[2]) != e.Chip || e.Release && !ReleaseBoard(lines[2], e.Chip) {
 			return nil, &Error{409, "实读板卡型号与所选项目的芯片不符或无法确认"}
 		}
 		evidence["chip"] = e.Chip

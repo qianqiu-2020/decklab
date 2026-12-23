@@ -110,6 +110,7 @@ func (s *Server) access(r *http.Request, p principal) object {
 		lan = []string{}
 	}
 	origins := s.navigationOrigins()
+	policy, tlsStatus := s.tlsState()
 	if origins == nil {
 		origins = []string{}
 	}
@@ -124,7 +125,7 @@ func (s *Server) access(r *http.Request, p principal) object {
 		"agent_share_enabled": s.mayDelegate(p), "open_access": !password, "managed_auth": s.cfg.RequireLogin,
 		"loopback_open": false, "admin_signed_in": admin, "admin_browser_session": p.session,
 		"maintenance_browser_session": maint, "default_language": s.cfg.Language,
-		"public_origin": s.publicOrigin(), "managed_https_origins": origins, "share_https_port": nil, "dedicated_https": s.https != nil && s.https.dedicated,
+		"public_origin": s.publicOrigin(), "managed_https_origins": origins, "share_https_port": nil, "dedicated_https": policy != nil && policy.dedicated,
 		"local_origin": s.localOrigin(r), "share_host_allowed": s.hostAllowed(r), "lan_hosts": lan,
 		"mcp_enabled": s.cfg.MCP != nil, "mcp_url": "/mcp", "mcp_error": "",
 	}
@@ -141,10 +142,17 @@ func (s *Server) access(r *http.Request, p principal) object {
 	if s.cfg.MCP == nil {
 		payload["mcp_error"] = "服务端 MCP 尚未启用"
 	}
-	if s.https != nil && s.https.localOnly {
+	if policy != nil && policy.localOnly {
 		payload["https_local_only"] = true
-	} else if s.cfg.HTTPS["state"] == "active" && (s.https == nil || !s.https.dedicated) {
-		payload["share_https_port"] = s.cfg.HTTPS["port"]
+	} else if tlsStatus["state"] == "active" && (policy == nil || !policy.dedicated) {
+		payload["share_https_port"] = tlsStatus["port"]
+	}
+	if s.canContinueSetup(r, p) {
+		payload["setup_https_origins"] = append([]string{}, s.setupOrigins()...)
+		payload["setup_https_state"] = tlsStatus["state"]
+	}
+	if p.owner && policy != nil {
+		payload["https_center_managed"] = policy.center
 	}
 	if g := p.grant; g != nil {
 		payload["grant_scope"], payload["grant_expires"] = g.Scope, g.Expires
@@ -176,6 +184,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	get := method == "GET"
 	if r.URL.IsAbs() || strings.ContainsAny(path, "\\\x00") || strings.Contains(path, "..") || strings.Contains(path, "//") || r.URL.RawPath != "" {
 		failure(w, 400, "bad path", "")
+		return
+	}
+	if path == "/setup/https" && (get || method == "POST") {
+		s.setupHTTPS(w, r)
 		return
 	}
 	if get && one(path, "/", "/index.html", "/login") {

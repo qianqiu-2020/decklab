@@ -9,6 +9,12 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 
 每项新操作用唯一的 `request_id`，由 8 至 100 个 ASCII 字母、数字、下划线或短横线组成。**响应丢失只按原请求号查 `get_task`，不要重发。** 下文的 `result` 和 `flash` 均为完整回执中 `task` 下的字段。
 
+## 只需复位或进入下载模式
+
+日志串口未识别时，主用户可在明确获准后按实际接线操作。先核实原板和槽位没有在途操作或占用，读取 `list_control_slots`，要求 `serial_slot_control=true`。用 `control_serial_slot` 传入当前 `revision`、串口控制器的 `controller_key` 和 `controller_connection_id`、整数 `slot`、`expected_serial` 和新 `request_id`。已绑定时核对 `serial_bindings` 唯一且 `controller_current=true`，沿用该条原板号。仅未绑定时板号填空字符串。固定接口另传该接口的 `port_connections`。接线有歧义就停止。
+
+`command="reset"` 只复位，`command="enter-download"` 只进入下载模式。控制器应答后另看启动串口或下载 USB，禁止凭槽位推断写入目标。若要核对待识别串口和原板号，可直接使用 `identify_board_at_control_slot`，已绑定的离线槽位另传原 `expected_serial`。它已包含进入下载模式的动作，无需先复位。以上操作都不写盘。
+
 ## 先选板，再选盘
 
 1. 用 `list_devices` 核对序列号、完整 key 和当前连接。板号不符、只知道 IP、同名或接线存疑时停下核对。不要从主机直开串口、调用本机 ADB 或使用项目配置里的密钥绕过 MCP。
@@ -18,6 +24,8 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 5. 仅在需要 NOR 备份或交互选择分区且 `nor_workspace_supported=true` 时使用 `read_device_storage`。K1 BootROM 必须传 `read_system=false`，只能读 NOR，无法用它查 eMMC。它可能在 `awaiting-selection` 保持占用。沿用该工作区任务做选择，或请求取消并等待终态，别另开写入任务。
 
 ## 在有序自测中整包刷写
+
+先确认发起入口。TitanX 个人设备或平台计划的多镜像使用有序的 `images[].imageUrl`。平台每次只发一份完整镜像，沿同一槽位预约逐项等待结果。先核对固件、系统包是否分别只写预期介质，防止后一个整包重复覆盖 NOR。逐项记录任务号、板号、USB 代次、介质、校验策略和复位结果。前一项结果不明时只查原号，后项失败不会撤回已写的内容。DeckLab 创建的个人用例计划应无镜像和版本绑定，发现附加镜像就停止。不要把平台的镜像列表传给本机刷机工具。
 
 仅在用户已授权整包写盘并指定目标时，将已准备的 `artifact_id`、明确的物理 `target_storage` 和 `verify` 放入 `run_test_plan` 的 `kind="flash"` 步骤。配套 NOR 固件单独填 `firmware_artifact_id`。URL 来源先下载并准备，计划不会接受临时凭证或自动选盘。预检不探测 USB，也不写盘。核对工位、每块板的连接、镜像摘要、盘与全部覆盖范围后，用原计划、各板 `review` 和新请求号启动，写盘还需 `confirm_flash=true`。工位在执行时才进入下载模式、核对板号与 USB 代次、预览并按原预览写盘。保留父任务和每个刷机子任务，按原号查明逐介质结果后才能处理未确认的写入。单独刷机继续用下述工具。
 

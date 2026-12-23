@@ -15,11 +15,12 @@ const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-package-update-br
 const baseline = '1.19.116', latest = '1.20.0';
 const fullPackageURL = platform === 'linux' ? 'https://updates.example.test/decklab_1.20.0_amd64.deb'
   : 'https://updates.example.test/decklab-1.20.0-windows-x64-setup.exe';
-const installs = [], access = [], checks = [], errors = [];
+const installs = [], preparations = [], access = [], checks = [], errors = [];
 const blockedTask = '0123456789abcdef01234567', taskReads = [];
 const notes = '## Release preview\n\n- **Verified changes**\n- `literal`\n\n[reference](https://docs.example.test/release)\n\n![sample](/inert-update-image)\n\n<i data-note>raw text</i>';
 let channel = 'nexus', checkStatus = 200, downloadURL = fullPackageURL;
 let holdInstall = false, deferredInstall, dropReply = false, blockPackage = false;
+let canPrepare = false;
 let accessOverride = {}, accessStatus = 200;
 const mime = new Map([['.html', 'text/html'], ['.js', 'text/javascript'], ['.mjs', 'text/javascript'],
   ['.css', 'text/css'], ['.svg', 'image/svg+xml'], ['.png', 'image/png'], ['.woff2', 'font/woff2']]);
@@ -44,7 +45,7 @@ const server = http.createServer(async (request, response) => {
     if (pathname === '/api/update-check') {
       const code = checkStatus;
       const result = code === 200 ? {current:baseline, latest, available:true, platform, channel,
-        local_install:true, package:{url:downloadURL}, notes,
+        local_install:true, local_prepare:canPrepare || undefined, package:{url:downloadURL}, notes,
         // Old stations can still publish an independent offer and diagnosis.
         web_update_status:'split-unavailable', web_component:{version:latest, size:123456, can_install:true}}
         : {error:code === 403 ? '当前客户端无权更新' : '更新服务暂时不可用'};
@@ -55,6 +56,20 @@ const server = http.createServer(async (request, response) => {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (body.prepare_version) {
+        assert.ok(canPrepare);
+        assert.deepEqual(body, {prepare_version:latest});
+        preparations.push(body);
+        packageStatus = 'preparing';
+        accessOverride = {};
+        if (dropReply) {
+          dropReply = false;
+          response.writeHead(200, {'Content-Type':'application/json', 'Content-Length':'80'});
+          response.write('{"ok":true,', () => response.destroy());
+          return;
+        }
+        return json(response, {ok:true, state:'prepare-started', version:latest});
+      }
       assert.deepEqual(body, {version:latest});
       if (blockPackage) {
         return json(response, {error:'存在设备操作占用或恢复保留，请先处理', blocking_task_id:blockedTask}, 423);
@@ -208,6 +223,10 @@ const server = http.createServer(async (request, response) => {
   await evaluate(element('decklab-version') + '.focus()');
   await press('decklab-version');
   await until(element('update-open-installer') + '?.checkVisibility()', 'whole-package update offer');
+  const prepareButton = element('update-prepare');
+  assert.equal(await evaluate(prepareButton + '.checkVisibility()'), false, 'older servers cannot offer preparation');
+  await press('update-prepare');
+  assert.equal(installs.length + preparations.length, 0, 'a hidden preparation action never installs');
   assert.equal(await evaluate('document.activeElement.id'), 'update-close', 'the focused close control survives the first offer');
   assert.equal(await evaluate('document.querySelectorAll("#update-title").length'), 1);
   const obsolete = 'document.querySelectorAll("#update-web,#update-rollback,#update-open-web,#update-web-status").length';
@@ -228,9 +247,11 @@ const server = http.createServer(async (request, response) => {
   await until(element('diagnostics-dialog') + '.open', 'original task details dialog');
   await press('diagnostics-close');
   blockPackage = false;
+  canPrepare = true;
   await press('decklab-version');
   const fullButton = element('update-open-installer');
   await until(fullButton + '.checkVisibility()', 'full package available after releasing the station');
+  assert.equal(await evaluate(prepareButton + '.checkVisibility()'), true);
   assert.equal(await evaluate('DeckLabUI.clientId'), initialClient);
   assert.equal(await evaluate(obsolete), 0);
   assert.equal(await evaluate(element('update-download') + '.href'), fullPackageURL);
@@ -373,11 +394,45 @@ const server = http.createServer(async (request, response) => {
   await until(`${progressButton}.textContent === '检查进度'`, 'follow the later attempt');
   await readAccess('', {update_install_failure:earlierFailure});
   assert.equal(await evaluate(fullButton + '.disabled'), true, 'stale failure cannot unlock a retry');
-  await readAccess('', {update_install_failure:{...earlierFailure,updated:101}});
+  await readAccess('', {update_install_failure:{...earlierFailure,updated:101,blocking_task_id:blockedTask}});
   await until(`!${fullButton}.disabled && /旧的失败回执/.test(${installStatus})`, 'new failure resolves the unconfirmed install');
+  await until(element('update-review-blocking-task') + '?.checkVisibility()', 'late refusal also links the blocker');
+  // Preparation is independent of the exclusive cutover. Losing the response
+  // and reloading the page must never upgrade it into an installation.
+  dropReply = true;
+  await evaluate(`${prepareButton}.click(); ${prepareButton}.click(); ${fullButton}.click()`);
+  await wait(() => preparations.length === 1, 'exactly one preparation');
+  await readAccess('preparing');
+  await until(`${fullButton}.disabled && /不会自动安装/.test(${installStatus})`, 'preparation keeps the installer disabled');
+  const preparingPage = await evaluate('DeckLabUI.clientId');
+  await rpc('Page.navigate', {url:address});
+  await until(`window.DeckLabUI && DeckLabUI.clientId !== ${JSON.stringify(preparingPage)} &&
+    ${element('decklab-version')}?.textContent === 'v${baseline}'`, 'reload during preparation');
+  await press('decklab-version');
+  await until(`${progressButton}.textContent === '检查进度' && /不会自动安装/.test(${installStatus})`, 'rejoin preparation');
+  await readAccess('prepared');
+  await until(`!${fullButton}.disabled && ${fullButton}.checkVisibility() && ${prepareButton}.disabled &&
+    /已准备好/.test(${installStatus})`, 'wait for a separate cutover request');
+  await press('update-close');
+  await press('decklab-version');
+  await until(`!${fullButton}.disabled && ${prepareButton}.disabled && /已准备好/.test(${installStatus})`, 'reopen a prepared update');
+  await screenshot('prepared.png');
+  assert.equal(installs.length, 3, 'preparation never posts an installation');
+  blockPackage = true;
+  await press('update-open-installer');
+  await until(element('update-review-blocking-task') + '?.checkVisibility()', 'a task started after preparation blocks cutover');
+  assert.equal(installs.length, 3);
+  assert.equal(preparations.length, 1);
+  blockPackage = false;
+  await press('update-open-installer');
+  await wait(() => installs.length === 4, 'manual cutover after the task is clear');
+  await readAccess('prepared');
+  assert.equal(await evaluate(fullButton + '.disabled'), true, 'a preparation receipt cannot finish a cutover');
+  await readAccess('installed');
+  await until(`/更新已安装/.test(${installStatus})`, 'manual installation after preparation');
   assert.deepEqual(errors, []);
-  fs.writeFileSync(path.join(evidence, 'acceptance.json'), JSON.stringify({platform, checks, installs, access, lostReplyRecovered:true, markdown:{preloadedByShell:eager,beforeOffer,afterOffer:1},
-    browser:(await rpc('Browser.getVersion')).product, screenshots:['choices.png','access-denied.png','refresh.png']}, null, 2) + '\n');
+  fs.writeFileSync(path.join(evidence, 'acceptance.json'), JSON.stringify({platform, checks, preparations, installs, access, lostReplyRecovered:true, markdown:{preloadedByShell:eager,beforeOffer,afterOffer:1},
+    browser:(await rpc('Browser.getVersion')).product, screenshots:['choices.png','access-denied.png','refresh.png','prepared.png']}, null, 2) + '\n');
   console.log(`ok - Chromium validates ${platform} package updates, stale offers and interrupted installer responses`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
   if (socket) socket.close();

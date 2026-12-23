@@ -128,14 +128,27 @@ func (s *Session) IdentifySlots(ctx context.Context, args Object, batch bool) (O
 			body[k] = args[k]
 		}
 		scan, controller, conn := str(args, "scan"), str(args, "controller_key"), str(args, "controller_connection_id")
-		if scan != "" && slotKey.MatchString(str(args, "slot")) && controller == "" && conn == "" {
+		if scan != "" && slotKey.MatchString(str(args, "slot")) && controller == "" && conn == "" && !has(args, "expected_serial") {
 			body["action"], body["scan"] = "identify-slot", scan
 		} else if n, e := integer(args, "slot", -1, 0, 3); e == nil && n >= 0 && scan == "" && controller != "" && conn != "" {
 			body["action"], body["controller_key"], body["controller_connection_id"] = "identify-serial-slot", controller, conn
+			if has(args, "expected_serial") {
+				if _, ok := args["expected_serial"].(string); !ok {
+					return nil, errors.New("expected_serial must match the saved slot assignment")
+				}
+				body["expected_serial"] = args["expected_serial"]
+			}
 		} else {
 			return nil, errors.New("Use a live scan and slot key or a serial controller and slot number")
 		}
 	}
+	return s.submitSlot(ctx, path, body, verify)
+}
+
+// A failed response can arrive after a physical button press. Never submit
+// again to obtain a receipt. Only query the original owner and request ID.
+func (s *Session) submitSlot(ctx context.Context, path string, body Object, verify func(Object) (Object, error)) (Object, error) {
+	id := str(body, "request_id")
 	reply, _, f := s.command(ctx, path, body)
 	if f != nil && (f.Rejected || !f.Attempted) {
 		return nil, f
@@ -145,7 +158,7 @@ func (s *Session) IdentifySlots(ctx context.Context, args Object, batch bool) (O
 			return out, nil
 		}
 	}
-	reply, f = lookup()
+	reply, f = s.read(ctx, "/api/task", taskQuery("", id, s.actor, ""))
 	if f != nil {
 		return nil, unconfirmed(id, "", f)
 	}

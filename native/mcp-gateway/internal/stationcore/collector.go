@@ -172,7 +172,7 @@ type attachment struct {
 	roundTrip            serialRoundTrip
 	captures             *captureHistory
 	rescueNote           atomic.Pointer[string]
-	restoredSSH          atomic.Pointer[restoredSSHLink]
+	verifiedSSH          atomic.Pointer[verifiedSSHLink]
 	pause                boardPause
 	echo                 *echoWatch
 	controller           *controllerProbe
@@ -214,6 +214,7 @@ type attachment struct {
 	// don't have a durable task until after opening.
 	channelAdmission  sync.Mutex
 	lastTerminalInput time.Time // protected by write, scoped to this connection
+	turnPending       *int64    // same lock, last typed setup without a confirmed reply
 	// The reader, private capture and board switch serialize on dispatch. One line
 	// descriptor is transferred between consecutive attachment generations.
 	dispatch     sync.Mutex

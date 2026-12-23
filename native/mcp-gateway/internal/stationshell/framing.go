@@ -28,6 +28,13 @@ func frameParts(script, nonce string) (string, string) {
 	return begin, end
 }
 
+// HealthLine is deliberately a single line. A terminal that echoes
+// input has to finish echoing the whole probe before Enter.
+func HealthLine(nonce string) string {
+	begin, end := frameParts(":", nonce)
+	return begin + "; " + end
+}
+
 // ProbePayload is data until the sender verifies the copy held by the
 // remote shell. A missing quote or newline must not expose pieces of a
 // probe as standalone shell commands. POSIX printf %b needs no extra tool.
@@ -70,6 +77,10 @@ func ProbePayload(script, nonce string) string {
 }
 
 const RunProbe = `eval "$(printf '%b' "$__decklab_command")"; unset __decklab_command`
+
+// RunTransfer consumes only the encoded, acknowledged input frame. Its
+// scratch variable must not collide with the command it precedes.
+const RunTransfer = `eval "$(printf '%b' "$__decklab_transfer")"; unset __decklab_transfer`
 
 func Frame(script, nonce, newline string, transfer bool) string {
 	begin, end := frameParts(script, nonce)

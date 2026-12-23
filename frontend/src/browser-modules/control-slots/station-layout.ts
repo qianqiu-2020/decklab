@@ -1,40 +1,24 @@
+import {readRack, type RackPreferences} from './rack-storage';
 import {boardTypes, defaults, musePiPro, rackBoards, type RackLayout, type BoardType} from './station-plan';
 const {h} = window.preact;
 
-const storageKey = 'decklab.u4f.layout.v1';
 export const mixedBays: RackLayout['bays'] = ['Pico','CoM260','Pico',musePiPro];
 export const layerNames = ['全部','第 1 层','第 2 层','第 3 层','第 4 层'];
 export const port = (n: number) => String(n).padStart(2,'0');
 export const bayPorts = (layer: number) => 'OTG '+port(2*layer-1)+' · UART '+port(2*layer)+' · LAN '+layer;
 type Boards = ReturnType<typeof rackBoards>;
 
-function readRack(): RackLayout {
-  try {
-    const {bays, acrylic, slot0} = JSON.parse(localStorage.getItem(storageKey) || '{}');
-    if (Array.isArray(bays) && bays.length === 4 && bays.every(b => boardTypes.includes(b)) &&
-        Array.isArray(acrylic) && acrylic.length === 4 && acrylic.every(v => typeof v === 'boolean') &&
-        Number.isInteger(slot0) && slot0 >= 0 && slot0 <= 4 && bays[slot0-1] !== 'empty') {
-      return {bays, acrylic, slot0};
-    }
-  } catch { /* A blocked or corrupt browser store must not prevent wiring. */ }
-  return {bays:defaults.bays, acrylic:defaults.acrylic, slot0:0};
-}
-
-export function diagramLayer({bays, slot0}: RackLayout, focus: number) {
-  const custom = slot0 !== 0 || bays.some((board,i) => board !== defaults.bays[i]);
-  return focus || (custom ? bays.findIndex(b => b !== 'empty')+1 : 0) || undefined;
+export function firstDiagramBay({bays}: RackLayout) {
+  return bays.findIndex(board => board !== 'empty') + 1;
 }
 
 // The wiring and assembly tabs can be opened directly from the access step,
 // without mounting the 3D viewer first.
-export function initialRackPlan() {
-  const plan = {...defaults, ...readRack(), focus:0, detail:false, chosen:50};
-  return {plan, diagramBay:diagramLayer(plan, plan.focus)};
-}
-
-export function saveRack({bays, acrylic, slot0}: RackLayout) {
-  try { localStorage.setItem(storageKey, JSON.stringify({bays, acrylic, slot0})); }
-  catch { /* The current guide can still keep its working copy. */ }
+export function initialRackPlan(snapshot?: RackPreferences) {
+  const saved = readRack(snapshot);
+  const plan = {...defaults, ...saved, focus:0, detail:false, chosen:50};
+  // An unconfigured station can still default to console-only after discovery.
+  return {plan, diagramBay:saved ? firstDiagramBay(saved) : undefined};
 }
 
 export function trayNote() {

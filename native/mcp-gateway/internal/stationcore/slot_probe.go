@@ -117,7 +117,8 @@ func (a *slotAttempt) observation(j *job, reader *eepromAttempt, sn string) (jso
 		id["status"] = "placeholder"
 		return nil, problem(409, "板载序列号是占位值，请先初始化板卡身份")
 	}
-	if a.probed != "" && a.probed != sn || a.plan.admission.Verify && sn != a.plan.admission.PriorSerial {
+	slot := a.plan.admission
+	if a.probed != "" && a.probed != sn || (slot.Verify || slot.Provider == espProvider && slot.PriorSerial != "") && sn != slot.PriorSerial {
 		id["status"] = "mismatch"
 		return nil, problem(409, "最终下载连接的 EEPROM 身份不一致，未关联串口")
 	}

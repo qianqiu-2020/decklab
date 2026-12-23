@@ -62,7 +62,15 @@ type parallelTerminalAudit struct {
 }
 
 func (a *terminalInputAudit) admitRecord(ctx context.Context, req terminalInputAuditRequest) (terminalShardWork, error) {
-	if !a.writeShards || req.Action != "record" || req.SID != "serial" || req.AuditKey == "" || !validTerminalAuditRequest(req) {
+	// The inherited parallel protocol only accepts serial records.
+	if req.SID != "serial" {
+		return terminalShardWork{}, terminalAuditInvalid
+	}
+	return a.admitPreparedRecord(ctx, req)
+}
+
+func (a *terminalInputAudit) admitPreparedRecord(ctx context.Context, req terminalInputAuditRequest) (terminalShardWork, error) {
+	if !a.writeShards || req.Action != "record" || req.AuditKey == "" || !validTerminalAuditRequest(req) {
 		return terminalShardWork{}, terminalAuditInvalid
 	}
 	key, err := a.establishedRecordKey(ctx, req)

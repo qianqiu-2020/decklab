@@ -304,7 +304,7 @@ func readFlashTarget(ctx context.Context, db *sql.Conn, req flashObservationRequ
 	return flashObservationReply{Target: &row}, nil
 }
 
-func readFlashObservations(ctx context.Context, db *sql.Conn, presence bool) (flashObservationReply, error) {
+func readFlashObservations(ctx context.Context, db journalReader, presence bool) (flashObservationReply, error) {
 	// Preserve offline targets that can still be acted on in task history.
 	query := "SELECT " + flashObservedColumns + ` FROM flash_targets f
 		WHERE EXISTS (SELECT 1 FROM task_flash_targets x JOIN tasks t ON t.id=x.task_id WHERE x.target_id=f.id

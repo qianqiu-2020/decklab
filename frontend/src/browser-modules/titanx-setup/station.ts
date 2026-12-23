@@ -1,3 +1,8 @@
+import {requestWiring} from '../control-slots/client';
+import type {Inventory} from '../control-slots/model';
+import {initialRackPlan} from '../control-slots/station-layout';
+import {positions, type Position} from './slots';
+
 export type DesktopAccess = 'allowed' | 'disabled' | 'unconfigured';
 export interface Candidate {
   serial: string;
@@ -7,6 +12,9 @@ export interface Candidate {
   desktop_access?: DesktopAccess;
   management_mode?: string;
   identity_status?: string;
+  usb_path?: string;
+  usb_kind?: 'adb' | 'serial';
+  position?: Position;
 }
 interface WorkerStatus {
   personal_supported?: boolean;
@@ -48,6 +56,7 @@ export interface StationStatus extends WorkerStatus {
   boards?: Candidate[];
   available_boards?: Candidate[];
   next_slot?: number | null;
+  custom_slot_supported?: boolean;
 }
 export type Status = InitializeStatus | StationStatus | {component: ComponentStatus};
 export type InitialConfiguration = {
@@ -63,7 +72,7 @@ export type InitialConfiguration = {
 };
 
 export type StationChange =
-  | {action: 'add-board'; node_id: string; serial: string; slot: number}
+  | {action: 'add-board'; node_id: string; serial: string; slot: number; custom_slot?: true}
   | {action: 'maintain'; operation: 'pause' | 'resume'; slot: string; serial: string}
   | {action: 'maintain'; operation: 'disconnect'}
   | {action: 'maintain'; operation: 'connection'; connection: Record<string, string | boolean>};
@@ -102,6 +111,21 @@ export async function status(fetcher: typeof fetch, signal: AbortSignal) {
       const allocated = new Set(Object.values(result.slots));
       result.available_boards = confirmed(result.available_boards).filter(row =>
         !allocated.has(row.serial) && (!result.boards || result.boards.some(board => board.serial === row.serial)));
+    }
+  }
+  if (result.boards?.length && result.personal_supported !== false) {
+    // Optional local hints. Older stations and restricted callers can still
+    // use board serials. Never send credentials to the wiring endpoint.
+    try {
+      const wiring = await requestWiring<Inventory>(fetcher, {action:'list'},
+        AbortSignal.any([signal, AbortSignal.timeout(2000)]));
+      const hints = positions(wiring, initialRackPlan(wiring).plan);
+      for (const board of result.boards) board.position = hints.get(board.serial);
+      if (result.configured) {
+        for (const board of result.available_boards || []) board.position = hints.get(board.serial);
+      }
+    } catch (error) {
+      if (signal.aborted) throw error;
     }
   }
   return result;

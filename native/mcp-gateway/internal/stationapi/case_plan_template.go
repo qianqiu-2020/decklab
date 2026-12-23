@@ -125,32 +125,6 @@ func (o releaseOptions) selection(idx *stationcases.ReleaseIndex) ([]string, err
 	return ids, nil
 }
 
-// Only explicit, active labels prove eligibility for Debian-specific cases.
-// Shared board smoke checks retain their original chip project. During a
-// staged migration, use the old chip only when explicitly present.
-func releaseProject(item Object, chip string, dedicated bool) (string, error) {
-	invalid := errors.New("请核对当前已评审用例的显式项目和板型")
-	if dedicated && item["projects_explicit"] != true {
-		return "", invalid
-	}
-	codes := map[string]bool{}
-	for _, v := range list(item, "projects") {
-		p, _ := v.(Object)
-		code := str(p, "code")
-		if !stationcases.ValidProjectCode(code) || codes[code] {
-			return "", invalid
-		}
-		codes[code] = true
-	}
-	if dedicated && codes["Debian-"+chip] {
-		return "Debian-" + chip, nil
-	}
-	if codes[chip] {
-		return chip, nil
-	}
-	return "", invalid
-}
-
 func (s *Session) releaseStep(ctx context.Context, a Attachment, o releaseOptions, row stationcases.ReleaseCheck, rev string) (CaseStep, string, error) {
 	ref := row.Reference(o.chip)
 	if ref == nil {
@@ -183,7 +157,7 @@ func (s *Session) releaseStep(ctx context.Context, a Attachment, o releaseOption
 		ref.Target != "desktop" && (item["execution_mode"] != "script" || item["script_sha256"] != ref.SHA) {
 		return step, "", errors.New("团队用例的授权、执行位置、评审或内容摘要与发版清单不一致")
 	}
-	project, err := releaseProject(item, o.chip, ref.Target != "board")
+	project, err := row.Project(o.chip, item)
 	if step.Kind == "titanx" {
 		step.Project = project
 	}
@@ -200,6 +174,9 @@ func (s *Session) ReleaseTemplate(ctx context.Context, a Attachment, opts Object
 	o, err := parseReleaseOptions(opts)
 	if err != nil {
 		return nil, err
+	}
+	if !a.releaseBoard(o.chip) {
+		return nil, errors.New("所选芯片与当前连接的实板型号不符，或尚未完成板卡识别")
 	}
 	ids, err := o.selection(idx)
 	if err != nil {
@@ -275,4 +252,14 @@ func (s *Session) ReleaseTemplate(ctx context.Context, a Attachment, opts Object
 		return nil, err
 	}
 	return Object{"key": a.Key, "serial": a.Serial, "connection_id": a.Connection, "template_id": idx.ID, "chip": o.chip, "suite": o.suite, "coverage": coverage, "plan": plan}, nil
+}
+
+// The directory is selected again by the server. Template input cannot
+// supply a model, and a label or a device name is not identity evidence.
+func (a Attachment) releaseBoard(chip string) bool {
+	info := obj(a.Row, "info")
+	return !a.RegistryDegraded() && a.Serial != "" && a.Connection != "" && a.Row["alive"] == true &&
+		a.Row["management_mode"] != "port" && a.Row["key"] == a.Key && a.Row["serial"] == a.Serial &&
+		a.Row["connection_id"] == a.Connection && (info["serial"] == nil || info["serial"] == a.Serial) &&
+		stationcases.ReleaseBoard(str(info, "model"), chip)
 }

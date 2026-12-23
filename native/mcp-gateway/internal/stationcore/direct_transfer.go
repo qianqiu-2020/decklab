@@ -27,10 +27,16 @@ type directTransfer struct {
 }
 
 func (c console) transferLink() stationtransfer.Link {
+	blocked := false
 	return stationtransfer.Link{Eval: func(ctx context.Context, script string, timeout time.Duration) (string, error) {
+		if blocked {
+			return "", problem(409, "serial transfer frame unconfirmed")
+		}
 		cc := c
 		cc.ctx = ctx
 		reply, e := cc.run(script, timeout, true, nil, nil)
+		// A verification or abort must never enter a pending receiver.
+		blocked = c.turns && e != nil
 		if errors.Is(e, context.DeadlineExceeded) && ctx.Err() == nil {
 			return "", problem(502, "serial transfer acknowledgement timed out")
 		}

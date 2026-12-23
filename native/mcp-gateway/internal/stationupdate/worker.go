@@ -19,7 +19,20 @@ import (
 	"decklab/mcp-gateway/internal/stationrelease"
 )
 
-type request struct{ kind, version string }
+type request struct {
+	kind, version string
+	prepare       bool
+}
+
+func inProgress(state string) bool {
+	return state == "preparing" || state == "downloading" || state == "installing"
+}
+func (r request) initial() string {
+	if r.prepare {
+		return "preparing"
+	}
+	return "downloading"
+}
 
 func parse(line string) (request, error) {
 	var r request
@@ -30,6 +43,8 @@ func parse(line string) (request, error) {
 	case 2:
 		r.kind, r.version = parts[0], parts[1]
 		switch r.kind {
+		case "prepare":
+			r.kind, r.prepare = "", true
 		case "desktop", "titanx":
 		default:
 			return request{}, errInput
@@ -46,11 +61,21 @@ func (r request) line() string {
 	text := r.version
 	if r.kind != "" {
 		text = r.kind + " " + text
+	} else if r.prepare {
+		text = "prepare " + text
 	}
 	return text
 }
 func (s *Service) Request(ctx context.Context, kind, version string) error {
-	req := request{kind, version}
+	return s.request(ctx, request{kind: kind, version: version})
+}
+func (s *Service) Prepare(ctx context.Context, version string) error {
+	if s.cache == "" {
+		return errUnavailable
+	}
+	return s.request(ctx, request{version: version, prepare: true})
+}
+func (s *Service) request(ctx context.Context, req request) error {
 	if parsed, e := parse(req.line()); e != nil || parsed != req {
 		return errInput
 	}
@@ -58,10 +83,10 @@ func (s *Service) Request(ctx context.Context, kind, version string) error {
 		return errUnavailable
 	}
 	m := child(s.Receipt(false), "update_install_status")
-	if m["state"] == "downloading" || m["state"] == "installing" {
+	if inProgress(get(m, "state")) {
 		return errBusy
 	}
-	if kind != "" && (version != s.Version || !s.Needed(kind)) {
+	if req.kind != "" && (req.version != s.Version || !s.Needed(req.kind)) {
 		return errComponent
 	}
 	return s.submit(ctx, req)
@@ -82,12 +107,15 @@ func (s *Service) submitLinux(ctx context.Context, req request) error {
 		return e
 	}
 	defer c.Close()
-	if _, e = io.WriteString(c, req.line()+"\n"); e != nil {
+	if n, err := io.WriteString(c, req.line()+"\n"); err != nil {
+		if n > 0 {
+			return ErrUnconfirmed
+		}
 		return errUnavailable
 	}
 	reply, e := bufio.NewReader(io.LimitReader(c, 32)).ReadString('\n')
 	if e != nil || reply != "accepted\n" {
-		return errors.New("未收到更新回执，请先检查安装状态")
+		return ErrUnconfirmed
 	}
 	return nil
 }
@@ -109,15 +137,26 @@ func (s *Service) serve(ctx context.Context, c net.Conn) error {
 	})
 }
 func (s *Service) install(ctx context.Context, req request, ack func()) error {
-	if e := s.record(req, "downloading", nil); e != nil {
+	if e := s.record(req, req.initial(), nil); e != nil {
 		return e
 	}
 	ack()
+	return s.finish(ctx, req)
+}
+
+func (s *Service) finish(ctx context.Context, req request) error {
 	mark := func() error { return s.record(req, "installing", nil) }
 	if e := s.installPackages(ctx, req, mark, true); e != nil {
 		return errors.Join(e, s.record(req, "failed", e))
 	}
-	return s.record(req, "installed", nil)
+	if req.prepare {
+		return s.record(req, "prepared", nil)
+	}
+	err := s.record(req, "installed", nil)
+	if req.kind == "" {
+		s.prunePrepared(nil)
+	}
+	return err
 }
 
 type command func(context.Context, string, ...string) (string, error)
@@ -184,6 +223,15 @@ func nativeAgentIdle(ctx context.Context, socket string, pid int) bool {
 		return false
 	}
 	defer resp.Body.Close()
+	return AgentIdleReply(resp, pid)
+}
+
+// The Linux updater and Windows supervisor must both confirm the expected
+// Agent process. An old or incomplete health response cannot authorize a stop.
+func AgentIdleReply(resp *http.Response, pid int) bool {
+	if pid <= 0 {
+		return false
+	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 1025))
 	if err != nil || len(b) > 1024 || resp.StatusCode != http.StatusOK {
 		return false
@@ -204,7 +252,7 @@ func (s *Service) lease(ctx context.Context) (net.Conn, error) {
 	if e != nil {
 		return nil, e
 	}
-	denied := errors.New("采集器仍在使用，请结束任务或释放占用后重试")
+	denied := UpdateBlocker(nil)
 	if _, e = io.WriteString(c, "GET /api/local-update-lease HTTP/1.0\r\n\r\n"); e != nil {
 		c.Close()
 		return nil, denied
@@ -216,8 +264,12 @@ func (s *Service) lease(ctx context.Context) (net.Conn, error) {
 	}
 	b, e := io.ReadAll(io.LimitReader(reply.Body, 4096))
 	reply.Body.Close()
-	if e != nil || reply.StatusCode != 200 || decode(b)["ok"] != true {
+	result := decode(b)
+	if e != nil || reply.StatusCode != 200 || result["ok"] != true {
 		c.Close()
+		if e == nil && reply.StatusCode == http.StatusLocked {
+			return nil, UpdateBlocker(result)
+		}
 		return nil, denied
 	}
 	check, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -235,12 +287,19 @@ func (s *Service) installPackages(ctx context.Context, req request, mark func() 
 		return e
 	}
 	if s.Platform == "windows" {
+		if req.prepare {
+			return s.prepareWindows(ctx, req, p)
+		}
 		return s.installWindows(ctx, req, p, mark, online)
 	}
 	return s.installDeb(ctx, req, p, mark, online)
 }
 
 func (s *Service) installDeb(ctx context.Context, req request, p packages, mark func() error, lease bool) error {
+	if req.prepare && (!lease || req.kind != "") {
+		return errInput
+	}
+	onlinePackage := lease && req.kind == ""
 	base := "decklab"
 	if s.thin {
 		base += "-station"
@@ -289,7 +348,7 @@ func (s *Service) installDeb(ctx context.Context, req request, p packages, mark 
 		if item.Name != name+"_"+req.version+"_amd64.deb" || name == "decklab-titanx" && edition != "internal" {
 			return errVersion
 		}
-		path, e := p.download(ctx, dir, item)
+		path, e := s.downloadPackage(ctx, dir, p, item, onlinePackage)
 		if e != nil {
 			return e
 		}
@@ -301,15 +360,30 @@ func (s *Service) installDeb(ctx context.Context, req request, p packages, mark 
 		}
 		files = append(files, path)
 	}
+	if onlinePackage && len(files) == 1 {
+		// Keep dependency downloads outside the collector and Agent gates.
+		// A changed migration plan must pass the same checks at cutover.
+		if e = s.aptDeb(ctx, files[0], migrate, "--download-only"); e != nil {
+			return e
+		}
+	}
+	if req.prepare {
+		return s.savePrepared(dir, items)
+	}
+	// The Agent checks this state before admitting writes. Publish it before
+	// probing for idle so the probe cannot race another Agent request.
 	if e = mark(); e != nil {
 		return e
 	}
-	if lease && req.kind == "" {
+	if onlinePackage {
 		c, e := s.lease(ctx)
 		if e != nil {
 			return e
 		}
 		defer c.Close()
+		if len(files) == 1 {
+			return s.aptDeb(ctx, files[0], migrate, "--no-download")
+		}
 	}
 	return s.applyDeb(ctx, files, migrate)
 }
@@ -318,10 +392,14 @@ func (s *Service) applyDeb(ctx context.Context, files []string, migrate bool) er
 		_, e := s.run(ctx, "/usr/bin/dpkg", append([]string{"-i"}, files...)...)
 		return e
 	}
+	return s.aptDeb(ctx, files[0], migrate)
+}
+
+func (s *Service) aptDeb(ctx context.Context, file string, migrate bool, options ...string) error {
 	apt := []string{"-y", "--no-remove", "--no-install-recommends", "-o", "Dpkg::Options::=--force-confold"}
 	if migrate {
 		apt[1] = "--no-purge"
-		plan, e := s.run(ctx, "/usr/bin/apt-get", append(apt, "-s", "install", files[0])...)
+		plan, e := s.run(ctx, "/usr/bin/apt-get", append(apt, "-s", "install", file)...)
 		if e != nil {
 			return e
 		}
@@ -354,6 +432,7 @@ func (s *Service) applyDeb(ctx context.Context, files []string, migrate bool) er
 			return unsafe
 		}
 	}
-	_, e := s.run(ctx, "/usr/bin/apt-get", append(apt, "install", files[0])...)
+	apt = append(apt, options...)
+	_, e := s.run(ctx, "/usr/bin/apt-get", append(apt, "install", file)...)
 	return e
 }

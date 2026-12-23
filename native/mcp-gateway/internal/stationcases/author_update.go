@@ -30,7 +30,7 @@ func (p *Platform) updateDefinition(ctx context.Context, d object) (object, erro
 	}
 
 	raw, err := p.tool(ctx, "getCase", object{"caseCode": code})
-	snapshot, _, parseErr := definitionSnapshot(code, raw)
+	snapshot, _, parseErr := p.definitionSnapshot(ctx, code, raw)
 	if err != nil || parseErr != nil || snapshot["revision"] != revision {
 		return nil, &Error{409, "用例或草稿已变化，或无法核对当前版本。请重新读取用例再修改"}
 	}

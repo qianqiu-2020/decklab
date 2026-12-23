@@ -35,7 +35,7 @@ interface Binding {
   origin?: string;
   suspended_on?: string;
 }
-interface WiringReply {bindings?: Binding[]; serial_bindings?: Binding[]}
+interface WiringReply {bindings?: Binding[]; serial_bindings?: Binding[]; serial_slot_control?: boolean}
 interface CapabilityReply {features?: {usb_only_download?: boolean}}
 
 export interface BoundBoard {
@@ -112,7 +112,7 @@ export interface BoundBoardsOptions {
   targetSerial(): string | undefined;
   degraded?(): boolean;
   openPendingPorts?(hint: string): void;
-  openWiring?(binding: NetworkBinding): void;
+  openWiring?(binding?: NetworkBinding | {controlOnly:true}): void;
   dialogOpen(): boolean;
   entryOpen(includeBusy?: boolean): boolean;
   status(message: string, error?: boolean): void;
@@ -129,7 +129,7 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
   const host = options.byId('fl-bound-boards');
   let rows: BoundBoard[] = [];
   let loaded = false, loading = false, loadError = '';
-  let usbOnlySupported = false, degraded = false;
+  let usbOnlySupported = false, slotControl = false, degraded = false;
   let activeSerial = '', activeTask: USBOnlyTask | null = null;
   let wiringChanged = false;
   const receipt = options.byId('fl-bound-run');
@@ -164,7 +164,7 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
   }
 
   function signature() {
-    return JSON.stringify([loaded, loading, loadError, degraded, usbOnlySupported, activeSerial,
+    return JSON.stringify([loaded, loading, loadError, degraded, usbOnlySupported, slotControl, activeSerial,
       missingPort?.serial, lastError, lastNotice, lastTask,
       activeTask?.progress?.phase, activeTask?.progress?.done, activeTask?.progress?.total, activeTask?.id,
       rows.map(row => [row.serial, row.label, row.portAlias, row.portPath, row.slot, row.live, row.network, row.controllerKey, row.suspended, currentTarget(row)])]);
@@ -245,8 +245,12 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
         h('td', null, row.live ? tr('串口在线') : tr('只有 USB')),
         h('td', null, action(row))))) : null;
     render(h('div', null,
-      h('div', {class:'fl-board-heading'},
+      h('div', {class:'fl-board-heading fl-bound-heading'},
         h('h3', {id:'fl-bound-boards-title'}, tr('已绑定的板卡')),
+        slotControl && options.openWiring && h('button', {type:'button', class:'fl-slot-control', disabled:loading || degraded || !!activeSerial,
+          onClick:() => {
+            if (available() && !loading && !degraded && slotControl && !activeSerial) options.openWiring?.({controlOnly:true});
+          }}, tr('按槽位复位或进入下载模式')),
         h('button', {type:'button', disabled:loading || !!activeSerial, onClick:() => { void load(true); }},
           tr('刷新列表'))),
       h('p', {class:'fl-hint'},
@@ -284,6 +288,7 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
     loading = false;
     loaded = true;
     usbOnlySupported = features.status === 'fulfilled' && features.value.features?.usb_only_download === true;
+    slotControl = wiring.status === 'fulfilled' && wiring.value.serial_slot_control === true && devices.status === 'fulfilled';
     const errors = [];
     if (devices.status === 'rejected') errors.push(tr('读取设备列表失败：') + errorText(devices.reason));
     if (wiring.status === 'rejected') errors.push(tr('读取槽位绑定失败：') + errorText(wiring.reason));
@@ -323,7 +328,7 @@ export function mountBoundBoards(options: BoundBoardsOptions) {
   function reset() {
     generation++;
     adopting = missingPort = undefined;
-    shown = loading = false;
+    shown = loading = slotControl = false;
     // Visibility never cancels a hardware operation already sent.
     lastError = lastNotice = lastTask = painted = '';
     if (!options.isOwner()) receipt.hidden = true;

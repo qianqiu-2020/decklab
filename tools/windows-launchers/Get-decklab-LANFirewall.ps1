@@ -42,18 +42,34 @@ function Get-PortStatus($Rules, [string]$Exe, [int]$Number, [int]$Profile, [bool
     return 'Missing'
 }
 
+# A wildcard listener includes virtual adapters and both IP families. Retain
+# profiles reported by either Windows API, including during network changes.
+function Get-DeckLabActiveProfiles([int]$CurrentProfileTypes, $Connections) {
+    if ($CurrentProfileTypes -lt 1 -or $CurrentProfileTypes -gt 7) {
+        throw 'Unknown Windows firewall profile mask.'
+    }
+    $mask = $CurrentProfileTypes
+    $active = $false
+    $states = @('Disconnected','NoTraffic','Subnet','LocalNetwork','Internet')
+    foreach ($connection in $Connections) {
+        $ipv4 = [string]$connection.IPv4Connectivity
+        $ipv6 = [string]$connection.IPv6Connectivity
+        if ($ipv4 -notin $states -or $ipv6 -notin $states) { throw 'Unknown network connectivity.' }
+        if ($ipv4 -eq 'Disconnected' -and $ipv6 -eq 'Disconnected') { continue }
+        $category = @{DomainAuthenticated=1; Private=2; Public=4}[[string]$connection.NetworkCategory]
+        if (!$category) { throw 'Unknown network category.' }
+        $mask = $mask -bor $category
+        $active = $true
+    }
+    if (!$active) { throw 'No active Windows network profile.' }
+    return $mask
+}
+
 if ($MyInvocation.InvocationName -ne '.') {
     $ErrorActionPreference = 'Stop'
     $policy = New-Object -ComObject HNetCfg.FwPolicy2
-    $mask = 0
-    $adapters = @(Get-NetAdapter -Physical | Where-Object Status -eq 'Up')
-    foreach ($connection in Get-NetConnectionProfile) {
-        if ($connection.InterfaceIndex -in $adapters.ifIndex) {
-            $mask = $mask -bor @{DomainAuthenticated=1; Private=2; Public=4}[[string]$connection.NetworkCategory]
-        }
-    }
-    if (!$mask) { $mask = $policy.CurrentProfileTypes }
-    if (!$mask) { throw 'No active Windows network profile.' }
+    $connections = @(Get-NetConnectionProfile -ErrorAction Stop)
+    $mask = Get-DeckLabActiveProfiles $policy.CurrentProfileTypes $connections
     $rules = @($policy.Rules | Where-Object { $_.Enabled -and $_.Direction -eq 1 })
     foreach ($profile in 1,2,4) {
         if (!($mask -band $profile)) { continue }

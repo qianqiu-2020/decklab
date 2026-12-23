@@ -14,6 +14,10 @@ HTTP 默认端口为 8898，HTTPS 默认端口为 8443。两者使用同一监�
 
 ## Web settings, export and import
 
+Forgot the workstation administrator password? Follow the local reset instructions for
+[Ubuntu](../operations/install-linux.md#忘记管理员密码) or [Windows](../operations/install-windows.md#忘记管理员密码).
+The HTTP and HTTPS listeners use the same administrator password.
+
 Open **系统配置 / System settings** using the primary Web credential. Choose
 **Access & sharing**, **Serial & login**, **Flashing & wiring**, or **Logs & files**
 for routine changes. **Device preferences** contains bulk labels and port probes.

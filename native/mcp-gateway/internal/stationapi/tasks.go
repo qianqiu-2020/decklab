@@ -264,6 +264,12 @@ func active(task Object) bool { return task["state"] == "queued" || task["state"
 
 var flashFields = []string{"verify_result", "prepared_target_generation", "recovery_required", "storage_writes", "serial_evidence", "failure", "write_result", "steps_completed", "last_step", "steps_truncated", "script_truncated"}
 
+func compactEnvironment(dst, src Object) {
+	if env := obj(src, "environment"); env != nil {
+		dst["environment"] = fields(env, []string{"chip", "debian", "gnome", "boot_id", "medium", "memtester"})
+	}
+}
+
 func taskView(result Object, compact bool) Object {
 	task := obj(result, "task")
 	flash := obj(task, "flash")
@@ -287,6 +293,14 @@ func taskView(result Object, compact bool) Object {
 					continue
 				}
 				entry := fields(step, []string{"step", "kind", "case_id", "case_code", "state", "platform_created", "platform_task_id", "completed_rounds", "total_rounds", "stage", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session", "dispatch_check", "directory_retries", "temporary_role", "temporary_stopped", "upload_task_id", "release_pending"})
+				if has(step, "release_check") {
+					for _, k := range []string{"project", "chip", "release_check", "required_system", "required_medium"} {
+						if has(step, k) {
+							entry[k] = step[k]
+						}
+					}
+					compactEnvironment(entry, step)
+				}
 				if step["kind"] == "pc" {
 					for _, k := range []string{"release_pending", "exit_code", "target", "script_sha256", "script_channels", "revision"} {
 						if has(step, k) {
@@ -329,7 +343,8 @@ func taskView(result Object, compact bool) Object {
 		}
 	}
 	if (task["kind"] == "team-plan" || task["kind"] == "board-test") && data["source"] == "titanx" {
-		summary = fields(data, []string{"source", "case_id", "case_name", "case_code", "platform_created", "platform_task_id", "completed_rounds", "total_rounds", "target", "execution_mode", "script_sha256", "visual_sha256"})
+		summary = fields(data, []string{"source", "case_id", "case_name", "case_code", "project", "platform_created", "platform_task_id", "completed_rounds", "total_rounds", "target", "execution_mode", "script_sha256", "visual_sha256"})
+		compactEnvironment(summary, data)
 	}
 	copyReceiptStatus(summary, data, data["source"] == "titanx")
 	copyCommandStatus(summary, data)

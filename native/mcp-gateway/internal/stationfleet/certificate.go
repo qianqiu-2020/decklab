@@ -126,8 +126,15 @@ func (m manager) load(identity [2]string) *Certificate {
 	c, _ := verifyCertificate(r, material, m.port)
 	return c
 }
+
+// UsesCenterCertificate is true even before the first certificate arrives.
+// The temporary local certificate must not become the guide's destination.
+func (n *Node) UsesCenterCertificate(mode string) bool {
+	return mode == "center-issued" || mode == "auto" && n != nil && n.defaults.url != ""
+}
+
 func (n *Node) Manage(ctx context.Context, port int, mode string) func() {
-	if mode != "center-issued" && (mode != "auto" || n.defaults.url == "") {
+	if !n.UsesCenterCertificate(mode) {
 		return func() {}
 	}
 	m := manager{node: n, path: filepath.Join(n.base, "web-tls", "center-server.pem"), port: port, automatic: mode == "auto"}

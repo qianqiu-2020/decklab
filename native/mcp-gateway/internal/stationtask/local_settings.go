@@ -9,5 +9,5 @@ func (r *LocalRegistry) SettingsActivity(ctx context.Context) (stationActivity, 
 }
 
 func (r *LocalRegistry) BoardTaskActivity(ctx context.Context) (map[string]bool, error) {
-	return useLocal(ctx, r, false, readBoardTaskActivity)
+	return readLocal(ctx, r, "device-activity", readBoardTaskActivity)
 }

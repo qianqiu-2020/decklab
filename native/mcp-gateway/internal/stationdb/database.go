@@ -53,6 +53,25 @@ func OpenRegistry(ctx context.Context, path string, policy AuditPolicy) (*Databa
 	return open(ctx, path, &registry, policy)
 }
 
+// OpenRegistryReaders reuses the collector's WAL without opening another
+// writer, changing the schema or running any of the startup migrations.
+func OpenRegistryReaders(ctx context.Context, writer *sql.Conn) (*sql.DB, error) {
+	var path string
+	if err := writer.QueryRowContext(ctx, "SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
+		return nil, err
+	}
+	if !filepath.IsAbs(path) {
+		return nil, errors.New("missing registry file")
+	}
+	db, err := sql.Open("sqlite", dsn(path, "ro")+"&_pragma=query_only(1)")
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
+	return db, nil
+}
+
 func dsn(path, mode string) string {
 	if path == ":memory:" {
 		return ":memory:?_pragma=foreign_keys(1)&_txlock=immediate"

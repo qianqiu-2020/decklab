@@ -85,6 +85,6 @@ export const fieldHelp: Record<string, string> = {
   HTTPS_CERT_MODE:'中心签发需要工位注册，并由中心分配 IP 或域名。使用已有证书时，请填写工位上的绝对路径。',
   PUBLIC_ORIGIN:'填入设备、日志和 MCP 共用的 HTTPS 地址。留空时优先使用中心分配的地址。',
   LOG_RETENTION_KEEP_MARKED:'保护设置了别名的日志文件及启动记录。跨天启动记录会保留涉及的所有日志文件。',
-  AUTH_TOKEN:'远程管理时使用用户名 decklab 和此密码。保存并应用后生效。清空后，能访问此地址的人可以打开 DeckLab。',
+  AUTH_TOKEN:'HTTP 和 HTTPS 共用管理员密码。保存并应用后，用新密码重新登录。忘记密码时，请查看登录页的重置指引。',
   AUTO_CONFIGURE_SSH:'仅在内置 Linux 探测模式下可用。手动触发后会设置板端 root 密码和 SSH 服务策略。',
 };

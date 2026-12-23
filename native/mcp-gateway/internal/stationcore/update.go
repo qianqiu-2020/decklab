@@ -11,6 +11,30 @@ import (
 
 type updatePeerKey struct{}
 
+func updateDenied(w http.ResponseWriter, err error) {
+	status := http.StatusLocked
+	data := object{}
+	if f, ok := err.(*stationsettings.Failure); ok {
+		status = f.Status
+		data["blocker"] = f.Blocker
+		if f.TaskID != "" {
+			data["blocking_task_id"] = f.TaskID
+		}
+	}
+	respond(w, status, data, problem(status, err.Error()))
+}
+
+func (s *Station) updatePreflight(w http.ResponseWriter, r request) {
+	s.jobs.mu.Lock()
+	err := s.checkRestartIdle(r.ctx, true)
+	s.jobs.mu.Unlock()
+	if err != nil {
+		updateDenied(w, err)
+		return
+	}
+	respond(w, 200, object{"update_ready": true}, nil)
+}
+
 func (s *Station) serveUpdateLease(w http.ResponseWriter, raw *http.Request, r request) bool {
 	if r.path != "local-update-lease" {
 		return false
@@ -25,12 +49,8 @@ func (s *Station) serveUpdateLease(w http.ResponseWriter, raw *http.Request, r r
 		return true
 	}
 	defer s.config.Settings.EndUpdate()
-	if e := s.prepareSettings(ctx, &stationsettings.Plan{Phase: func(string) {}}); e != nil {
-		status := 423
-		if f, ok := e.(*stationsettings.Failure); ok {
-			status = f.Status
-		}
-		respond(w, status, nil, problem(status, e.Error()))
+	if e := s.prepareRestart(ctx, true); e != nil {
+		updateDenied(w, e)
 		return true
 	}
 	defer func() {

@@ -61,9 +61,9 @@ func (s *Station) usbFlashPresence(ctx context.Context) map[string]usbPresence {
 		// A UART-only proof belongs to a particular connection. A board can
 		// go offline during download, but a retired or replaced connection
 		// must never lend its proof to a new attachment.
-		known, err := s.registry.Terminal(ctx, stationtask.TerminalRequest{Action: "identified", Serial: serial, ConnectionID: p.Connection})
+		known, err := s.registry.DisplayIdentity(ctx, serial, p.Connection)
 		v, viewErr := s.selectView("", serial, "")
-		if err != nil || known.Changed == nil || !*known.Changed || viewErr != nil || v.live() && v.connection() != p.Connection {
+		if err != nil || !known || viewErr != nil || v.live() && v.connection() != p.Connection {
 			p.Verified = false
 			p.SpeedMbps = 0
 			result[serial] = p

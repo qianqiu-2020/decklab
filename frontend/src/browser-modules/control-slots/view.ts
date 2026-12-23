@@ -1,7 +1,9 @@
-import {number, savedLocal, networkFallback, localSlotAvailable, canUseLocalSlot, canSaveLocal, wiringOptions, wiringLabel, fixedPort,
+import {number, savedLocal, networkFallback, localSlotAvailable, canIdentifyLocal, canSaveLocal, wiringOptions, wiringLabel, fixedPort,
+  controlSlot,
   initialAllowAgent, confirmingHandoff, wiringMode, localSlotKey,
   type Slot, type Inventory, type WiringGuide, type WiringState, type WiringActions} from './model';
 import {nextDiagram, WiringDiagram} from './wiring-diagram';
+import {layerNames} from './station-layout';
 import {RackAssembly, StationPlanner} from './station-planner';
 import {WiringDiagnosisPanel} from './diagnosis';
 import {BatchPanel, type BatchController} from './batch';
@@ -48,6 +50,9 @@ function SerialSource({state, actions, unrecognized}: {
 }) {
   const inventory = state.inventory;
   const controllers = inventory?.serial_controllers;
+  if (state.controlOnly && inventory && (inventory.serial_slot_control !== true || !controllers?.length)) {
+    return h('p', {className:'log-note'}, '未检测到可按槽位操作的 USB 串口控制器。');
+  }
   if (!inventory || !controllers) return null;
   if (state.guide && !controllers.length && !inventory.serial_bindings?.length) {
     return h('p', {className:'log-note'}, '未检测到可绑定的 USB 串口控制器。');
@@ -59,6 +64,8 @@ function SerialSource({state, actions, unrecognized}: {
   const fallbackController = fallback && inventory.controllers?.find(
     item => item.origin === fallback.origin && item.id === fallback.key.split('/')[0]);
   const recognizing = unrecognized && !state.serial;
+  const target = controlSlot(inventory, draft);
+  const blocked = state.degraded || state.busy || !!state.changes.size || !!state.resetReceipt?.unknown;
   const validNumber = /^[1-9][0-9]{0,3}$/.test(draft.controllerNumber);
   const slotKey = localSlotKey(draft.controller, draft.slot);
   const diagnosis = slotKey ? state.diagnoses?.get(slotKey) : undefined;
@@ -67,8 +74,8 @@ function SerialSource({state, actions, unrecognized}: {
     && state.localPairing.controller === draft.controller && state.localPairing.slot === draft.slot
     ? state.localPairing : undefined;
   const paired = pairing || localPairing;
-  return h('section', {className:'wiring-local', 'aria-labelledby':'wiring-local-title'},
-    h('h3', {id:'wiring-local-title'}, 'USB 串口接线'),
+  return h('section', {className:'wiring-local', 'aria-labelledby':state.controlOnly ? 'wiring-title' : 'wiring-local-title'},
+    !state.controlOnly && h('h3', {id:'wiring-local-title'}, 'USB 串口接线'),
     h(Fragment, null,
         h('fieldset', {className:'wiring-source'},
           h('label', {className:'ft-field'}, '串口控制器',
@@ -80,17 +87,17 @@ function SerialSource({state, actions, unrecognized}: {
             draft.controller && !controller ? h('option', {value:draft.controller, disabled:true}, '已绑定的控制器未连接') : null,
             controllers.map(item => h('option', {key:item.key, value:item.key, 'data-i18n-ignore':''},
               [item.label || item.key, item.port].filter(Boolean).join(' · '))))),
-          controller ? h(Fragment, null,
+          controller && !state.controlOnly ? h(Fragment, null,
             h('label', {className:'ft-field'}, '控制板本地编号',
               h('input', {id:'wiring-controller-number', type:'number', min:1, max:9999, step:1,
                 value:draft.controllerNumber, onInput:event => actions.local({controllerNumber:event.currentTarget.value})})),
             h('button', {type:'button', disabled:state.degraded || !validNumber || Number(draft.controllerNumber) === controller.number
               || state.busy || !!state.changes.size, onClick:actions.saveNumber}, '保存编号')) : null),
         h('fieldset', {className:'wiring-source'},
-          !state.serial && !recognizing ? h('label', {className:'ft-field'}, '开发板',
+          !state.controlOnly && !state.serial && !recognizing ? h('label', {className:'ft-field'}, '开发板',
             h('select', {id:'wiring-local-board', value:draft.serial,
               onChange:(event: SelectChange) => actions.local({serial:event.currentTarget.value})},
-            h('option', {value:''}, '请选择开发板'),
+            h('option', {value:''}, inventory.serial_slot_control === true ? '仅操作槽位，无需选择开发板' : '请选择开发板'),
             wiringOptions(inventory).filter(board => board.uart || board.flash_usb || savedLocal(inventory, board.serial))
               .map(board => h('option', {key:board.serial, value:board.serial, 'data-i18n-ignore':''},
                 fixedPort(board.serial) ? wiringLabel(inventory, board.serial) : [board.label, board.serial, board.uart].filter(Boolean).join(' · '))))) : null,
@@ -102,15 +109,19 @@ function SerialSource({state, actions, unrecognized}: {
               }},
             h('option', {value:''}, '请选择槽位'),
             !controller && draft.slot !== null ? h('option', {value:String(draft.slot)}, '槽位 ' + draft.slot) : null,
-            (controller?.slots || []).map(slot => h('option', {key:slot, value:String(slot),
-              disabled:!localSlotAvailable(inventory, draft, slot)}, '槽位 ' + slot))))),
+            (controller?.slots || []).map(slot => {
+              const button = controlSlot(inventory, draft, slot);
+              const owner = button?.serial && wiringLabel(inventory, button.serial);
+              return h('option', {key:slot, value:String(slot), disabled:!button && (state.controlOnly || !localSlotAvailable(inventory, draft, slot))},
+                '槽位 ' + slot, owner ? ' · ' + owner : button ? ' · ' + '未绑定' : '');
+            })))),
         !controllers.length ? h('p', {className:'log-note'}, '未检测到可绑定的 USB 串口控制器。') : null,
         paired ? h('p', {className:'wiring-pairing'},
           '板号待定。USB 和串口已配对，串口登录识别后会补上板号。') : null,
         diagnosis ? h(WiringDiagnosisPanel, {record:diagnosis, details:actions.details}) : null,
-        controller?.power_slots.includes(0) ? h('p', {className:'log-note'},
+        !state.controlOnly && controller?.power_slots.includes(0) && (draft.slot === null || draft.slot === 0) ? h('p', {className:'log-note'},
           '槽位 0 电源键按 1 秒唤醒、3 秒开机、8 秒关机。') : null,
-        !recognizing ? h('div', {className:'wiring-local-options'},
+        !recognizing ? (draft.serial || inventory.serial_slot_control !== true) && h('div', {className:'wiring-local-options'},
           h('label', null, h('input', {type:'checkbox', id:'wiring-local-allow-agent',
             checked:draft.allowAgent, disabled:!draft.serial || !controller,
             onChange:event => actions.local({allowAgent:event.currentTarget.checked})}), ' 允许 AI'),
@@ -118,15 +129,27 @@ function SerialSource({state, actions, unrecognized}: {
             h('span', null, '串口不可用时，使用此板已保存的 Home Assistant 接线。'),
             h('small', {className:'log-note', 'data-i18n-ignore':''},
               [fallbackController?.area, fallbackController?.name || fallback.key, fallback.origin].filter(Boolean).join(' · '))) : null)
-          : h('p', {className:'log-note'}, '选择接线槽位，DeckLab 会让板卡进入下载模式，核对刷机 USB 与原串口后读取板号。'),
-        h('div', {className:'ft-actions'},
+          : !target && h('p', {className:'log-note'}, inventory.serial_slot_control === true
+              ? '请选择实际接线的槽位。已绑定的槽位也可以直接复位或进入下载模式。'
+              : '选择接线槽位，DeckLab 会让板卡进入下载模式，核对刷机 USB 与原串口后读取板号。'),
+        (target || state.controlOnly) && h('div', {className:'wiring-slot-control'},
+          h('p', {className:'log-note'}, '按物理槽位操作，不改接线、不写盘。复位后可从串口查看启动情况。'),
+          h('div', {className:'ft-actions'},
+            h('button', {type:'button', id:'wiring-slot-reset', disabled:blocked || !target?.ready,
+              onClick:() => actions.controlLocal('reset')}, '复位板子'),
+            h('button', {type:'button', id:'wiring-slot-download', disabled:blocked || !target?.ready,
+              onClick:() => actions.controlLocal('enter-download')}, '进入下载模式'))),
+        target && recognizing && h('p', {className:'log-note'}, target.online
+          ? '原板卡在线。若要重新识别，请先核对原板卡和串口。'
+          : '需要识别板号时，直接选择「进入下载模式并识别」，无需先进入下载模式。'),
+        !state.controlOnly && h('div', {className:'ft-actions'},
           state.changes.size ? h('small', {className:'log-note'}, '请先保存或撤销网络接线变更。') : null,
           binding ? h('button', {type:'button', disabled:state.degraded || !!state.changes.size,
             onClick:actions.removeLocal}, '移除串口接线') : null,
           recognizing
-            ? h('button', {type:'button', className:'pri', disabled:state.degraded || !canUseLocalSlot(inventory, draft),
+            ? h('button', {type:'button', className:'pri', disabled:blocked || !canIdentifyLocal(inventory, draft),
                 onClick:actions.identifyLocal}, paired ? '重新识别' : '进入下载模式并识别')
-            : paired ? null
+            : paired || !draft.serial && inventory.serial_slot_control === true ? null
             : h('button', {type:'button', className:'pri', disabled:state.degraded || !canSaveLocal(inventory, draft) || !!state.changes.size,
                 onClick:actions.saveLocal}, '保存串口接线'))));
 }
@@ -259,9 +282,10 @@ function WorkstationAccess({guide, actions}: {guide: WiringGuide; actions: Wirin
   const canRegister = guide.selfEnrollment && !guide.enrolled;
   const registration = guide.enrolled ? '已登记' : guide.enrolling ? '登记中' : guide.accessChecked ? '未登记' : '待检查';
   const unreachable = !!guide.httpsOrigin && !!guide.secureTries && !guide.secure && !guide.leaving;
-  const certificate = unreachable ? '已签发' : guide.httpsOrigin ? '可用' : !guide.enrolled ? '等待登记'
+  const certificate = guide.httpsUnavailable === 'failed' ? '启动失败' : guide.httpsUnavailable === 'disabled' ? '已关闭'
+    : unreachable ? guide.httpsStandalone ? '待验证' : '已签发' : guide.httpsOrigin ? '可用' : !guide.enrolled ? '等待登记'
     : guide.httpsLocalOnly ? '仅限本机' : guide.certificateAttention ? '待处理' : '申请中';
-  const attention = unreachable || !guide.httpsOrigin && (guide.enrollmentError || guide.accessFailed || (guide.enrolled && guide.certificateAttention));
+  const attention = guide.httpsUnavailable === 'failed' || unreachable || !guide.httpsOrigin && (guide.enrollmentError || guide.accessFailed || (guide.enrolled && guide.certificateAttention));
   return h('section', {className:'wiring-guide onboarding-access', 'aria-labelledby':'wiring-guide-step-title'},
     h('div', {className:'onboarding-access-main'},
       h('h2', {id:'wiring-guide-step-title', tabIndex:-1}, '中心登记与 HTTPS'),
@@ -293,14 +317,19 @@ function WorkstationAccess({guide, actions}: {guide: WiringGuide; actions: Wirin
         h('div', {className:'onboarding-rename-actions'},
           h('button', {type:'submit', className:'pri', disabled:guide.renaming}, guide.renaming ? '正在修改…' : '保存名称'),
           h('button', {type:'button', disabled:guide.renaming, onClick:() => actions.guideRenameDraft(null)}, '取消'))) : null,
-      guide.httpsOrigin && !guide.secure ? h('a', {className:'onboarding-https-link', href:guide.httpsOrigin, target:'_blank', rel:'noopener noreferrer'},
+      guide.httpsOrigin && !guide.secure && guide.httpsHandoff && guide.autoSecure
+        ? h('button', {className:'onboarding-https-link', type:'button', disabled:!unreachable, onClick:actions.guideRetryHTTPS},
+          h('strong', null, unreachable ? '重新检查 HTTPS' : '工位 HTTPS'), h('span', {'data-i18n-ignore':''}, guide.httpsOrigin))
+        : guide.httpsOrigin && !guide.secure ? h('a', {className:'onboarding-https-link', href:guide.httpsOrigin, target:'_blank', rel:'noopener noreferrer'},
         h('strong', null, '打开工位 HTTPS'), h('span', {'data-i18n-ignore':''}, guide.httpsOrigin)) : null),
     h('div', {className:'onboarding-access-state'},
       h('dl', null,
         h('div', null, h('dt', null, '中心登记'), h('dd', {'data-ready':!!guide.enrolled}, registration)),
         h('div', null, h('dt', null, guide.httpsLocalOnly && guide.enrolled ? 'HTTPS 访问' : 'HTTPS 证书'),
           h('dd', {'data-ready':!!guide.httpsOrigin && !unreachable}, certificate))),
-      guide.httpsLocalOnly && guide.enrolled ? h('p', null, 'HTTPS 仅限本机访问。若刚设置管理员密码，请重启 DeckLab 后再打开工位域名。') : null,
+      guide.httpsLocalOnly && guide.enrolled ? h('p', null, guide.httpsHandoff
+        ? 'HTTPS 仅限本机访问。若需局域网访问，请在系统配置中检查监听地址。'
+        : 'HTTPS 仅限本机访问。若刚设置管理员密码，请重启 DeckLab 后再打开工位域名。') : null,
       guide.accessStatus ? h('p', {role:'status', 'data-attention':!!attention}, guide.accessStatus) : null));
 }
 
@@ -335,6 +364,18 @@ function ConsoleDetection({state, actions}: {state: WiringState; actions: Wiring
       onClick:actions.guideRefresh}, '重新检测连接'));
 }
 
+const rackMessages = {
+  new:'修改后自动保存到工位',
+  saving:'正在保存工位布局…',
+  saved:'布局已保存到工位',
+  changed:'其他窗口已更新布局，请重新打开查看。',
+  conflict:'其他窗口已更新布局，本次未保存。请重新打开后再修改。',
+  unconfirmed:'无法确认工位布局是否已保存，请重新打开核对。',
+  unavailable:'无法读取工位布局，本次修改不会保存。',
+  local:'布局仅保存在当前浏览器',
+  temporary:'浏览器无法保存布局，关闭后修改将丢失。',
+};
+
 export function WiringDialog({title, state, actions, unrecognized, targetPort, batch}: {
   title: string; state: WiringState; actions: WiringActions; unrecognized: boolean; targetPort?: string;
   batch: BatchController;
@@ -342,8 +383,13 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
   const taskId = state.details, details = actions.details, verified = state.verifiedSlot;
   const reset = state.resetReceipt, resetId = reset?.taskId;
   const guide = state.guide;
+  const rack = guide?.rackStorage;
   const showWiring = !guide || guide.step === 'identify';
-  const next = guide?.step === 'connect' ? nextDiagram(state) : undefined;
+  const path = guide?.step === 'connect' || (guide?.step === 'identify' && guide.photo) ? nextDiagram(state) : undefined;
+  const next = path?.photo, nextLayer = path?.layer;
+  const readyToIdentify = !next && !(guide?.multiple && nextLayer);
+  const advance = nextLayer && h('button', {type:'button', className:'pri', 'data-next-bay':nextLayer,
+    disabled:state.busy || guide?.leaving, onClick:() => actions.guideBay(nextLayer, true)}, '继续接线', ' · ', layerNames[nextLayer]);
   const go = (step: WiringGuide['step'], label: string, primary = false) =>
     h('button', {type:'button', className:primary ? 'pri' : '', disabled:state.busy || guide?.leaving,
       onClick:() => actions.guideStep(step)}, label);
@@ -364,13 +410,14 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
     state.degraded ? h('p', {role:'status'}, '注册库响应慢，暂时无法写入，请等待恢复') : null,
     h('div', {className:'wiring-body', inert:state.busy},
       guide?.step === 'access' && h(WorkstationAccess, {guide, actions}),
-      guide?.step === 'overview' && h(StationPlanner, {guide, locate:({layer, kind}, peer) => {
+      guide && !rack && ['overview','rack','connect'].includes(guide.step) && h('p', {role:'status'}, '正在读取工位布局…'),
+      guide?.step === 'overview' && rack && h(StationPlanner, {guide, locate:({layer, kind}, peer) => {
         actions.guideBay(layer);
         actions.guidePhoto(kind === 'control' ? peer ? 'controller' : 'control' : kind === 'usb' ? 'usb' : 'uart');
         actions.guideStep('connect');
       }}),
-      guide?.step === 'rack' && h(RackAssembly, {guide}),
-      guide?.step === 'connect' && h(WiringDiagram, {state, actions}),
+      guide?.step === 'rack' && rack && h(RackAssembly, {guide}),
+      guide?.step === 'connect' && rack && h(WiringDiagram, {state, actions}),
       showWiring ? h(Fragment, null,
       guide ? h('section', {className:'wiring-guide'},
         h('h2', {id:'wiring-guide-step-title', tabIndex:-1}, serialOnly ? '识别日志串口' : '识别与绑定板卡'),
@@ -398,7 +445,7 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
         targetPort ? h('strong', {'data-i18n-ignore':''}, targetPort + ' · ') : null,
         '请确认当前串口接的是目标板，并核对目标板的刷机 USB 与控制槽位。') : null,
       serialOnly ? null : h(SerialSource, {state, actions, unrecognized}),
-      serialOnly ? null : state.inventory?.serial_controllers
+      serialOnly || state.controlOnly ? null : state.inventory?.serial_controllers
         ? h('details', {className:'wiring-network', open:state.networkOpen,
             onToggle:(event: import('preact').TargetedEvent<HTMLDetailsElement>) => actions.network(event.currentTarget.open)},
             h('summary', null, 'Home Assistant 网络接线'),
@@ -407,6 +454,10 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
       state.stationOverview && guide ? h('details', {className:'wiring-saved'},
         h('summary', null, '已保存接线'), h(SavedWiring, {state, actions})) : null) : null),
     h('div', {className:'ft-actions wiring-footer'},
+      rack && guide?.step === 'overview' && h('span', {role:'status', 'data-rack-save':rack.state},
+        rackMessages[rack.state],
+        rack.state === 'new' && guide.plan && h('button', {type:'button', disabled:state.degraded || state.busy,
+          onClick:() => guide.plan && rack.save(guide.plan)}, '保存当前布局')),
       h('span', {role:'status'}, state.status,
         taskId && details ? h('button', {type:'button', onClick:() => details(taskId)}, '任务详情') : null),
       reset ? h('span', {role:'status', className:'wiring-reset-receipt'},
@@ -422,11 +473,14 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
       guide?.step === 'overview' && h('div', {className:'wiring-overview-next'}, go('rack', '打印与装配'), go('connect', '直接放板接线', true)),
       guide?.step === 'rack' && h(Fragment, null, go('overview', '返回工位全景'), go('connect', '去放板接线', true)),
       guide?.step === 'connect' && h(Fragment, null,
-        !next && go('overview', '查看整机'),
-        go('identify', guide.multiple ? '已全部接好，去识别' : '已接好，去识别', !next),
+        readyToIdentify && go('overview', '查看整机'),
+        go('identify', guide.multiple ? '已全部接好，去识别' : '已接好，去识别', readyToIdentify),
+        !next && guide.multiple && advance,
         next && h('button', {type:'button', className:'pri', disabled:state.busy,
           onClick:() => actions.guidePhoto(next[0])}, next[2])),
       guide?.step === 'identify' && go('connect', '返回接线图'),
+      guide?.step === 'identify' && !guide.multiple && !saveNetwork && !guide.verified && !guide.paired &&
+        !guide.pendingKey && !state.local.serial && state.local.slot === null && advance,
       guide && showWiring && !saveNetwork && !guide.verified && !guide.paired &&
         h('button', {type:'button', disabled:state.busy, onClick:actions.close}, '完成接线'),
       saveNetwork ? h('button', {type:'button', className:'pri',

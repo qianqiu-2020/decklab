@@ -6757,6 +6757,26 @@ test('a pending-port click rechecks the original slot before leaving the workspa
   assert.match(boundPanel(h).textContent, /无法确认原接线/);
 });
 
+test('flash home opens physical slot controls without switching a board or starting a download', async () => {
+  for (const capability of [true, undefined, false]) {
+    const visits = [];
+    const h = harness(undefined, {...panelControls, openWiring:value=>visits.push(value)});
+    h.api.open(null);
+    await drain();
+    await boundInventory(h, {devices:[]}, {serial_slot_control:capability, serial_bindings:[]});
+    const button = boundPanel(h).children[0].children[0].children.find(node=>node.textContent.includes('按槽位复位'));
+    assert.equal(!!button, capability === true);
+    if (button) {
+      button.click();
+      assert.equal(visits.length, 1);
+      assert.deepEqual({...visits[0]}, {controlOnly:true});
+      assert.equal(h.get('flash-dialog').open, true);
+      assert.ok(!h.paths.includes('/api/usb-download-resolve') && !h.paths.includes('/api/task-start'));
+      assert.equal(h.requests.filter(entry => entry.payload && entry.payload.action !== 'list').length, 0);
+    }
+  }
+});
+
 test('network wiring carries the complete saved source and distinguishes reused slot numbers', async () => {
   const visits = [];
   const h = harness(undefined, {...panelControls, openPendingPorts:()=>assert.fail(), openWiring:b=>visits.push(b)});

@@ -24,6 +24,9 @@ type slotControlAdmission struct {
 	Provider    string `json:"provider,omitempty"`
 	AnyUART     bool   `json:"any_uart,omitempty"`
 	Verify      bool   `json:"verify,omitempty"`
+	// An unassigned physical slot can be pulsed without probing a board.
+	// Its connection is the controller, never a newly identified console.
+	ControlOnly bool `json:"control_only,omitempty"`
 }
 
 const slotUSBObservationStopped = "slot-usb-observation-stopped"
@@ -31,16 +34,20 @@ const slotUSBObservationStopped = "slot-usb-observation-stopped"
 func (slot slotControlAdmission) valid() bool {
 	if slot.Provider != "" {
 		return slot.Provider == "esphome-board" && desktopDigest.MatchString(slot.SlotDigest) &&
-			slot.PriorSerial == "" && controlIdentifier.MatchString(slot.Controller) &&
+			(slot.PriorSerial == "" || !slot.ControlOnly && validRegistrySerial(slot.PriorSerial)) && controlIdentifier.MatchString(slot.Controller) &&
 			slot.SlotNumber >= 0 && slot.SlotNumber <= 3 && !slot.AnyUART && !slot.Verify
 	}
-	if slot.Verify && (!slot.AnyUART || slot.PriorSerial == "") {
+	if slot.ControlOnly || slot.Verify && (!slot.AnyUART || slot.PriorSerial == "") {
 		return false
 	}
 	return desktopDigest.MatchString(slot.SlotDigest) &&
 		(slot.PriorSerial == "" || validRegistrySerial(slot.PriorSerial)) &&
 		slot.Controller != "" && len(slot.Controller) <= 2048 && !strings.ContainsFunc(slot.Controller, unicode.IsControl) &&
 		slot.SlotNumber >= 0 && slot.SlotNumber <= 4
+}
+
+func (slot slotControlAdmission) supports(kind string) bool {
+	return slot.valid() && (kind == controlDownloadKind || slot.ControlOnly && kind == "hardware-reset")
 }
 
 func (slot slotControlAdmission) resources(connection string) []string {

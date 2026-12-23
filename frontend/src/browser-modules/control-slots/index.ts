@@ -1,15 +1,17 @@
-import {active as running, createClient, taskError} from '../tasks/client';
+import {active as running, createClient, taskError, taskRequestId} from '../tasks/client';
 import type {Hardware} from '../board-control/model';
 import type {DeviceReply} from '../device-directory/model';
 import type {SerialIdentify} from '../device-directory/serial-identify';
-import {controllerId, number, savedLocal, localDraft, canUseLocalSlot, canSaveLocal, confirmingHandoff, groupSlots, wiringMode,
-  initialAllowAgent, portConnections, wiringLabel,
+import {controllerId, number, savedLocal, localDraft, canIdentifyLocal, controlSlot, canSaveLocal, confirmingHandoff, groupSlots, wiringMode,
+  initialAllowAgent, portConnections, wiringLabel, fixedPort,
   localSlotKey, type Binding, type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions,
   type SlotDiagnosis, type WiringDiagnosis, type Pairing, type WiringGuide} from './model';
 import {requestWiring} from './client';
+import {RackStorage, type RackPreferences} from './rack-storage';
+import {continueSetupHTTPS, probeSetupHTTPS} from './setup-https';
 import {createBatchPanel, type BatchReceipt} from './batch';
 import {WiringDialog} from './view';
-import {initialRackPlan} from './station-layout';
+import {firstDiagramBay, initialRackPlan} from './station-layout';
 import type {WatchRack} from './station-status';
 
 
@@ -20,7 +22,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
     id: string;
     kind?: string;
     request_id?: string;
-    targets?: {connection_id?: string}[];
+    targets?: {connection_id?: string; serial?: string}[];
     state?: string;
     created?: number;
     updated?: number;
@@ -38,6 +40,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
   }
   interface Task extends TaskRecord {
     state: string;
+    outcome?: string;
     progress?: {phase?: string};
   }
   const global = browser, secureTryLimit = 19;
@@ -47,27 +50,34 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
   let degraded = false;
   let refresh: (() => void) | undefined;
   let active: HTMLDialogElement | null = null;
+  let pendingRack: Promise<void> | undefined;
+  const warnPendingRack = (event: BeforeUnloadEvent) => {
+    event.preventDefault();
+    event.returnValue = true;
+  };
 
   function errorText(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
 
-  async function open(source?: string | Binding | null, unrecognized?: PendingDevice | null,
+  async function open(source?: string | Binding | {controlOnly:true} | null, unrecognized?: PendingDevice | null,
     openTaskDetails?: ((id: string) => void) | null, targetPort?: string, guideStep?: 'access' | 'wiring' | 'status', secureAutomatically = false) {
     if (active) return;
     const serial = typeof source === 'string' ? source : '';
-    const hint = source && typeof source === 'object' ? source : null;
+    const hint = source && typeof source === 'object' && 'key' in source ? source : null;
+    const controlOnly = !!source && typeof source === 'object' && 'controlOnly' in source && source.controlOnly === true;
     const guided = !!guideStep;
     const dialog = document.createElement('dialog');
     active = dialog;
-    dialog.className = guided ? 'wiring-dialog wiring-onboarding' : 'wiring-dialog';
+    dialog.className = guided ? 'wiring-dialog wiring-onboarding' : controlOnly ? 'wiring-dialog wiring-quick-slot' : 'wiring-dialog';
     dialog.setAttribute('aria-labelledby', 'wiring-title');
     document.body.appendChild(dialog);
     const fixed = unrecognized?.managed ? unrecognized : null;
-    let title = guided ? '工位初始化向导' : serial ? '绑定控制槽位 · ' + serial : '工位接线';
+    let title = controlOnly ? '按槽位复位或进入下载模式' :
+      guided ? '工位初始化向导' : serial ? '绑定控制槽位 · ' + serial : '工位接线';
     const state: WiringState = {get degraded() { return degraded; }, inventory:null, serial:serial || '', origin:'', token:'', scanId:'',
       groups:null, changes:new Map(), controller:'', controllers:[], query:'', handoff:null, busy:false, status:'',
-      local:localDraft(null, serial || ''), networkOpen:true, stationOverview:!serial && !unrecognized,
+      local:localDraft(null, serial || ''), controlOnly, networkOpen:!controlOnly, stationOverview:!controlOnly && !serial && !unrecognized,
       diagnoses:new Map(), pairings:new Map()};
     if (guideStep) state.guide = {...initialRackPlan(), watchRack, showRackStatus:guideStep === 'status',
       autoSecure:secureAutomatically, step:guideStep === 'access' ? 'access' : 'overview',
@@ -350,9 +360,8 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       return !host.includes(':') && !/^[\d.]+$/.test(host);
     }
 
-    /* Any response, even an opaque one, shows that this browser resolves the
-       station's name and trusts its certificate. Navigating without knowing
-       would strand the user on a browser error page. */
+    /* Older stations have no login handoff. Only test browser reachability
+       there, keeping their existing HTTPS sign-in flow. */
     async function reaches(origin: string) {
       let timer = 0;
       try {
@@ -388,7 +397,20 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         const [info, fleet] = await Promise.all([access.ok ? access.json() : null, enrollment.ok ? enrollment.json() : null]);
         if (!present() || generation !== accessGeneration) return;
         guide.httpsLocalOnly = info?.https_local_only === true;
-        const origins = guide.httpsLocalOnly ? [] : managedOrigins(info?.managed_https_origins);
+        const handoff = Array.isArray(info?.setup_https_origins);
+        guide.httpsHandoff = handoff;
+        const managed = managedOrigins(info?.managed_https_origins);
+        const standalone = !managed.length && info?.https_center_managed === false && !!fleet
+          && (fleet.enrolled || fleet.self_enrollment === false);
+        let origins = guide.httpsLocalOnly ? [] : managed;
+        if (handoff && (standalone || !guide.httpsLocalOnly)) {
+          origins = managedOrigins(info.setup_https_origins).filter(origin => standalone || managed.includes(origin));
+        } else if (standalone && global.location.protocol === 'https:' && info?.admin_browser_session) {
+          origins = [global.location.origin];
+        }
+        guide.httpsStandalone = standalone && !!origins.length;
+        guide.httpsUnavailable = info?.setup_https_state === 'failed' || info?.setup_https_state === 'disabled'
+          ? info.setup_https_state : undefined;
         const address = origins.find(isDomainOrigin) || origins.find(origin => origin === info?.public_origin) || origins[0] || '';
         guide.accessFailed = !access.ok || !enrollment.ok;
         if (fleet) {
@@ -413,7 +435,9 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         const certificateNotice = certificateState[fleet?.certificate_status];
         guide.certificateAttention = !!certificateNotice;
         const registrationError = guide.enrollmentError || fleet?.error;
-        if (address) guide.accessStatus = '中心签发的证书已加载。';
+        if (guide.httpsUnavailable === 'failed') guide.accessStatus = 'HTTPS 启动失败。请在系统配置中检查监听地址、端口和证书。可以先在本机接线。';
+        else if (guide.httpsUnavailable === 'disabled') guide.accessStatus = 'HTTPS 已关闭。可在系统配置中启用，也可以先在本机接线。';
+        else if (address) guide.accessStatus = guide.httpsStandalone ? '工位 HTTPS 已启动。' : '中心签发的证书已加载。';
         else if (registrationError) guide.accessStatus = registrationError;
         else if (guide.accessFailed) guide.accessStatus = '暂时无法读取登记状态，仍可在本机继续接线。';
         else if (guide.enrolled && guide.httpsLocalOnly) guide.accessStatus = certificateNotice || '';
@@ -421,30 +445,38 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         else if (guide.selfEnrollment) guide.accessStatus = '填写工位名称后，DeckLab 会用当前 IP 自动登记。';
         else guide.accessStatus = '可在系统配置的资源共享页登记中心。';
         if (canLeave(address)) {
-          const unreachable = '证书已签发，但这个浏览器暂时打不开工位 HTTPS。请检查网络，并确认浏览器已信任组织的根证书。可以先在本机接线。';
+          const unreachable = handoff
+            ? '暂时无法确认工位 HTTPS。请检查域名、网络、防火墙和浏览器对根证书的信任设置。可以先在本机接线。'
+            : '证书已签发，但这个浏览器暂时打不开工位 HTTPS。请检查网络，并确认浏览器已信任组织的根证书。可以先在本机接线。';
           // Allow the center’s 60 s negative DNS cache entry to expire,
           // plus three more 4 s intervals before switching login origins.
           const waiting = '证书已签发，正在等待工位域名生效。约一分钟后仍无法连接时，会尝试证书中的 IP 地址。';
           const waitForName = origins.length > 1 && isDomainOrigin(address)
             && (guide.secureTries ?? 0) < secureTryLimit - 1;
           guide.accessStatus = guide.secureTries ? (waitForName ? waiting : unreachable)
-            : '证书已签发，正在确认这个浏览器能打开工位 HTTPS…';
+            : handoff ? '正在确认 HTTPS 地址和本机是同一个工位…' : '证书已签发，正在确认这个浏览器能打开工位 HTTPS…';
           draw();
-          let reachable = await reaches(address) ? address : '';
-          // The center can sign a station name and its IP before local DNS
-          // learns the name. Only try addresses covered by the same certificate.
-          if (!reachable && !waitForName && present() && generation === accessGeneration && canLeave(address)) {
-            const alternatives = origins.filter(origin => origin !== address && canLeave(origin));
-            const checked = await Promise.all(alternatives.map(async origin => await reaches(origin) ? origin : ''));
-            reachable = checked.find(Boolean) || '';
+          // A DNS name can still lead to the previous workstation. Try each
+          // signed fallback in turn so only one destination gets a ticket.
+          const candidates = waitForName ? [address] : [address, ...origins.filter(origin => origin !== address)];
+          let target = '';
+          for (const origin of candidates) {
+            const current = () => present() && generation === accessGeneration && canLeave(origin);
+            if (!current()) continue;
+            if (handoff) {
+              const proof = await probeSetupHTTPS(global, origin);
+              if (!proof || !await continueSetupHTTPS(global, proof, current)) continue;
+            } else if (!await reaches(origin)) continue;
+            target = origin;
+            break;
           }
           if (!present() || generation !== accessGeneration) return;
-          if (!canLeave(reachable || address)) guide.accessStatus = '中心签发的证书已加载。';
-          else if (reachable) {
+          if (!canLeave(target || address)) guide.accessStatus = guide.httpsStandalone ? '工位 HTTPS 已启动。' : '中心签发的证书已加载。';
+          else if (target) {
             guide.leaving = true;
-            guide.httpsOrigin = reachable;
-            guide.accessStatus = '正在转到工位 HTTPS，登录后继续接线。';
-            global.location.assign(reachable + '/?setup=wiring');
+            guide.httpsOrigin = target;
+            guide.accessStatus = handoff ? '正在转到工位 HTTPS，保留本次登录。' : '正在转到工位 HTTPS，登录后继续接线。';
+            if (!handoff) global.location.assign(target + '/?setup=wiring');
           } else {
             guide.secureTries = (guide.secureTries ?? 0) + 1;
             guide.accessStatus = waitForName ? waiting : unreachable;
@@ -460,7 +492,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         if (present() && !guide.enrolling) {
           draw();
           const retrySecure = !!guide.secureTries && guide.secureTries < secureTryLimit && canLeave(guide.httpsOrigin);
-          const waitingForCertificate = !guide.httpsOrigin && !(guide.enrolled && guide.httpsLocalOnly);
+          const waitingForCertificate = !guide.httpsOrigin && !guide.httpsUnavailable && !(guide.enrolled && guide.httpsLocalOnly);
           if (!guide.leaving && (waitingForCertificate || guide.accessFailed || retrySecure
               || Date.now() < (guide.refreshUntil ?? 0))) {
             accessTimer = global.setTimeout(refreshAccess, generation === accessGeneration ? 4000 : 0);
@@ -469,20 +501,34 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       }
     }
 
+    function finishAccess() {
+      if (!state.guide?.autoSecure) return;
+      state.guide.autoSecure = false;
+      if (!global.location.search) return;
+      const entryURL = new URL(global.location.href);
+      if (entryURL.searchParams.get('setup') !== 'workstation') return;
+      entryURL.searchParams.delete('setup');
+      global.history.replaceState(global.history.state, '', entryURL);
+    }
+
     function showGuideStep(step: WiringGuide['step']) {
       const guide = state.guide;
       if (!guide || state.busy || guide.leaving) return;
       if (step === 'access') void refreshAccess();
       if (guide.step === step) return;
-      if (step === 'connect' && (guide.step === 'rack' || !guide.photo)) guide.photo = 'place';
+      if (step === 'connect') guide.photo ??= 'place';
       guide.step = step;
       // Never redirect in the middle of wiring, even if a certificate arrives late.
-      if (step !== 'access') guide.autoSecure = false;
+      if (step !== 'access') finishAccess();
       draw();
+      focusGuide();
+      if (step === 'identify') refreshIdleGuide();
+    }
+
+    function focusGuide() {
       const body = dialog.querySelector?.('.wiring-body');
       if (body) body.scrollTop = 0;
       dialog.querySelector?.<HTMLElement>('#wiring-guide-step-title')?.focus({preventScroll:true});
-      if (step === 'identify') refreshIdleGuide();
     }
 
     // Both wiring a new port and identifying an existing one can change
@@ -601,28 +647,104 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       }
     }
 
+    async function controlLocal(command: 'reset' | 'enter-download') {
+      const {inventory, local:draft} = state;
+      if (!writable(inventory) || state.busy || batch.state.busy || state.changes.size || state.resetReceipt?.unknown) return;
+      const target = controlSlot(inventory, draft);
+      if (!target?.ready) return;
+      const {controller, slot, serial} = target;
+      const port = fixedPort(serial) ? inventory.managed_ports?.find(item => item.port_ref === serial) : undefined;
+      if (fixedPort(serial) && !port?.connection_id) return;
+      const label = [controller.label || controller.key, controller.port].filter(Boolean).join(' · ') + ' · ' + tr('槽位 ') + slot
+        + ' · ' + (serial ? wiringLabel(inventory, serial) : tr('未绑定'));
+      const title = command === 'reset' ? '确认按槽位复位？' : '确认按槽位进入下载模式？';
+      if (!global.confirm(tr(title) + '\n' + label + '\n' +
+          tr('请核对实际接线。该槽位的板卡会重启，不会写盘或修改绑定。'))) return;
+      if (!writable(inventory) || state.local !== draft || state.busy || batch.state.busy || state.changes.size) return;
+      const requestId = taskRequestId();
+      const receipt: NonNullable<WiringState['resetReceipt']> = {serial:label, requestId, status:'正在等待控制器应答…'};
+      state.resetReceipt = receipt;
+      state.status = '';
+      state.details = state.verifiedSlot = undefined;
+      state.busy = true;
+      const current = () => present() && state.resetReceipt === receipt;
+      const client = createClient(global.DeckLabUI.fetch.bind(global.DeckLabUI));
+      draw();
+      try {
+        let started: {task: Task};
+        try {
+          started = await api({action:'control-serial-slot', command, controller_key:controller.key,
+            controller_connection_id:controller.connection_id, revision:inventory.revision, slot,
+            ...(port ? {port_connections:{[serial]:port.connection_id}} : {}),
+            expected_serial:serial, request_id:requestId});
+          if (!started?.task?.id || started.task.request_id !== requestId) throw new Error(tr('任务响应与请求不匹配'));
+        } catch (error) {
+          const code = (error as {status?: number} | null)?.status;
+          if (code && code < 500) {
+            receipt.status = errorText(error);
+            state.details = showControlError(error);
+            state.status = '';
+            return;
+          }
+          started = await client.request<{task: Task}>('/api/task?request_id=' + encodeURIComponent(requestId));
+        }
+        const reply = await client.watchResult<Task, {action?:string; control_result?:string;
+          control?:{provider?:string; slot?:number; acknowledged?:boolean; transport?:string; observation?:string}}>(
+          started.task, {key:''}, task => {
+            const assigned = port ? '' : serial;
+            const connection = port?.connection_id || controller.connection_id;
+            if (task.request_id !== requestId || task.kind !== 'hardware-' + command || task.targets?.length !== 1
+                || !task.targets[0] || (task.targets[0].serial || '') !== assigned
+                || !assigned && (!connection || task.targets[0].connection_id !== connection)
+                || task.state === 'completed' && task.outcome !== 'acknowledged') {
+              throw new Error(tr('任务响应与请求不匹配'));
+            }
+            receipt.taskId = task.id;
+            draw();
+          }, current);
+        if (!current()) return;
+        if (reply?.action !== command || reply.control_result !== 'acknowledged' || reply.control?.provider !== 'esphome-board'
+            || reply.control.slot !== slot || reply.control.transport !== 'serial' || reply.control.acknowledged !== true
+            || reply.control.observation !== 'not-checked') {
+          throw new Error(tr('任务响应与请求不匹配'));
+        }
+        receipt.status = command === 'reset' ? '控制器已确认复位，请从串口核对系统启动。'
+          : '控制器已确认下载模式请求，请在刷机工作区核对 USB 目标。';
+      } catch (error) {
+        const task = taskError(error).task as Task | undefined;
+        receipt.unknown = task?.outcome !== 'not-issued';
+        receipt.status = errorText(error) + (receipt.unknown ? ' · ' + tr('请先核对原任务。请求编号 ') : '');
+      } finally {
+        state.busy = false;
+        if (current()) draw();
+      }
+    }
+
     async function identify(row?: Slot) {
       const {inventory, local:draft} = state;
       if (!writable(inventory) || state.busy || !unrecognized || state.serial) return;
-      let selection: object, confirmation: string;
+      let selection: object, confirmation: string, expected: string | undefined;
       if (row) {
         if (!allRows().includes(row) || !state.scanId || row.occupied_online || !row.entities['enter-download']) return;
         selection = {action:'identify-slot', scan:state.scanId, slot:row.key};
         confirmation = tr('确认让 ') + row.name + ' · ' + tr('槽位 ') + number(row) + tr(' 进入下载模式？板卡会复位。');
       } else {
-        if (!canUseLocalSlot(inventory, draft)) return;
+        if (!canIdentifyLocal(inventory, draft) || state.resetReceipt?.unknown || state.changes.size) return;
         const controller = inventory.serial_controllers?.find(item => item.key === draft.controller);
         if (!controller) return;
+        expected = controlSlot(inventory, draft)?.serial;
         selection = {action:'identify-serial-slot', controller_key:controller.key,
-          controller_connection_id:controller.connection_id, slot:draft.slot};
+          controller_connection_id:controller.connection_id, slot:draft.slot, ...(expected ? {expected_serial:expected} : {})};
         confirmation = tr('确认让 ') + (controller.label || controller.key) + ' · ' + tr('槽位 ') + draft.slot
+          + (expected ? ' · ' + expected : '')
           + tr(' 进入下载模式？板卡会复位。');
       }
       if (!global.confirm(confirmation + (targetPort ? '\n' + tr('目标板串口：') + targetPort : ''))) return;
+      if (!writable(inventory) || state.busy || !row && state.local !== draft) return;
       state.verifiedSlot = undefined;
-      const client = createClient(global.DeckLabUI.fetch);
-      const requestId = Array.from(global.crypto.getRandomValues(new Uint8Array(16)),
-        byte => byte.toString(16).padStart(2, '0')).join('');
+      const client = createClient(global.DeckLabUI.fetch.bind(global.DeckLabUI));
+      const requestId = taskRequestId();
+      if (expected !== undefined) state.resetReceipt = undefined;
       state.busy = true;
       state.details = undefined;
       state.status = '正在等待板卡进入下载模式并核对串口…';
@@ -631,19 +753,28 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       const observe = liveSlotObserver(diagnosisKey, row, requestId);
       const generation = sequence;
       let id: string | undefined;
+      let rejected = false;
       try {
         let started: {task: Task};
         try {
           started = await api({...selection, revision:inventory.revision, request_id:requestId, ...unrecognized});
+          if (expected && (!started?.task?.id || started.task.request_id !== requestId)) throw new Error(tr('任务响应与请求不匹配'));
         } catch (error) {
           const status = (error as {status?: number} | null)?.status;
-          if (status && status < 500) throw error;
+          if (status && status < 500) {
+            rejected = true;
+            throw error;
+          }
           started = await client.request<{task: Task}>('/api/task?request_id=' + encodeURIComponent(requestId))
             .catch(() => { throw new Error('控制回执未收到，请查看原任务和板卡状态。'); });
         }
         const result = await client.watchResult<Task, {serial?: string; flash_usb?: string; paired?: Pairing;
           diagnosis?: WiringDiagnosis; slot_binding?: {state?: string; message?: string}}>(started.task, {key:''}, task => {
           if (generation !== sequence || !present()) return;
+          if (expected && (task.request_id !== requestId || task.kind !== 'hardware-enter-download'
+              || task.targets?.length !== 1 || task.targets[0]?.connection_id !== unrecognized?.connection_id)) {
+            throw new Error(tr('任务响应与请求不匹配'));
+          }
           observe(task);
           id = task.id;
           if (task.progress?.phase === 'reading-board-serial') {
@@ -658,6 +789,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
           }
         }, present);
         if (!writable(inventory) || generation !== sequence) return;
+        if (expected && expected !== result?.serial) throw new Error(tr('返回的板号与原槽位不符，请核对接线。'));
         if (!result?.serial && result?.paired) {
           // Pair-only: the two cables reach one board, but no serial exists yet.
           if (diagnosisKey) state.pairings?.set(diagnosisKey, result.paired);
@@ -696,11 +828,24 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         } else {
           state.local = {...draft, serial:state.serial,
             allowAgent:initialAllowAgent(state.serial, savedLocal(inventory, state.serial))};
-          state.status = '已识别 ' + state.serial + '。核对槽位后点击保存串口接线。';
+          const bound = savedLocal(inventory, state.serial);
+          if (bound && bound.controller_key === draft.controller && bound.slot === draft.slot) {
+            const board = inventory.boards.find(item => item.serial === state.serial);
+            if (board && targetPort) board.uart = targetPort;
+            state.status = tr('原板已核实，保留原槽位接线和授权。') + ' ' + state.serial;
+            onSaved();
+          } else state.status = '已识别 ' + state.serial + '。核对槽位后点击保存串口接线。';
         }
       } catch (error) {
         if (present() && generation === sequence) {
           id = showControlError(error, id);
+          // The probe itself resets the board. A missing reply must not
+          // make a second physical button press look like a safe retry.
+          const task = taskError(error).task as Task | undefined;
+          if (expected !== undefined && !rejected && (!task || task.outcome === 'unknown' || task.state === 'interrupted')) {
+            state.resetReceipt = {serial:expected || tr('槽位 ') + draft.slot, requestId,
+              status:tr('请先核对原任务。请求编号 '), unknown:true};
+          }
         }
       } finally {
         state.busy = false;
@@ -984,6 +1129,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       bind: row => { bind(row); updateDraft(); draw(); },
       undo: () => { state.changes.clear(); updateDraft(); draw(); },
       identify,
+      controlLocal,
       identifyLocal: () => identify(),
       verify,
       restoreOS,
@@ -1043,6 +1189,9 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       },
       details: openTaskDetails ?? undefined,
       guideStep: showGuideStep,
+      guideRetryHTTPS: () => {
+        if (state.guide?.autoSecure && canLeave(state.guide.httpsOrigin)) void refreshAccess();
+      },
       guideMultiple: multiple => {
         if (!state.guide || state.busy) return;
         state.guide.multiple = multiple;
@@ -1144,19 +1293,34 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
           }
         }
       },
-      guideBay: layer => {
+      guideBay: (layer, start) => {
         const guide = state.guide;
-        if (!guide?.plan || !guide.plan.bays[layer-1] || guide.plan.bays[layer-1] === 'empty') return;
-        guide.diagramBay = guide.plan.focus = layer;
+        if (!guide?.plan || state.busy || !guide.plan.bays[layer-1] || guide.plan.bays[layer-1] === 'empty') return;
+        guide.diagramBay = layer;
+        guide.wiringMode = undefined;
+        // A jump from the status monitor refers to the planned PCB1 socket.
+        if (guide.step === 'overview') delete guide.diagramChanges?.[layer];
+        if (start) {
+          guide.photo = 'place';
+          if (guide.step === 'identify') return showGuideStep('connect');
+        }
+        draw();
+        if (start) focusGuide();
+      },
+      guideDiagram: (board, mode, standalone) => {
+        const guide = state.guide;
+        if (!guide || state.busy) return;
+        if (standalone || !guide.diagramBay) guide.diagramBay = 0;
+        (guide.diagramChanges ??= {})[guide.diagramBay] = {board, mode};
+        guide.wiringMode = undefined;
+        if (mode === 'serial' && guide.photo !== 'place') guide.photo = 'uart';
         draw();
       },
-      guideDiagram: (boardType, mode) => {
-        if (!state.guide) return;
-        state.guide.diagramBay = undefined;
-        if (state.guide.plan) state.guide.plan.focus = 0;
-        state.guide.boardType = boardType;
-        state.guide.wiringMode = mode;
-        if (mode === 'serial' && state.guide.photo !== 'place') state.guide.photo = 'uart';
+      guideRestore: () => {
+        const guide = state.guide;
+        if (!guide?.diagramBay || state.busy) return;
+        delete guide.diagramChanges?.[guide.diagramBay];
+        guide.wiringMode = undefined;
         draw();
       },
       guideRefresh: () => refreshGuide('已刷新串口和控制器。'),
@@ -1196,7 +1360,15 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       render(h(WiringDialog, {title, state, actions, unrecognized:!!unrecognized, targetPort, batch}), dialog);
     }
 
+    const checkRack = () => {
+      if (document.visibilityState === 'visible' && present() && !degraded && state.guide?.step === 'overview') {
+        void state.guide.rackStorage?.checkVersion();
+      }
+    };
+    if (guided) document.addEventListener('visibilitychange', checkRack);
     dialog.addEventListener('close', () => {
+      document.removeEventListener('visibilitychange', checkRack);
+      finishAccess();
       batch.dispose();
       state.token = '';
       if (guided) global.clearTimeout(accessTimer);
@@ -1234,9 +1406,32 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
     };
     await load(false);
 
+    function initLayout(snapshot: RackPreferences) {
+      const guide = state.guide;
+      if (!guide || guide.rackStorage) return;
+      Object.assign(guide, initialRackPlan(snapshot));
+      guide.rackStorage = new RackStorage(snapshot, data =>
+        requestWiring(global.DeckLabUI.fetch.bind(global.DeckLabUI), data,
+          typeof AbortSignal === 'undefined' ? undefined : AbortSignal.timeout(8000)),
+        () => {
+          pendingRack = guide.rackStorage?.pending;
+          // A whole-page navigation would drop edits queued behind the first
+          // write. The dialog itself can safely close while the queue drains.
+          if (pendingRack) global.addEventListener('beforeunload', warnPendingRack);
+          else global.removeEventListener('beforeunload', warnPendingRack);
+          if (present()) draw();
+        });
+    }
+
     async function load(recovering: boolean) {
       const generation = sequence;
       try {
+        // Closing the viewer does not cancel the last edit. On an immediate
+        // reopen, wait for its receipt before asking for the saved layout.
+        if (state.guide && pendingRack) {
+          await pendingRack;
+          if (!present() || generation !== sequence) return;
+        }
         const inventory = await api<Inventory>({action:'list', serial:state.serial});
         if (!present() || generation !== sequence) return;
         if (fixed) {
@@ -1259,6 +1454,16 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         }
         state.inventory = inventory;
         state.local = localDraft(inventory, state.serial);
+        initLayout(inventory);
+        const guide = state.guide;
+        if (!recovering && guide?.plan && guide.diagramBay === undefined) {
+          guide.diagramBay = wiringMode(state) === 'serial' ? 0 : firstDiagramBay(guide.plan);
+        }
+        if (controlOnly) {
+          // This shortcut never resumes a batch or scans network controllers.
+          draw();
+          return;
+        }
         if (attachedController) {
           unrecognized = null;
           state.local.controller = attachedController.key;
@@ -1293,6 +1498,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         if (state.networkOpen && !hint && !guided) await autoScan();
       } catch (error) {
         if (present() && generation === sequence) {
+          initLayout({rack_unavailable:true});
           state.status = errorText(error);
           draw();
         }

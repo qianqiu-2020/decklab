@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"io"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +26,34 @@ type sshKeySetup struct {
 	action, user, expected string
 	link                   remoteCommand
 	autoRestore            *bool
-	address                string
+	ips                    []string
+}
+
+// Read the current addresses in the same shell as the board number, boot
+// ID and server public keys. A previous DHCP address can be missing or
+// already assigned to another host.
+const sshKeyProbe = stationadb.HostKeyProbe + `printf '\n'
+ip -4 -o addr show scope global 2>/dev/null | awk '{print "IP="$2" "$4}'
+`
+
+func sshKeyAddresses(raw string) []string {
+	var ips []string
+	for line := range strings.SplitSeq(raw, "\n") {
+		row, ok := strings.CutPrefix(strings.TrimSpace(line), "IP=")
+		if !ok {
+			continue
+		}
+		nic, cidr, ok := strings.Cut(row, " ")
+		prefix, err := netip.ParsePrefix(cidr)
+		if ok && nic != "" && err == nil && prefix.Addr().Is4() && prefix.Addr().IsGlobalUnicast() {
+			ips = append(ips, row)
+		}
+	}
+	return ips
+}
+
+func (op *sshKeySetup) address() string {
+	return sshAddress(object{"ips": op.ips})
 }
 
 // Use the existing owner-only ssh-enable admission, including its execution
@@ -66,9 +94,6 @@ func (op *sshKeySetup) prepare(j *job) error {
 		// still allow the owner to turn off automatic restoration.
 		return nil
 	}
-	if op.action == "install" && sshAddress(j.target.sshInfo()) == "" {
-		return problem(409, "本板暂无可用的 SSH 地址")
-	}
 	// Discovery is read-only. Once the job is admitted the selected
 	// transport may not change, even if the command response is lost.
 	link := &op.link
@@ -83,6 +108,62 @@ func (op *sshKeySetup) prepare(j *job) error {
 		j.admission.USBPort = device.Port
 	}
 	return link.current(j)
+}
+
+// Keep UART ownership across the probe and edit. ADB streams are single
+// use, so re-open the original USB device and check its boot for each.
+func (op *sshKeySetup) probe(j *job, term console, script string) (string, error) {
+	if op.link.uart {
+		raw, err := term.run(script, 15*time.Second, false, nil, nil)
+		if err != nil {
+			return "", problem(409, stationtask.SSHKeyNoConsole)
+		}
+		return raw, nil
+	}
+	ch, err := op.link.open(j)
+	if err != nil {
+		return "", err
+	}
+	defer ch.Close()
+	ctx, cancel := context.WithTimeout(j.ctx, 10*time.Second)
+	defer cancel()
+	var out commandOutput
+	code, err := ch.Run(ctx, script, nil, &out, io.Discard)
+	if err != nil || code != 0 || out.size != int64(len(out.head)) {
+		return "", problem(409, "未读到与本板身份匹配的 SSH 主机公钥")
+	}
+	return string(out.head), nil
+}
+
+// Removal needs a confirmed target but no network. Installation must
+// obtain both the SSH host keys and the address before editing the board.
+func (op *sshKeySetup) preflight(j *job, term console) (string, error) {
+	script := sshKeyProbe
+	if op.action == "remove" {
+		if !op.link.uart {
+			return "", nil // link.open rechecks the physical ADB target.
+		}
+		script = stationadb.HostKeyProbe
+	}
+	raw, err := op.probe(j, term, script)
+	if err != nil {
+		return "", err
+	}
+	if !op.link.acceptSSHIdentity(j.target.serial(), raw) {
+		return "", problem(409, "未读到与本板身份匹配的 SSH 主机公钥")
+	}
+	if op.action == "remove" {
+		return "", nil
+	}
+	pins := stationadb.HostKeyPins(raw)
+	if pins == "" {
+		return "", problem(409, "未读到与本板身份匹配的 SSH 主机公钥")
+	}
+	op.ips = sshKeyAddresses(raw)
+	if op.address() == "" {
+		return "", problem(409, stationtask.SSHKeyNoAddress)
+	}
+	return pins, nil
 }
 
 // This command has no password or private key. The board re-checks its
@@ -124,9 +205,9 @@ func (op *sshKeySetup) verify(j *job, key *boardKey, pins string) bool {
 	}
 	ctx, cancel := context.WithTimeout(j.ctx, 15*time.Second)
 	defer cancel()
-	address := op.address
+	address := op.address()
 	if address == "" {
-		address = sshAddress(j.target.sshInfo())
+		return false
 	}
 	login := key.login(address)
 	login.HostKeys = pins
@@ -152,38 +233,16 @@ func (op *sshKeySetup) run(j *job) error {
 	if key.fingerprint() != op.expected || key != nil && key.User != op.user {
 		return problem(409, stationtask.SSHKeyChanged)
 	}
-	if key == nil {
-		key = newBoardKey(j.target.serial(), op.user)
-	}
-	if op.autoRestore != nil {
-		key.DisableRestore = !*op.autoRestore
-	}
 	if op.action == "preference" {
+		key.DisableRestore = !*op.autoRestore
 		return op.savePreference(j, key)
 	}
 	link := &op.link
-	var ch stationadb.Channel
-	if !link.uart {
-		// Re-find the original port and boot after taking the USB hold.
-		ch, err = link.open(j)
-		if err != nil {
-			return err
-		}
-		defer ch.Close()
+	if err = j.terminalCheck(); err != nil {
+		return err
 	}
-	var pins string
-	if link.uart || op.action == "install" {
-		host, err := link.hostKeys(j)
-		if err != nil {
-			if link.uart {
-				return problem(409, stationtask.SSHKeyNoConsole)
-			}
-			return err
-		}
-		pins = stationadb.HostKeyPins(host)
-		if op.action == "install" && pins == "" {
-			return problem(409, "未读到与本板身份匹配的 SSH 主机公钥")
-		}
+	if err = link.current(j); err != nil {
+		return err
 	}
 	a := j.target.a
 	var term console
@@ -201,6 +260,18 @@ func (op *sshKeySetup) run(j *job) error {
 		}
 		term.verifyProbe = true
 	}
+	pins, err := op.preflight(j, term)
+	if err != nil {
+		return err
+	}
+	var ch stationadb.Channel
+	if !link.uart {
+		ch, err = link.open(j)
+		if err != nil {
+			return err
+		}
+		defer ch.Close()
+	}
 	if err = link.current(j); err != nil {
 		return err
 	}
@@ -209,6 +280,12 @@ func (op *sshKeySetup) run(j *job) error {
 	}
 	// Save a new key before the first write. On retry the original record
 	// is already durable. Do not disable a working login on a preflight error.
+	if key == nil {
+		key = newBoardKey(j.target.serial(), op.user)
+	}
+	if op.autoRestore != nil {
+		key.DisableRestore = !*op.autoRestore
+	}
 	if op.expected == "" {
 		if err = j.writeBoardKey(key); err != nil {
 			return err
@@ -337,5 +414,6 @@ func (op *sshKeySetup) finish(j *job, key *boardKey, pins string, code uint64) (
 	if err := j.writeBoardKey(key); err != nil {
 		return "storage-error", stationtask.SSHKeyStorageError
 	}
+	j.target.a.verifiedSSH.Store(&verifiedSSHLink{board: j.target.b, ips: op.ips})
 	return "verified", ""
 }

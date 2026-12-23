@@ -1,6 +1,7 @@
 import * as stationApi from './station';
 import type {InitializeStatus, ComponentStatus, StationStatus, Status} from './station';
 import {connectionChanges, initialConfiguration} from './form';
+import {assignments, ordered, selectBoards} from './slots';
 import {availableBoards, componentInstalling, createSetupView} from './view';
 import type {BoardScope, FormSubmit, View} from './view';
 
@@ -36,6 +37,7 @@ export function mountTitanXSetup(dialog: HTMLDialogElement, browser: Window) {
   function boardDefaults(view: View, station: StationStatus) {
     const choices = availableBoards(view, station);
     view.addSerial = view.board ? choices[0]?.serial || '' : '';
+    view.addSlot = undefined;
   }
 
   // A worker may report its boards only on the next heartbeat. Recheck
@@ -68,6 +70,8 @@ export function mountTitanXSetup(dialog: HTMLDialogElement, browser: Window) {
         // A refreshed inventory must never redirect an open confirmation
         // to a replacement board or silently change the proposed slot.
         const lost = view.addSerial && (station.next_slot !== next.next_slot
+          || station.custom_slot_supported !== next.custom_slot_supported
+          || !!view.addSlot && !!(next.slots[view.addSlot] || next.applied_slots?.[view.addSlot])
           || !availableBoards(view, next).some(board => board.serial === view.addSerial));
         if (!station.available_boards || lost) boardDefaults(view, next);
         if (lost) view.addSerial = '';
@@ -106,8 +110,10 @@ export function mountTitanXSetup(dialog: HTMLDialogElement, browser: Window) {
         show(view, '接入个人设备前请先更新 TitanX 组件。', true);
         return;
       }
-      view.picks = new Set(status.boards.filter(item => !view.board || item.serial === view.board.serial)
-        .map(item => item.serial));
+      view.slotOrder = status.boards.some(board => board.position) ? 'controller'
+        : status.boards.some(board => board.usb_path) ? 'usb' : 'board';
+      const boards = ordered(status.boards, view.slotOrder);
+      view.picks = selectBoards(boards.filter(item => !view.board || item.serial === view.board.serial));
       show(view, status.boards.length ? '' : '请先接入板卡并在 DeckLab 确认硬件身份。');
       return;
     }
@@ -162,7 +168,9 @@ export function mountTitanXSetup(dialog: HTMLDialogElement, browser: Window) {
     event.preventDefault();
     if (!live(view) || view.status !== initial || view.saving || view.loading || view.reload ||
         !initial.personal_supported || !view.picks.size) return;
-    const configuration = initialConfiguration(new FormData(event.currentTarget), initial.boards, view.picks);
+    const slots = assignments(initial.boards, view.picks);
+    if (!slots) return;
+    const configuration = initialConfiguration(new FormData(event.currentTarget), slots);
     const generation = view.loadId;
     view.saving = true;
     show(view, '正在初始化工位…');
@@ -228,6 +236,11 @@ export function mountTitanXSetup(dialog: HTMLDialogElement, browser: Window) {
       paint(view);
     },
     initialize, apply, changeConnection, install, refresh:load,
+    copyNode(view, node) {
+      if (!live(view) || view.saving || view.loading || view.reload) return;
+      const copied = browser.DeckLabUI.copyText(node, true, dialog);
+      show(view, copied ? '已复制节点 ID。' : '复制失败，请选中节点 ID 手动复制。', !copied);
+    },
     disconnect(view, station) {
       if (!live(view) || view.status !== station || view.saving) return;
       if (browser.confirm(translate('断开本机个人节点，清空本机的两个 TitanX 令牌和板卡分配，并撤销内部授权？')
@@ -254,7 +267,7 @@ export function mountTitanXSetup(dialog: HTMLDialogElement, browser: Window) {
     if (current) browser.clearTimeout(current.poll);
     const view: View = {board, onChanged, status:null, tab:'boards', loadId:0, formId:0, message:'',
       error:false, loading:false, reload:false, saving:false, installing:false,
-      picks:new Set(), addSerial:''};
+      picks:new Map(), slotOrder:'board', addSerial:''};
     current = view;
     paint(view);
     dialog.showModal();

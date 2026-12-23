@@ -84,6 +84,7 @@ func (p Endpoint) TLS() (*tls.Config, error) {
 type Bootstrap struct {
 	RunID          string
 	Bind           string
+	SetupBind      string
 	Port           int
 	Backend, Agent Endpoint
 	Lease          string
@@ -102,6 +103,9 @@ func NewRun(bind string, port, backend, agent int) (Bootstrap, error) {
 	return Bootstrap{RunID: random(16), Bind: bind, Port: port, Backend: b, Agent: a, Lease: random(48)}, nil
 }
 func (b Bootstrap) For(role string) Bootstrap {
+	if role != "web" {
+		b.SetupBind = ""
+	}
 	switch role {
 	case "backend":
 		b.Agent = Endpoint{}
@@ -122,6 +126,9 @@ func ReadBootstrap(r *bufio.Reader, role string) (Bootstrap, error) {
 	var b Bootstrap
 	line, e := r.ReadSlice('\n')
 	if e == nil && json.Unmarshal(line, &b) == nil && validID(b.RunID) && net.ParseIP(b.Bind) != nil && b.Port > 0 && b.Port <= 65535 && len(b.Backend.Token) == 96 {
+		if b.SetupBind != "" && (role != "web" || net.ParseIP(b.SetupBind) == nil || StartupBind(b.SetupBind, false) != b.Bind) {
+			return Bootstrap{}, errors.New("invalid setup listener")
+		}
 		switch role {
 		case "backend":
 			if len(b.Lease) == 96 && b.Backend.Token != b.Lease && len(b.Backend.Key) != 0 && b.Agent.Token == "" {

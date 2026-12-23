@@ -95,6 +95,10 @@ func (s *Station) serveSettings(w http.ResponseWriter, raw *http.Request, r requ
 		return true
 	}
 	if r.path == "settings-health" && r.data == nil {
+		if raw.Header.Get("X-DeckLab-Owner") == "1" && r.q.Get("check_update") == "1" {
+			s.updatePreflight(w, r)
+			return true
+		}
 		revision := svc.Revision()
 		data := object{"revision": revision, "restarting": svc.Applying(), "wiring_revision": revision}
 		if raw.Header.Get("X-DeckLab-Owner") == "1" {
@@ -130,8 +134,22 @@ func (s *Station) serveSettings(w http.ResponseWriter, raw *http.Request, r requ
 
 func (s *Station) prepareSettings(ctx context.Context, plan *stationsettings.Plan) error {
 	plan.Phase("checking-collector-idle")
+	return s.prepareRestart(ctx, false)
+}
+
+func (s *Station) prepareRestart(ctx context.Context, update bool) error {
 	s.jobs.mu.Lock()
 	defer s.jobs.mu.Unlock()
+	if err := s.checkRestartIdle(ctx, update); err != nil {
+		return err
+	}
+	s.jobs.closing = true
+	return nil
+}
+
+// The caller holds jobs.mu. Only the final lease closes admission. A read-only
+// preflight can report a blocker without interrupting a running operation.
+func (s *Station) checkRestartIdle(ctx context.Context, update bool) error {
 	busy := &stationsettings.Failure{Status: 423, Message: "后台任务仍在运行，请结束后再应用配置", Blocker: "active-tasks"}
 	if s.jobs.closing || len(s.jobs.active) != 0 {
 		return busy
@@ -149,6 +167,14 @@ func (s *Station) prepareSettings(ctx context.Context, plan *stationsettings.Pla
 	if activity.BoardInputLeases {
 		return &stationsettings.Failure{Status: 423, Message: "存在板卡输入占用或待恢复租约，请先处理", Blocker: "board-holds"}
 	}
+	if update {
+		s.desktops.mu.Lock()
+		open := len(s.desktops.boards) != 0
+		s.desktops.mu.Unlock()
+		if open {
+			return &stationsettings.Failure{Status: 423, Message: "远程桌面仍在使用，请在会话结束后再更新", Blocker: "desktop-session"}
+		}
+	}
 	rows, _ := s.views()
 	for _, v := range rows {
 		a := v.a
@@ -163,12 +189,15 @@ func (s *Station) prepareSettings(ctx context.Context, plan *stationsettings.Pla
 		}
 		a.shells.mu.Lock()
 		pending := a.shells.pending
+		open := len(a.shells.active) != 0
 		a.shells.mu.Unlock()
+		if update && (pending != 0 || open) {
+			return &stationsettings.Failure{Status: 423, Message: "SSH 或 ADB 终端仍在使用，请在会话结束后再更新", Blocker: "terminal-session"}
+		}
 		if pending != 0 {
 			return &stationsettings.Failure{Status: 423, Message: "SSH 仍在建立连接", Blocker: "session-starting"}
 		}
 	}
-	s.jobs.closing = true
 	return nil
 }
 

@@ -113,9 +113,16 @@ func (s *Station) readOwner(ctx context.Context, v view) (any, error) {
 	if s.degrading() {
 		return nil, problem(503, "registry unavailable")
 	}
+	if v.b == nil {
+		return visibleOwner(stationtask.LeaseReply{}, v, true), nil
+	}
 	read, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	return s.ownership(read, v, true)
+	owners, err := s.registry.DisplayLeases(read, v.serial())
+	if err != nil {
+		return nil, err
+	}
+	return visibleOwner(owners[v.serial()], v, true), nil
 }
 
 func (s *Station) readTerminal(r request, v view) (object, error) {
