@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"runtime"
 	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/strictjson"
 )
 
 func readCatalogueObject(path string) (object, error) {
@@ -19,8 +21,18 @@ func readCatalogueObject(path string) (object, error) {
 	defer f.Close()
 	const limit = 512 << 10
 	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || len(raw) > limit || !utf8.Valid(raw) {
+		return nil, ErrReleaseIndex
+	}
+	if filepath.Base(path) == "release-batch.json" {
+		v, err := strictjson.Decode(raw)
+		if doc, ok := v.(object); err == nil && ok {
+			return doc, nil
+		}
+		return nil, ErrReleaseIndex
+	}
 	var doc object
-	if err != nil || len(raw) > limit || !utf8.Valid(raw) || json.Unmarshal(raw, &doc) != nil || doc == nil {
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
 		return nil, ErrReleaseIndex
 	}
 	return doc, nil
@@ -108,5 +120,16 @@ func InstalledReleaseIndex(base, root string) (*ReleaseIndex, error) {
 	if err != nil {
 		return nil, ErrReleaseIndex
 	}
-	return ParseReleaseIndex(raw, profiles)
+	idx, err := ParseReleaseIndex(raw, profiles)
+	if err == nil && root != "" {
+		// Missing pins do not change ordinary plans. Never source extra
+		// cross-chip permissions from the mutable data or config directory.
+		path := filepath.Join(root, "release-batch.json")
+		if info, e := os.Lstat(path); e == nil && info.Mode().IsRegular() {
+			if extra, e := readCatalogueObject(path); e == nil {
+				idx.attachBatch(extra)
+			}
+		}
+	}
+	return idx, err
 }

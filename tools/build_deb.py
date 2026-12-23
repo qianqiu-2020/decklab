@@ -293,9 +293,11 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
           visual_cases=None, visual_fixtures=None, nexus_update_base=None,
           nexus_update_ca=None, separate_desktop=False, fleet_center_url=None, fleet_center_ca=None, legacy_components=None,
           terminal_worker=None, station_defaults=None, visual_runner=None, compile_visual_runner=False,
-          fastboot_examples=None):
+          fastboot_examples=None, release_batch=None):
     if separate_desktop and not complete:
         raise ValueError('separate desktop installation requires the complete flashing inputs')
+    if release_batch and not visual_cases:
+        raise ValueError('A batch requires the original registered release catalogue')
     if (nexus_update_ca or titanx_tools or visual_cases is not None or visual_fixtures is not None or fastboot_examples) and not nexus_update_base:
         raise ValueError('Organization tools, test cases, media and private CA require an internal release channel')
     if (fleet_center_url or fleet_center_ca) and not nexus_update_base:
@@ -432,6 +434,9 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             if not load_catalogue(update_dir / 'visual-cases.json', component_root=update_dir)['cases']:
                 raise ValueError('invalid graphical case catalogue')
             put(Path(visual_cases).resolve(), 'etc/decklab/visual-cases.json')
+        if release_batch:
+            from tools.release_inputs.selftest import stage_batch
+            stage_batch(update_dir, release_batch)
         if visual_fixtures is not None:
             from tools.release_inputs.visual_fixtures import stage_samples
             stage_samples(visual_fixtures, stage / 'usr/lib/decklab/visual-fixtures')
@@ -607,6 +612,7 @@ if __name__ == '__main__':
                         help='license/build notices accompanying the optional local executor')
     parser.add_argument('--flash-loaders', type=Path, help='prebuilt RAM-only FSBL/U-Boot bundle')
     parser.add_argument('--legacy-components', type=Path, help='compatibility data for existing organization inputs')
+    parser.add_argument('--release-batch', type=Path, help='reviewed release source for the optional board script group')
     parser.add_argument('--visual-cases', type=Path, help='registered graphical case catalogue')
     parser.add_argument('--visual-fixtures', type=Path, help='directory of four pinned graphical test samples')
     parser.add_argument('--nexus-update-base', help='raw repository directory for private installer updates')
@@ -622,7 +628,7 @@ if __name__ == '__main__':
                 flash_notices=args.flash_notices, flash_loaders=args.flash_loaders,
                 complete=not args.core_only, components_manifest=args.components_manifest, local_fast=args.local_fast,
                 titanx_tools=args.titanx_tools, bundle_platform_tools=not args.core_only,
-                visual_cases=args.visual_cases, visual_fixtures=args.visual_fixtures,
+                visual_cases=args.visual_cases, visual_fixtures=args.visual_fixtures, release_batch=args.release_batch,
                 nexus_update_base=args.nexus_update_base, nexus_update_ca=args.nexus_update_ca,
                 separate_desktop=args.separate_desktop, fleet_center_url=args.fleet_center_url,
                 fleet_center_ca=args.fleet_center_ca, legacy_components=args.legacy_components,

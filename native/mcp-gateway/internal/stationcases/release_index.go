@@ -15,12 +15,15 @@ import (
 // account, disk, or authorization. It ships alongside the reviewed visual
 // definitions so a station without release inputs remains usable as before.
 type ReleaseIndex struct {
+	// Optional bundled pins, never read from user-supplied plan JSON.
+	batch   []ReleaseReference
 	ID      string         `json:"id"`
 	Version int            `json:"version"`
 	Checks  []ReleaseCheck `json:"checks"`
 }
 
 type ReleaseCheck struct {
+	batchOnly  bool
 	ID         string            `json:"id"`
 	Title      string            `json:"title"`
 	InputProof string            `json:"input_proof,omitempty"`

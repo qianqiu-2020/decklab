@@ -185,6 +185,12 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 	}
 	var visual, account Object
 	var releaseDevice string
+	selection := stationcases.StepPlan(plan)
+	if err := selection.ValidateBatches(); err != nil {
+		return r, err
+	}
+	model := str(obj(a.Row, "info"), "model")
+	batchDevice := ""
 	calls := 0
 	for i, step := range plan.Steps {
 		var row, profile Object
@@ -283,10 +289,25 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 		summary := fields(row, []string{"name", "title", "personal", "target", "code", "project", "required_system", "required_desktop", "execution_mode", "script_sha256", "visual_sha256", "revision", "image", "firmware", "wiring_revision", "target_storage", "verify", "skip_ec", "channels", "script_channels"})
 		summary["kind"] = step.Kind
 		if step.Kind == "titanx" {
-			chip := stationcases.BoardChip(str(obj(a.Row, "info"), "model"))
+			chip := stationcases.BoardChip(model)
+			batch, pos := selection.BatchAt(i)
+			scoped := idx
+			if batch > 0 {
+				device := str(row, "device_code")
+				if row["personal"] != true || row["projects_explicit"] != true || row["execution_mode"] != "script" ||
+					row["target"] != "board" || device == "" || batchDevice != "" && batchDevice != device {
+					return r, fmt.Errorf("第 %d 步，批次需要同一台个人设备、板端脚本和已明确绑定的项目", i+1)
+				}
+				scoped, err = idx.ForBatch(selection, batch, model)
+				if err != nil {
+					return r, fmt.Errorf("第 %d 步，请核对当前板型、系统检查、批次顺序和工位安装的脚本索引", i+1)
+				}
+				batchDevice, summary["device_code"] = device, device
+				summary["team_batch"], summary["batch_index"], summary["total_rounds"] = batch, pos, step.Rounds
+			}
 			check := ""
 			if stationcases.DebianCheck(plan.Steps, i) >= 0 {
-				check, err = idx.ScriptCheck(step, chip, row)
+				check, err = scoped.ScriptCheck(step, chip, row)
 				if err != nil {
 					return r, fmt.Errorf("第 %d 步，%w", i+1, err)
 				}

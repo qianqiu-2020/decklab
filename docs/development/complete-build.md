@@ -167,6 +167,8 @@ python3 -m tools.release_inputs.selftest --source "$RELEASE_CHECKS" \
   --output "$PRIVATE_INPUTS/visual-cases.json"
 ```
 
+若组织包还要支持八项合批，Linux 用 `--release-batch`，Windows 用 `-ReleaseBatch` 指向已审核的发版源清单。与同一份带发版索引的图形目录配套使用。源清单须包含原三项冒烟和有序的五项 `batch_checks`。构建只把用例编号、原编码、执行位置和脚本摘要写到独立的 `release-batch.json`，不更改原图形目录的修订号。未附加时原模板照常可用，八项能力保持关闭。
+
 Linux 和 Windows 构建分别用 `--visual-cases` 和 `-VisualCases` 指向同一份输出。仅包含原图形目录的旧包仍可运行原用例，但不会声明发版模板可用。清单核对定义、执行位置、芯片映射、编号和摘要。打包后重新核对目录修订号，不要把旧的图形修订号写进新模板。不要提交私有清单或媒体。
 
 内部构建可用 `--titanx-tools <已核对的工具目录>` 提供 Edge、case-cli 和摘要清单。完整包将它们和工位服务一同安装。加 `--separate-desktop` 时，轻量工位、桌面和 TitanX 各出一个 Debian 包。`decklab-titanx` 只依赖同版内部工位，控制机缺少打包的 ADB 时由该组件引入系统依赖。

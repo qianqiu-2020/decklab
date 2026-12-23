@@ -2,6 +2,7 @@ package stationapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 
@@ -34,7 +35,7 @@ func (s *Session) submitCasePlan(ctx context.Context, a Attachment, args Object)
 			return nil, err
 		}
 		plan, err := ParseCasePlan(reply["plan"])
-		if err != nil || plan.WritesDisk() || plan.hasUploads() || reply["key"] != a.Key || reply["serial"] != a.Serial || reply["connection_id"] != a.Connection ||
+		if err != nil || plan.TeamBatches != nil || plan.WritesDisk() || plan.hasUploads() || reply["key"] != a.Key || reply["serial"] != a.Serial || reply["connection_id"] != a.Connection ||
 			reply["template_id"] != "debian-release" || reply["suite"] != options.suite || reply["chip"] != options.chip || obj(reply, "coverage") == nil {
 			return nil, errors.New("Unconfirmed release template or board selection")
 		}
@@ -83,8 +84,28 @@ func (s *Session) submitCasePlan(ctx context.Context, a Attachment, args Object)
 		if !match || str(reply, "review") == "" || reply["writes_disk"] != plan.WritesDisk() || len(list(reply, "steps")) != len(expanded.Steps) {
 			return nil, errors.New("Incomplete plan preview")
 		}
+		if got, want := jsonBatches(reply["team_batches"]), jsonBatches(plan.TeamBatches); got != want || has(reply, "team_batches") != (plan.TeamBatches != nil) {
+			return nil, errors.New("Unconfirmed team batch selection")
+		}
+		device := ""
 		for i, step := range expanded.Steps {
 			info, _ := list(reply, "steps")[i].(Object)
+			batch, index := stationcases.StepPlan(expanded).BatchAt(i)
+			if batch > 0 {
+				b, ok := number64(info, "team_batch")
+				pos, valid := number64(info, "batch_index")
+				rounds, hasCount := number64(info, "total_rounds")
+				code := str(info, "device_code")
+				if !ok || !valid || !hasCount || int(b) != batch || int(pos) != index || int(rounds) != step.Rounds ||
+					code == "" || device != "" && code != device || info["kind"] != "titanx" || info["personal"] != true ||
+					info["case_id"] != step.CaseID || info["code"] != step.CaseCode || info["project"] != step.Project ||
+					info["target"] != "board" || info["execution_mode"] != "script" || info["script_sha256"] != step.BoardSHA {
+					return nil, errors.New("Unconfirmed batch member or personal device")
+				}
+				device = code
+			} else if has(info, "team_batch") || has(info, "batch_index") {
+				return nil, errors.New("Unexpected team batch")
+			}
 			if !expanded.temporaryStep(i).matches(info) {
 				return nil, errors.New("Temporary file steps differ from the requested upload")
 			}
@@ -136,3 +157,6 @@ func (s *Session) submitCasePlan(ctx context.Context, a Attachment, args Object)
 	}
 	return Object{"ok": active(t) || t["state"] == "completed" && observed(t), "pending": active(t), "task_id": t["id"], "request_id": request, "state": t["state"], "replayed": true}, nil
 }
+
+// Reply numbers have been decoded with UseNumber. Compare their exact wire values.
+func jsonBatches(in any) string { b, _ := json.Marshal(in); return string(b) }

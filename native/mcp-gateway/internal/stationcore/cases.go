@@ -260,6 +260,8 @@ func (s *Station) cases(r request) (int, object, error) {
 			index, e := stationcases.InstalledReleaseIndex(s.config.Base, s.config.BundleRoot)
 			reply["debian_release_template"] = e == nil && index != nil
 			reply["plan_temporary_upload"] = true
+			reply["plan_team_batch"] = true
+			reply["debian_release_batch"] = e == nil && index.HasBatch()
 		}
 		return 200, reply, caseError(err)
 	}

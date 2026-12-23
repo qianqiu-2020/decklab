@@ -6090,6 +6090,10 @@ test('archive confirmation copy is translated while board metadata remains liter
   translated.window = translated;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'static/i18n.js'), 'utf8'), translated);
   assert.equal(translated.DeckLabI18n.translate('关联已有设备档案'), 'Link existing board archive');
+  assert.equal(translated.DeckLabI18n.translate('与上一步合批'), 'Group with previous step');
+  assert.equal(translated.DeckLabI18n.translate('第 2–9 步共用一个 TitanX 计划'), 'Steps 2–9 share one TitanX plan');
+  assert.equal(translated.DeckLabI18n.translate('TitanX 第 1 批 · 第 2 项 · '), 'TitanX Group 1 · Case 2 · ');
+  assert.equal(translated.DeckLabI18n.translate('TitanX 合批 · 8 项'), 'TitanX group · 8 cases');
   assert.equal(translated.DeckLabI18n.translate('确认关联并重新识别'), 'Confirm link and identify again');
   assert.equal(translated.DeckLabI18n.translate('核实说明'), 'Verification details');
   const h = await associationFixture(); await openAssociation(h);

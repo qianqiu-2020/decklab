@@ -97,6 +97,7 @@ func (b *uploadBoard) Run(ctx context.Context, script string, _ io.Reader, out, 
 }
 
 type planSimulation struct {
+	batch                                     func(string, object) any
 	mode, chip, project, code, source, digest string
 	id, rounds                                int
 	release, pc                               bool
@@ -149,68 +150,72 @@ func (cfg *planSimulation) connect(t *testing.T, f *apiFixture) *stationapi.Sess
 		case "tools/call":
 			a := req.Params.Arguments
 			var value any
-			switch req.Params.Name {
-			case "listPersonalDevices":
-				row := object{"deviceCode": slot, "boardSn": "BOARD-1", "state": "idle", "online": true, "model": "Example"}
-				if cfg.pc {
-					row["capabilities"], row["present"] = []string{"decklab-pc-shell-v1"}, true
-				}
-				if mode == "slot" && creates.Load() > 0 {
-					row["deviceCode"] = "pc-example:9"
-				}
-				value = []object{row}
-			case "listProjects":
-				value = []object{{"code": project, "name": project}}
-				if mode == "project" {
-					value = []object{{"code": "K3", "name": "K3"}, {"code": "K1", "name": "K1"}}
-				}
-			case "getCase":
-				labels := object{"projects": []string{project}}
-				if releasePlan {
-					labels = object{"project": project}
-				}
-				if mode == "project" && creates.Load() > 0 {
-					labels = object{"project": "K1"}
-					if chip == "K1" {
-						labels = object{"projects": []string{"K1", "K3"}}
+			if cfg.batch != nil && req.Params.Name != "listPersonalDevices" && req.Params.Name != "listProjects" {
+				value = cfg.batch(req.Params.Name, a)
+			} else {
+				switch req.Params.Name {
+				case "listPersonalDevices":
+					row := object{"deviceCode": slot, "boardSn": "BOARD-1", "state": "idle", "online": true, "model": "Example"}
+					if cfg.pc {
+						row["capabilities"], row["present"] = []string{"decklab-pc-shell-v1"}, true
 					}
-				}
-				value = object{"caseInfo": object{"caseId": cfg.id, "caseName": "Example", "caseCode": code, "executionMode": "script", "isAutomated": true, "isAutomationCompleted": true, "reviewStatus": 2, "steps": []object{{"stepInfo": "test", "expectedResult": "ok"}}}, "caseLabels": labels}
-			case "getCaseScript":
-				value = object{"found": true, "engine": "shell", "caseCode": code, "content": source, "contentSha": digest}
-			case "createTestPlan":
-				if a["project"] != project || a["restartDeviceBeforeTest"] != false || a["autoCommitBug"] != false || fmt.Sprint(a["cases"]) != fmt.Sprintf("[map[caseCode:%s times:%d]]", code, cfg.rounds) || a["timeoutMinutes"] != float64(10080) || fmt.Sprint(a["deviceCodes"]) != "["+slot+"]" {
-					t.Error("wrong project, timeout or slot")
-				}
-				creates.Add(1)
-				planName = text(a, "name")
-				value = object{"success": true, "name": planName, "taskId": 91, "caseCount": 1}
-			case "startTestPlan":
-				starts.Add(1)
-				value = object{"success": true, "taskId": 91}
-			case "getTaskOverview":
-				item := object{"caseOnlyId": 15, "caseCode": code, "times": cfg.rounds, "totalRounds": cfg.rounds, "failedRounds": []int{}, "status": 3}
-				row := object{"taskId": 91, "taskName": planName, "status": 0, "isPass": true,
-					"config":    object{"deviceCodes": []string{slot}, "restartDeviceBeforeTest": false, "autoCommitBug": false, "projectCode": project, "timeoutMinutes": 10080},
-					"caseTotal": 1, "cases": []object{item}, "jobTotal": 0, "jobs": []object{}}
-				if mode == "wrong-device" {
-					row["config"].(object)["deviceCodes"] = []string{"pc-example:9"}
-				}
-				if mode == "wrong-project" {
-					row["config"].(object)["projectCode"] = "UNRELATED"
-				}
-				if starts.Load() > 0 {
-					if mode == "failed" {
-						row["isPass"], item["status"], item["failedRounds"] = false, 4, []int{1}
+					if mode == "slot" && creates.Load() > 0 {
+						row["deviceCode"] = "pc-example:9"
 					}
-					row["jobTotal"], row["status"] = 1, 2
-					row["jobs"] = []object{{"jobId": "91_1", "deviceCode": slot, "cases": []object{item}, "status": 2}}
+					value = []object{row}
+				case "listProjects":
+					value = []object{{"code": project, "name": project}}
+					if mode == "project" {
+						value = []object{{"code": "K3", "name": "K3"}, {"code": "K1", "name": "K1"}}
+					}
+				case "getCase":
+					labels := object{"projects": []string{project}}
+					if releasePlan {
+						labels = object{"project": project}
+					}
+					if mode == "project" && creates.Load() > 0 {
+						labels = object{"project": "K1"}
+						if chip == "K1" {
+							labels = object{"projects": []string{"K1", "K3"}}
+						}
+					}
+					value = object{"caseInfo": object{"caseId": cfg.id, "caseName": "Example", "caseCode": code, "executionMode": "script", "isAutomated": true, "isAutomationCompleted": true, "reviewStatus": 2, "steps": []object{{"stepInfo": "test", "expectedResult": "ok"}}}, "caseLabels": labels}
+				case "getCaseScript":
+					value = object{"found": true, "engine": "shell", "caseCode": code, "content": source, "contentSha": digest}
+				case "createTestPlan":
+					if a["project"] != project || a["restartDeviceBeforeTest"] != false || a["autoCommitBug"] != false || fmt.Sprint(a["cases"]) != fmt.Sprintf("[map[caseCode:%s times:%d]]", code, cfg.rounds) || a["timeoutMinutes"] != float64(10080) || fmt.Sprint(a["deviceCodes"]) != "["+slot+"]" {
+						t.Error("wrong project, timeout or slot")
+					}
+					creates.Add(1)
+					planName = text(a, "name")
+					value = object{"success": true, "name": planName, "taskId": 91, "caseCount": 1}
+				case "startTestPlan":
+					starts.Add(1)
+					value = object{"success": true, "taskId": 91}
+				case "getTaskOverview":
+					item := object{"caseOnlyId": 15, "caseCode": code, "times": cfg.rounds, "totalRounds": cfg.rounds, "failedRounds": []int{}, "status": 3}
+					row := object{"taskId": 91, "taskName": planName, "status": 0, "isPass": true,
+						"config":    object{"deviceCodes": []string{slot}, "restartDeviceBeforeTest": false, "autoCommitBug": false, "projectCode": project, "timeoutMinutes": 10080},
+						"caseTotal": 1, "cases": []object{item}, "jobTotal": 0, "jobs": []object{}}
+					if mode == "wrong-device" {
+						row["config"].(object)["deviceCodes"] = []string{"pc-example:9"}
+					}
+					if mode == "wrong-project" {
+						row["config"].(object)["projectCode"] = "UNRELATED"
+					}
+					if starts.Load() > 0 {
+						if mode == "failed" {
+							row["isPass"], item["status"], item["failedRounds"] = false, 4, []int{1}
+						}
+						row["jobTotal"], row["status"] = 1, 2
+						row["jobs"] = []object{{"jobId": "91_1", "deviceCode": slot, "cases": []object{item}, "status": 2}}
+					}
+					value = row
+				case "getTestJobLog":
+					value = object{"lines": []object{}, "hasMore": false}
+				default:
+					t.Error("unsupported mock operation", req.Params.Name)
 				}
-				value = row
-			case "getTestJobLog":
-				value = object{"lines": []object{}, "hasMore": false}
-			default:
-				t.Error("unsupported mock operation", req.Params.Name)
 			}
 			raw, _ := json.Marshal(value)
 			reply = object{"content": []object{{"type": "text", "text": string(raw)}}}

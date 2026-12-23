@@ -18,7 +18,7 @@ import {phaseLabel} from '../tasks/presentation';
 import {confirmAttempt} from '../tasks/recovery';
 import {createRoundInspector} from './round-inspector';
 import {createRunMonitor} from './run-monitor';
-import {roundStates, type BoardTask} from './run-model';
+import {batchName, roundStates, type BoardTask} from './run-model';
 
 
 // Board test controls observe durable collector-side tasks.
@@ -219,12 +219,14 @@ export const boardTestsUI = (function (browser: Window) {
         if (archive?.current===row) receipts.draw(archive);
       }
     }
-    function openReceipt(run:BoardTask) {
+    let pendingFocus:{task:string;ref:number}|undefined;
+    function openReceipt(run:BoardTask,focus?:number) {
       if (!editorBoardCurrent()) return;
       if (run.kind==='case-plan') { if (manager()) plans.inspect(run); return; }
       if (!station) {
         if (pending || requestId) { showReceipt();return; }
         rememberRun(run);
+        pendingFocus=focus ? {task:run.id,ref:focus} : undefined;
         selectedRun = run.id;
         task = null;
         inspector.clear();
@@ -241,11 +243,11 @@ export const boardTestsUI = (function (browser: Window) {
         key:device?.key || serial || connection,serial,label:device?.label,connection_id:device?.connection_id || connection,
         by_path:local ? device?.by_path : undefined}};
       setPage('batch');
-      archive={rows:[row],current:row,name:result?.case_name || local?.name || names[result?.case || ''] || '板卡用例',
+      archive={rows:[row],current:row,name:batchName(result) || result?.case_name || local?.name || names[result?.case || ''] || '板卡用例',
         rounds:result?.total_rounds || run.progress?.total || 1,
         ...(local ? {serialCase:local} : result?.source==='titanx' || run.kind==='team-plan' ?
           {code:result?.case_code || 'TitanX'} : {boardCase:{id:result?.case || ''}})};
-      receipts.draw(archive);
+      receipts.draw(archive,focus);
       void refreshArchive(row);
     }
     let task: BoardTask | null = null;
@@ -863,7 +865,7 @@ export const boardTestsUI = (function (browser: Window) {
     function rememberRun(run: BoardTask) {
       const time = run.created ? new Date(run.created * 1000).toLocaleString(document.documentElement.lang || undefined) + ' · ' : '';
       const state = run.flash?.recovery_required ? '待核实' : states[run.state] || run.state;
-      runHistory.set(run.id, time + (run.result?.case_name || names[run.result?.case || ''] || '板卡用例') + ' · ' + state);
+      runHistory.set(run.id, time + (batchName(run.result) || run.result?.case_name || names[run.result?.case || ''] || '板卡用例') + ' · ' + state);
     }
     function rememberObservedRun(run: BoardTask) {
       rememberRun(run);
@@ -888,12 +890,12 @@ export const boardTestsUI = (function (browser: Window) {
         ? {planId:result.platform_task_id, taskId:task.id} : undefined;
       mount(h(Fragment, null,
         h('div', {class:'board-tests-summary'},
-          h('strong', null, result.case_name || names[result.case || ''] || '板卡用例'),
+          h('strong', null, batchName(result) || result.case_name || names[result.case || ''] || '板卡用例'),
           h('span', {'data-state':task.state}, states[task.state] || task.state)),
         h(ReceiptRoute,{task}),
         task.plan_url && h(teamCatalogue.PlanDetails,{plan:result.platform_task_id,url:task.plan_url}),
-        result.source === 'titanx' && h('p', null, 'TitanX · ' + result.platform_device + ' · ' +
-          (result.platform_task_id ? '计划 #' + result.platform_task_id : result.platform_plan)),
+        result.source === 'titanx' && h('p', null, 'TitanX · ' + (result.platform_device ? result.platform_device+' · ' : '') +
+          (result.platform_task_id ? '计划 #' + result.platform_task_id : result.platform_plan || '尚无平台计划号')),
         link && h('button', {type:'button', id:'board-tests-plan-log', onClick:() => {
           if (editorBoardCurrent() && task?.id === link.taskId) logs.show(link.planId,link.taskId);
         }}, '查看本次计划日志'),
@@ -915,7 +917,10 @@ export const boardTestsUI = (function (browser: Window) {
         result.report_artifact_id && h('a', {href:artifactURL(result.report_artifact_id), class:'log-download'}, '下载全部轮次与原始回读'),
         result.report_artifact_error && h('p', null, result.report_artifact_error)), box);
       if (selectedRun && selectedRun !== task.id) return;
-      if (viewingRuns) inspector.render(task);
+      if (viewingRuns) {
+        inspector.render(task,pendingFocus?.task===task.id ? pendingFocus.ref : undefined);
+        pendingFocus=undefined;
+      }
     }
     async function readRun(id: string, byRequest: boolean, signal: AbortSignal) {
       const {task: run,plan_url} = await client.request<TaskReply>(

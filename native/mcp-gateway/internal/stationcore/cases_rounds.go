@@ -81,6 +81,12 @@ func (s *Station) caseRound(r request) (object, error) {
 		return nil, problem(404, "该板卡没有此用例任务")
 	}
 	if team {
+		if _, batch := result["cases"]; batch || r.q.Has("task_case_id") {
+			result, e = batchRoundReceipt(t, result, r.q)
+			if e != nil {
+				return nil, e
+			}
+		}
 		row, page, err := teamRoundSelection(t, result, n, r.q)
 		if err != nil || page != nil {
 			return page, err
@@ -339,6 +345,9 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 	read := func(scope *stationtask.TeamReservation) error {
 		for _, kind := range caseChannels {
 			q := stationtask.TeamEvidence{Action: "receipts", Serial: v.serial(), JobID: fmt.Sprint(row["job_id"]), CaseCode: code, Round: n, Kind: kind, Reservation: scope}
+			if result["batch_member"] == true && scope == nil {
+				q.BatchWindow = &[2]float64{t.Created, t.Updated}
+			}
 			reply, e := s.registry.Evidence(r.ctx, q)
 			if e != nil {
 				return e
@@ -347,6 +356,10 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 				warnings = append(warnings, "每个通道最多显示最近 20 条命令。")
 			}
 			for _, entry := range *reply.Receipts {
+				if result["batch_member"] == true && ((scope == nil && (entry.CaseCode == nil || *entry.CaseCode != code || entry.Round == nil || *entry.Round != n)) ||
+					entry.Created < t.Created || entry.Created > t.Updated) {
+					continue
+				}
 				if known[entry.ID] {
 					continue
 				}
@@ -367,7 +380,7 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 					displayed = cmp.Or(text(receipt, "script_preview"), cmd)
 				}
 				item := object{"id": entry.ID, "state": entry.State, "created": entry.Created, "exit_code": entry.ExitCode,
-					"command_id": entry.CommandID, "case_code": entry.CaseCode, "round": entry.Round, "kind": kind, "command": displayed, "phase": caseCommandPhase(cmd),
+					"command_id": entry.CommandID, "case_code": entry.CaseCode, "round": entry.Round, "kind": kind, "command": displayed, "phase": caseCommandPhase(displayed),
 					"scope": "job", "outcome": task.Outcome, "error": task.Error, "identity_channel": receipt["identity_channel"]}
 				for _, key := range []string{"login_source", "command_redacted", "output_redacted", "stdout", "stderr", "stdout_truncated_bytes", "stderr_truncated_bytes", "serial_window", "end_off", "wait_rx_bytes", "stdin_transfer"} {
 					if value, ok := receipt[key]; ok {
@@ -378,6 +391,9 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 					item["command_redacted"], item["phase"] = true, caseCommandPhase(displayed)
 				}
 				if scope != nil {
+					if result["batch_member"] == true && item["phase"] != "probe" && item["phase"] != "network" {
+						continue
+					}
 					item["scope"] = "reservation"
 				} else {
 					if lease := text(receipt, "reservation_id"); lease != "" {
@@ -413,6 +429,10 @@ func (s *Station) teamRound(r request, v view, t *stationtask.TaskReceipt, resul
 			return nil, e
 		}
 		upload := child(reply.Script, "upload")
+		if result["batch_member"] == true && upload != nil && reply.Script["stdin_sha256"] != result["script_sha256"] {
+			warnings = append(warnings, "上传摘要与所选用例不一致，未归入本轮")
+			continue
+		}
 		if upload == nil {
 			continue
 		}
@@ -502,4 +522,45 @@ func teamSerialInterval(t *stationtask.TaskReceipt, row object, visual bool) (ti
 		return end.Add(-5 * time.Minute), end, true
 	}
 	return begin, end, false
+}
+
+// Select only a committed case on the original child. The caller cannot
+// override the job, code, position, platform, or script used to read logs.
+func batchRoundReceipt(t *stationtask.TaskReceipt, result object, q url.Values) (object, error) {
+	ref := q.Get("task_case_id")
+	id, e := strconv.ParseInt(ref, 10, 64)
+	if e != nil || id <= 0 || strconv.FormatInt(id, 10) != ref || len(q["task_case_id"]) != 1 || result["cases"] == nil {
+		return nil, problem(400, "批次轮次需指定原任务对应的 task_case_id，单项请省略")
+	}
+	invalid := problem(409, "无法核对原批次、平台作业和用例，请查看原任务")
+	var details stationtask.TeamDetails
+	if t.Kind != "team-plan" || json.Unmarshal(t.Flash, &details) != nil || len(t.Targets) != 1 || len(t.BoardTargets) != 1 {
+		return nil, invalid
+	}
+	p := details.NativeTeam
+	raw, _ := json.Marshal(result["cases"])
+	b, err := teamrounds.DecodeBatch(raw)
+	if err != nil || !b.Valid(p.Rounds, true, true) || !b.Matches(p.Batch, true) || p.Phase != "terminal" || !p.Delegated ||
+		p.PlatformID <= 0 || fmt.Sprint(p.PlatformID) != fmt.Sprint(result["platform_task_id"]) || result["personal"] != true ||
+		p.PlatformOrigin != result["platform_origin"] || p.PlatformDevice != result["platform_device"] || b[0].Project != result["project"] ||
+		result["platform_plan"] != "DeckLab-"+t.ID || p.Serial != t.BoardTargets[0] || p.Serial != t.Targets[0].Serial || p.ConnectionID != t.Targets[0].ConnectionID ||
+		result["cleanup_confirmed"] != true || fmt.Sprint(b.Passed()) != fmt.Sprint(result["completed_rounds"]) {
+		return nil, invalid
+	}
+	for _, member := range b {
+		if member.Remote != id {
+			continue
+		}
+		data, _ := json.Marshal(member)
+		m := decodeCase(data)
+		selected := maps.Clone(result)
+		delete(selected, "cases")
+		delete(selected, "total_rounds")
+		for _, k := range []string{"case_id", "case_code", "target", "script_sha256", "recent_rounds", "completed_rounds"} {
+			selected[k] = m[k]
+		}
+		selected["batch_member"] = true
+		return selected, nil
+	}
+	return nil, problem(404, "原任务没有该平台用例")
 }

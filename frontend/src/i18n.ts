@@ -2864,6 +2864,22 @@
     "本地用例与记录": "Local cases & runs",
     "本地图形用例": "Local GUI cases",
     "新建 TitanX 用例": "New TitanX case",
+    "与上一步合批": "Group with previous step",
+    "拆分批次": "Split group",
+    "拆分批次后可调整顺序": "Split the groups to reorder steps",
+    "用箭头调整顺序": "Use the arrows to reorder steps",
+    "先拆分再调整成员或顺序。拆分后会按步骤分别提交。": "Split the group to change its members or their order. Each step will then be submitted separately.",
+    "同一批共用一个 TitanX 计划。单项失败后，平台仍可能执行同批后续项。": "Each group shares a TitanX plan. Later cases in that group may still run after a failure.",
+    "每批只提交一个 TitanX 计划。同批中一项失败，平台仍可能继续执行其他项。": "Only one TitanX plan is submitted per group. Other cases in the group may still run after a failure.",
+    "请先拆分批次，再添加混合用例。": "Split the groups before adding a mixed case.",
+    "请检查合批步骤的顺序、项目、原码、脚本摘要与轮数。": "Check the step order, project, case codes, script digests and round counts in each group.",
+    "预检中的合批步骤、设备或项目不匹配。请核对工位版本和计划。": "The preview does not match the grouped steps, device or project. Check the station version and plan.",
+    "批次回执与原用例不匹配。": "The group receipt does not match the original case.",
+    "用例记录 #": "Case record #",
+    " · 作业 ": " · Job ",
+    "上传摘要与所选用例不一致，未归入本轮": "This upload was excluded because its digest does not match the selected case.",
+    "查看每轮的命令回执": "See the command receipts for each round",
+    "尚无平台计划号": "No platform plan ID yet",
     "查编号": "Find by ID",
     "单板调试": "Debug on one board",
     "调试板卡": "Test board",
@@ -3875,6 +3891,12 @@
   } catch (_) {}
   function translate(text: string): string {
     if (locale !== 'en') return text;
+    if (/^第 \d+–\d+ 步共用一个 TitanX 计划$/.test(text)) {
+      return text.replace(/^第 (\d+–\d+) 步共用一个 TitanX 计划$/, 'Steps $1 share one TitanX plan');
+    }
+    text = text.replace(/TitanX 合批 · (\d+) 项/g, 'TitanX group · $1 cases')
+      .replace(/第 (\d+) 批 · 第 (\d+) 项/g, 'Group $1 · Case $2')
+      .replace(/TitanX 第 (\d+) 批/g, 'TitanX group $1');
     if (/^共 \d+ 条命令 · 成功 \d+/.test(text)) {
       text = text.replace(/^共 (\d+) 条命令/, (_, count) => count + (count === '1' ? ' command' : ' commands'))
         .replace('成功 ', 'Succeeded ').replace('失败 ', 'Failed ').replace('取消 ', 'Cancelled ').replace('结果未知 ', 'Unknown ');

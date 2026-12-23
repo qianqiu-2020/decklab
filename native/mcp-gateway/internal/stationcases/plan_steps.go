@@ -17,8 +17,9 @@ import (
 // station never accepts a command, remote address, account or runner program
 // in a plan. Each reference is resolved again at its own dispatch boundary.
 type StepPlan struct {
-	Name  string     `json:"name"`
-	Steps []PlanStep `json:"steps"`
+	Name        string     `json:"name"`
+	Steps       []PlanStep `json:"steps"`
+	TeamBatches [][]int    `json:"team_batches,omitempty"`
 }
 
 // TemporaryUpload binds one non-overwriting upload to a reviewed, bounded
@@ -114,6 +115,9 @@ func ParseStepPlan(input any) (StepPlan, error) {
 		if err := step.validate(); err != nil {
 			return StepPlan{}, fmt.Errorf("第 %d 步，%w", i+1, err)
 		}
+	}
+	if err := plan.ValidateBatches(); err != nil {
+		return StepPlan{}, err
 	}
 	return plan, nil
 }

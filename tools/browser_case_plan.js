@@ -77,6 +77,15 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
           if (f.replacedMixed) expanded_steps[0].case_id='shell-'+'6'.repeat(24);
           return response({...target,steps,expanded_steps,review:'mixed-preview',writes_disk:false});
         }
+        if (action==='preview' && plan.team_batches) {
+          const steps=plan.steps.map((s,i)=>({...s,code:s.case_code,personal:true,target:'board',
+            device_code:'pc-example:1',execution_mode:'script',script_sha256:s.board_script_sha256,
+            total_rounds:s.rounds,team_batch:1,batch_index:i+1}));
+          if (f.staleBatch==='device') steps[1].device_code='pc-example:2';
+          if (f.staleBatch==='hash') steps[1].script_sha256='4'.repeat(64);
+          return response({...target,steps,team_batches:f.staleBatch==='legacy'?undefined:plan.team_batches,
+            review:'batch-preview',writes_disk:false});
+        }
         if (action==='preview' && plan.steps[1]?.temporary_upload) {
           const steps=plan.steps.map((s,i)=>({kind:s.kind,name:names[s.kind],target:'board',code:s.case_code,project:s.project,
             case_id:s.case_id,revision:s.case_revision,execution_mode:'script',script_sha256:s.board_script_sha256,
@@ -232,6 +241,33 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
     await change(root+' textarea',JSON.stringify(p));
     await press('导入为草稿');
   };
+  const batch={name:'同板脚本',steps:[1,2].map(n=>({kind:'titanx',case_id:String(n),
+    case_code:'sample_'+n,project:'Demo',board_script_sha256:String(n).repeat(64),rounds:1}))};
+  for(const group of [[],null,[[1,1]],[[2,1]],[[1,3]],[[1,2],[1,2]]]){
+    await load({...batch,team_batches:group});
+    await waitText(root,'请检查合批步骤');
+  }
+  await load(batch);
+  await click('.plan-row:nth-child(3) .plan-actions button:nth-child(3)');
+  await press('与上一步合批');
+  await waitText(root,'共用一个 TitanX 计划');
+  await press('计划 JSON');
+  assert.deepEqual(await evaluate("JSON.parse(document.querySelector('#case-plan-editor textarea').value)"),
+    {...batch,team_batches:[[1,2]]});
+  if (!await evaluate("document.querySelectorAll('.plan-board input:checked').length")) await click('.plan-board input');
+  for(const mode of ['legacy','device','hash','ok']){
+    await run(v=>{planFixture.staleBatch=v;},mode);
+    await press('核对计划');
+    await waitText(root,mode==='ok'?'第 2 项 · pc-example:1':'合批步骤、设备或项目不匹配');
+    assert.deepEqual(await evaluate('planFixture.start'),[]);
+    if(mode==='ok') await snapshot('batch-preview');
+    await press('返回编辑');
+  }
+  await run(()=>document.querySelectorAll('.plan-board input:checked').forEach(b=>b.click()));
+  await click('.plan-row:nth-child(3) .plan-actions button:nth-child(3)');
+  await press('拆分批次');
+  await press('计划 JSON');
+  assert.deepEqual(await evaluate("JSON.parse(document.querySelector('#case-plan-editor textarea').value)"),batch);
   const example=require('../examples/release-selftest.json');
   await load(example);
   await waitText(root,'执行顺序 · 16 步');

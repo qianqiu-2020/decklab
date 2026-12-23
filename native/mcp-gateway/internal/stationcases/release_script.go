@@ -69,6 +69,9 @@ func (c ReleaseCheck) sharedScript() bool {
 	if c.Both == nil {
 		return false
 	}
+	if c.batchOnly {
+		return c.Mode == "titanx" && c.Both.Target == "board"
+	}
 	switch c.ID {
 	case "SYS-08", "SYS-09", "SYS-11":
 		return c.Mode == "titanx" && c.Both.Target == "board"
@@ -79,7 +82,7 @@ func (c ReleaseCheck) sharedScript() bool {
 }
 
 // Project chooses the case owner, never the hardware. Only an explicit
-// singleton K3 on the four pinned shared checks permits a K1 exception.
+// singleton K3 on an approved shared check permits a K1 exception.
 func (c ReleaseCheck) Project(chip string, item object) (string, error) {
 	invalid := &Error{409, "请核对当前已评审用例的显式项目和板型"}
 	ref := c.Reference(chip)
@@ -105,6 +108,12 @@ func (c ReleaseCheck) Project(chip string, item object) (string, error) {
 			return "", invalid
 		}
 		codes[code] = true
+	}
+	if c.batchOnly {
+		if !explicit || !codes["K3"] || len(codes) != 1 {
+			return "", invalid
+		}
+		return "K3", nil
 	}
 	if dedicated && codes["Debian-"+chip] {
 		return "Debian-" + chip, nil
@@ -170,14 +179,20 @@ func (r releaseScript) validate(item object) error {
 // BindRelease pins the original reviewed step for the second getCase
 // between platform creation and start, including the singleton-project rule.
 func (plan *Plan) BindRelease(p *Platform, step PlanStep, chip, check string, item object) (CaseEnvironment, error) {
-	if p.LocalReleaseIndex == nil || step.CaseID != fmt.Sprint(plan.CaseID) || step.CaseCode != plan.CaseCode ||
-		step.Project != plan.Project || step.Rounds != plan.Rounds || plan.VisualSHA256 != "" ||
-		plan.ScriptSHA256 == "" || plan.ScriptSHA256 != step.BoardSHA && plan.ScriptSHA256 != step.ScriptSHA {
+	if p.LocalReleaseIndex == nil {
 		return CaseEnvironment{}, ErrReleaseIndex
 	}
 	idx, err := p.LocalReleaseIndex()
 	if err != nil {
 		return CaseEnvironment{}, err
+	}
+	return plan.BindIndexedRelease(idx, step, chip, check, item)
+}
+
+func (plan *Plan) BindIndexedRelease(idx *ReleaseIndex, step PlanStep, chip, check string, item object) (CaseEnvironment, error) {
+	if idx == nil || step.CaseID != fmt.Sprint(plan.CaseID) || step.CaseCode != plan.CaseCode || plan.Project != step.Project ||
+		plan.Rounds != step.Rounds || plan.VisualSHA256 != "" || plan.ScriptSHA256 == "" || plan.ScriptSHA256 != step.BoardSHA && plan.ScriptSHA256 != step.ScriptSHA {
+		return CaseEnvironment{}, ErrReleaseIndex
 	}
 	r := &releaseScript{index: idx, step: step, chip: chip, check: check}
 	if err := r.validate(item); err != nil {

@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "e961dd5fa43cb3b194e4ab0be0a5c85bf30aa412cf21327c04bb7ee6c4f6aac9",
+ "catalog_sha256": "a1524f038a267ff09ba8a851855dedc2181791f3f6613dc935c48a14f04c0777",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -4412,6 +4412,11 @@
        "type": "string",
        "pattern": "^[1-9][0-9]{0,18}$",
        "description": "Read the next log page of the same personal script round."
+      },
+      "task_case_id": {
+       "type": "integer",
+       "minimum": 1,
+       "description": "Plan-specific caseOnlyId from result.cases. Required only for a batch."
       }
      },
      "additionalProperties": false,
@@ -8330,6 +8335,22 @@
            "kind"
           ]
          }
+        },
+        "team_batches": {
+         "type": "array",
+         "minItems": 1,
+         "maxItems": 16,
+         "items": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 16,
+          "items": {
+           "type": "integer",
+           "minimum": 1,
+           "maximum": 32
+          }
+         },
+         "description": "Ordered disjoint groups of contiguous 1-based step numbers. Each group uses one explicitly assigned project on one personal device, and distinct titanx board scripts pinned by case_id, case_code, board_script_sha256 and rounds. Up to 100 total rounds per group. No inline OS checks or temporary uploads in grouped steps. Expand mixed cases separately."
         }
        },
        "required": [

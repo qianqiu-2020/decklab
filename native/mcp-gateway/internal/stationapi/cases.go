@@ -77,10 +77,20 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 			return nil, errors.New("Use an identified board and the original task ID")
 		}
 		if name == "get_local_test_round" {
+			if has(args, "task_case_id") {
+				return nil, errors.New("task_case_id requires a team batch")
+			}
 			path = local
 		}
 		q = Object{"view": "round", "round": args["round_number"], "task_id": args["task_id"]}
 		if name == "get_team_test_round" {
+			if has(args, "task_case_id") {
+				ref, valid := number64(args, "task_case_id")
+				if !valid || ref <= 0 {
+					return nil, errors.New("Use the original positive task_case_id from the batch")
+				}
+				q["task_case_id"] = args["task_case_id"]
+			}
 			if args["status_only"] == true {
 				if has(args, "log_cursor") {
 					return nil, errors.New("Use log_cursor for one round without status_only or page_size")
@@ -173,6 +183,26 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 	result, e := s.Get(ctx, a, path, q)
 	if e != nil {
 		return nil, e
+	}
+	if name == "get_team_test_round" && has(args, "task_case_id") {
+		rows := list(result, "rounds")
+		if !has(q, "page_size") {
+			rows = []any{obj(result, "round")}
+		}
+		if len(rows) == 0 || !optional(result, "task_case_id", args["task_case_id"]) {
+			return nil, errReceipt
+		}
+		job := ""
+		for _, raw := range rows {
+			row, _ := raw.(Object)
+			if row["task_case_id"] != args["task_case_id"] || str(row, "job_id") == "" || job != "" && row["job_id"] != job {
+				return nil, errReceipt
+			}
+			job = str(row, "job_id")
+		}
+		if !optional(result, "job_id", job) {
+			return nil, errReceipt
+		}
 	}
 	if name == "get_team_test_round" && args["status_only"] == true {
 		if err := compactRoundPage(result, args, a.Serial); err != nil {

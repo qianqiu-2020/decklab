@@ -4,10 +4,11 @@ param([switch]$UseCurrentPython, [switch]$LocalFast, [switch]$FastCompression, [
       [string]$FlashDriver, [string]$FlashComponents, [string]$DesktopRuntime, [switch]$WithoutDesktop, [string]$NativeGateway,
       [string]$TerminalWorker, [string]$VisualRunner,
       [string]$LanFirewallTool, [string]$LanFirewallPolicy, [string]$TitanXTools,
-      [string]$VisualCases, [string]$VisualFixtures, [string]$StationDefaults, [string]$LegacyComponents, [string]$FastbootExamples,
+      [string]$VisualCases, [string]$ReleaseBatch, [string]$VisualFixtures, [string]$StationDefaults, [string]$LegacyComponents, [string]$FastbootExamples,
       [string]$StationDockerInstaller, [string]$NexusUpdateBase, [string]$NexusUpdateCA,
       [string]$FleetCenterURL, [string]$FleetCenterCA, [string]$Compiler, [switch]$CoreOnly, [string]$StagingRoot)
 
+if ($ReleaseBatch -and !$VisualCases) { throw 'A batch requires the original registered release catalogue.' }
 if ($WithoutDesktop -and $CoreOnly) { throw 'WithoutDesktop needs the station flashing bundle.' }
 if ($NativeGateway) { $NativeGateway = (Resolve-Path -LiteralPath $NativeGateway).Path }
 if (($LegacyComponents -or $FleetCenterURL -or $FleetCenterCA -or $NexusUpdateCA -or $VisualCases -or $VisualFixtures -or $StationDefaults -or $FastbootExamples -or $StationDockerInstaller -or $LanFirewallTool -or $LanFirewallPolicy -or $TitanXTools) -and !$NexusUpdateBase) {
@@ -178,6 +179,10 @@ try {
         & $python -c 'import sys; from pathlib import Path; from tools.release_inputs.visual_suites import load_catalogue; assert load_catalogue(Path(sys.argv[1]), component_root=Path(sys.argv[1]).parent).get(''cases'')' $catalogue
         if ($LASTEXITCODE -ne 0) { throw 'The registered graphical case catalogue is invalid.' }
     }
+    $batchArguments = @((Split-Path -Parent $updateChannel))
+    if ($ReleaseBatch) { $batchArguments += (Resolve-Path -LiteralPath $ReleaseBatch).Path }
+    & $python -c 'import sys; from tools.release_inputs.selftest import stage_batch; stage_batch(*sys.argv[1:])' @batchArguments
+    if ($LASTEXITCODE -ne 0) { throw 'Invalid bundled release batch.' }
     if ($VisualFixtures) {
         $fixtures = Join-Path $bundle '_internal\visual-fixtures'
         & $python -c 'import sys; from tools.release_inputs.visual_fixtures import stage_samples; stage_samples(*sys.argv[1:])' $VisualFixtures $fixtures

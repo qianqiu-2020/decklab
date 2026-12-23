@@ -46,8 +46,8 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
   function paintRounds() {
     if (!task) return;
     const result = task.result || {};
-    const total = result.source === 'titanx' ? result.total_rounds || 0 : 0;
-    mount(h(RoundList, {taskId:task.id, rows:page?.rows || recentRounds(result), selected:round?.round,
+    const total = result.source === 'titanx' && !result.cases ? result.total_rounds || 0 : 0;
+    mount(h(RoundList, {taskId:task.id, rows:page?.rows || recentRounds(result), selected:round?.round, selectedCase:round?.task_case_id,
       page:total > pageSize ? {total, start:page?.start || total-pageSize+1, end:page?.end || total,
         busy:!!pageRequest, error:pageError, jump:n => { void loadPage(n,total); }} : undefined,
       choose:row => {
@@ -107,12 +107,17 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
     resetInspector(note ? {note} : null);
   }
 
-  function render(run: BoardTask) {
+  function render(run: BoardTask, focus?:number) {
     if (task?.id !== run.id) clear();
     task = run;
     const rows = page?.rows || recentRounds(run.result || {});
     paintRounds();
-    if (!logRequest || !round) void inspectRound(rows.find(row => row.round === round?.round) || round || rows[0]);
+    if (focus!==undefined) {
+      void inspectRound(rows.find(row=>row.batchCode && row.task_case_id===focus));
+    } else if (!logRequest || !round) {
+      void inspectRound(rows.find(row => row.round===round?.round && row.task_case_id===round?.task_case_id) ||
+        (run.result?.cases ? undefined : round) || rows[0]);
+    }
   }
 
   function resetInspector(next: RoundInspection | null = null) {
@@ -122,7 +127,14 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
     paintInspector();
   }
 
-  function recentRounds(result: BoardResult) {
+  function recentRounds(result: BoardResult):Round[] {
+    if (result.source==='titanx' && Array.isArray(result.cases)) {
+      // Batches keep all rounds. Number 1 can occur once per member.
+      return result.cases.flatMap(m=>(m.recent_rounds||[]).filter(row=>
+        m.case_code && Number.isSafeInteger(m.task_case_id) && m.task_case_id!>0 &&
+        row.task_case_id===m.task_case_id && m.job_id && row.job_id===m.job_id
+      ).map(row=>({...row,batchCode:m.case_code})));
+    }
     const rows = [...(result.recent_rounds || [])].reverse();
     const issue = result.first_issue || (result.source === 'titanx'
       ? result.recent_rounds?.find(row => row.status !== 'passed') : undefined);
@@ -136,6 +148,7 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
   async function inspectTeamRound(view: RoundInspection, row: Round, taskId: string, summary: string, pages?: string[]) {
     const request = logRequest = new AbortController();
     const params = new URLSearchParams({...scope(), view:'round', task_id:taskId, round:String(row.round)});
+    if (row.batchCode) params.set('task_case_id',String(row.task_case_id));
     if (pages) {
       if (pages.length) params.set('log_cursor', pages[pages.length-1]);
       view.loadingLogs = true;
@@ -147,7 +160,9 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
       const data: TeamRound = await response.json();
       if (!currentInspection(view, request)) return;
       if (!response.ok) throw new Error(data.error || '读取本轮回执失败');
-      if (data.round.round !== undefined && data.round.round !== row.round) throw new Error('回执与所选轮次不匹配');
+      if (row.batchCode && (data.case_code!==row.batchCode || data.round.task_case_id!==row.task_case_id ||
+          data.round.round!==row.round || data.round.job_id!==row.job_id) ||
+          data.round.round !== undefined && data.round.round !== row.round) throw new Error('回执与所选轮次不匹配');
       if (pages && view.evidence) {
         if (data.round.round !== row.round || data.next_log_cursor && pages.includes(data.next_log_cursor))
           throw new Error('回执与所选轮次不匹配');
@@ -157,7 +172,7 @@ export function createRoundInspector({byId, fetch, scope, artifactURL, visible, 
       }
       const channels = [...new Set((data.commands || []).filter(step => step.round === row.round)
         .map(step => ({'serial-command':'UART 串口','ssh-command':'SSH','adb-command':'ADB'}[step.kind])))];
-      view.note = [summary, '计划 ' + view.platformTaskId,
+      view.note = [row.batchCode, summary, '计划 ' + view.platformTaskId,
         data.execution_mode === 'ai_visual' ? '图形用例 · 远程桌面' :
           channels.length ? '本轮命令通道 · ' + channels.join('、') : '没有匹配的本轮命令回执',
         data.round.started_at, data.round.ended_at].filter(Boolean).join(' · ');

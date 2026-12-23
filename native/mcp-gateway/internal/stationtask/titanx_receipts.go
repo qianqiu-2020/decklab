@@ -87,6 +87,9 @@ type titanxEvidenceRequest struct {
 	Kind        string             `json:"kind"`
 	Reservation *titanxReservation `json:"reservation"`
 	ScriptPath  string             `json:"script_path"`
+	// Only the collector sets this interval from an original multi-case
+	// child. Filter before LIMIT so job-level probes cannot hide a case.
+	BatchWindow *[2]float64 `json:"batch_window,omitempty"`
 }
 
 type titanxCommandReceipt struct {
@@ -107,7 +110,9 @@ type titanxEvidenceReply struct {
 
 func readTitanxEvidence(ctx context.Context, db *sql.Conn, req titanxEvidenceRequest) (titanxEvidenceReply, error) {
 	invalid := &QueueFailure{400, "invalid TitanX evidence query"}
-	if !validRegistrySerial(req.Serial) {
+	if !validRegistrySerial(req.Serial) || req.BatchWindow != nil &&
+		(req.Action != "receipts" || req.Reservation != nil || req.CaseCode == "" ||
+			req.BatchWindow[0] <= 0 || req.BatchWindow[1] < req.BatchWindow[0]) {
 		return titanxEvidenceReply{}, invalid
 	}
 	switch req.Action {
@@ -149,6 +154,15 @@ func readTitanxTarget(ctx context.Context, db *sql.Conn, q titanxEvidenceRequest
 		AND json_extract(t.result,'$.platform_task_id')=? AND json_extract(t.result,'$.case_code')=? LIMIT 1`,
 		q.Serial, q.Serial, q.Origin, q.PlanID, q.CaseCode).Scan(&target)
 	if errors.Is(err, sql.ErrNoRows) {
+		err = db.QueryRowContext(ctx, `SELECT json_extract(m.value,'$.target')
+			FROM tasks t, json_each(t.result,'$.cases') m WHERE t.kind='team-plan' AND `+titanxTaskTarget+`
+			AND json_extract(t.result,'$.personal')=1 AND json_extract(t.result,'$.platform_origin')=?
+			AND json_extract(t.result,'$.platform_task_id')=? AND json_extract(m.value,'$.case_code')=?
+			AND json_extract(m.value,'$.job_id')=? AND CAST(json_extract(m.value,'$.task_case_id') AS TEXT)=?
+			AND json_extract(m.value,'$.total_rounds')>=? LIMIT 1`,
+			q.Serial, q.Serial, q.Origin, q.PlanID, q.CaseCode, q.JobID, q.CaseRef, q.Round).Scan(&target)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
 		key := fmt.Sprintf("%s/%s/%s/%d %s ", q.Origin, q.JobID, q.CaseRef, q.Round, q.CaseCode)
 		var claimed bool
 		err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM events WHERE serial=?
@@ -188,11 +202,15 @@ func readTitanxCommandReceipts(ctx context.Context, db *sql.Conn, req titanxEvid
 	} else {
 		args = append(args, req.JobID)
 	}
+	where := " AND (" + code + " IS NULL OR upper(" + code + ")=upper(?)) AND (" + round + " IS NULL OR " + round + "=?)"
 	args = append(args, req.CaseCode, req.Round)
+	if w := req.BatchWindow; w != nil {
+		where = " AND " + code + "=? AND " + round + "=? AND t.created BETWEEN ? AND ?"
+		args = append(args, w[0], w[1])
+	}
 	rows, err := db.QueryContext(ctx, `SELECT t.id,t.state,t.created,`+field("exit_code")+","+field("titanx.command_id")+
 		","+code+","+round+` FROM `+commandHistory+` t WHERE t.kind=? AND `+commandTarget+` AND `+matches+
-		" AND ("+code+" IS NULL OR upper("+code+")=upper(?)) AND ("+round+" IS NULL OR "+round+
-		"=?) ORDER BY t.created DESC,t.id DESC LIMIT 20", args...)
+		where+" ORDER BY t.created DESC,t.id DESC LIMIT 20", args...)
 	if err != nil {
 		return titanxEvidenceReply{}, err
 	}
@@ -267,9 +285,14 @@ func readTitanxScript(ctx context.Context, db *sql.Conn, req titanxEvidenceReque
 	}
 	var size int64
 	var digest string
+	// LocalRegistry returns this map directly, before JSON serialization.
+	// Expose a typed digest so the collector can bind the upload to a member.
+	if json.Unmarshal(values["stdin_sha256"], &digest) == nil && digest != "" {
+		script["stdin_sha256"] = digest
+	}
 	if _, hasPreview := script["script_preview"]; !hasPreview &&
 		json.Unmarshal(values["stdin_size"], &size) == nil && size > 0 && size <= 65536 &&
-		json.Unmarshal(values["stdin_sha256"], &digest) == nil && desktopDigest.MatchString(digest) {
+		desktopDigest.MatchString(digest) {
 		var preview string
 		err := db.QueryRowContext(ctx, `SELECT json_extract(t.result,'$.adb_receipt.script_preview')
 			FROM task_board_targets b JOIN `+commandHistory+` t ON t.owner_id=b.task_id

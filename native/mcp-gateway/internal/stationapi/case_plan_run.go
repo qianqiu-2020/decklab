@@ -29,6 +29,7 @@ type planRun struct {
 	save                           PlanSave
 	steps, done                    int
 	report                         []Object
+	batch                          []Object
 	row                            Object
 	attempts                       int
 	degraded, cancelled, uncertain bool
@@ -54,23 +55,39 @@ func (s *Session) ExecutePlan(a Attachment, id string, plan CasePlan, review Pla
 	stopping := false
 	for i, step := range plan.Steps {
 		r.temporary = plan.temporaryStep(i)
-		r.row = Object{"step": i + 1, "kind": step.Kind, "state": "running", "started": time.Now().UnixMilli(),
-			"name": textOr(review.Items[i], "name", str(review.Items[i], "title")), "target": review.Items[i]["target"]}
-		if step.CaseID != "" {
-			r.row["case_id"] = step.CaseID
+		number, pos := stationcases.StepPlan(plan).BatchAt(i)
+		if pos > 1 {
+			continue
 		}
-		if code := str(review.Items[i], "code"); code != "" {
-			r.row["case_code"] = code
-		}
-		if device := str(review.Items[i], "device_code"); device != "" {
-			r.row["device_code"] = device
-		}
-		for _, key := range []string{"temporary_role", "temporary_upload", "temporary_command_sha256", "mixed_id", "mixed_revision", "mixed_name", "mixed_step", "project", "release_check", "chip", "required_medium", "required_system", "required_desktop", "script_channels", "script_sha256", "visual_sha256", "execution_mode", "stage", "desktop_transport", "session_handoff", "fixture", "image", "firmware", "verify", "skip_ec", "target_storage", "revision", "wiring_revision"} {
-			if v := review.Items[i][key]; v != nil {
-				r.row[key] = v
+		if number > 0 {
+			group := plan.TeamBatches[number-1]
+			for _, n := range group {
+				r.appendStep(n-1, plan.Steps[n-1])
 			}
+			r.batch = r.report[i:]
+			r.row = r.batch[0]
+			err := r.runBatch(number)
+			r.finishBatch(err)
+			if err != nil {
+				state, outcome, message = "failed", "observed", err.Error()
+				if !r.dispatched {
+					outcome = "not-issued"
+				}
+				if r.cancelled && errors.Is(err, context.Canceled) {
+					state, message = "cancelled", "已停止后续步骤"
+				}
+				if r.uncertain || ctx.Err() != nil {
+					state, outcome = "interrupted", "unknown"
+				}
+				return
+			}
+			if r.cancelled {
+				state, outcome, message = "cancelled", "observed", "当前批次已结束，已取消后续步骤"
+				return
+			}
+			continue
 		}
-		r.report = append(r.report, r.row)
+		r.appendStep(i, step)
 		err := r.execute(step)
 		r.row["finished"] = time.Now().UnixMilli()
 		if err != nil {
@@ -116,6 +133,7 @@ func (s *Session) ExecutePlan(a Attachment, id string, plan CasePlan, review Pla
 }
 
 func (r *planRun) checkpoint(state, outcome, message string) error {
+	r.syncBatch()
 	progress := Object{"phase": "case-plan", "done": r.done, "total": r.steps, "step": len(r.report), "degraded": r.degraded}
 	if r.row != nil {
 		progress["name"] = r.row["name"]
@@ -531,6 +549,11 @@ func (r *planRun) wait(attempt, reply Object, err error, usb Object, step *CaseS
 		if result.outcome != "not-issued" {
 			r.dispatched = true
 		}
+		if len(r.batch) > 0 {
+			if err := r.batchProgress(attempt, task); err != nil {
+				return nil, err
+			}
+		}
 		if step != nil {
 			if e = r.caseProgress(*step, attempt, task); e != nil {
 				return nil, e
@@ -753,4 +776,24 @@ func verifiedPlanLogin(login Object, link stationcases.LoginSequence, report []O
 		return prev["login_session"] == nil
 	}
 	return false
+}
+
+func (r *planRun) appendStep(i int, step CaseStep) {
+	r.row = Object{"step": i + 1, "kind": step.Kind, "state": "running", "started": time.Now().UnixMilli(),
+		"name": textOr(r.review.Items[i], "name", str(r.review.Items[i], "title")), "target": r.review.Items[i]["target"]}
+	if step.CaseID != "" {
+		r.row["case_id"] = step.CaseID
+	}
+	if code := str(r.review.Items[i], "code"); code != "" {
+		r.row["case_code"] = code
+	}
+	if device := str(r.review.Items[i], "device_code"); device != "" {
+		r.row["device_code"] = device
+	}
+	for _, key := range []string{"team_batch", "batch_index", "total_rounds", "temporary_role", "temporary_upload", "temporary_command_sha256", "mixed_id", "mixed_revision", "mixed_name", "mixed_step", "project", "release_check", "chip", "required_medium", "required_system", "required_desktop", "script_channels", "script_sha256", "visual_sha256", "execution_mode", "stage", "desktop_transport", "session_handoff", "fixture", "image", "firmware", "verify", "skip_ec", "target_storage", "revision", "wiring_revision"} {
+		if v := r.review.Items[i][key]; v != nil {
+			r.row[key] = v
+		}
+	}
+	r.report = append(r.report, r.row)
 }

@@ -39,6 +39,7 @@ func (p *Platform) checkDefinitionScope(code, pre string, projects []string, vis
 }
 
 type CaseEnvironment struct {
+	BatchModel string
 	Debian     bool
 	GNOME      bool
 	Chip       string
@@ -125,7 +126,8 @@ func (e CaseEnvironment) Check(raw string) (object, error) {
 	}
 	evidence := object{"debian": lines[0] == "debian", "gnome": lines[1] == "gnome"}
 	if e.Chip != "" {
-		if BoardChip(lines[2]) != e.Chip || e.Release && !ReleaseBoard(lines[2], e.Chip) {
+		if BoardChip(lines[2]) != e.Chip || e.Release && !ReleaseBoard(lines[2], e.Chip) ||
+			e.BatchModel != "" && !SameBatchModel(e.BatchModel, lines[2]) {
 			return nil, &Error{409, "实读板卡型号与所选项目的芯片不符或无法确认"}
 		}
 		evidence["chip"] = e.Chip

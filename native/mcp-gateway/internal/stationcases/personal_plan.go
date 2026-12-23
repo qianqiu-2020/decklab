@@ -38,11 +38,23 @@ func (plan Plan) validPersonalRounds() bool {
 // A plan always names exactly one personal device. An empty deviceCodes
 // array would authorize the scheduler to pick another board.
 func (p *Platform) Create(ctx context.Context, plan Plan) (int64, error) {
-	if !slotPattern.MatchString(plan.Code) || plan.CaseCode == "" || !plan.validPersonalRounds() {
+	if !slotPattern.MatchString(plan.Code) || !plan.validPersonalRounds() {
+		return 0, badPlan
+	}
+	cases := []object{{"caseCode": plan.CaseCode, "times": plan.Rounds}}
+	if plan.Batch != nil {
+		if !plan.batchMatches(false) {
+			return 0, badPlan
+		}
+		cases = nil
+		for _, m := range plan.Batch.Cases {
+			cases = append(cases, object{"caseCode": m.Code, "times": m.Total})
+		}
+	} else if plan.CaseCode == "" {
 		return 0, badPlan
 	}
 	args := object{
-		"name": plan.Name, "deviceCodes": []string{plan.Code}, "cases": []object{{"caseCode": plan.CaseCode, "times": plan.Rounds}},
+		"name": plan.Name, "deviceCodes": []string{plan.Code}, "cases": cases,
 		"restartDeviceBeforeTest": false, "autoCommitBug": false, "timeoutMinutes": PlanTimeoutMinutes}
 	if plan.Project != "" {
 		if !planProjectCode.MatchString(plan.Project) {
@@ -54,7 +66,7 @@ func (p *Platform) Create(ctx context.Context, plan Plan) (int64, error) {
 	if e != nil {
 		return 0, e
 	}
-	if row["success"] != true || number(row["taskId"]) <= 0 || row["name"] != plan.Name || number(row["caseCount"]) != 1 {
+	if row["success"] != true || number(row["taskId"]) <= 0 || row["name"] != plan.Name || number(row["caseCount"]) != int64(len(cases)) {
 		return 0, badPlan
 	}
 	return number(row["taskId"]), nil
@@ -90,18 +102,29 @@ func caseOnlyConfig(cfg object) bool {
 	return true
 }
 
-func (plan Plan) checkOverview(row object) (int64, error) {
+func (plan Plan) overviewCases(row object, count int) ([]object, error) {
 	cfg, _ := row["config"].(object)
 	if plan.Project != "" && cfg["projectCode"] != plan.Project {
-		return 0, &Error{409, "TitanX 计划项目与本次选择不一致，请核对原计划"}
+		return nil, &Error{409, "TitanX 计划项目与本次选择不一致，请核对原计划"}
 	}
 	devices, _ := cfg["deviceCodes"].([]any)
 	cases, e := objects(row["cases"])
 	if e != nil || number(row["taskId"]) != plan.ID || row["taskName"] != plan.Name ||
-		len(devices) != 1 || devices[0] != plan.Code || number(row["caseTotal"]) != 1 || len(cases) != 1 ||
-		plan.CaseCode == "" || cases[0]["caseCode"] != plan.CaseCode || number(cases[0]["times"]) != int64(plan.Rounds) ||
-		number(cases[0]["caseOnlyId"]) <= 0 || !caseOnlyConfig(cfg) ||
+		len(devices) != 1 || devices[0] != plan.Code || number(row["caseTotal"]) != int64(count) || len(cases) != count ||
+		!caseOnlyConfig(cfg) || !caseOnlyConfig(row) ||
 		cfg["restartDeviceBeforeTest"] != false || cfg["autoCommitBug"] != false {
+		return nil, badPlan
+	}
+	return cases, nil
+}
+
+func (plan Plan) checkOverview(row object) (int64, error) {
+	cases, err := plan.overviewCases(row, 1)
+	if err != nil {
+		return 0, err
+	}
+	if plan.CaseCode == "" || cases[0]["caseCode"] != plan.CaseCode || number(cases[0]["times"]) != int64(plan.Rounds) ||
+		number(cases[0]["caseOnlyId"]) <= 0 {
 		return 0, badPlan
 	}
 	return number(cases[0]["caseOnlyId"]), nil
@@ -115,6 +138,12 @@ func (p *Platform) Verify(ctx context.Context, plan Plan, recovering bool) (int6
 	status := int(number(row["status"]))
 	if recovering && !Terminal(status) || !recovering && (status != 0 || number(row["jobTotal"]) != 0) {
 		return 0, 0, badPlan
+	}
+	if plan.Batch != nil {
+		if e := p.verifyBatch(ctx, plan, row, recovering); e != nil {
+			return 0, 0, e
+		}
+		return 0, status, nil
 	}
 	remote, e := plan.checkOverview(row)
 	if e != nil {
@@ -215,6 +244,10 @@ func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64,
 		return nil, false, badPlan
 	}
 	jobs, _ := objects(row["jobs"])
+	return p.itemRecords(ctx, plan, remote, job, item, number(jobs[0]["status"]), status == 2 && row["isPass"] == true)
+}
+
+func (p *Platform) itemRecords(ctx context.Context, plan Plan, remote int64, job string, item object, jobState int64, passed bool) ([]object, bool, error) {
 	failed, ok := item["failedRounds"].([]any)
 	total := number(item["totalRounds"])
 	if !ok || total < 0 || total > int64(plan.Rounds) || int64(len(failed)) > total {
@@ -224,7 +257,7 @@ func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64,
 	// identifies failed rounds only. Never turn an unlisted round into a pass
 	// solely because it is missing from failedRounds.
 	state := "uncertain"
-	if status == 2 && number(jobs[0]["status"]) == 2 && row["isPass"] == true && number(item["status"]) == 3 && total == int64(plan.Rounds) && len(failed) == 0 {
+	if passed && jobState == 2 && number(item["status"]) == 3 && total == int64(plan.Rounds) && len(failed) == 0 {
 		state = "passed"
 	}
 	rounds := make([]object, plan.Rounds)
@@ -252,7 +285,7 @@ func (p *Platform) personalRecords(ctx context.Context, plan Plan, remote int64,
 		contiguous = contiguous && n <= total
 	}
 	if state != "passed" && plan.ScriptSHA256 != "" && plan.VisualSHA256 == "" && contiguous && total > int64(len(failed)) &&
-		finishedPersonalScript(number(jobs[0]["status"]), number(item["status"])) {
+		finishedPersonalScript(jobState, number(item["status"])) {
 		p.confirmScriptRounds(ctx, plan, job, remote, rounds, int(total))
 	}
 	return rounds, state == "passed", nil

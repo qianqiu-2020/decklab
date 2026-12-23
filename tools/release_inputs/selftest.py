@@ -9,6 +9,8 @@ import json
 from pathlib import Path
 import re
 
+from .request_json import load_object
+
 
 def validate_index(index, profiles):
     """Reject unexpected release inputs before either installer copies them."""
@@ -108,6 +110,76 @@ def plan_index(source):
     index = {'id': 'debian-release', 'version': 1, 'checks': checks}
     validate_index(index, source['gui_checks'])
     return index
+
+
+BATCH_FILE = 'release-batch.json'
+ANCHORS = ('SYS-08', 'SYS-09', 'SYS-11')
+
+
+def batch_index(source):
+    """Project the reviewed sequence onto board script references only."""
+    smoke = [row for row in source['cases'] if row['mode'] == 'titanx']
+    extras = source.get('batch_checks')
+    if ([row['id'] for row in smoke] != list(ANCHORS) or not isinstance(extras, list) or len(extras) != 5):
+        raise ValueError('Expected the original smoke checks and five additional board scripts')
+    pins = []
+    for i, row in enumerate(smoke + extras):
+        if (row['mode'] != 'titanx' or not isinstance(row['titanx'], list) or len(row['titanx']) != 1 or
+                any(key in row for key in ('station_scripts', 'station_visual', 'visual_sha256', 'script_sha256'))):
+            raise ValueError('Expected a single board script per check')
+        ref = reference(dict(row, case_id=row['titanx_case_id'], case_code=row['titanx'][0]), 'board')
+        if i >= len(ANCHORS) and row['id'] != 'TX-' + ref['id']:
+            raise ValueError('Additional check does not match its case')
+        pins.append(ref)
+    return {'version': 1, 'pins': pins}
+
+
+def validate_batch(doc, original):
+    """Bind to the bundled release catalogue, without modifying its revision."""
+    if (set(doc) != {'version', 'pins'} or type(doc['version']) is not int or doc['version'] != 1 or
+            not isinstance(doc['pins'], list) or len(doc['pins']) != 8):
+        raise ValueError('Invalid batch index')
+    checks = {row['id']: row for row in original['checks']}
+    ids, codes = set(), set()
+    for key, row in checks.items():
+        for platform in ('k1', 'k3', 'both'):
+            if platform in row and key not in ANCHORS:
+                ids.add(row[platform]['id'])
+                codes.add(row[platform]['code'].lower())
+    for i, ref in enumerate(doc['pins']):
+        if (not isinstance(ref, dict) or set(ref) != {'id', 'code', 'target', 'sha256'} or
+                not all(isinstance(value, str) for value in ref.values()) or
+                not re.fullmatch(r'[1-9][0-9]{0,14}', ref['id']) or
+                reference(dict(case_id=int(ref['id']), case_code=ref['code'],
+                               board_script_sha256=ref['sha256']), 'board') != ref or
+                ref['id'] in ids or ref['code'].lower() in codes):
+            raise ValueError('Invalid or repeated batch reference')
+        if i < len(ANCHORS) and checks.get(ANCHORS[i], {}).get('both') != ref:
+            raise ValueError('Batch and original smoke references differ')
+        ids.add(ref['id'])
+        codes.add(ref['code'].lower())
+
+
+def check_packaged_batch(root):
+    path = Path(root) / BATCH_FILE
+    if path.is_symlink():
+        raise ValueError('Batch references must be bundled')
+    if path.exists():
+        original = load_object((path.parent / 'visual-cases.json').read_bytes())['release_plan']
+        validate_batch(load_object(path.read_bytes()), original)
+
+
+def stage_batch(root, source=None):
+    path = Path(root) / BATCH_FILE
+    if not source:
+        path.unlink(missing_ok=True)
+        return
+    doc = batch_index(load_object(Path(source).read_bytes()))
+    original = load_object((path.parent / 'visual-cases.json').read_bytes())['release_plan']
+    validate_batch(doc, original)
+    with path.open('x', encoding='utf-8', newline='\n') as out:
+        json.dump(doc, out, sort_keys=True, separators=(',', ':'))
+        out.write('\n')
 
 
 def with_release_plan(visual, source):

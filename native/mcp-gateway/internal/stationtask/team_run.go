@@ -22,6 +22,7 @@ var staleTeamRun = &QueueFailure{409, "TitanX team run or platform plan changed"
 var busyTeamRun = &QueueFailure{423, "board operation or recovery hold is active"}
 
 type teamRunRequest struct {
+	Batch          teamrounds.Batch    `json:"batch,omitempty"`
 	Archive        *teamrounds.Archive `json:"round_archive,omitempty"`
 	Action         string              `json:"action"`
 	Actor          string              `json:"actor"`
@@ -64,17 +65,18 @@ type teamRunDetails struct {
 }
 
 type teamRunPlan struct {
-	Serial         string `json:"serial"`
-	ConnectionID   string `json:"connection_id"`
-	PlatformDevice string `json:"platform_device"`
-	PlatformOrigin string `json:"platform_origin"`
-	CaseID         int64  `json:"case_id"`
-	Rounds         int    `json:"rounds"`
-	Delegated      bool   `json:"delegated"`
-	Phase          string `json:"phase"`
-	PlatformID     int64  `json:"platform_id,omitempty"`
-	PlatformStatus *int   `json:"platform_status,omitempty"`
-	CancelSent     bool   `json:"cancel_sent,omitempty"`
+	Batch          teamrounds.Batch `json:"batch,omitempty"`
+	Serial         string           `json:"serial"`
+	ConnectionID   string           `json:"connection_id"`
+	PlatformDevice string           `json:"platform_device"`
+	PlatformOrigin string           `json:"platform_origin"`
+	CaseID         int64            `json:"case_id"`
+	Rounds         int              `json:"rounds"`
+	Delegated      bool             `json:"delegated"`
+	Phase          string           `json:"phase"`
+	PlatformID     int64            `json:"platform_id,omitempty"`
+	PlatformStatus *int             `json:"platform_status,omitempty"`
+	CancelSent     bool             `json:"cancel_sent,omitempty"`
 }
 
 type teamRunRow struct {
@@ -106,7 +108,10 @@ func (d teamRunPlan) resources() []string {
 
 func (d teamRunPlan) valid() bool {
 	if !validRegistrySerial(d.Serial) || !teamText(d.ConnectionID, 80) || !teamText(d.PlatformDevice, 512) ||
-		!desktopDigest.MatchString(d.PlatformOrigin) || d.CaseID <= 0 || d.Rounds < 1 || d.Rounds > teamrounds.ScriptLimit || d.Rounds > teamrounds.StandardLimit && !d.Delegated {
+		!desktopDigest.MatchString(d.PlatformOrigin) || d.Batch == nil && d.CaseID <= 0 || d.Rounds < 1 || d.Rounds > teamrounds.ScriptLimit || d.Rounds > teamrounds.StandardLimit && !d.Delegated {
+		return false
+	}
+	if d.Batch != nil && (d.CaseID != 0 || !d.Delegated || !d.Batch.Valid(d.Rounds, d.Phase == "issued" || d.Phase == "terminal", false)) {
 		return false
 	}
 	switch d.Phase {
@@ -144,7 +149,7 @@ func validateTeamRun(req teamRunRequest) error {
 	if req.Actor != "web" && !boardGrantActor.MatchString(req.Actor) || req.Action == "recover" && req.Actor != "web" {
 		return &QueueFailure{403, "TitanX team run requires the operator or a registered agent"}
 	}
-	if req.Archive != nil && (req.Action != "finish" || req.Result != nil) {
+	if req.Batch != nil && req.Action != "accept" || req.Archive != nil && (req.Action != "finish" || req.Result != nil) {
 		return invalidTeamRun
 	}
 	if len(req.Result) > maxTeamResultBytes || len(req.Progress) > 8192 ||
@@ -216,7 +221,7 @@ func validateTeamRun(req teamRunRequest) error {
 }
 
 func (req teamRunRequest) plan() teamRunPlan {
-	return teamRunPlan{Serial: req.Serial, ConnectionID: req.ConnectionID, PlatformOrigin: req.PlatformOrigin,
+	return teamRunPlan{Batch: req.Batch, Serial: req.Serial, ConnectionID: req.ConnectionID, PlatformOrigin: req.PlatformOrigin,
 		PlatformDevice: req.PlatformDevice, CaseID: req.CaseID, Rounds: req.Rounds, Delegated: *req.Delegated, Phase: "pending"}
 }
 
@@ -459,6 +464,9 @@ func updateTeamResult(row *teamRunRow, raw json.RawMessage, creating bool) error
 		return invalidTeamRun
 	}
 	p := row.Details.NativeTeam
+	if p.Batch != nil {
+		return updateBatchResult(row, next, creating)
+	}
 	var serialCase, platformID int64
 	var source, device, plan string
 	if json.Unmarshal(next["source"], &source) != nil || source != "titanx" ||
@@ -553,7 +561,14 @@ func finishTeamRun(ctx context.Context, tx *sql.Tx, req teamRunRequest, row team
 		row.Result["platform_created"] = json.RawMessage("false")
 		row.Result["source"] = json.RawMessage(`"titanx"`)
 		row.Result["personal"] = json.RawMessage("true")
-		row.Result["case_id"] = json.RawMessage(strconv.FormatInt(p.CaseID, 10))
+		if p.Batch != nil {
+			row.Result["cases"], _ = json.Marshal(p.Batch)
+			row.Result["project"], _ = json.Marshal(p.Batch[0].Project)
+			row.Result["platform_device"], _ = json.Marshal(p.PlatformDevice)
+			row.Result["platform_plan"], _ = json.Marshal("DeckLab-" + req.TaskID)
+		} else {
+			row.Result["case_id"] = json.RawMessage(strconv.FormatInt(p.CaseID, 10))
+		}
 		row.Result["total_rounds"] = json.RawMessage(strconv.Itoa(p.Rounds))
 	}
 	if err := writeTeamDetails(ctx, tx, req.TaskID, row.Details); err != nil {
@@ -668,6 +683,16 @@ func advanceTeamRun(ctx context.Context, tx *sql.Tx, req teamRunRequest, row tea
 			p.Phase = "creating"
 			row.Result["_task_outcome"] = json.RawMessage(`"unknown"`)
 		} else {
+			if p.Batch != nil {
+				if req.Result == nil {
+					return teamRunReply{}, invalidTeamRun
+				}
+				if err := updateTeamResult(&row, req.Result, false); err != nil {
+					return teamRunReply{}, err
+				}
+			} else if req.Result != nil {
+				return teamRunReply{}, invalidTeamRun
+			}
 			p.Phase = "issued"
 			row.Result["_task_outcome"] = json.RawMessage(`"issued"`)
 		}
@@ -765,6 +790,10 @@ func (row *teamRunRow) storeArchive(a *teamrounds.Archive) error {
 
 func (row *teamRunRow) passed() bool {
 	expected, result := row.Details.NativeTeam.Rounds, row.Result
+	if pin := row.Details.NativeTeam.Batch; pin != nil {
+		b, err := teamrounds.DecodeBatch(result["cases"])
+		return err == nil && b.Matches(pin, true) && b.Complete() && string(result["completed_rounds"]) == strconv.Itoa(expected)
+	}
 	if expected > teamrounds.StandardLimit {
 		// completed_rounds is computed from every validated archive entry.
 		return row.Details.Archive != nil && string(result["completed_rounds"]) == strconv.Itoa(expected)

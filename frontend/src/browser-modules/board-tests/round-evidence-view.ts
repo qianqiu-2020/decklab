@@ -29,9 +29,9 @@ export function RoundEvidence({view, states, copy, retry, logs, prefix = 'board-
 }
 
 
-export function RoundList({taskId, rows, selected, choose, page}: {
+export function RoundList({taskId, rows, selected, selectedCase, choose, page}: {
   page?: {start:number; end:number; total:number; busy:boolean; error:string; jump(n:number):void};
-  taskId: string; rows: Round[]; selected?: number; choose(row: Round): void;
+  taskId: string; rows: Round[]; selected?: number; selectedCase?:number; choose(row: Round): void;
 }) {
   return h(Fragment, null,
     page && h('li', {class:'team-round-pages', key:taskId + '/pages'},
@@ -47,10 +47,10 @@ export function RoundList({taskId, rows, selected, choose, page}: {
       }}, h('input', {name:'round', type:'number', 'aria-label':'轮次', placeholder:'轮次',
         min:1, max:page.total, required:true}), h('button', {type:'submit', disabled:page.busy}, '查看')),
       page.error && h('span', {role:'alert'}, page.error)),
-    rows.map(row => h('li', {key:taskId + '/' + row.round},
+    rows.map(row => h('li', {key:taskId + '/' + (row.task_case_id || '') + '/' + row.round},
     h('button', {type:'button', 'data-round':String(row.round), title:row.reason || '',
-      'aria-pressed':String(row.round === selected), onClick:() => choose(row)},
-    h('span', {class:'board-tests-round-label'}, '第 ' + row.round + ' 轮'),
+      'aria-pressed':String(row.round === selected && row.task_case_id === selectedCase), onClick:() => choose(row)},
+    h('span', {class:'board-tests-round-label'},row.batchCode && h('small',{style:{display:'block',overflowWrap:'anywhere'}},row.batchCode),'第 ' + row.round + ' 轮'),
     h('span', {'data-state':row.status}, roundStates[row.status] || row.status)))));
 }
 

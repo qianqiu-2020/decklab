@@ -7,7 +7,9 @@ import sys
 import tempfile
 import unittest
 
-from tools.release_inputs.selftest import with_release_plan
+from tools.release_inputs.selftest import (
+    BATCH_FILE, batch_index, check_packaged_batch, stage_batch, validate_batch, with_release_plan,
+)
 from tools.release_inputs.visual_suites import load_catalogue
 
 
@@ -43,6 +45,55 @@ class ReleaseInputTests(unittest.TestCase):
     def read(self, data):
         self.path.write_text(json.dumps(data), encoding='utf-8')
         return load_catalogue(self.path, component_root=self.root)
+
+    def batch_source(self):
+        self.source['batch_checks'] = [
+            dict(id=f'TX-{n}', mode='titanx', titanx=[f'board_{n}'],
+                 titanx_case_id=n, board_script_sha256=f'{n:064x}',
+                 steps='inventory detail excluded') for n in range(10, 15)]
+        return self.source
+
+    def test_batch_keeps_the_existing_catalogue(self):
+        source = self.batch_source()
+        self.read(with_release_plan(self.original, source))
+        before = self.path.read_bytes()
+        raw = self.root / 'source.json'
+        raw.write_text(json.dumps(source))
+        stage_batch(self.root, raw)
+        check_packaged_batch(self.root)
+        output = self.root / BATCH_FILE
+        self.assertEqual(before, self.path.read_bytes())
+        self.assertNotIn('inventory detail', output.read_text())
+        data = json.loads(output.read_text())
+        self.assertEqual(data, batch_index(source))
+        self.assertEqual(data['pins'][-1]['code'], 'board_14')
+        data['pins'][0]['sha256'] = 'a' * 64
+        output.write_text(json.dumps(data))
+        with self.assertRaises(ValueError):
+            check_packaged_batch(self.root)
+        stage_batch(self.root)
+        self.assertFalse(output.exists())
+
+    def test_batch_rejects_mismatched_or_non_board_references(self):
+        source = self.batch_source()
+        original = with_release_plan(self.original, source)['release_plan']
+        for change in (lambda s: s['batch_checks'].pop(),
+                       lambda s: s['cases'].reverse(),
+                       lambda s: s['batch_checks'][0].update(titanx=['a', 'b']),
+                       lambda s: s['batch_checks'][1].update(station_scripts={}),
+                       lambda s: s['batch_checks'][2].update(mode='manual'),
+                       lambda s: s['batch_checks'][3].update(titanx=['BOARD_10']),
+                       lambda s: s['batch_checks'][3].update(id='TX-4', titanx_case_id=4),
+                       lambda s: s['batch_checks'][4].update(board_script_sha256='x' * 64),
+                       lambda s: s['cases'][1].update(titanx=['DIFFERENT'])):
+            bad = deepcopy(source)
+            change(bad)
+            with self.assertRaises(ValueError):
+                validate_batch(batch_index(bad), original)
+        doc = batch_index(source)
+        doc['pins'][4]['script'] = 'forbidden'
+        with self.assertRaises(ValueError):
+            validate_batch(doc, original)
 
     def test_pinned_inputs_and_revision(self):
         self.source['cases'][0]['command'] = 'ignored source field'

@@ -85,7 +85,7 @@ export function createStationResults(byId:(id:string)=>HTMLElement, request:Retu
     render(null,rowsHost);
     render(null,resultHost);
   }
-  function draw(batch?:Batch) {
+  function draw(batch?:Batch, focus?:number) {
     if (!batch || !visible()) return;
     const {rows,current} = batch;
     if (selected !== current) {
@@ -94,10 +94,10 @@ export function createStationResults(byId:(id:string)=>HTMLElement, request:Retu
     }
     selected = current;
     const result = current.task?.result;
-    const team = batch.code && result?.source === 'titanx' && (result.first_issue || result.recent_rounds?.length);
+    const team = batch.code && result?.source === 'titanx' && (result.first_issue || result.recent_rounds?.length || result.cases?.length);
     detail.hidden = !current.task || !(batch.boardCase || team);
     if (current.task && !detail.hidden) {
-      inspector.render(current.task);
+      inspector.render(current.task,focus);
       render(batch.boardCase && result?.report_artifact_id && (result.completed_rounds || 0) > 20 ?
         h('form',{key:current.task.id,onSubmit:(e:import('preact').TargetedSubmitEvent<HTMLFormElement>)=>{
           e.preventDefault();

@@ -39,30 +39,14 @@ func (c *teamCase) bindIntent(t *stationtask.TaskReceipt, j *job, parent string)
 		t.Targets[0].ConnectionID != j.target.connection() || j.target.b == nil {
 		return invalid
 	}
-	var doc struct {
-		Plan     stationcases.StepPlan   `json:"case_plan"`
-		Expanded []stationcases.PlanStep `json:"expanded_steps"`
-		Report   []struct {
-			Step                               int
-			Kind, State, Chip, Project, Target string
-			Check                              string `json:"release_check"`
-			OS                                 string `json:"required_system"`
-			OSID                               string `json:"os_id"`
-			Device                             string `json:"device_code"`
-			Medium                             string `json:"required_medium"`
-			ID                                 string `json:"case_id"`
-			Code                               string `json:"case_code"`
-			SHA                                string `json:"script_sha256"`
-			Attempts                           []struct {
-				Request                  string `json:"request_id"`
-				Status, Channel, Purpose string
-			}
-		}
-	}
+	var doc teamIntent
 	if json.Unmarshal(t.Result, &doc) != nil || len(doc.Report) == 0 {
 		return invalid
 	}
 	row := doc.Report[len(doc.Report)-1]
+	if row.Batch != 0 || row.Position != 0 {
+		return invalid
+	}
 	if row.Check == "" {
 		return nil
 	}
@@ -100,4 +84,29 @@ func (c *teamCase) bindIntent(t *stationtask.TaskReceipt, j *job, parent string)
 		c.uploadBoot = step.Temporary.BootID
 	}
 	return nil
+}
+
+type teamIntent struct {
+	Plan     stationcases.StepPlan   `json:"case_plan"`
+	Expanded []stationcases.PlanStep `json:"expanded_steps"`
+	Report   []struct {
+		Step                               int
+		Batch                              int `json:"team_batch"`
+		Position                           int `json:"batch_index"`
+		Rounds                             int `json:"total_rounds"`
+		Kind, State, Chip, Project, Target string
+		Check                              string `json:"release_check"`
+		OS                                 string `json:"required_system"`
+		OSID                               string `json:"os_id"`
+		Device                             string `json:"device_code"`
+		Medium                             string `json:"required_medium"`
+		ID                                 string `json:"case_id"`
+		Code                               string `json:"case_code"`
+		SHA                                string `json:"script_sha256"`
+		Attempts                           []struct {
+			Task                     string `json:"task_id"`
+			Request                  string `json:"request_id"`
+			Status, Channel, Purpose string
+		}
+	}
 }

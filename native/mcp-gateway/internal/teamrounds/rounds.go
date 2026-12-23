@@ -9,6 +9,7 @@ import (
 )
 
 const (
+	BatchLimit    = 16
 	StandardLimit = 100
 	ScriptLimit   = 1000
 	Recent        = 20

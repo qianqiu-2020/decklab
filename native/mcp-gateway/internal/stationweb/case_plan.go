@@ -144,6 +144,9 @@ func (s *Server) casePlan(w http.ResponseWriter, r *http.Request, c *invocation)
 	if m["action"] == "preview" {
 		response := object{"key": a.Key, "serial": a.Serial, "connection_id": a.Connection, "review": stamp,
 			"steps": reviewed.Items, "writes_disk": plan.WritesDisk()}
+		if plan.TeamBatches != nil {
+			response["team_batches"] = plan.TeamBatches
+		}
 		if flat != nil {
 			response["expanded_steps"] = flat
 		}

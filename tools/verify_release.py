@@ -121,8 +121,10 @@ def inspect_platform_tools(tools):
 
 
 def inspect_edition(resources):
+    from tools.release_inputs.selftest import BATCH_FILE, check_packaged_batch
     channel = packaged_update_channel(resources)
     if channel:
+        check_packaged_batch(resources)
         deployment_center(resources, environ={})
         read_legacy_components(resources)
         check_packaged_defaults(resources)
@@ -132,7 +134,7 @@ def inspect_edition(resources):
         return 'internal'
     private_files = [resources / LEGACY_COMPONENTS_FILE, resources / FLEET_CENTER_FILE,
                      resources / STATION_DEFAULTS_FILE, resources / FASTBOOT_EXAMPLES_FILE, resources / 'station-docker-installer.txt']
-    private_files.extend((resources / 'visual-cases.json', resources / 'visual-fixtures'))
+    private_files.extend((resources / 'visual-cases.json', resources / 'visual-fixtures', resources / BATCH_FILE))
     if resources.name == '_internal':
         private_files.extend((resources.parent / 'lan-firewall.json', resources.parent / 'titanx'))
     elif resources.parent.name == 'lib' and resources.parent.parent.name == 'usr':

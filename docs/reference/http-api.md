@@ -341,6 +341,18 @@ Review the flattened steps, including `mixed_id`, `mixed_revision` and
 `mixed_step`. The original plan remains the request identity. If a referenced
 version changes, preview it again before starting a new request.
 
+To group adjacent personal board scripts, set `plan.team_batches` to ordered,
+non-overlapping arrays of consecutive one-based step numbers, for example
+`[[2,3,4]]`. Omit the field for the original dispatch rules. Each group has
+2–16 distinct cases and at most 100 rounds in total. Pin the original codes,
+IDs, board script digests, explicit project and round counts. Check the
+`plan_team_batch` capability in the personal authoring devices view. The
+optional eight-script Debian group also requires `debian_release_batch`.
+Verify the echoed `team_batches`, each step's `team_batch` and `batch_index`
+and the same `device_code` before using the review. One group creates one
+platform plan. A later member may run after a failure within that plan.
+The parent retains a separate report entry for each member.
+
 A single-board [temporary upload](../modules/case-plans.md#离线测试工具的准备与清理)
 uses one reviewed ADB preparation, a one-round personal board script with
 `temporary_upload`, then one reviewed ADB cleanup. Preview can precede the
@@ -444,6 +456,11 @@ of confirmed passes in `completed_rounds`, the last 20 entries in `recent_rounds
 and the first non-passing round in `first_issue` if present. Read the original
 board's receipts with `GET /api/team-test-cases`, using `view=round`, `key`,
 `serial`, `task_id` and a one-based `round`.
+
+For a grouped `team-plan`, include the positive `task_case_id` from the
+selected member of `result.cases` on every page and detail request.
+Use the same local child `task_id` throughout the group. Do not substitute
+a case library ID or the remote plan ID. Omit `task_case_id` for single cases.
 
 - Add `page_size` (1–100) for saved summaries in ascending order. Use
   `next_round` as the next starting round until the field is absent.

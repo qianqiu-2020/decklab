@@ -1,6 +1,9 @@
 import type {Attempt, Confirmation} from '../tasks/recovery';
 
 export interface Round {
+  batchCode?:string;
+  task_case_id?:number;
+  job_id?:string;
   round: number;
   status: string;
   status_source?: string;
@@ -15,6 +18,8 @@ export interface Round {
   command_results?: {index: number; status: string; expected_matched?: boolean}[];
 }
 export interface BoardResult {
+  cases?:{target?:string;case_id:number;case_code:string;state?:string;task_case_id?:number;job_id?:string;
+    total_rounds:number;completed_rounds?:number;recent_rounds?:Round[]}[];
   case_plan?:import('./case-plan-model').Plan;
   expanded_steps?:import('./case-plan-model').Step[];
   report?:import('./case-plan-model').Report[];
@@ -43,6 +48,9 @@ export interface BoardResult {
   report_artifact_error?: string;
   serial_artifact_id?: string;
   serial_artifact_error?: string;
+}
+export function batchName(result?:BoardResult) {
+  return result?.source==='titanx' && result.cases?.length ? 'TitanX 合批 · '+result.cases.length+' 项' : '';
 }
 export interface BoardTask extends Attempt {
   id: string;

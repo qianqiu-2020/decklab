@@ -2,7 +2,7 @@ import {icon} from './case-components';
 import {ReceiptRoute} from './execution-route';
 import {personalLogs} from './personal-logs';
 import {PlanDetails, type ReceiptKind} from './team-catalogue';
-import type {BoardTask} from './run-model';
+import {batchName,type BoardTask} from './run-model';
 import type {Batch, Target} from './station-runs';
 import {active, taskError, type createClient} from '../tasks/client';
 
@@ -48,11 +48,13 @@ function when(timestamp?:number) {
 }
 function caseName(task:BoardTask) {
   const result = task.result;
-  return result?.case_name || result?.serial_receipt?.local_case?.name ||
+  return batchName(result) || result?.case_name || result?.serial_receipt?.local_case?.name ||
     (result?.case === 'rtc-wake' ? '深度挂起与 RTC 唤醒' : result?.case === 'reboot-aging' ? '软件重启老化' : result?.case_code || '板卡用例');
 }
 function planTitle(plan:Plan) {
-  const first = plan.jobs.find(job => job.cases.length)?.cases[0];
+  const cases = plan.jobs.find(job => job.cases.length)?.cases;
+  if (cases && cases.length>1 && /^DeckLab-[a-f0-9]{24}$/.test(plan.name)) return 'TitanX 合批 · '+cases.length+' 项';
+  const first = cases?.[0];
   return /^DeckLab-[a-f0-9]{24}$/.test(plan.name) && first?.name ? first.name : plan.name || first?.name || 'TitanX 计划';
 }
 function planState(plan:Plan) {

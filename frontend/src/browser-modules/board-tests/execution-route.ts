@@ -36,7 +36,9 @@ export function ReceiptRoute({task}: {task:BoardTask}) {
   if (result?.execution_mode === 'ai_visual')
     return h(Route,{where:'上位机 · 图形执行器',via:'远程桌面操作板卡'});
   if (result?.source === 'titanx' || task.kind === 'team-plan') {
-    return h(Route,{where:executionSite(result?.target),via:'查看每轮的命令回执'});
+    const batch=result?.cases;
+    const target=batch?.length && batch.every(m=>m.target==='board') ? 'board' : result?.target;
+    return h(Route,{where:executionSite(target),via:'查看每轮的命令回执'});
   }
   return h(LocalRoute,{ports:task.kind === 'serial-command'});
 }

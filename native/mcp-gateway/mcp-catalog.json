@@ -3627,7 +3627,7 @@
     },
     {
       "name": "get_team_test_case_authoring",
-      "description": "Read TitanX authoring data. Authors can read options, case, guide and their own receipt. Debuggers can also read personal devices, script and their own verification. Owners and maintainers can read all views including reviewers. Single-board maintainers use source=personal for devices and the original request_id with verify_id for verification. Use view=options for labels and projects or view=guide for shell rules and commit. Pass only view for options, guide or reviewers. Use case_code for case (definition and revision), script (current script) and verification (status and merge). Use devices for verification targets or receipt for a write. Only merge_status=merged confirms a merge. With the submission request_id and verify_id, wait for script_sync=ready before running. For different, missing or unknown recheck the same verification later, never resubmit. Keep reviewer data private. For maintainers, view=devices reports debian_release_template, plan_temporary_upload and team_round_status_only when supported. Use status_only for round pages only on explicit true.",
+      "description": "Read TitanX authoring data. Authors can read options, case, guide and their own receipt. Debuggers can also read personal devices, script and their own verification. Owners and maintainers can read all views including reviewers. Single-board maintainers use source=personal for devices and the original request_id with verify_id for verification. Use view=options for labels and projects or view=guide for shell rules and commit. Pass only view for options, guide or reviewers. Use case_code for case (definition and revision), script (current script) and verification (status and merge). Use devices for verification targets or receipt for a write. Only merge_status=merged confirms a merge. With the submission request_id and verify_id, wait for script_sync=ready before running. For different, missing or unknown recheck the same verification later, never resubmit. Keep reviewer data private. For maintainers, view=devices reports debian_release_template, plan_temporary_upload and team_round_status_only when supported. Use status_only for round pages only on explicit true. For view=devices, require plan_team_batch=true before grouping personal board scripts. debian_release_batch confirms the additional pinned group is installed.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -4277,7 +4277,7 @@
     },
     {
       "name": "get_team_test_round",
-      "description": "For saved results use status_only=true, round_number=1 and continue at next_round (up to 100 per page). Read only exceptions individually. With just page_size, get unchanged summaries including timings. Omit both options for one full round. For more logs keep round_number and pass next_log_cursor as log_cursor. Check pending, command_redacted and output_redacted. Wait for the final receipt. Use plan_url for live visual replay if available. Use case_id for the catalogue, case_code for authoring, never task_case_id. Older receipts may lack case_id or target. Check the original script_sha256 and target (board or pc).",
+      "description": "For saved results use status_only=true, round_number=1 and continue at next_round (up to 100 per page). Read only exceptions individually. With just page_size, get unchanged summaries including timings. Omit both options for one full round. For more logs keep round_number and pass next_log_cursor as log_cursor. Check pending, command_redacted and output_redacted. Wait for the final receipt. Use plan_url for live visual replay if available. Use case_id for the catalogue, case_code for authoring, never task_case_id. Older receipts may lack case_id or target. Check the original script_sha256 and target (board or pc). For a grouped team-plan use the shared child task_id and that member’s task_case_id on every page. Omit task_case_id for single cases.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -4315,6 +4315,11 @@
             "type": "string",
             "pattern": "^[1-9][0-9]{0,18}$",
             "description": "Read the next log page of the same personal script round."
+          },
+          "task_case_id": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Plan-specific caseOnlyId from result.cases. Required only for a batch."
           }
         },
         "additionalProperties": false,
@@ -4449,7 +4454,7 @@
     },
     {
       "name": "run_test_plan",
-      "description": "Preview saved cases, OS checks and optional full flashes without writes. Start with the identical plan, per-board review and unique request_id. For multiple boards use targets. Identical previews share top-level steps. A missing reply never authorizes reissue. Follow the parent with get_task(compact=true, until=\"terminal\", wait_seconds=45). Use compact=false for steps and child IDs. Cancellation stops subsequent tests. A reviewed temporary_upload cleanup may still run once after confirmed preparation and stop. Check its separate report row and lease_released. dispatch_check and directory_retries track pre-dispatch checks of the original board and grant (up to two extra reads, no command replay). Only confirmed unissued transport failures may switch routes. For supported visual steps set desktop_transport=usb to require USB. Check report[].desktop_connection for the actual session. Adjacent team-login, team-login-desktop and login-desktop steps require no existing user desktop at the start. Review session_handoff (verify-empty, lock or logout) and check session_handoff_confirmed, desktop_cleanup_confirmed and lease_released. For one board, action=template and template.id=debian-release read pinned references and coverage. This does not run, approve or flash. Check the candidate, required tools and per-step project before preview. chip identifies the physical board. Only approved shared Debian checks may use K3 on K1. Compare preview chip and required_medium with report[].environment on the original task. Input kind=mixed expands saved script and AI steps.",
+      "description": "Preview saved cases, OS checks and optional full flashes without writes. Start with the identical plan, per-board review and unique request_id. For multiple boards use targets. Identical previews share top-level steps. A missing reply never authorizes reissue. Follow the parent with get_task(compact=true, until=\"terminal\", wait_seconds=45). Use compact=false for steps and child IDs. Cancellation stops subsequent tests. A reviewed temporary_upload cleanup may still run once after confirmed preparation and stop. Check its separate report row and lease_released. dispatch_check and directory_retries track pre-dispatch checks of the original board and grant (up to two extra reads, no command replay). Only confirmed unissued transport failures may switch routes. For supported visual steps set desktop_transport=usb to require USB. Check report[].desktop_connection for the actual session. Adjacent team-login, team-login-desktop and login-desktop steps require no existing user desktop at the start. Review session_handoff (verify-empty, lock or logout) and check session_handoff_confirmed, desktop_cleanup_confirmed and lease_released. For one board, action=template and template.id=debian-release read pinned references and coverage. This does not run, approve or flash. Check the candidate, required tools and per-step project before preview. chip identifies the physical board. Only approved shared Debian checks may use K3 on K1. Compare preview chip and required_medium with report[].environment on the original task. Input kind=mixed expands saved script and AI steps. To share one TitanX plan per group, check plan_team_batch, preview explicit plan.team_batches, and retain those positions when starting. Read the shared child with compact=false and use each member's task_case_id for rounds. Never resubmit an uncertain batch.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -4708,6 +4713,22 @@
                     "kind"
                   ]
                 }
+              },
+              "team_batches": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 16,
+                "items": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 16,
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 32
+                  }
+                },
+                "description": "Ordered disjoint groups of contiguous 1-based step numbers. Each group uses one explicitly assigned project on one personal device, and distinct titanx board scripts pinned by case_id, case_code, board_script_sha256 and rounds. Up to 100 total rounds per group. No inline OS checks or temporary uploads in grouped steps. Expand mixed cases separately."
               }
             },
             "required": [

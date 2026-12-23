@@ -187,6 +187,7 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 }
 
 type teamCase struct {
+	batch                     int
 	platform                  *stationcases.Platform
 	mapping                   *stationcases.Mapping
 	plan                      stationcases.Plan
@@ -204,6 +205,9 @@ func (j *job) teamCase() (*string, error) {
 	r, a := j.r, &j.admission
 	if !r.managesCases() && !caseAgent.MatchString(r.actor) {
 		return nil, problem(403, "运行团队用例需要主访问身份或已登记板卡的授权")
+	}
+	if _, ok := r.data["team_batch"]; ok {
+		return j.batchCase()
 	}
 	if !r.only("source", "case", "case_code", "rounds", "visual_sha256", "script_sha256", "board_script_sha256", "project") || a.Proof != nil {
 		return nil, problem(400, "未知团队用例参数或已持有板卡执行占用")
@@ -256,6 +260,11 @@ func (j *job) teamCase() (*string, error) {
 		}
 		doc["board_script_sha256"] = c.boardSHA
 	}
+	return c.match(j, doc)
+}
+
+func (c *teamCase) match(j *job, doc object) (*string, error) {
+	r, a := j.r, &j.admission
 	var e error
 	a.InputDigest, e = j.s.registry.Digest(r.ctx, doc)
 	if e != nil {
@@ -284,7 +293,8 @@ func (c *teamCase) check(ctx context.Context, j *job, result object) error {
 		return problem(409, "无法确认团队任务当前的板卡 USB 接线")
 	}
 	if c.environment.Release {
-		if d.Model != "" && !stationcases.ReleaseBoard(d.Model, c.environment.Chip) ||
+		if d.Model != "" && (!stationcases.ReleaseBoard(d.Model, c.environment.Chip) ||
+			c.environment.BatchModel != "" && !stationcases.SameBatchModel(c.environment.BatchModel, d.Model)) ||
 			!stationadb.ValidBoot(d.BootID) || c.uploadBoot != "" && d.BootID != c.uploadBoot ||
 			c.releaseDevice.Serial != "" && !c.releaseDevice.SameBoot(d) {
 			return problem(409, "发版步骤的实板、启动或 USB 连接已变化，已停止下发")
@@ -408,6 +418,24 @@ func (c *teamCase) prepare(j *job) error {
 	if c.mapping == nil {
 		return problem(409, "本板尚未关联 TitanX 设备编号和节点槽位")
 	}
+	if c.batch > 0 {
+		if e := c.prepareBatch(ctx, j); e != nil {
+			return e
+		}
+	} else {
+		if e := c.definition(ctx); e != nil {
+			return e
+		}
+		if e := c.bindPlan(j); e != nil {
+			return e
+		}
+	}
+	return c.check(ctx, j, nil)
+}
+
+func (c *teamCase) definition(ctx context.Context) error {
+	p := c.platform
+	var e error
 	c.plan.Code = c.mapping.Code
 	c.item, e = p.DetailWithCode(ctx, c.plan.CaseID, c.plan.CaseCode)
 	if e != nil {
@@ -428,14 +456,14 @@ func (c *teamCase) prepare(j *job) error {
 	if e != nil {
 		return e
 	}
-	if e := c.bindPlan(j); e != nil {
-		return e
-	}
-	return c.check(ctx, j, nil)
+	return nil
 }
 func (c *teamCase) accept(j *job, capacity stationtask.WorkerCapacity) (stationtask.Accepted, error) {
 	a := j.admission
 	q := stationtask.TeamRun{Action: "accept", Actor: a.Actor, TaskID: randomID(), ClientID: a.ClientID, Serial: a.Serial, ConnectionID: a.ConnectionID, RequestID: a.RequestID, InputDigest: a.InputDigest, CaseID: c.plan.CaseID, Rounds: c.plan.Rounds, PlatformDevice: c.plan.Code, PlatformOrigin: c.platform.Fingerprint(), Delegated: new(true), Active: capacity.Active, Limit: capacity.Limit}
+	if c.plan.Batch != nil {
+		q.Batch = c.plan.Batch.Cases
+	}
 	reply, e := j.s.registry.Team(j.r.ctx, q)
 	if e != nil {
 		return stationtask.Accepted{}, e
@@ -520,7 +548,12 @@ func (c *teamCase) execute(j *job, progress *teamProgress, finish *stationtask.T
 	if plan.Project != "" {
 		result["project"] = plan.Project
 	}
-	if plan.VisualSHA256 != "" {
+	if plan.Batch != nil {
+		delete(result, "case_id")
+		delete(result, "case_code")
+		delete(result, "case_name")
+		result["cases"] = plan.Batch.Cases
+	} else if plan.VisualSHA256 != "" {
 		result["execution_mode"] = "ai_visual"
 		result["visual_sha256"] = plan.VisualSHA256
 	} else {
@@ -533,6 +566,11 @@ func (c *teamCase) execute(j *job, progress *teamProgress, finish *stationtask.T
 	check := func() error {
 		if err := j.ctx.Err(); err != nil {
 			return err
+		}
+		if c.batch > 0 {
+			if _, err := c.batchIntent(j.ctx, j); err != nil {
+				return err
+			}
 		}
 		if err := c.check(j.ctx, j, result); err != nil {
 			return err
@@ -579,11 +617,16 @@ func (c *teamCase) execute(j *job, progress *teamProgress, finish *stationtask.T
 	if e = check(); e != nil {
 		return e
 	}
-	if e = j.team(stationtask.TeamRun{Action: "issue", PlatformID: plan.ID}); e != nil {
+	issue := stationtask.TeamRun{Action: "issue", PlatformID: plan.ID}
+	if plan.Batch != nil {
+		result["cases"] = plan.Batch.Cases
+		issue.Result, _ = json.Marshal(result)
+	}
+	if e = j.team(issue); e != nil {
 		return e
 	}
 	stopErr := progress.startAndWait(j.s.ctx, j.ctx, p, plan.ID)
-	if stopErr != nil && (progress.terminal == 0 || plan.ScriptSHA256 == "") {
+	if stopErr != nil && (progress.terminal == 0 || plan.ScriptSHA256 == "" && plan.Batch == nil) {
 		return stopErr
 	}
 	progress.report("reading-team-results", 0)
@@ -600,7 +643,12 @@ func (c *teamCase) execute(j *job, progress *teamProgress, finish *stationtask.T
 			return problem(502, "平台轮次记录无效")
 		}
 	} else {
-		result["recent_rounds"], result["completed_rounds"] = summary.Rounds, summary.Passed
+		if plan.Batch != nil {
+			result["cases"] = plan.Batch.Cases
+		} else {
+			result["recent_rounds"] = summary.Rounds
+		}
+		result["completed_rounds"] = summary.Passed
 		raw, _ := json.Marshal(result)
 		if len(raw) > 64<<10 {
 			return problem(502, "平台轮次记录过大")
@@ -691,6 +739,12 @@ func (s *Station) recoverTeam(r request, task *stationtask.TaskReceipt) (object,
 	}
 	result := decodeCase(task.Result)
 	plan := stationcases.Plan{CaseCode: text(result, "case_code"), Project: text(result, "project"), Name: "DeckLab-" + task.ID, ID: saved.PlatformID, CaseID: saved.CaseID, Rounds: saved.Rounds, Code: saved.PlatformDevice}
+	if saved.Batch != nil {
+		plan.Batch = &stationcases.BatchPlan{Cases: saved.Batch}
+		if plan.Project != saved.Batch[0].Project || result["platform_plan"] != plan.Name || result["platform_device"] != plan.Code {
+			return nil, problem(409, "原批次与设备或项目不符")
+		}
+	}
 	_, status, e := p.Verify(r.ctx, plan, true)
 	if e != nil {
 		return nil, caseError(e)

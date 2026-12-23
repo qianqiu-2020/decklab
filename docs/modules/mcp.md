@@ -138,6 +138,16 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 当前步骤的 `progress.dispatch_check` 和终态 `result.case_results[].dispatch_check` 可区分目录复查中（`directory-retrying`）、已恢复（`directory-recovered`）、不可读（`directory-unavailable`）、板卡或连接不符（`identity-changed`）、授权变化（`authorization-changed`）及复查期间取消（`cancelled`）。`directory_retries` 仅统计本步骤首次下发前的额外查询。按原任务号等候，切勿因此重复启动计划。
 响应不明时只查原请求，不能生成新编号重发。取消父任务会阻止后续步骤，当前任务按原流程收尾。
 
+### 让相邻的脚本共用一个团队计划
+
+用 `get_team_test_case_authoring(view="devices", source="personal")` 确认 `plan_team_batch=true`，配套的 Debian 八项还要求 `debian_release_batch=true`。缺少能力时停止合批请求。不要自行去掉批次后逐条启动。
+
+在 `run_test_plan` 的 `plan` 中添加 `"team_batches":[[2,3,4],[6,7]]`，表示第 2 至 4 步为一批，第 6 至 7 步为另一批。步骤从 1 开始，指向原 `steps`。每个成员保留 `kind="titanx"`、字符串 `case_id`、原大小写 `case_code`、`project`、`board_script_sha256` 和正整数 `rounds`。详见[合批条件](case-plans.md#同一块板上的多个团队脚本)。
+
+1. 用 `action="preview"` 核对返回的 `team_batches` 和每步的 `team_batch`、`batch_index`、`device_code`、`total_rounds`。预检不会创建远端任务。
+2. 获准执行后，按原计划和预检凭据启动一次。完整父回执的 `report` 中，同批步骤的 `attempts` 共用子请求号和任务号。用 `get_task(compact=false)` 查这个 `team-plan`，按 `result.cases` 核对项目、用例、摘要与轮次。已分配后，平台计划号为 `platform_task_id`，每项的 `task_case_id` 各不相同。
+3. 调用 `get_team_test_round` 时传工位子任务的 `task_id`、该项的正整数 `task_case_id` 和 `round_number`。分页、精简状态和日志续读均保持相同的用例记录号。单用例任务省略 `task_case_id`。未取得编号时查原任务，不按数组下标猜测编号。
+
 `list_tasks(category="cases")` 按页检索工位回执。`list_team_test_cases(view="plans")` 可查平台直接派发的计划。
 指定 `device` 和 `connection_id` 时只取该板。可加 `status="running"` 或单独用 `plan_id` 查询。
 对于个人板端脚本，可以在 `run_team_test_case` 中传入 `board_script_sha256` 指定核对过的版本。

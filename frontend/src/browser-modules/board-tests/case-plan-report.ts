@@ -10,7 +10,7 @@ interface Options {
   visible():boolean;
   request:ReturnType<typeof createClient>['request'];
   use(plan:Plan):void;
-  receipt(task:BoardTask):void;
+  receipt(task:BoardTask, focus?:number):void;
   command?(task:BoardTask):void;
   flash?(task:Task):void;
   replay?:ReplayAgent;
@@ -152,7 +152,13 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
         if (flash) {flash(t);return;}
       } else if (t.board_targets?.length!==1 || t.board_targets[0]!==serial || t.targets?.length!==1 ||
           t.targets[0].connection_id!==selected.board.connection_id) throw new Error('无法确认子任务的原板卡和连接。');
-      if (['board-test','team-plan'].includes(t.kind)) receipt({...t,plan_url:result.plan_url || t.plan_url});
+      if (info.team_batch && info.task_case_id) {
+        const matches=t.result?.cases?.filter(m=>m.task_case_id===info.task_case_id);
+        if (t.kind!=='team-plan' || a.task_case_id!==info.task_case_id || matches?.length!==1 ||
+            matches[0].case_code!==info.case_code || String(matches[0].case_id)!==info.case_id ||
+            t.result?.platform_task_id!==a.platform_task_id) throw new Error('批次回执与原用例不匹配。');
+      }
+      if (['board-test','team-plan'].includes(t.kind)) receipt({...t,plan_url:result.plan_url || t.plan_url},info.task_case_id);
       else if (t.kind.endsWith('-command') && command) command(t);
       else {
         const data=t.result as Record<string,unknown>|undefined;
@@ -172,7 +178,7 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
           a.switched_from && channelName(a.switched_from)+' → ',channelName(a.channel),a.retry && ' · 重试'),
         h('span',{class:a.reason || a.switched_from ? 'plan-warn' : ''},'　',evidence(a)),
         h('small',null,a.finished && ((a.finished-a.started)/1000).toFixed(1)+' 秒 · ',
-          a.platform_task_id && 'TitanX #'+a.platform_task_id+' · ',a.task_id || a.run_id || a.request_id),
+          a.platform_task_id && 'TitanX #'+a.platform_task_id+' · ',a.task_case_id && '用例记录 #'+a.task_case_id+' · ',a.task_id || a.run_id || a.request_id),
         a.reservation_id && h('small',null,'预约 ',a.reservation_id,' · 第 ',a.lease_generation,' 代 · 启动 ',a.boot_id)),
       a.task_id && h('button',{type:'button',onClick:()=>child(a,info)},'原回执'),
       a.run_id && replay && h('button',{type:'button',onClick:()=>replay.openArchive(a.run_id!)},'AI 回放'));
@@ -182,7 +188,7 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
     const row=selected, task=row.task, plan=task?.result?.case_plan, report=task?.result?.report||[], p=task?.progress;
     const expanded=task?.result?.expanded_steps;
     const bound=plan?.steps.some(s=>s.temporary_upload);
-    const remaining=!bound && !expanded && task?.state==='cancelled' && !active(task) && task.outcome==='observed' && !!plan &&
+    const remaining=!bound && !plan?.team_batches && !expanded && task?.state==='cancelled' && !active(task) && task.outcome==='observed' && !!plan &&
       !!p?.done && p.done<plan.steps.length && report.slice(0,p.done).length===p.done &&
       report.slice(0,p.done).every(item=>item.state==='completed') && report.slice(p.done).every(item=>!item.attempts?.length);
     render(h(Fragment,null,
@@ -242,6 +248,8 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
             [info?.component_results?.nor,info?.component_results?.system].map((item,index)=>item &&
               h('p',{key:index},index?'系统盘':'NOR 固件',' · 写入 ',flashResult(item.write_result),
                 item.verify_result && ' · 校验 '+flashResult(item.verify_result))),
+            info?.team_batch && h('p',null,'第 '+info.team_batch+' 批 · 第 '+info.batch_index+' 项 · ',info.device_code,
+              info.job_id && ' · 作业 '+info.job_id),
             info?.total_rounds && h('p',null,'通过 ',info.completed_rounds ?? '待确认',' / ',info.total_rounds,' 轮'),
             h('ol',{class:'plan-attempts'},info?.attempts?.map(a=>attempt(a,info))));
         }))),host);

@@ -15,8 +15,8 @@ export interface Step {
   systems?:string[]; channels?:Channel[]; retries?:number; wait_seconds?:number;
   artifact_id?:string; firmware_artifact_id?:string; verify?:string; target_storage?:string; skip_ec?:boolean;
 }
-export interface Plan {name:string; steps:Step[]}
-export interface Preview extends Target {review:string; steps:Summary[]; expanded_steps?:Step[]; writes_disk:boolean}
+export interface Plan {name:string; steps:Step[]; team_batches?:number[][]}
+export interface Preview extends Target {team_batches?:number[][]; review:string; steps:Summary[]; expanded_steps?:Step[]; writes_disk:boolean}
 export type SessionHandoff = 'verify-empty'|'lock'|'logout';
 export interface Environment { required_system?:string; required_desktop?:string }
 export function environmentText(info?:Environment) {
@@ -24,6 +24,7 @@ export function environmentText(info?:Environment) {
   return info.required_desktop==='gnome' ? '仅限 Debian GNOME' : '仅限 Debian';
 }
 export interface Summary extends Environment {
+  team_batch?:number; batch_index?:number; device_code?:string; personal?:boolean; total_rounds?:number;
   temporary_role?:'prepare'|'test'|'cleanup'; temporary_upload?:TemporaryUpload; temporary_command_sha256?:string;
   case_id?:string;
   mixed_name?:string; mixed_id?:string; mixed_revision?:number; mixed_step?:number;
@@ -38,11 +39,11 @@ export interface Image {id:string; name:string; sha256:string; state?:string; pr
 export interface Dispatch {
   boot_id?:string; lease_generation?:number; reservation_id?:string;
   channel:string; command_index?:number; retry?:boolean; switched_from?:string; reason?:string;
-  status:string; outcome?:string; request_id?:string; task_id?:string; run_id?:string; platform_task_id?:number;
+  status:string; outcome?:string; request_id?:string; task_id?:string; run_id?:string; platform_task_id?:number; task_case_id?:number;
   started:number; finished?:number; http_status?:number; exit_code?:number; purpose?:string; matched?:boolean;
 }
 export interface Report extends Summary {
-  platform_created?:boolean;
+  platform_created?:boolean; task_case_id?:number; job_id?:string;
   temporary_stopped?:boolean; upload_task_id?:string; upload_lease_generation?:number; upload_reservation_id?:string;
   exit_code?:number;
   dispatch_check?:'directory-retrying'|'directory-recovered'|'directory-unavailable'|'identity-changed'|'authorization-changed'|'cancelled';
@@ -187,7 +188,7 @@ export function readPlan(input:unknown):Plan {
   const invalid = new Error('请使用计划 JSON。仅支持用例和镜像引用，不能包含授权、命令或登录信息。');
   const p = input as Plan;
   if (!p || typeof p.name!=='string' || !p.name.trim() || Array.from(p.name).length>80 || !Array.isArray(p.steps) ||
-      p.steps.length>32 || Object.keys(p).some(k=>k!=='name' && k!=='steps')) throw invalid;
+      p.steps.length>32 || Object.keys(p).some(k=>k!=='name' && k!=='steps' && k!=='team_batches')) throw invalid;
   for (const step of p.steps) {
     if (!step || !['mixed','check','local','shell','pc','titanx','visual','flash'].includes(step.kind)) throw invalid;
     if (step.kind==='mixed' && (!/^mixed-[0-9a-f]{24}$/.test(step.case_id || '') ||
@@ -204,7 +205,62 @@ export function readPlan(input:unknown):Plan {
       throw invalid;
     }
   }
+  if (!validGroups(p)) throw new Error('请检查合批步骤的顺序、项目、原码、脚本摘要与轮数。');
   return p;
+}
+
+// The user explicitly chooses each group. Do not combine imports or defaults.
+function validGroups(p:Plan) {
+  if (p.team_batches===undefined) return true;
+  if (!Array.isArray(p.team_batches) || !p.team_batches.length || p.steps.some(s=>s.kind==='mixed')) return false;
+  let last=0;
+  return p.team_batches.every(group=>{
+    if (!Array.isArray(group) || group.length<2 || group.length>16) return false;
+    const ids=new Set<string>(),codes=new Set<string>();
+    let total=0;
+    return group.every((n,i)=>{
+      if (!Number.isSafeInteger(n) || n<=last || n!==group[0]+i) return false;
+      last=n;
+      const s=p.steps[n-1];
+      if (s?.kind!=='titanx' || !s.project || s.project!==p.steps[group[0]-1].project ||
+          !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(s.project) || !s.case_id || !/^[1-9][0-9]{0,14}$/.test(s.case_id) ||
+          !s.case_code || !/^[A-Za-z0-9._:-]{1,100}$/.test(s.case_code) || !/^[a-f0-9]{64}$/.test(s.board_script_sha256||'') ||
+          s.script_sha256 || s.visual_sha256 || s.systems?.length || s.temporary_upload || !s.rounds ||
+          !Number.isSafeInteger(s.rounds) || s.rounds<1 || ids.has(s.case_id) || codes.has(s.case_code.toLowerCase())) return false;
+      ids.add(s.case_id);
+      codes.add(s.case_code.toLowerCase());
+      total+=s.rounds;
+      return total<=100;
+    });
+  });
+}
+
+// Add the current step to its immediate predecessor. All positions are
+// one-based and refer to the original plan, never the visible subset.
+export function joinPrevious(p:Plan,n:number) {
+  if (n<2 || p.team_batches?.some(g=>g.includes(n))) return;
+  const groups=(p.team_batches||[]).map(g=>[...g]);
+  const previous=groups.find(g=>g.includes(n-1));
+  if (previous) previous.push(n);
+  else groups.push([n-1,n]);
+  groups.sort((a,b)=>a[0]-b[0]);
+  if (validGroups({...p,team_batches:groups})) return groups;
+}
+
+export function confirmedGroups(plan:Plan,preview:Preview) {
+  if (JSON.stringify(plan.team_batches)!==JSON.stringify(preview.team_batches)) return false;
+  let device='';
+  return preview.steps.every((info,i)=>{
+    const b=plan.team_batches?.findIndex(g=>g.includes(i+1)) ?? -1;
+    if (b<0) return info.team_batch===undefined && info.batch_index===undefined;
+    const s=plan.steps[i];
+    if (!info.device_code || device && device!==info.device_code) return false;
+    device=info.device_code;
+    return info.team_batch===b+1 && info.batch_index===plan.team_batches![b].indexOf(i+1)+1 &&
+      info.total_rounds===s.rounds && info.personal===true && info.kind==='titanx' && info.target==='board' &&
+      info.execution_mode==='script' && info.case_id===s.case_id && info.code===s.case_code &&
+      info.project===s.project && info.script_sha256===s.board_script_sha256;
+  });
 }
 // Go omits zero-valued optional fields when it stores an approved step.
 export function sameStep(a:Step,b:Step) {

@@ -36,6 +36,10 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       ]}};
     const team = {id:teamId, kind:'team-plan', state:'completed', result:{source:'titanx',case_name:'Team fixture',
       platform_device:'fixture-target',platform_task_id:19,completed_rounds:1,recent_rounds:[{round:1,status:'passed'}]}};
+    const batch={...team,id:'1'.repeat(24),result:{source:'titanx',platform_device:'pc-example:1',platform_task_id:42,completed_rounds:2,total_rounds:2,
+      cases:[1,2].map(n=>({target:'board',case_code:'GROUP_'+n,case_id:n,task_case_id:500+n,job_id:'42_1',
+        state:'completed',completed_rounds:1,total_rounds:1,
+        recent_rounds:[{round:1,job_id:'42_1',status:'passed',task_case_id:500+n}]}))}};
     const partial = {...team, id:partialId, state:'failed', progress:{total:30,done:20,phase:'team-test-incomplete'},
       error:'团队测试未通过，请核对平台作业状态和逐轮结果',
       result:{...team.result, personal:true, platform_task_id:20, completed_rounds:20,
@@ -47,7 +51,7 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       result:{...partial.result,total_rounds:1000, completed_rounds:500, first_issue:longRow(501),
         recent_rounds:Array.from({length:20},(_,i) => longRow(981+i))}};
     const missing = {id:missingId, kind:'board-test', state:'completed', result:{case_name:'Expired fixture'}};
-    for (const task of [local,team,partial,long,missing]) {
+    for (const task of [local,team,partial,long,missing,batch]) {
       task.board_targets=[serial];task.targets=[{connection_id,serial}];
     }
     const raw = round => '\u001b[31mDECKLAB-CASE ' + localId + ' ' + round + ' raw ' + round + '\r\nsecond line\r\n';
@@ -60,7 +64,8 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       }
       if (url.pathname === '/api/board-test-cases') return Promise.resolve(Response.json({cases:[]}));
       if (url.pathname === '/api/hardware' && query.test_cases) return Promise.resolve(Response.json({test_cases:['rtc-wake']}));
-      if (url.pathname === '/api/tasks' && query.target_serial) return Promise.resolve(Response.json({tasks:[local, team, missing, partial, long]}));
+      if (url.pathname === '/api/tasks' && query.target_serial) return Promise.resolve(Response.json({tasks:[local, team, missing, partial, long, batch]}));
+      if (url.pathname === '/api/task' && query.id === batch.id) return Promise.resolve(Response.json({task:batch}));
       if (url.pathname === '/api/task' && query.id === longId) return Promise.resolve(Response.json({task:long}));
       if (url.pathname === '/api/task' && query.id === partialId) return Promise.resolve(Response.json({task:partial}));
       if (url.pathname === '/api/task' && query.id === localId) return Promise.resolve(Response.json({task:local}));
@@ -82,6 +87,10 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
       }
       if (url.pathname === '/api/team-test-cases' && query.view === 'round') {
         fixture.requests.push({path:url.pathname,...query});
+        if (query.task_id === batch.id) {
+          const member=batch.result.cases[fixture.wrongCase?0:Number(query.task_case_id)-501];
+          return Promise.resolve(Response.json({case_code:member.case_code,round:member.recent_rounds[0],commands:[],logs:[]}));
+        }
         if (query.task_id === longId) {
           const n = Number(query.round);
           if (query.page_size) {
@@ -268,6 +277,21 @@ module.exports = async function boardRoundEvidence({evaluate, until, boardKey, s
     assert.equal(await evaluate('boardRoundFixture.latePage.finish(); boardRoundFixture.latePage.signal.aborted'),true);
     await show('#board-tests-command-results','超时前收到 9 字节');
     assert.equal(await text(pager),undefined);
+    await selectRun('1'.repeat(24));
+    await show('#board-tests-log-note','GROUP_1');
+    await evaluate('boardRoundFixture.wrongCase=true');
+    await click('#board-tests-rounds li:nth-child(2) button');
+    await show('#board-tests-log-note','回执与所选轮次不匹配');
+    await evaluate('boardRoundFixture.wrongCase=false');
+    await click('#board-tests-rounds li:nth-child(1) button');
+    await show('#board-tests-log-note','GROUP_1');
+    await click('#board-tests-rounds li:nth-child(2) button');
+    await show('#board-tests-log-note','GROUP_2');
+    await show('#board-tests-result','板端 · Shell');
+    assert.doesNotMatch(await text('#board-tests-result'),/undefined/);
+    assert.deepEqual(await inPage(()=>boardRoundFixture.requests.filter(r=>r.task_id==='1'.repeat(24)).map(
+      r=>[r.task_case_id,r.round])),[['501','1'],['502','1'],['501','1'],['502','1']]);
+    if (saveScreenshot) await saveScreenshot('case-batch-round.png');
     await click('#board-tests-close');
     await until(() => evaluate("!document.querySelector('#board-tests-dialog').open"), 'close use case library');
     await click('#b-tasks');

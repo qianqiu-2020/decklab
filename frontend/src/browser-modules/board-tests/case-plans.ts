@@ -1,7 +1,7 @@
 import {icon} from './case-components';
 import {requestID,type Target} from './station-runs';
 import {taskError,type createClient} from '../tasks/client';
-import {channelName,conditionText,handoffText,matchesUpload,temporaryLabel,validHandoff,localStep,readPlan,routeText,routes,sameBoard,sameStep,stageName,stepChannels,stepName,usbDesktopStage,
+import {confirmedGroups,joinPrevious,channelName,conditionText,handoffText,matchesUpload,temporaryLabel,validHandoff,localStep,readPlan,routeText,routes,sameBoard,sameStep,stageName,stepChannels,stepName,usbDesktopStage,
   type Channel,type Image,type Plan,type Preview,type Run,type Step,type Summary} from './case-plan-model';
 import {aging,graphical,suites,exclusions,releaseRequest,checkedTemplate,type ReleaseCheck,type TemplateForm,type TemplateResponse} from './release-template';
 import type {Case} from './local-definition';
@@ -20,7 +20,7 @@ interface Options {
   scope():string;
   visible(page:'plan'|'report'):boolean;
   page(name:'plan'|'report'|'cases'|'records'|'mixed'):void;
-  receipt(task:BoardTask):void;
+  receipt(task:BoardTask, focus?:number):void;
   command?(task:BoardTask):void;
   flash?(task:import('../tasks/model').Task):void;
   replay?:ReplayAgent;
@@ -229,6 +229,7 @@ export function createPlans(o:Options) {
         composition && (step.stage?.startsWith('team-') || step.kind==='local' && !step.case_revision)) {
       message='混合用例仅可选择本机脚本和 AI 步骤。其他操作请加入测试计划。';show();return;
     }
+    if (plan.team_batches && step.kind==='mixed') {message='请先拆分批次，再添加混合用例。';show();return;}
     if (plan.steps.length>=32) {message='最多添加 32 步。';show();return;}
     if (name) titles.set(step.case_id || step.artifact_id || '',name);
     plan.steps.push({...step});editing=plan.steps.length-1;panel='';change();show();
@@ -289,6 +290,7 @@ export function createPlans(o:Options) {
     if (selected.length!==1 && plan.steps.some(step=>step.temporary_upload)) {
       message='临时上传与单板、连接和本次启动绑定，请仅选择上传的板卡。';paint();return;
     }
+    try {readPlan(plan);} catch(e){message=taskError(e).message;paint();return;}
     const unknown=latest.find(row=>!row.rejected && !row.task_id && selected.some(b=>b.serial===row.board.serial));
     if (unknown && !window.confirm('上次提交尚未核实，请先按原请求 '+unknown.request_id+' 查询。已确认旧请求没有未完成的操作，需要提交新计划吗？')) {
       latestRuns();return;
@@ -306,6 +308,7 @@ export function createPlans(o:Options) {
         const flat=verifiedExpansion(plan,data,library);
         if (!sameBoard(data,row.board) || !data.review || data.steps?.length!==flat.length ||
             data.writes_disk!==plan.steps.some(s=>s.kind==='flash')) throw new Error('缺少当前板卡的完整预检结果。');
+        if (!confirmedGroups(plan,data)) throw new Error('预检中的合批步骤、设备或项目不匹配。请核对工位版本和计划。');
         flat.forEach((step,i)=>{
           const info=data.steps[i];
           if (!matchesUpload(flat,i,info)) throw new Error('第 '+(i+1)+' 步的临时文件、脚本或清理范围与计划不一致。');
@@ -470,6 +473,15 @@ export function createPlans(o:Options) {
       h('small',null,'仅在确认命令未发出时重试或换路。命令失败、预期不符或回执不明都会停止此板后续步骤。'));
   }
   function config(i:number,s:Step){
+    const group=plan.team_batches?.find(g=>g.includes(i+1));
+    const joined=joinPrevious(plan,i+1);
+    if (group) return h('section',{class:'plan-step-config'},
+      h('div',{class:'case-title'},h('strong',null,'第 '+group[0]+'–'+group[group.length-1]+' 步共用一个 TitanX 计划'),
+        entry('拆分批次',()=>{
+          plan.team_batches=plan.team_batches?.filter(g=>g!==group);
+          if (!plan.team_batches?.length) delete plan.team_batches;
+          change();paint();
+        })),h('small',null,'先拆分再调整成员或顺序。拆分后会按步骤分别提交。'));
     const shell=(s.kind==='shell'||s.kind==='local') && !!s.case_revision;
     const discs=['mmc','nvme','scsi','usb'].flatMap(t=>[0,1,2,3].map(n=>[t+':'+n,t+':'+n]));
     const fw=images.filter(f=>f.id!==s.artifact_id).map(f=>[f.id,f.name]);
@@ -478,7 +490,8 @@ export function createPlans(o:Options) {
       h('div',{class:'case-title'},h('strong',null,'第 ',i+1,' 步 · ',title(s)),
         h('div',{class:'case-meta'},entry('复制步骤',()=>{
           plan.steps.splice(i+1,0,structuredClone(s));editing=i+1;change();paint();
-        },plan.steps.length>=32),entry('移除',()=>move(i,0)),entry('完成',()=>{editing=-1;paint();}))),
+        },plan.steps.length>=32 || !!plan.team_batches),entry('移除',()=>move(i,0),!!plan.team_batches),
+        joined && entry('与上一步合批',()=>{plan.team_batches=joined;change();paint();}),entry('完成',()=>{editing=-1;paint();}))),
       h('div',{class:'plan-fields'},
         shell && chooser('执行方式',[['shell','按命令选路'],['local','板卡任务 · 支持多轮']],s.kind,v=>{
           s.kind=v as Step['kind'];s.rounds=1;
@@ -520,12 +533,13 @@ export function createPlans(o:Options) {
       editable(s) && policy([s]));
   }
   function action(s:Step,i:number){
+    const group=plan.team_batches?.findIndex(g=>g.includes(i+1)) ?? -1;
     const order=(label:string,by:number,disabled:boolean)=>h('button',{type:'button',title:label,'aria-label':label+'第 '+(i+1)+' 步',
-      disabled:disabled || pending,onClick:()=>move(i,by)},by<0 ? '↑' : '↓');
+      disabled:disabled || pending || !!plan.team_batches,onClick:()=>move(i,by)},by<0 ? '↑' : '↓');
     return h(Fragment,{key:i},
       h('div',{class:'plan-row'+(editing===i?' selected':'')},
         h('span',{class:'plan-num','data-write':s.kind==='flash'},i+1),
-        h('div',null,h('strong',{'data-i18n-ignore':''},title(s)),h('small',null,label(s))),
+        h('div',null,h('strong',{'data-i18n-ignore':''},title(s)),h('small',null,label(s)),group>=0 && h('small',null,'TitanX 第 '+(group+1)+' 批')),
         h('div',null,routeText(s),editable(s) && h('small',null,s.channels?.length===1 ? '固定通路' : '自动选路',
           !!s.retries && ' · 重试 '+s.retries+' 次', !!s.wait_seconds && ' · 等待 '+s.wait_seconds+' 秒')),
         h('div',null,conditionText(s)),
@@ -546,6 +560,7 @@ export function createPlans(o:Options) {
   function reviewPanel(){
     return h('div',{class:'plan-review'},
       h('h3',null,'核对计划'),h('p',{class:'log-note'},'已保存的用例、镜像和接线在这里核对。板端环境、登录状态和实际通路将在每一步执行时检查。'),
+      plan.team_batches && h('p',{class:'plan-warn'},'每批只提交一个 TitanX 计划。同批中一项失败，平台仍可能继续执行其他项。'),
       reviews.map(({board,preview,error})=>h('article',{key:board.serial},
         h('div',{class:'case-title'},h('strong',null,board.label || board.key,' · ',board.serial),
           h('span',{'data-state':preview?'completed':error?'failed':'running'},preview?'可提交':error?'预检失败':'预检中')),
@@ -554,6 +569,7 @@ export function createPlans(o:Options) {
         preview?.steps.map((info,i)=>{
           const s=(preview.expanded_steps||plan.steps)[i];
           return h('div',{class:'plan-reviewed',key:i},
+            info.team_batch && h('small',null,'TitanX 第 '+info.team_batch+' 批 · 第 '+info.batch_index+' 项 · ',info.device_code),
             info.mixed_name && h('small',null,info.mixed_name,' · 版本 ',info.mixed_revision,' · 第 ',info.mixed_step,' 步'),
             h('strong',null,i+1,'. ',info.name || info.title || title(s)),
             h('span',null,routeText(s,info),' · ',conditionText(s,info)),
@@ -617,7 +633,8 @@ export function createPlans(o:Options) {
             panel==='policy' && h('div',{class:'plan-step-config'},h('div',{class:'case-title'},h('strong',null,'统一调整通路'),entry('完成',()=>togglePanel('policy'))),policy(steps,true)),
             panel==='json' && jsonPanel(),
             h('div',{class:'case-title'},h('strong',null,'执行顺序 · ',plan.steps.length,' 步'),
-              h('small',null,'用箭头调整顺序')),
+              h('small',null,plan.team_batches ? '拆分批次后可调整顺序' : '用箭头调整顺序')),
+            plan.team_batches && h('p',{class:'plan-warn'},'同一批共用一个 TitanX 计划。单项失败后，平台仍可能执行同批后续项。'),
             !plan.steps.length ? h('div',{class:'case-empty'},composition?'至少添加一项脚本和一项 AI 桌面检查。':'添加已保存的用例、系统检查或镜像。也可在用例详情中选择「加入计划」。') :
             h('div',{class:'plan-list'},
               h('div',{class:'plan-row plan-head'},h('span',null),h('span',null,'步骤与参数'),h('span',null,'执行通路'),h('span',null,'完成条件'),h('span',null,'顺序与配置')),

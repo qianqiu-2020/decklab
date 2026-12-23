@@ -405,12 +405,15 @@ func TestTeamAuthorDevicesRoundCapability(t *testing.T) {
 			if marker != nil {
 				reply["debian_release_template"] = marker
 				reply["plan_temporary_upload"] = marker
+				reply["plan_team_batch"] = marker
+				reply["debian_release_batch"] = marker
 			}
 			json.NewEncoder(w).Encode(reply)
 		})
 		s := PlanSession(handler, false, "")
 		out, err := s.Case(t.Context(), Attachment{}, "get_team_test_case_authoring", Object{"view": "devices", "source": "personal"})
-		if err != nil || out["team_round_status_only"] != (marker == true || marker == false) || out["debian_release_template"] != marker || out["plan_temporary_upload"] != (marker == true) {
+		if err != nil || out["team_round_status_only"] != (marker == true || marker == false) || out["debian_release_template"] != marker || out["plan_temporary_upload"] != (marker == true) ||
+			out["plan_team_batch"] != (marker == true) || out["debian_release_batch"] != (marker == true) {
 			t.Fatalf("marker %v gave %v, err %v", marker, out, err)
 		}
 	}

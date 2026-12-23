@@ -29,6 +29,7 @@ type Plan struct {
 	VisualSHA256, Project              string
 	CaseID, ID                         int64
 	Rounds                             int
+	Batch                              *BatchPlan
 	release                            *releaseScript
 }
 
@@ -52,6 +53,9 @@ type PlanResult struct {
 // TerminalResults can also retain completed rounds from a stopped personal
 // script. The fresh overview must match the terminal status already recorded.
 func (p *Platform) TerminalResults(ctx context.Context, plan Plan, remote int64, status int) (PlanResult, error) {
+	if plan.Batch != nil {
+		return p.batchResults(ctx, plan, status)
+	}
 	if !Terminal(status) || status != 2 && (plan.ScriptSHA256 == "" || plan.VisualSHA256 != "") {
 		return PlanResult{}, badPlan
 	}
