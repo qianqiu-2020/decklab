@@ -620,6 +620,22 @@ func (r *planRun) visual(step CaseStep) error {
 	}
 	ctx := r.ctx
 	link := stationcases.LoginSequence{Plan: r.id, Step: r.done + 1, Previous: r.previousVisual, Handoff: str(r.row, "session_handoff")}
+	setup := str(r.row, "release_check") != ""
+	boot := ""
+	if setup {
+		if step.Stage != "team-setup" || step.DesktopTransport != "usb" || !receiptID.MatchString(r.id) || r.row["chip"] != "K1" || r.row["project"] != "K3" || str(r.row, "device_code") == "" {
+			return errSetupSelection
+		}
+		if r.done > 0 && r.report[r.done-1]["stage"] == "team-setup" {
+			prev := r.report[r.done-1]
+			connection := obj(prev, "desktop_connection")
+			if prev["state"] != "completed" || prev["device_code"] != r.row["device_code"] || !verifiedUSB(connection) {
+				return errSetupSelection
+			}
+			boot = str(connection, "boot_id")
+		}
+		ctx = stationcases.WithSetupBinding(ctx, stationcases.SetupBinding{Plan: r.id, Step: r.done + 1, Key: r.board.Key, Serial: r.board.Serial, Connection: r.board.Connection, Device: str(r.row, "device_code"), Profile: str(r.row, "release_check"), Boot: boot})
+	}
 	linked := link.Handoff != "" || link.Previous != ""
 	if linked {
 		if !stationcases.LoginStage(step.Stage) || !receiptID.MatchString(r.id) {
@@ -632,6 +648,14 @@ func (r *planRun) visual(step CaseStep) error {
 		return r.rejected(a, e)
 	}
 	for {
+		if setup {
+			index, ok := number64(data, "plan_step")
+			if !ok || data["plan_task_id"] != r.id || index != int64(r.done+1) || data["release_check"] != r.row["release_check"] ||
+				data["chip"] != "K1" || data["project"] != "K3" || data["device_code"] != r.row["device_code"] || data["visual_sha256"] != step.VisualSHA ||
+				str(data, "previous_boot_id") != boot || data["login"] != nil {
+				return r.unknown(a)
+			}
+		}
 		if linked {
 			index, ok := number64(data, "plan_step")
 			if !ok || index != int64(link.Step) || data["plan_task_id"] != link.Plan ||
@@ -685,6 +709,9 @@ func (r *planRun) visual(step CaseStep) error {
 	results := list(data, "results")
 	if data["state"] != "completed" || len(results) == 0 || data["error"] != nil || strings.HasPrefix(step.Stage, "team-") && data["team_verdict"] != "PASS" {
 		return errors.New("桌面步骤未通过，请查看 AI 执行记录")
+	}
+	if setup && !verifiedSetupResult(data, step, boot) {
+		return r.unknown(a)
 	}
 	if step.Stage == "login-desktop" {
 		// A local desktop check must include the original sign-in plus the

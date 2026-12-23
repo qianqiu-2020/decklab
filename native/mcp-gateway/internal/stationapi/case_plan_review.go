@@ -190,6 +190,7 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 		return r, err
 	}
 	model := str(obj(a.Row, "info"), "model")
+	setup := setupReview{index: idx}
 	batchDevice := ""
 	calls := 0
 	for i, step := range plan.Steps {
@@ -334,6 +335,20 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 			summary["target"] = "board"
 		case "visual":
 			summary["target"], summary["stage"] = "desktop", step.Stage
+			if strings.HasPrefix(step.Stage, "team-") && stationcases.VisualNeedsBinding(stationcases.BoardChip(model), row) {
+				if profile["required_system"] != "debian" || profile["session"] != "setup" || profile["custom"] == true || visual["debian_release_k1_setup"] != true {
+					return r, errSetupSelection
+				}
+				id, e := setup.member(a, step, row)
+				if e != nil {
+					return r, fmt.Errorf("第 %d 步，%w", i+1, e)
+				}
+				if id != profile["id"] || releaseDevice != "" && releaseDevice != setup.device {
+					return r, errSetupSelection
+				}
+				releaseDevice = setup.device
+				summary["release_check"], summary["chip"], summary["device_code"] = id, "K1", setup.device
+			}
 			if profile["required_system"] == "debian" {
 				summary["required_system"], summary["required_desktop"] = "debian", "gnome"
 			}
@@ -355,5 +370,5 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 		}
 		r.Items = append(r.Items, summary)
 	}
-	return r, nil
+	return r, setup.validate(plan, r)
 }

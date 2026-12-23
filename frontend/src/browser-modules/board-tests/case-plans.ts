@@ -3,7 +3,7 @@ import {requestID,type Target} from './station-runs';
 import {taskError,type createClient} from '../tasks/client';
 import {confirmedGroups,joinPrevious,channelName,conditionText,handoffText,matchesUpload,temporaryLabel,validHandoff,localStep,readPlan,routeText,routes,sameBoard,sameStep,stageName,stepChannels,stepName,usbDesktopStage,
   type Channel,type Image,type Plan,type Preview,type Run,type Step,type Summary} from './case-plan-model';
-import {aging,graphical,suites,exclusions,releaseRequest,checkedTemplate,type ReleaseCheck,type TemplateForm,type TemplateResponse} from './release-template';
+import {aging,graphical,suites,exclusions,k1Setup,releaseRequest,checkedTemplate,confirmedSetup,type ReleaseCheck,type TemplateForm,type TemplateResponse} from './release-template';
 import type {Case} from './local-definition';
 import type {BoardTask} from './run-model';
 import {createPlanReport} from './case-plan-report';
@@ -28,7 +28,7 @@ interface Options {
 interface Check {board:Target; preview?:Preview; error?:string}
 type Panel='template'|'add'|'json'|'review'|'policy'|'';
 interface Graphical {id:string; title:string; session:string; camera_test_card?:boolean}
-interface Catalog {cases:Graphical[]; revision:string;debian_release_template?:boolean;release_checks?:ReleaseCheck[]}
+interface Catalog {cases:Graphical[]; revision:string;debian_release_template?:boolean;debian_release_k1_setup?:boolean;release_checks?:ReleaseCheck[]}
 
 function identity({key,serial,connection_id}:Target) {return {key,serial,connection_id};}
 function blank():Plan {return {name:'新建测试计划',steps:[]};}
@@ -309,6 +309,7 @@ export function createPlans(o:Options) {
         if (!sameBoard(data,row.board) || !data.review || data.steps?.length!==flat.length ||
             data.writes_disk!==plan.steps.some(s=>s.kind==='flash')) throw new Error('缺少当前板卡的完整预检结果。');
         if (!confirmedGroups(plan,data)) throw new Error('预检中的合批步骤、设备或项目不匹配。请核对工位版本和计划。');
+        if (!confirmedSetup(template,data)) throw new Error('首次设置的板卡、项目或步骤与草稿不一致，请重新生成。');
         flat.forEach((step,i)=>{
           const info=data.steps[i];
           if (!matchesUpload(flat,i,info)) throw new Error('第 '+(i+1)+' 步的临时文件、脚本或清理范围与计划不一致。');
@@ -376,11 +377,12 @@ export function createPlans(o:Options) {
     const gen=++generation,board=selected[0];
     pending=true;message='正在逐项核对编号、项目和内容版本…';paint();
     try {
-      const options=releaseRequest(form,cases);
+      const enabled=visual?.debian_release_k1_setup===true;
+      const options=releaseRequest(form,cases,enabled);
       const result=await request<TemplateResponse>('/api/case-plans',{...identity(board),action:'template',template:options});
       if (gen!==generation || !o.visible('plan')) return;
       if (!selected.some(b=>sameBoard(b,board)) || !o.boards().some(b=>sameBoard(b,board))) throw new Error('板卡连接已变化，请重新选择。');
-      plan=checkedTemplate(result,board,options,checks);
+      plan=checkedTemplate(result,board,options,checks,enabled);
       change();editorKey++;editing=-1;panel='';template=result;
       for (const item of result.coverage.selected) titles.set(plan.steps[item.step-1].case_id!,item.title);
     } catch(e) {
@@ -394,23 +396,27 @@ export function createPlans(o:Options) {
     const ready=visual?.debian_release_template && checks.length;
     const choices=checks.filter(c=>c.mode===(form.suite==='smoke'?'titanx':form.suite) &&
       (graphical(form.suite)||form.suite==='smoke'));
+    const setup=k1Setup(form,visual?.debian_release_k1_setup===true);
+    const options=choices.filter(c=>!setup || c.id!=='GUI-01').map(c=>[c.id,c.title+' · '+c.id+(setup?' · 仅限本板项目':'')]);
+    if (setup) options.unshift(['setup-all','完整首次设置检查 · 4 项，含交互']);
     return h('div',{class:'plan-step-config'},
       h('div',{class:'case-title'},h('strong',null,'Debian 发版自测'),entry('关闭',()=>togglePanel('template'))),
       !ready ? h('p',{class:'log-note'},visual ? '当前工位未提供有效的 Debian 发版清单，请核对安装版本。' : '需要读取工位的发版清单。') :
       h(Fragment,null,
         h('p',null,'每次按一块板的芯片和已评审的用例生成草稿。生成时不刷机、不执行，也不更改共享库。'),
         h('div',{class:'plan-fields plan-template-fields'},
-          chooser('芯片与板载存储',[['K1','K1 · eMMC'],['K3','K3 · UFS']],form.chip,v=>form.chip=v),
+          chooser('芯片与板载存储',[['K1','K1 · eMMC'],['K3','K3 · UFS']],form.chip,v=>{form.chip=v;form.check='';}),
           chooser('测试阶段',suites,form.suite,v=>{form.suite=v;form.check='';},''),
-          !!choices.length && chooser('检查范围',choices.map(c=>[c.id,c.title+' · '+c.id]),form.check,v=>form.check=v,'本阶段全部可用项'),
+          !!choices.length && chooser('检查范围',options,form.check,v=>form.check=v,setup?'只观察首屏 · GUI-01':'本阶段全部可用项'),
           aging(form.suite) && field('每项老化轮数',h('input',{type:'number',min:1,max:500,value:form.rounds,disabled:pending,
             onChange:(e:import('preact').TargetedEvent<HTMLInputElement>)=>{
               form.rounds=Math.min(500,Math.max(1,Math.floor(e.currentTarget.valueAsNumber || 1)));
               e.currentTarget.value=String(form.rounds);
             }})),
-          graphical(form.suite) && form.suite!=='local-desktop' && chooser('桌面通路',[['usb','仅 USB'],['default','沿用桌面设置']],form.usb?'usb':'default',v=>form.usb=v==='usb',''),
+          graphical(form.suite) && form.suite!=='local-desktop' && chooser('桌面通路',[['usb','仅 USB'],['default','沿用桌面设置']],form.usb?'usb':'default',v=>{form.usb=v==='usb';form.check='';},''),
           chooser('候选核版 · 板端 ADB',scripts.map(c=>[c.id,c.name+' · v'+c.revision]),form.verify,v=>form.verify=v,'仅核对 Debian 系统标识')),
         form.suite==='local-desktop' && h('p',null,'本机补充检查仅使用 USB 桌面，需要已配置的专用账号。'),
+        setup && h('p',null,'K1 可通过 USB 使用 K3 项目的首屏观察或完整四项。完整检查会操作辅助功能菜单和语言搜索框。'),
         !form.verify && h('p',{class:'plan-warn'},'未选核版脚本，无法核对具体候选镜像、固件和包清单。'),
         selected.length!==1 && h('small',null,'请先选择一块已识别板卡。'),
         entry('生成计划草稿',()=>void generateTemplate(),selected.length!==1 || !form.chip,'pri')));
@@ -582,6 +588,7 @@ export function createPlans(o:Options) {
             info.session_handoff && !preview.steps[i-1]?.session_handoff && h('small',null,'连续登录开始前须退出已有图形用户会话。'),
             info.code && h('small',null,'用例编号 ',info.code),
             info.project && h('small',null,'所属项目 ',info.project),
+            info.stage==='team-setup' && info.chip && h('small',null,info.chip,' · ',info.device_code,' · ',info.release_check),
             s.kind==='titanx' && s.script_sha256 && h('small',{class:'plan-warn'},'脚本将在上位机运行，可以访问执行器账号的文件。'),
             (s.script_sha256||info.script_sha256||s.visual_sha256||s.catalogue_revision) && h('small',null,'SHA-256 ',s.script_sha256 || info.script_sha256 || s.visual_sha256 || s.catalogue_revision),
             [info.image,info.firmware].map((file,k)=>file && h('small',{key:k},k?'固件 ':'系统 ',file.name,' · SHA-256 ',file.sha256)),

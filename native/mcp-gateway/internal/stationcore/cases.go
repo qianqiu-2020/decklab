@@ -262,6 +262,7 @@ func (s *Station) cases(r request) (int, object, error) {
 			reply["plan_temporary_upload"] = true
 			reply["plan_team_batch"] = true
 			reply["debian_release_batch"] = e == nil && index.HasBatch()
+			reply["debian_release_k1_setup"] = e == nil && index.HasK1Setup()
 		}
 		return 200, reply, caseError(err)
 	}

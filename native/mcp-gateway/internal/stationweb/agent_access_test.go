@@ -80,6 +80,39 @@ func startPrivateAgent(t *testing.T, s *Server, o AgentOptions) func() {
 	t.Cleanup(closeWorker)
 	return closeWorker
 }
+func TestSetupWorkerRequiresPrivateRoute(t *testing.T) {
+	link := stationcases.SetupBinding{Plan: strings.Repeat("d", 24), Step: 3, Profile: "GUI-02", Device: "demo:3", Key: "demo", Serial: "sample", Connection: "current", Boot: "00000000-0000-0000-0000-000000000001"}
+	for _, internal := range []bool{false, true} {
+		s := &Server{}
+		calls := 0
+		s.cfg.Agent.link = &Link{origin: "https://worker.example.test", transport: backendFn(func(req *http.Request) (*http.Response, error) {
+			calls++
+			var got stationcases.SetupBinding
+			if internal {
+				if req.URL.Path != setupVisualRun || json.Unmarshal([]byte(req.Header.Get(setupHeader)), &got) != nil || got != link {
+					t.Fatal("lost reviewed setup binding")
+				}
+			} else if req.URL.Path != usbVisualRun || len(req.Header.Values(setupHeader)) != 0 {
+				t.Fatal("forwarded a client assertion")
+			}
+			// Simulate an older worker. Never fall back to ordinary USB.
+			w := httptest.NewRecorder()
+			w.WriteHeader(404)
+			return w.Result(), nil
+		})}
+		r := request("/api/visual-case-run", agentBody(object{"stage": "team-setup", "desktop_transport": "usb"}))
+		r.Header.Set(setupHeader, agentBody(object{"Plan": link.Plan}))
+		if internal {
+			r = r.WithContext(stationcases.WithSetupBinding(r.Context(), link))
+		}
+		out := httptest.NewRecorder()
+		s.agentProxy(out, r, principal{owner: true})
+		if out.Code != 404 || calls != 1 {
+			t.Fatal("unexpected fallback", out.Code, calls)
+		}
+	}
+}
+
 func TestAgentWorkerTLSAndPrincipalMatrix(t *testing.T) {
 	// Reserve the test certificate and port locally. The worker then opens its
 	// own HTTPS listener with a per-run token and the same private trust root.
@@ -144,6 +177,7 @@ func TestAgentWorkerTLSAndPrincipalMatrix(t *testing.T) {
 		// A new worker must route the private path to visual board validation.
 		r := bearer(request("/api/visual-case-run", body), token)
 		r.Header.Set(sequenceHeader, "not a trusted link")
+		r.Header.Set(setupHeader, "not a trusted link")
 		out := output(t, call(t, s, r, 400))
 		if out["error"] != "请选择在线板卡及当前连接" {
 			t.Fatal("USB launch did not reach the worker", out)
@@ -159,7 +193,15 @@ func TestAgentWorkerTLSAndPrincipalMatrix(t *testing.T) {
 	if got := output(t, call(t, s, linked.WithContext(ctx), 400)); got["error"] != "请选择在线板卡及当前连接" {
 		t.Fatal("trusted sequence did not reach worker", got)
 	}
-	if agentPath(usbVisualRun) || agentPath(sequenceVisualRun) {
+	setup := stationcases.SetupBinding{Plan: strings.Repeat("c", 24), Step: 2, Profile: "GUI-01", Device: "demo:3", Serial: "board", Connection: "current", Key: "example"}
+	linked = bearer(request("/api/visual-case-run", body), owner)
+	linked.Header.Set(setupHeader, "do not forward")
+	if got := output(t, call(t, s, linked.WithContext(stationcases.WithSetupBinding(linked.Context(), setup)), 400)); got["error"] != "请选择在线板卡及当前连接" {
+		t.Fatal("trusted setup did not reach worker", got)
+	}
+	mixed := bearer(request("/api/visual-case-run", body), owner)
+	call(t, s, mixed.WithContext(stationcases.WithSetupBinding(ctx, setup)), 409)
+	if agentPath(usbVisualRun) || agentPath(sequenceVisualRun) || agentPath(setupVisualRun) {
 		t.Fatal("private launch was added as a public route")
 	}
 	state := output(t, call(t, s, bearer(request("/api/device-agent", ""), owner), 200))

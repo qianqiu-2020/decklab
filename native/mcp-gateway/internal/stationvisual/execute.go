@@ -35,6 +35,7 @@ type Caller struct {
 	CaseMaintainer bool
 	FromAgent      bool
 	Sequence       *stationcases.LoginSequence
+	Setup          *stationcases.SetupBinding
 }
 
 func (s *Service) StartWithTeam(payload Object, caller Caller, board Object, bind Bind, load LoadModel, team LoadTeam) (Object, error) {
@@ -187,7 +188,7 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		return err
 	}
 	if w.record["desktop_transport"] == "usb" {
-		b.usb = &usbDesktop{serial: str(w.board, "serial"), connection: str(w.board, "connection_id")}
+		b.usb = &usbDesktop{serial: str(w.board, "serial"), connection: str(w.board, "connection_id"), boot: str(w.record, "previous_boot_id")}
 	}
 	action := "claim"
 	if w.external != nil {
@@ -216,6 +217,9 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 			return err
 		}
 		req := stationcases.CaseEnvironment{Debian: true, GNOME: true}
+		if w.record["chip"] == "K1" {
+			req.Chip, req.Release = "K1", true
+		}
 		evidence, err := req.Check(output)
 		if err != nil {
 			w.record["desktop_cleanup_confirmed"] = true

@@ -112,7 +112,7 @@ func InstalledReleaseIndex(base, root string) (*ReleaseIndex, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, ok := doc["release_plan"]
+	_, ok := doc["release_plan"]
 	if !ok {
 		return nil, nil
 	}
@@ -120,7 +120,7 @@ func InstalledReleaseIndex(base, root string) (*ReleaseIndex, error) {
 	if err != nil {
 		return nil, ErrReleaseIndex
 	}
-	idx, err := ParseReleaseIndex(raw, profiles)
+	idx, err := CatalogueIndex(doc, profiles, root)
 	if err == nil && root != "" {
 		// Missing pins do not change ordinary plans. Never source extra
 		// cross-chip permissions from the mutable data or config directory.

@@ -272,6 +272,8 @@ func (s *Server) agentIdle() bool {
 const usbVisualRun = "/internal/visual-case-run-usb"
 const sequenceVisualRun = "/internal/visual-case-run-sequence"
 const sequenceHeader = "X-DeckLab-Plan-Login"
+const setupVisualRun = "/internal/visual-case-run-setup"
+const setupHeader = "X-DeckLab-Plan-Setup"
 
 func (s *Server) agentPrivate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -286,7 +288,16 @@ func (s *Server) agentPrivate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.agentRequests.RLock()
 	defer s.agentRequests.RUnlock()
-	if r.Method == http.MethodPost && r.URL.Path == sequenceVisualRun {
+	if r.Method == http.MethodPost && r.URL.Path == setupVisualRun {
+		var link stationcases.SetupBinding
+		if len(r.Header.Values(setupHeader)) != 1 || len(r.Header.Values(sequenceHeader)) != 0 ||
+			json.Unmarshal([]byte(r.Header.Get(setupHeader)), &link) != nil || !link.Valid() {
+			failure(w, 400, "缺少计划首次设置核对信息", "")
+			return
+		}
+		r = r.WithContext(stationcases.WithSetupBinding(r.Context(), link))
+		r.URL.Path = "/api/visual-case-run"
+	} else if r.Method == http.MethodPost && r.URL.Path == sequenceVisualRun {
 		var link stationcases.LoginSequence
 		if len(r.Header.Values(sequenceHeader)) != 1 || json.Unmarshal([]byte(r.Header.Get(sequenceHeader)), &link) != nil {
 			failure(w, 400, "缺少计划桌面交接信息", "")
@@ -414,7 +425,16 @@ func (s *Server) agentProxy(w http.ResponseWriter, r *http.Request, p principal)
 			failure(w, 400, "图形用例请求无效", "")
 			return
 		}
-		if _, linked := stationcases.PlanLogin(ctx); linked {
+		_, linked := stationcases.PlanLogin(ctx)
+		if link, setup := stationcases.PlanSetup(ctx); setup {
+			if linked || !link.Valid() || data["desktop_transport"] != "usb" || data["stage"] != "team-setup" {
+				failure(w, 409, "首次设置计划与桌面请求不一致", "")
+				return
+			}
+			// An older worker must reject the transfer instead of treating it
+			// as a regular USB run without the plan's project and board checks.
+			path = setupVisualRun
+		} else if linked {
 			path = sequenceVisualRun
 		} else if has(data, "desktop_transport") {
 			path = usbVisualRun
@@ -425,7 +445,11 @@ func (s *Server) agentProxy(w http.ResponseWriter, r *http.Request, p principal)
 		failure(w, 400, "设备助手请求无效", "")
 		return
 	}
-	if path == sequenceVisualRun {
+	if path == setupVisualRun {
+		link, _ := stationcases.PlanSetup(ctx)
+		encoded, _ := json.Marshal(link)
+		req.Header.Set(setupHeader, string(encoded))
+	} else if path == sequenceVisualRun {
 		link, _ := stationcases.PlanLogin(ctx)
 		encoded, _ := json.Marshal(link)
 		req.Header.Set(sequenceHeader, string(encoded))

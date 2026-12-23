@@ -49,6 +49,9 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	if !runPattern.MatchString(id) {
 		return nil, nil, problem(400, "无效的会话或消息编号")
 	}
+	if caller.Setup != nil && (stage != "team-setup" || caller.Sequence != nil) {
+		return nil, nil, problem(409, "首次设置计划阶段不符")
+	}
 	if principal == "" || str(board, "serial") == "" || str(board, "key") == "" || str(board, "connection_id") == "" {
 		return nil, nil, problem(409, "板卡身份或当前连接已变化")
 	}
@@ -90,7 +93,7 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 		}
 	}
 	target := identity(board)
-	var definition Object
+	var definition, teamItem Object
 	var business []Object
 	if has(payload, "team_case") || !team && has(payload, "visual_sha256") ||
 		has(payload, "case_code") && (!team || !stationcases.ValidCaseCode(str(payload, "case_code"))) {
@@ -123,7 +126,11 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 		// when the remote definition has changed or the platform is offline.
 		if _, statErr := os.Stat(filepath.Join(s.runs, id, "run.json")); errors.Is(statErr, os.ErrNotExist) {
 			var err error
-			definition, business, err = teamSteps(payload, loadTeam)
+			definition, business, err = teamSteps(payload, func(id int64) (Object, error) {
+				detail, err := loadTeam(id)
+				teamItem = obj(detail, "case")
+				return detail, err
+			})
 			if err != nil {
 				return nil, nil, err
 			}
@@ -136,7 +143,7 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 		return nil, nil, problem(404, "找不到图形测试运行")
 	}
 	if err == nil {
-		if !sameLink(previous, caller.Sequence) || previous["principal"] != principal || !maps.Equal(obj(previous, "board"), target) ||
+		if !samePlanLink(previous, caller) || previous["principal"] != principal || !maps.Equal(obj(previous, "board"), target) ||
 			previous["stage"] != stage || previous["case_id"] != selection || previous["revision"] != payload["revision"] ||
 			has(payload, "case_code") && obj(previous, "team_case")["code"] != payload["case_code"] ||
 			previous["visual_sha256"] != payload["visual_sha256"] || previous["preferred_browser"] != payload["preferred_browser"] ||
@@ -185,6 +192,9 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	if team {
 		if len(business) == 0 {
 			return nil, nil, problem(409, "请核对原图形测试运行记录")
+		}
+		if err := checkSetupLink(caller.Setup, board, payload, teamItem, catalogue); err != nil {
+			return nil, nil, err
 		}
 		if e := bindTeamEnvironment(stage, definition, business, rows(catalogue["cases"]), camera); e != nil {
 			return nil, nil, e
@@ -270,6 +280,13 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	record := Object{"run_id": id, "principal": principal, "board": target, "stage": stage, "case_id": selection, "title": titles[stage], "revision": catalogue["revision"], "cases": cases, "results": []Object{}, "state": "running", "created": float64(time.Now().UnixNano()) / 1e9, "lease_released": nil, "camera_test_card": camera, "media_test_user": catalogue["media_test_user"]}
 	if has(payload, "desktop_transport") {
 		record["desktop_transport"] = payload["desktop_transport"]
+	}
+	if link := caller.Setup; link != nil {
+		record["plan_task_id"], record["plan_step"] = link.Plan, link.Step
+		record["chip"], record["project"], record["device_code"], record["release_check"] = "K1", "K3", link.Device, link.Profile
+		if link.Boot != "" {
+			record["previous_boot_id"] = link.Boot
+		}
 	}
 	if link := caller.Sequence; link != nil {
 		record["plan_task_id"], record["plan_step"] = link.Plan, link.Step

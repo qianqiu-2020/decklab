@@ -167,8 +167,8 @@ func (s *Service) loadCatalogue() (Object, error) {
 		cases = append(cases, c)
 	}
 	result := Object{"media_test_user": user, "cases": cases, "revision": digest(stationconfig.Canonical([]any{user, cases}))}
-	if raw, ok := doc["release_plan"]; ok {
-		if index, e := stationcases.ParseReleaseIndex(raw, cases); e == nil {
+	if _, ok := doc["release_plan"]; ok {
+		if index, e := stationcases.CatalogueIndex(doc, cases, s.root); e == nil {
 			result["_release_index"] = index
 			for _, row := range index.Checks {
 				if strings.HasPrefix(row.ID, "GUI-") {
@@ -261,6 +261,7 @@ func (s *Service) PlanCatalogue(withRelease bool) (Object, error) {
 	}
 	index, _ := c["_release_index"].(*stationcases.ReleaseIndex)
 	c["debian_release_template"] = index != nil
+	c["debian_release_k1_setup"] = index.HasK1Setup()
 	if withRelease && index != nil {
 		checks := make([]Object, 0, len(index.Checks))
 		for _, row := range index.Checks {

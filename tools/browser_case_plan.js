@@ -36,6 +36,8 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
       {id:'GUI-07',mode:'local-desktop',title:'文本编辑器图形界面'},
       {id:'MAN-01',mode:'manual',title:'键鼠实物抽测'},
     ];
+    const setup=['GUI-01','GUI-02','GUI-03','GUI-17'].map((id,i)=>({id,mode:'setup',title:'首次设置 '+(i+1)}));
+    releaseChecks.push(...setup);
     const verifyItem={...item,id:'shell-'+'a'.repeat(24),name:'核对候选镜像、内核与包清单'};
     f.templates=[];f.saves=[];
     const names={flash:'刷写系统镜像',shell:item.name,check:'核对操作系统',titanx:'软件重启与唤醒',visual:'检查应用窗口与标题'};
@@ -53,6 +55,20 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
           const verify=()=>template.verify_case && steps.push({kind:'shell',...template.verify_case,channels:['adb']});
           const local=template.suite==='local-desktop';
           verify();
+          if(template.suite==='setup'){
+            if(template.chip!=='K1' || serial!=='DEMO-001') return response({error:'Wrong demo board'},409);
+            const selected=setup.filter(c=>template.checks.includes(c.id)).map((c,i)=>{
+              const step=steps.push({kind:'visual',stage:'team-setup',desktop_transport:'usb',case_id:'TX-'+(31+i),
+                case_code:'SETUP_'+i,visual_sha256:'a'.repeat(64),catalogue_revision:'c'.repeat(64)});
+              return {...c,step,project:'K3'};
+            });
+            verify();
+            if(f.swapSetup) selected.reverse();
+            return response({...target,template_id:template.id,chip:template.chip,suite:template.suite,
+              plan:{name:'Debian '+template.chip+' · 首次设置',steps},
+              coverage:{catalogue_count:releaseChecks.length,verify_case:!!template.verify_case,selected,
+                excluded:{other_phases:releaseChecks.filter(c=>!template.checks.includes(c.id)).map(c=>c.id)}}});
+          }
           const row={...releaseChecks[local?1:0],step:steps.length+1};
           if (local) {
             steps.push({kind:'visual',stage:'login-desktop',desktop_transport:'usb',case_id:row.id,catalogue_revision:'c'.repeat(64)});
@@ -64,8 +80,14 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
           if (f.corruptVerify) steps.at(-1).channels=['ssh'];
           return response({...target,template_id:template.id,chip:template.chip,suite:template.suite,
             plan:{name:'Debian '+template.chip+' · '+row.title,steps},
-            coverage:{catalogue_count:3,verify_case:!!template.verify_case,selected:[row],excluded:{
-              manual_sampling:['MAN-01'],other_phases:[local?'SYS-09':'GUI-07']}}});
+            coverage:{catalogue_count:releaseChecks.length,verify_case:!!template.verify_case,selected:[row],excluded:{
+              manual_sampling:['MAN-01'],other_phases:[local?'SYS-09':'GUI-07',...setup.map(c=>c.id)]}}});
+        }
+        if(action==='preview' && plan.name==='Debian K1 · 首次设置'){
+          const steps=plan.steps.map(s=>s.kind!=='visual'?s:{...s,code:s.case_code,personal:true,target:'desktop',chip:'K1',project:'K3',
+            required_system:'debian',required_desktop:'gnome',execution_mode:'ai_visual',device_code:'example:3',release_check:setup[Number(s.case_id.slice(3))-31].id});
+          if (f.movedSetup) steps.find(s=>s.kind==='visual').device_code='example:4';
+          return response({...target,steps,review:'setup-preview',writes_disk:false});
         }
         if (action==='preview' && plan.steps[0]?.kind==='mixed') {
           const m=f.mixed;
@@ -154,7 +176,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
       }
       if (path==='/api/image-library') return response({artifacts:[image]});
       if (path==='/api/visual-case-catalog') return response({revision:'c'.repeat(64),
-        ...(query.template==='debian-release' && {debian_release_template:true,release_checks:releaseChecks}),
+        ...(query.template==='debian-release' && {debian_release_template:true,release_checks:releaseChecks,debian_release_k1_setup:f.setup}),
         cases:[{id:'window',title:names.visual,session:'desktop'}]});
       if (path==='/api/team-test-cases') return response({configured:true,personal:true,plans:[],cases:[],total:0,page:1,page_size:20});
       if (path==='/api/task-start') { f.unexpected.push(path);return response({error:'unexpected'},400); }
@@ -215,7 +237,53 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
   await press('生成计划草稿');
   await waitText(root,'生成的步骤与所选条件不一致');
   await evaluate('planFixture.corruptVerify=false');
+  await press('关闭');
   await press('＋ 新建计划');
+  const selectDemo = async serial => {
+    await run(serial=>{
+      for (const label of document.querySelectorAll('.plan-board')) {
+        const box=label.querySelector('input');
+        if(box.checked!==(label.querySelector('small').textContent===serial)) box.click();
+      }
+    },serial);
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.plan-board input:checked')].map(x=>x.closest('label').querySelector('small').textContent)"),[serial]);
+  };
+  await selectDemo('DEMO-001');
+  await press('Debian 发版自测');
+  await waitText(root,'芯片与板载存储');
+  await fieldValue('芯片与板载存储','K1');
+  await fieldValue('测试阶段','setup');
+  assert.equal(await evaluate("!!document.querySelector('option[value=setup-all]')"),false);
+  await press('关闭');
+  await evaluate('planFixture.setup=true');
+  await press('Debian 发版自测');
+  await waitText(root,'芯片与板载存储');
+  await waitText(root,'辅助功能菜单和语言搜索框');
+  await snapshot('k1-observe');
+  await press('生成计划草稿');
+  await waitText(root,'发版清单 · 已选 1 项');
+  assert.deepEqual(await evaluate('planFixture.templates.at(-1).checks'),['GUI-01']);
+  await press('Debian 发版自测');
+  await waitText(root,'芯片与板载存储');
+  await fieldValue('检查范围','setup-all');
+  await evaluate('planFixture.swapSetup=true');
+  await press('生成计划草稿');
+  await waitText(root,'生成的步骤与所选条件不一致');
+  await evaluate('planFixture.swapSetup=false');
+  await press('生成计划草稿');
+  await waitText(root,'发版清单 · 已选 4 项');
+  assert.deepEqual(await evaluate('planFixture.templates.at(-1).checks'),['GUI-01','GUI-02','GUI-03','GUI-17']);
+  assert.equal(await evaluate('planFixture.templates.at(-1).desktop_transport'),'usb');
+  for(const moved of [true,false]){
+    await evaluate('planFixture.movedSetup='+moved);
+    await press('核对计划');
+    await waitText(root,moved?'首次设置的板卡、项目或步骤与草稿不一致':'K1 · example:3 · GUI-17');
+    if(!moved) await snapshot('k1-setup-preview');
+    await press('返回编辑');
+  }
+  assert.deepEqual(await evaluate('planFixture.start'),[]);
+  await press('＋ 新建计划');
+  await selectDemo('DEMO-002');
   await click('.plan-board:nth-last-of-type(1) input');
   await press('＋ 添加步骤');
   await waitText(root,'启动应用并核对进程');

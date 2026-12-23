@@ -329,6 +329,17 @@ The template never installs test tools, selects a disk or starts a task.
 titles and modes for the editor. Use the [template reference](../modules/mcp.md#生成-debian-自测草稿)
 for phase selection.
 
+When the catalogue reports `debian_release_k1_setup=true`, a K1 MUSE-Pi-Pro
+may use the approved setup cases explicitly assigned only to K3. Request
+`chip:"K1"`, `suite:"setup"` and `desktop_transport:"usb"`. Select
+`checks:["GUI-01"]` to observe the first screen or explicitly select
+`checks:["GUI-01","GUI-02","GUI-03","GUI-17"]` to include interaction.
+Check the personal mapping, desktop access, case definitions and the Debian
+ADB check. Each shared visual preview row identifies the K1 chip, the K3
+project, the same `device_code` and its own `release_check`. Check the
+actual USB boot ID, environment, cleanup and lease release on the original
+child runs. An older worker cannot execute this cross-project selection.
+
 Use `action:"preview"` to check the referenced versions without dispatching.
 Inspect `steps` and `writes_disk`. For `action:"start"` repeat the unchanged
 attachment and plan with its `review` and a unique `request_id`. Full image

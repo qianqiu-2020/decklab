@@ -280,6 +280,7 @@ func (s *Session) teamAuthor(ctx context.Context, a Attachment, action string, a
 			out["team_round_status_only"] = paired && s.managesCases()
 			out["plan_team_batch"] = paired && s.managesCases() && out["plan_team_batch"] == true
 			out["debian_release_batch"] = out["plan_team_batch"] == true && out["debian_release_template"] == true && out["debian_release_batch"] == true
+			out["debian_release_k1_setup"] = s.managesCases() && out["debian_release_template"] == true && out["debian_release_k1_setup"] == true
 			out["plan_temporary_upload"] = s.managesCases() && out["plan_temporary_upload"] == true
 		}
 		if err == nil && q["action"] == "receipt" && !teamAuthorReceipt(out, "", args) {

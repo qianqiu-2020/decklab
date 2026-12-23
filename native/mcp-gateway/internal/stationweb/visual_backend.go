@@ -41,7 +41,8 @@ func (s *Server) visualBoard(ctx context.Context, p principal, params object) (o
 	if str(row, "serial") == "" || has(params, "serial") && params["serial"] != row["serial"] {
 		return nil, visualError(409, "板卡身份或当前连接已变化")
 	}
-	return object{"key": key, "connection_id": conn, "serial": row["serial"], "label": row["label"], "hostname": row["hostname"]}, nil
+	info, _ := row["info"].(object)
+	return object{"key": key, "connection_id": conn, "serial": row["serial"], "label": row["label"], "hostname": row["hostname"], "model": info["model"]}, nil
 }
 
 // Keep the original authenticated request available for grant revalidation,

@@ -181,6 +181,9 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 				return detail, err
 			}
 			caller := stationvisual.Caller{Principal: actor, CaseMaintainer: manager}
+			if link, ok := stationcases.PlanSetup(ctx); ok {
+				caller.Setup = &link
+			}
 			if link, ok := stationcases.PlanLogin(ctx); ok {
 				caller.Sequence = &link
 			}

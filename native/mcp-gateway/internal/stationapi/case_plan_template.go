@@ -125,7 +125,7 @@ func (o releaseOptions) selection(idx *stationcases.ReleaseIndex) ([]string, err
 	return ids, nil
 }
 
-func (s *Session) releaseStep(ctx context.Context, a Attachment, o releaseOptions, row stationcases.ReleaseCheck, rev string) (CaseStep, string, error) {
+func (s *Session) releaseStep(ctx context.Context, a Attachment, o releaseOptions, row stationcases.ReleaseCheck, rev string, setup *setupReview) (CaseStep, string, error) {
 	ref := row.Reference(o.chip)
 	if ref == nil {
 		if o.suite == "local-desktop" && row.Mode == "desktop" {
@@ -158,6 +158,19 @@ func (s *Session) releaseStep(ctx context.Context, a Attachment, o releaseOption
 		return step, "", errors.New("团队用例的授权、执行位置、评审或内容摘要与发版清单不一致")
 	}
 	project, err := row.Project(o.chip, item)
+	if err != nil && o.chip == "K1" && o.suite == "setup" && step.Kind == "visual" {
+		if !setup.index.SetupSelection(o.checks) {
+			return step, "", errSetupSelection
+		}
+		id, e := setup.member(a, step, item)
+		if e != nil {
+			return step, "", e
+		}
+		if id != row.ID {
+			return step, "", errSetupSelection
+		}
+		return step, "K3", nil
+	}
 	if step.Kind == "titanx" {
 		step.Project = project
 	}
@@ -224,9 +237,10 @@ func (s *Session) ReleaseTemplate(ctx context.Context, a Attachment, opts Object
 	}
 	coverage["excluded"] = excluded
 	selected := []Object{}
+	setup := setupReview{index: idx}
 	for _, id := range ids {
 		row := checks[id]
-		step, project, err := s.releaseStep(ctx, a, o, row, revision)
+		step, project, err := s.releaseStep(ctx, a, o, row, revision, &setup)
 		if err != nil {
 			return nil, fmt.Errorf("%s（%s）%w", row.Title, id, err)
 		}
@@ -247,6 +261,9 @@ func (s *Session) ReleaseTemplate(ctx context.Context, a Attachment, opts Object
 		}
 	}
 	verify()
+	if len(setup.ids) > 0 && !slices.Equal(setup.ids, o.checks) {
+		return nil, errSetupSelection
+	}
 	coverage["selected"] = selected
 	if _, err := ParseCasePlan(plan); err != nil {
 		return nil, err

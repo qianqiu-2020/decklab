@@ -111,7 +111,7 @@ func (s *Service) History(serial, before string) (Object, error) {
 			row["preferred_app"] = app
 		}
 		cases, results := rows(m["cases"]), rows(m["results"])
-		for _, k := range []string{"desktop_transport", "desktop_connection", "plan_task_id", "plan_step", "previous_run_id", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released"} {
+		for _, k := range []string{"desktop_transport", "desktop_connection", "chip", "project", "device_code", "release_check", "previous_boot_id", "plan_task_id", "plan_step", "previous_run_id", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released"} {
 			if m[k] != nil {
 				row[k] = m[k]
 			}

@@ -122,6 +122,14 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 响应中的 `plan` 是普通计划草稿，先查 `coverage.selected` 和 `coverage.excluded` 再预检。生成草稿没有执行许可。核对专用项目时，只有 `get_team_test_case` 返回 `projects_explicit=true` 才能按显式标签选择。详情、预检和步骤报告中的 `required_system`、`required_desktop` 表示执行要求，实测环境及是否执行需另查原任务回执。中断后查最初的请求，不能拿新模板代替原计划。
 
+K1 MUSE-Pi-Pro 复用 K3 项目的首次设置用例，需设备视图明确返回 `debian_release_k1_setup=true`。这仅表示工位支持核对，仍需本人设备映射、唯一显式 K3 项目、评审、原摘要和 USB 桌面许可。旧版缺字段或返回假时，只走原项目。
+
+```json
+{"id":"debian-release","chip":"K1","suite":"setup","desktop_transport":"usb","checks":["GUI-01"]}
+```
+
+上面是只观察首屏的 `template`。交互前须明确选择完整的 `["GUI-01","GUI-02","GUI-03","GUI-17"]`。保留 Debian 单系统 ADB 检查。有候选核版时保留原脚本。逐项核对预检里的 `chip=K1`、`project=K3`、同一 `device_code` 和原 `release_check`。按原 `run_id` 查 `get_visual_case_run`，用 `plan_task_id` 和 `plan_step` 对回父计划。`environment.observed` 应证实 K1、Debian 和 GNOME，`desktop_connection` 应为同一启动的 USB。用业务步骤和帧编号核对原图、输入与恢复画面。桌面清理和预约归还分别核对。
+
 统计轮次前还可从上述设备视图读取 `team_round_status_only`。仅当其为布尔真时可对 `get_team_test_round` 分页使用 `status_only=true`。逐轮核对页级或行级的 `job_id` 和 `task_case_id`，缺失或冲突时保留为未确认。精简页不包含完整命令证据，仍须按原编号核实需要的退出码和日志。
 
 ### 用同一份计划运行多次自测
