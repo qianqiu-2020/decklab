@@ -130,10 +130,7 @@ func (s *Store) RevokeNode(ctx context.Context, id string) error {
 		if err != nil {
 			return out, err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE nodes SET revoked=1,paused=1 WHERE id=?", id); err != nil {
-			return out, err
-		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM resources WHERE node=?", id); err != nil {
+		if err := retireNode(ctx, tx, id); err != nil {
 			return out, err
 		}
 		rows, err := tx.QueryContext(ctx, "SELECT id FROM allocations WHERE node=? AND state!='released'", id)
@@ -163,6 +160,9 @@ func (s *Store) RevokeNode(ctx context.Context, id string) error {
 			if _, err := tx.ExecContext(ctx, "UPDATE allocations SET state='recovery' WHERE id=?", aid); err != nil {
 				return out, err
 			}
+		}
+		if err := releaseRetiredName(ctx, tx, id, s.now().Unix(), false); err != nil {
+			return out, err
 		}
 		return out, s.schedule(ctx, tx, project)
 	})
@@ -196,8 +196,10 @@ func (s *Store) ResolveRetired(ctx context.Context, id, reason string, stopped b
 		if _, err := tx.ExecContext(ctx, "UPDATE commands SET result=? WHERE id=?", value, cid); err != nil {
 			return out, err
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE allocations SET state='released' WHERE id=?", id)
-		return out, err
+		if _, err := tx.ExecContext(ctx, "UPDATE allocations SET state='released' WHERE id=?", id); err != nil {
+			return out, err
+		}
+		return out, releaseRetiredName(ctx, tx, node, s.now().Unix(), false)
 	})
 	return err
 }

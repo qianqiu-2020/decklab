@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE
 CREATE TABLE IF NOT EXISTS node_versions(node TEXT PRIMARY KEY, version TEXT NOT NULL, seen INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS station_self_enrollments(node TEXT PRIMARY KEY REFERENCES nodes(id),
     name TEXT NOT NULL UNIQUE, address TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS station_name_releases(node TEXT PRIMARY KEY REFERENCES nodes(id),
+    name TEXT NOT NULL, released_at INTEGER NOT NULL, allow_ip_only INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS station_certificate_names(name TEXT PRIMARY KEY, node TEXT NOT NULL,
     position INTEGER, reserved_until INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS station_certificates(node TEXT PRIMARY KEY, request TEXT NOT NULL,

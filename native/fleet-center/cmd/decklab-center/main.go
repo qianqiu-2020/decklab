@@ -122,6 +122,29 @@ func run(args []string) error {
 			return errors.New("usage: revoke-token PROJECT TOKEN_ID")
 		}
 		return storage.RevokeToken(ctx, rest[0], rest[1])
+	case "reclaim-station-name":
+		if len(rest) < 1 {
+			return errors.New("usage: reclaim-station-name NODE --project PROJECT --name NAME --last-seen SECONDS [--apply]")
+		}
+		reclaim := flag.NewFlagSet("reclaim-station-name", flag.ContinueOnError)
+		req := store.ReclaimRequest{NodeID: rest[0]}
+		reclaim.StringVar(&req.Project, "project", "", "project from nodes")
+		reclaim.StringVar(&req.Name, "name", "", "exact self-enrolled station name")
+		reclaim.Int64Var(&req.LastSeen, "last-seen", -1, "last_seen from nodes in Unix seconds")
+		reclaim.StringVar(&req.Zone, "station-dns-zone", os.Getenv("DECKLAB_STATION_DNS_ZONE"), "managed zone used by serve")
+		reclaim.BoolVar(&req.Apply, "apply", false, "retire this offline station and free its label")
+		if err := reclaim.Parse(rest[1:]); err != nil {
+			return err
+		}
+		if reclaim.NArg() != 0 {
+			return errors.New("unexpected station release options")
+		}
+		req.Zone = strings.ToLower(strings.TrimSuffix(req.Zone, "."))
+		result, err := storage.ReclaimStationName(ctx, req)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
 	case "revoke-node":
 		if len(rest) != 1 {
 			return errors.New("usage: revoke-node NODE")

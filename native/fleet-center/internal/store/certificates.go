@@ -328,7 +328,8 @@ func followSelfEnrolledStation(ctx context.Context, tx *sql.Tx, id, label, addre
 	// their IP. Operator-assigned name lists are left unchanged.
 	if domain := StationDomain(label, policy.Zone); domain != "" && slices.Equal(desired, []string{peer}) {
 		var owner string
-		err := tx.QueryRowContext(ctx, "SELECT node FROM station_certificate_names WHERE name=?", domain).Scan(&owner)
+		err := tx.QueryRowContext(ctx, `SELECT node FROM station_certificate_names
+			WHERE name=? AND (position IS NOT NULL OR reserved_until>?)`, domain, now).Scan(&owner)
 		if errors.Is(err, sql.ErrNoRows) || err == nil && owner == id {
 			desired = []string{domain, peer}
 		} else if err != nil {
