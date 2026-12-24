@@ -6,6 +6,22 @@
 
 ## [Unreleased]
 
+## [1.19.207] - 2026-12-24
+
+### Added
+
+- [测试计划](docs/modules/case-plans.md)可以把同一块板、同一项目的 2 至 16 个连续 TitanX 板端脚本合成一批，共用一个计划，逐项查看轮次和日志。批内某项失败后，平台仍可能执行后续项。有先后依赖的步骤请分开安排。
+- 配套的 Debian 工位支持每板八项脚本合批。K1 MUSE-Pi-Pro 可按已评审的范围复用 K3 项目的首次设置、登录、桌面和拼音用例。默认只观察首次设置首屏，完整交互需另选。两款芯片的拼音检查均核对逐键操作、回放和预约归还。
+- [工位和资源中心](docs/modules/fleet.md#重装后用回原工位名)支持证书吊销列表。配套升级后，自动登记的工位在更名时撤下旧证书，中心确认后立即释放原工位名与托管域名。
+
+### Changed
+
+- 联网卸载时，带预设中心的 Windows 安装器会询问是否退出中心，Ubuntu 正常移除时自动尝试退出。确认释放后即可在新安装中使用原名。普通升级保留登记。退出结果未确认时请保留数据。
+
+### Fixed
+
+- [串口被其他程序占用](docs/modules/serial-and-ssh.md#其他程序占用串口)时，设备列表、终端和诊断页会显示提示。Linux 在打开前发现其他读取程序会等待释放，Windows 会区分共享冲突和访问被拒绝。工位自动复查，无需重启板卡。
+
 ## [1.19.206] - 2026-12-23
 
 ### Added
@@ -1375,7 +1391,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.206...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.207...HEAD
+[1.19.207]: https://github.com/qianqiu-2020/decklab/compare/v1.19.206...v1.19.207
 [1.19.206]: https://github.com/qianqiu-2020/decklab/compare/v1.19.205...v1.19.206
 [1.19.205]: https://github.com/qianqiu-2020/decklab/compare/v1.19.204...v1.19.205
 [1.19.204]: https://github.com/qianqiu-2020/decklab/compare/v1.19.203...v1.19.204
