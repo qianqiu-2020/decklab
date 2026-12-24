@@ -4,6 +4,10 @@ An enrolled workstation uses the center endpoint `POST /api/fleet/station-certif
 Authenticate with the workstation bearer token. Send `{}` to read the assigned IP addresses or DNS names.
 Send `{"csr": "..."}` with those names in the certificate signing request to receive `chain`, `root`,
 `names` and `expires` (Unix seconds). The first assigned name becomes the suggested sharing address.
+Discovery can include `self_enrolled_name` and `crl_url`. When enabled,
+`GET /api/fleet/station.crl` serves a signed full DER revocation list without authentication
+as `application/pkix-crl`. `HEAD` and ETag revalidation are supported. The issuing CA
+must support CRL signing and have a subject key identifier.
 
 Use the public control URL, normally `http://127.0.0.1:8898`. Do not expose the
 collector directly. Linux uses its private Unix socket; Windows uses the host's
@@ -37,6 +41,16 @@ observed `revision` to correct its name. The workstation sends `POST /api/fleet/
 `{"name": "new-name"}` and its station credential. The center returns `{"name": "new-name"}`
 after checking that the name and its DNS name are free, renames the managed DNS name, and the
 workstation then requests a certificate for it. A taken name returns HTTP 409.
+
+A self-enrolled workstation that has withdrawn its managed certificate can send
+`X-DeckLab-Release-Domain: 1` over HTTPS with its authenticated center rename or
+unenroll request. This is a withdrawal declaration, never an access grant.
+The center checks the old node, the managed name and pending work. It commits
+the signed revocation and releases the managed name together. Only a positive
+`domain_released` receipt confirms early reuse. Missing support preserves the
+certificate hold. Operator-managed aliases and unrelated assignments stay
+reserved. Reconcile a lost rename response with the original registration's
+`station-certificate` discovery response before making any new change.
 
 The center's `GET /api/fleet/stations` lists live stations for a project credential. Each entry
 holds the station's name, connection state, assigned DNS names and IP addresses, and

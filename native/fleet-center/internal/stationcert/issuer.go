@@ -32,6 +32,7 @@ type Issuer struct {
 	intermediates *x509.CertPool
 	networks      []netip.Prefix
 	domains       []string
+	crlURL        string
 }
 
 func Load(chainPath, keyPath string, ranges, suffixes []string) (*Issuer, error) {
@@ -203,13 +204,18 @@ func (p *Issuer) Issue(request string, names []string, now time.Time) (store.Cer
 		return empty, err
 	}
 	keyID := sha1.Sum(encoded)
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 159))
+	// Reserve the DER sign bit even after adding one to exclude zero.
+	maxSerial := new(big.Int).Lsh(big.NewInt(1), 159)
+	serial, err := rand.Int(rand.Reader, maxSerial.Sub(maxSerial, big.NewInt(1)))
 	if err != nil {
 		return empty, err
 	}
 	serial.Add(serial, big.NewInt(1))
 	leaf := &x509.Certificate{SerialNumber: serial, NotBefore: starts, NotAfter: expires,
 		BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, SubjectKeyId: keyID[:]}
+	if p.crlURL != "" {
+		leaf.CRLDistributionPoints = []string{p.crlURL}
+	}
 	for _, name := range names {
 		if ip := net.ParseIP(name); ip != nil {
 			leaf.IPAddresses = append(leaf.IPAddresses, ip)

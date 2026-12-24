@@ -24,6 +24,11 @@ func (testNameIssuer) Issue(_ string, names []string, now time.Time) (Certificat
 
 func registeredDesk(t *testing.T) (*Store, *time.Time, string, string) {
 	t.Helper()
+	return registerDeskWith(t, testNameIssuer{})
+}
+
+func registerDeskWith(t *testing.T, issuer Issuer) (*Store, *time.Time, string, string) {
+	t.Helper()
 	ctx := t.Context()
 	db, err := Open(ctx, filepath.Join(t.TempDir(), "db.sqlite"))
 	if err != nil {
@@ -38,7 +43,7 @@ func registeredDesk(t *testing.T) (*Store, *time.Time, string, string) {
 		t.Fatal(err)
 	}
 	csr := "test"
-	if _, err := db.StationCertificate(ctx, token, deskIP, StationPolicy{Zone: nameZone}, &csr, testNameIssuer{}); err != nil {
+	if _, err := db.StationCertificate(ctx, token, deskIP, StationPolicy{Zone: nameZone}, &csr, issuer); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Sync(ctx, token, "", stationInventory("board", "serial")); err != nil {

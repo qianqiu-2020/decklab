@@ -130,7 +130,7 @@ func (s *Store) RevokeNode(ctx context.Context, id string) error {
 		if err != nil {
 			return out, err
 		}
-		if err := retireNode(ctx, tx, id); err != nil {
+		if err := retireNode(ctx, tx, id, s.now().Unix()); err != nil {
 			return out, err
 		}
 		rows, err := tx.QueryContext(ctx, "SELECT id FROM allocations WHERE node=? AND state!='released'", id)

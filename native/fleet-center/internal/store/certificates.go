@@ -102,8 +102,8 @@ func (s *Store) AssignCertificateNames(ctx context.Context, id string, addresses
 // assignCertificateNames gives names to a station in order. verified is the
 // IP the station is connecting from right now, or empty for operator edits.
 //
-// DNS names stay reserved until certificates naming them expire, so a name
-// cannot point at another station while an old certificate still covers it.
+// DNS names are reserved until expiry unless the center explicitly releases
+// a managed name after withdrawal and signed revocation of the old leaves.
 // IP addresses are not reserved: whoever connects from an IP holds it, and a
 // DHCP lease may pass an address to another station at any time.
 func assignCertificateNames(ctx context.Context, tx *sql.Tx, id string, names []string, now int64, verified string) error {
@@ -184,6 +184,8 @@ type Certificate struct {
 	Expires int64    `json:"expires,omitempty"`
 	// Moved records the address change made by this request for the center log.
 	Moved *AddressChange `json:"-"`
+	// Discovery only. Do not copy registration metadata into the CSR cache.
+	SelfEnrolledName string `json:"-"`
 }
 
 type AddressChange struct {
@@ -247,13 +249,18 @@ func (s *Store) StationCertificate(ctx context.Context, token, peer string, poli
 			return empty, &Error{403, "station-certificate-address-not-allowed"}
 		}
 		if csr == nil {
-			return Certificate{Names: names, Moved: moved}, nil
+			return Certificate{Names: names, Moved: moved, SelfEnrolledName: label}, nil
 		}
 		if len(*csr) == 0 || len(*csr) > 8192 || strings.ContainsFunc(*csr, func(r rune) bool { return r > 127 }) {
 			return empty, invalid("invalid-station-certificate-request")
 		}
 		root, chain := issuer.ChainPEM()
-		encoded, err := canonicalJSON([]any{*csr, names, root, chain})
+		requestKey := []any{*csr, names, root, chain}
+		ca, _ := issuer.(CRLIssuer)
+		if ca != nil && ca.CRLURL() != "" {
+			requestKey = append(requestKey, ca.CRLURL())
+		}
+		encoded, err := canonicalJSON(requestKey)
 		if err != nil {
 			return empty, err
 		}
@@ -282,6 +289,11 @@ func (s *Store) StationCertificate(ctx context.Context, token, peer string, poli
 		if err != nil {
 			return empty, err
 		}
+		if ca != nil {
+			if err := rememberLeaf(ctx, tx, ca, id, result, false); err != nil {
+				return empty, err
+			}
+		}
 		result.Names = names
 		payload, err := canonicalJSON(result)
 		result.Moved = moved
@@ -309,8 +321,8 @@ func activeCertificateNames(ctx context.Context, tx *sql.Tx, id string) ([]strin
 // followSelfEnrolledStation keeps a self-enrolled station's certificate names,
 // and therefore its DNS records, on the IP it currently connects from. The
 // station proves its identity with its credential; the server has already
-// checked that the new IP belongs to a self-enrollment network. The previous
-// IP stays reserved until certificates that name it expire.
+// checked that the new IP belongs to a self-enrollment network. A DHCP move
+// alone is never proof that the station has withdrawn its old certificate.
 func followSelfEnrolledStation(ctx context.Context, tx *sql.Tx, id, label, address, peer string, names []string,
 	policy StationPolicy, now int64) (string, []string, error) {
 	desired := slices.Clone(names)

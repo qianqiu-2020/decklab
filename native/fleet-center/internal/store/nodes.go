@@ -94,68 +94,105 @@ func (s *Store) SelfEnroll(ctx context.Context, project, token, name, address, z
 	})
 }
 
-// RenameSelfEnrolled lets a self-enrolled station correct its own name. The
-// station could have chosen any free name when it enrolled, so it may move to
-// another free one. Its managed DNS name follows; the old DNS name stays
-// reserved until certificates that name it expire.
+// RenameSelfEnrolled preserves the legacy DNS reservation when a client
+// cannot retire its old certificate before committing the name change.
 func (s *Store) RenameSelfEnrolled(ctx context.Context, token, name, zone string) (string, error) {
+	name, _, err := s.RenameStation(ctx, token, name, zone, nil)
+	return name, err
+}
+
+// RenameStation accepts a CRL issuer only for a cooperative station. The
+// original enrollment credential remains the sole proof of ownership.
+func (s *Store) RenameStation(ctx context.Context, token, name, zone string, ca CRLIssuer) (string, bool, error) {
 	name = strings.ToLower(name)
 	if !dnsLabel.MatchString(name) {
-		return "", invalid("invalid-station-name")
+		return "", false, invalid("invalid-station-name")
 	}
-	return transaction(ctx, s, func(tx *sql.Tx) (string, error) {
+	released, err := transaction(ctx, s, func(tx *sql.Tx) (bool, error) {
 		id, _, err := stationFor(ctx, tx, token, false)
 		if err != nil {
-			return "", err
+			return false, err
 		}
 		var prior, address string
 		err = tx.QueryRowContext(ctx, "SELECT name,address FROM station_self_enrollments WHERE node=?", id).Scan(&prior, &address)
 		if errors.Is(err, sql.ErrNoRows) {
-			return "", &Error{409, "station-not-self-enrolled"}
+			return false, &Error{409, "station-not-self-enrolled"}
 		}
-		if err != nil || prior == name {
-			return name, err
+		if err != nil {
+			return false, err
+		}
+		if prior == name {
+			return previousRelease(ctx, tx, id, name)
+		}
+		if ca != nil {
+			busy, e := unsettledNode(ctx, tx, id)
+			if e != nil {
+				return false, e
+			}
+			if busy {
+				return false, &Error{409, "node-has-unsettled-allocations"}
+			}
 		}
 		now := s.now().Unix()
 		if err := reconcileRetiredName(ctx, tx, name, now); err != nil {
-			return "", err
+			return false, err
 		}
 		available, domainAfter, err := stationNameAvailable(ctx, tx, name, zone, id, now)
 		if err != nil {
-			return "", err
+			return false, err
 		}
 		if !available {
-			return "", &Error{409, "station-name-in-use"}
+			return false, &Error{409, "station-name-in-use"}
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE nodes SET name=? WHERE id=?", name, id); err != nil {
-			return "", err
+			return false, err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE station_self_enrollments SET name=? WHERE node=?", name, id); err != nil {
-			return "", err
+			return false, err
 		}
 		names, err := activeCertificateNames(ctx, tx, id)
 		if err != nil {
-			return "", err
+			return false, err
 		}
-		position := slices.Index(names, StationDomain(prior, zone))
-		if zone == "" || position < 0 {
-			return name, nil
+		if _, e := tx.ExecContext(ctx, "DELETE FROM station_domain_releases WHERE node=?", id); e != nil {
+			return false, e
+		}
+		oldDomain := StationDomain(prior, zone)
+		position := slices.Index(names, oldDomain)
+		if zone == "" {
+			return false, nil
+		}
+		if position < 0 {
+			// An IP-only station may move to a free managed name. Never
+			// synthesize a name for a disabled or operator-managed list.
+			if domainAfter == 0 && slices.Equal(names, []string{address}) {
+				return false, assignCertificateNames(ctx, tx, id, []string{StationDomain(name, zone), address}, now, "")
+			}
+			return false, nil
 		}
 		if domainAfter > 0 {
 			// Only a verified IP alone can later pick up its managed name
 			// automatically. Never drop an operator's list of aliases.
 			if len(names) != 2 || !slices.Contains(names, address) {
-				return "", &Error{409, "station-name-in-use"}
+				return false, &Error{409, "station-name-in-use"}
 			}
 			names = []string{address}
 		} else {
 			names[position] = StationDomain(name, zone)
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE station_certificate_names SET position=NULL WHERE node=?", id); err != nil {
-			return "", err
+			return false, err
 		}
-		return name, assignCertificateNames(ctx, tx, id, names, now, "")
+		released, err := releaseDomain(ctx, tx, ca, id, oldDomain, name, s.now())
+		if err != nil {
+			return false, err
+		}
+		return released, assignCertificateNames(ctx, tx, id, names, now, "")
 	})
+	if err != nil {
+		return "", false, err
+	}
+	return name, released, nil
 }
 
 func (s *Store) IssueProjectToken(ctx context.Context, project string) (string, error) {
@@ -300,35 +337,64 @@ func stationFor(ctx context.Context, tx *sql.Tx, token string, retired bool) (id
 }
 
 func (s *Store) Unenroll(ctx context.Context, token, node string) error {
+	_, err := s.UnenrollStation(ctx, token, node, "", nil)
+	return err
+}
+
+// UnenrollStation releases only a self-enrolled station's current managed
+// domain. An invitation, an administrative revocation or a stale retry
+// cannot remove an unrelated reservation.
+func (s *Store) UnenrollStation(ctx context.Context, token, node, zone string, ca CRLIssuer) (bool, error) {
 	if !validText(node, 128) {
-		return invalid("invalid-text")
+		return false, invalid("invalid-text")
 	}
-	_, err := transaction(ctx, s, func(tx *sql.Tx) (struct{}, error) {
-		out := struct{}{}
+	return transaction(ctx, s, func(tx *sql.Tx) (bool, error) {
 		id, _, err := stationFor(ctx, tx, token, true)
 		if err != nil {
-			return out, err
+			return false, err
 		}
 		if id != node {
-			return out, denied()
+			return false, denied()
 		}
 		busy, err := unsettledNode(ctx, tx, id)
 		if err != nil {
-			return out, err
+			return false, err
 		}
 		if busy {
-			return out, &Error{409, "node-has-unsettled-allocations"}
+			return false, &Error{409, "node-has-unsettled-allocations"}
 		}
 		var revoked bool
-		if err := tx.QueryRowContext(ctx, "SELECT revoked FROM nodes WHERE id=?", id).Scan(&revoked); err != nil {
-			return out, err
+		var name string
+		err = tx.QueryRowContext(ctx, "SELECT n.revoked,COALESCE(e.name,'') FROM nodes n LEFT JOIN station_self_enrollments e ON n.id=e.node WHERE n.id=?", id).Scan(&revoked, &name)
+		if err != nil {
+			return false, err
 		}
-		if err := retireNode(ctx, tx, id); err != nil {
-			return out, err
+		now := s.now()
+		if err := retireNode(ctx, tx, id, now.Unix()); err != nil {
+			return false, err
 		}
-		return out, releaseRetiredName(ctx, tx, id, s.now().Unix(), !revoked)
+		var released bool
+		if revoked {
+			released, err = previousRelease(ctx, tx, id, "")
+		} else if ca != nil && name != "" && zone != "" {
+			domain := StationDomain(name, zone)
+			res, e := tx.ExecContext(ctx, "UPDATE station_certificate_names SET position=NULL WHERE node=? AND name=? AND position IS NOT NULL", id, domain)
+			if e != nil {
+				return false, e
+			}
+			n, e := res.RowsAffected()
+			if e != nil {
+				return false, e
+			}
+			if n == 1 {
+				released, err = releaseDomain(ctx, tx, ca, id, domain, "", now)
+			}
+		}
+		if err != nil {
+			return false, err
+		}
+		return released, releaseRetiredName(ctx, tx, id, now.Unix(), !revoked)
 	})
-	return err
 }
 
 func (s *Store) nodes(ctx context.Context, db interface {

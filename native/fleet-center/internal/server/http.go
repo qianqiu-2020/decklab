@@ -49,6 +49,7 @@ type Server struct {
 	store   *store.Store
 	options Options
 	origins map[string]string
+	crl     store.CRLIssuer
 }
 
 func New(storage *store.Store, options Options) (http.Handler, error) {
@@ -99,6 +100,13 @@ func New(storage *store.Store, options Options) (http.Handler, error) {
 	mux.HandleFunc("POST /api/fleet/sync", s.sync)
 	mux.HandleFunc("GET /api/fleet/work", s.waitForWork)
 	mux.HandleFunc("POST /api/fleet/station-certificate", s.stationCertificate)
+	if ca, ok := options.Issuer.(store.CRLIssuer); ok && ca.CRLURL() != "" {
+		if !options.NativeTLS {
+			return nil, errors.New("station CRL requires native HTTPS")
+		}
+		s.crl = ca
+		mux.HandleFunc("GET "+StationCRLPath, s.stationCRL)
+	}
 	if options.Maintenance != nil {
 		mux.HandleFunc("GET /api/fleet/maintenance-key", s.maintenanceKey)
 		mux.HandleFunc("GET /api/fleet/maintenance-allocations/{allocation}", s.maintenanceAllocation)
@@ -128,6 +136,11 @@ func New(storage *store.Store, options Options) (http.Handler, error) {
 	mux.Handle("/mcp", mcpHandler)
 	if err := registerBrowser(mux, options.Assets); err != nil {
 		return nil, err
+	}
+	if s.crl != nil {
+		if err := storage.PrepareStationCRL(context.Background(), s.crl); err != nil {
+			return nil, err
+		}
 	}
 	return s.requestOrigin(mux), nil
 }
@@ -318,8 +331,16 @@ func (s *Server) selfRename(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 	}
 	withBody(s, w, r, 2048, func(token string, input request) (envelope, error) {
-		name, err := s.store.RenameSelfEnrolled(r.Context(), token, input.Name, s.options.StationDNSZone)
-		return envelope{"name": name}, err
+		ca, err := s.releaseIssuer(r)
+		if err != nil {
+			return nil, err
+		}
+		name, released, err := s.store.RenameStation(r.Context(), token, input.Name, s.options.StationDNSZone, ca)
+		out := envelope{"name": name}
+		if released {
+			out["domain_released"] = true
+		}
+		return out, err
 	})
 }
 
@@ -342,8 +363,16 @@ func (s *Server) unenroll(w http.ResponseWriter, r *http.Request) {
 		ID string `json:"node_id"`
 	}
 	withBody(s, w, r, defaultBodyLimit, func(token string, input request) (envelope, error) {
-		err := s.store.Unenroll(r.Context(), token, input.ID)
-		return envelope{"node_id": input.ID, "retired": true}, err
+		ca, err := s.releaseIssuer(r)
+		if err != nil {
+			return nil, err
+		}
+		released, err := s.store.UnenrollStation(r.Context(), token, input.ID, s.options.StationDNSZone, ca)
+		out := envelope{"node_id": input.ID, "retired": true}
+		if released {
+			out["domain_released"] = true
+		}
+		return out, err
 	})
 }
 
@@ -492,6 +521,14 @@ func (s *Server) stationCertificate(w http.ResponseWriter, r *http.Request) {
 				"from", result.Moved.From, "to", result.Moved.To, "names", result.Names)
 		}
 		value := envelope{"names": result.Names}
+		if input.CSR == nil {
+			if result.SelfEnrolledName != "" {
+				value["self_enrolled_name"] = result.SelfEnrolledName
+			}
+			if s.crl != nil {
+				value["crl_url"] = s.crl.CRLURL()
+			}
+		}
 		if result.Chain != "" {
 			value["chain"], value["root"], value["expires"] = result.Chain, result.Root, result.Expires
 		}

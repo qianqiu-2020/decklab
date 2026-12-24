@@ -18,8 +18,12 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-// TTL keeps resolver caches short enough for workstation address changes.
-const TTL = 60
+// A workstation name may change hands immediately after certificate
+// withdrawal. Keep both positive and negative address caching short.
+const TTL = 1
+
+// The authoritative servers themselves do not change on station rename.
+const nameserverTTL = 60
 
 const (
 	udpPayload  = 1232
@@ -279,6 +283,7 @@ func (s *Server) Answer(ctx context.Context, query []byte, limit int) []byte {
 			answers = append(answers, s.soa(question.Name))
 		}
 		if question.Type == dnsmessage.TypeNS || question.Type == dnsmessage.TypeALL {
+			resource.TTL = nameserverTTL
 			for _, server := range s.nameservers {
 				answers = append(answers, dnsmessage.Resource{Header: resource, Body: &dnsmessage.NSResource{NS: server}})
 			}

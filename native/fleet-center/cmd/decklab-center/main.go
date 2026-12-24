@@ -3,7 +3,9 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -124,7 +126,7 @@ func run(args []string) error {
 		return storage.RevokeToken(ctx, rest[0], rest[1])
 	case "reclaim-station-name":
 		if len(rest) < 1 {
-			return errors.New("usage: reclaim-station-name NODE --project PROJECT --name NAME --last-seen SECONDS [--apply]")
+			return errors.New("usage: reclaim-station-name NODE --project PROJECT --name NAME --last-seen SECONDS [--withdrawn-domain-crl SHA256] [--apply]")
 		}
 		reclaim := flag.NewFlagSet("reclaim-station-name", flag.ContinueOnError)
 		req := store.ReclaimRequest{NodeID: rest[0]}
@@ -132,7 +134,9 @@ func run(args []string) error {
 		reclaim.StringVar(&req.Name, "name", "", "exact self-enrolled station name")
 		reclaim.Int64Var(&req.LastSeen, "last-seen", -1, "last_seen from nodes in Unix seconds")
 		reclaim.StringVar(&req.Zone, "station-dns-zone", os.Getenv("DECKLAB_STATION_DNS_ZONE"), "managed zone used by serve")
-		reclaim.BoolVar(&req.Apply, "apply", false, "retire this offline station and free its label")
+		reclaim.BoolVar(&req.Apply, "apply", false, "apply this retirement or verified domain release")
+		reclaim.StringVar(&req.WithdrawnCRL, "withdrawn-domain-crl", "", "confirm the retired station key was removed and supply the published CRL SHA-256")
+		publicChain := reclaim.String("station-ca-chain", os.Getenv("DECKLAB_STATION_CA_CHAIN"), "public issuing CA chain used by serve")
 		if err := reclaim.Parse(rest[1:]); err != nil {
 			return err
 		}
@@ -140,6 +144,28 @@ func run(args []string) error {
 			return errors.New("unexpected station release options")
 		}
 		req.Zone = strings.ToLower(strings.TrimSuffix(req.Zone, "."))
+		provided := false
+		reclaim.Visit(func(f *flag.Flag) {
+			if f.Name == "withdrawn-domain-crl" {
+				provided = true
+			}
+		})
+		if provided {
+			if len(req.WithdrawnCRL) != 64 || *publicChain == "" || os.Getenv("DECKLAB_STATION_CRL_URL") == "off" {
+				return errors.New("domain release requires a published CRL digest and the active issuing CA")
+			}
+			data, err := os.ReadFile(*publicChain)
+			if err != nil {
+				return err
+			}
+			block, _ := pem.Decode(data)
+			if block == nil || block.Type != "CERTIFICATE" {
+				return errors.New("invalid issuing CA")
+			}
+			if req.IssuingCA, err = x509.ParseCertificate(block.Bytes); err != nil {
+				return err
+			}
+		}
 		result, err := storage.ReclaimStationName(ctx, req)
 		if err != nil {
 			return err
@@ -190,6 +216,7 @@ func serve(ctx context.Context, storage *store.Store, args []string) error {
 	assets := flags.String("assets", os.Getenv("DECKLAB_CENTER_ASSETS"), "generated center Web assets directory")
 	maintainerKey := flags.String("maintenance-signing-key", os.Getenv("DECKLAB_MAINTENANCE_SIGNING_KEY"), "Ed25519 PEM key for station maintenance tickets")
 	caChain := flags.String("station-ca-chain", os.Getenv("DECKLAB_STATION_CA_CHAIN"), "PEM issuing CA and trust chain")
+	crlURL := flags.String("station-crl-url", os.Getenv("DECKLAB_STATION_CRL_URL"), "station certificate revocation list URL (default: public HTTPS origin + "+server.StationCRLPath+" when supported; off disables)")
 	caKey := flags.String("station-ca-key", os.Getenv("DECKLAB_STATION_CA_KEY"), "PEM issuing CA private key")
 	enrollProject := flags.String("station-self-enroll-project", os.Getenv("DECKLAB_STATION_SELF_ENROLL_PROJECT"), "project for automatic workstation registration")
 	enrollNetworks := flags.String("station-self-enroll-networks", os.Getenv("DECKLAB_STATION_SELF_ENROLL_NETWORKS"), "space-separated direct workstation CIDRs")
@@ -247,7 +274,23 @@ func serve(ctx context.Context, storage *store.Store, args []string) error {
 		if err != nil {
 			return err
 		}
+		if *crlURL != "off" {
+			address := *crlURL
+			if address == "" {
+				address = strings.TrimSuffix(*origin, "/") + server.StationCRLPath
+			}
+			enabled, err := sign.WithCRL(address)
+			if err == nil {
+				sign = enabled
+			} else if *crlURL != "" {
+				return err
+			} else {
+				fmt.Fprintln(os.Stderr, "station CRL unavailable; keeping DNS reservations until certificate expiry:", err)
+			}
+		}
 		issuer = sign
+	} else if *crlURL != "" && *crlURL != "off" {
+		return errors.New("station CRL requires station certificate issuance")
 	}
 	var maintenanceSigner *maintenance.Signer
 	if *maintainerKey != "" {

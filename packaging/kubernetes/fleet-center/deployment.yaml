@@ -54,6 +54,12 @@ spec:
                   name: decklab-center
                   key: station-self-enroll-proxies
                   optional: true
+            - name: DECKLAB_STATION_CRL_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: decklab-center
+                  key: station-crl-url
+                  optional: true
             # Answers the workstation zone when station-dns-zone is set. Forward
             # that zone from the organization's delegated name servers here.
             - name: DECKLAB_STATION_DNS_ZONE

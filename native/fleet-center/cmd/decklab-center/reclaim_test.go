@@ -34,6 +34,12 @@ func TestReclaimStationNameCLI(t *testing.T) {
 	if err := db.RevokeNode(ctx, id); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("DECKLAB_STATION_CA_CHAIN", "")
+	for _, digest := range []string{"", "bad", strings.Repeat("0", 64)} {
+		if err := run(append(args, "--withdrawn-domain-crl", digest, "--apply")); err == nil {
+			t.Fatal("invalid or unverified digest fell through to ordinary retirement")
+		}
+	}
 	if err := run(args); err != nil {
 		t.Fatal(err)
 	}

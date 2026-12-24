@@ -76,7 +76,7 @@ func TestAnswersStationAddressesAuthoritatively(t *testing.T) {
 		t.Fatalf("A reply: %+v", reply)
 	}
 	if a := reply.Answers[0].Body.(*dnsmessage.AResource).A; netip.AddrFrom4(a) != netip.MustParseAddr("192.0.2.10") ||
-		reply.Answers[0].Header.TTL != TTL || reply.Answers[0].Header.Name.String() != "BENCH.stations.example.test." {
+		reply.Answers[0].Header.TTL != 1 || reply.Answers[0].Header.Name.String() != "BENCH.stations.example.test." {
 		t.Fatalf("A record: %+v", reply.Answers[0])
 	}
 	if len(reply.Additionals) != 1 || reply.Additionals[0].Header.Type != dnsmessage.TypeOPT {
@@ -111,7 +111,7 @@ func TestNegativeAnswersCarryTheZoneSOA(t *testing.T) {
 		}
 		soa, ok := reply.Authorities[0].Body.(*dnsmessage.SOAResource)
 		if !ok || reply.Authorities[0].Header.Name.String() != "stations.example.test." || soa.NS.String() != "ns1.example.test." ||
-			soa.MinTTL != TTL || soa.Serial != 1800000000 {
+			reply.Authorities[0].Header.TTL != 1 || soa.MinTTL != 1 || soa.Serial != 1800000000 {
 			t.Fatalf("%s SOA: %+v", tc.name, reply.Authorities[0])
 		}
 	}
@@ -121,7 +121,8 @@ func TestZoneApexPublishesSOAAndNameServers(t *testing.T) {
 	server := testServer(t)
 	ctx := context.Background()
 	reply := parse(t, server.Answer(ctx, query(t, "stations.example.test.", dnsmessage.TypeNS, false), udpPayload))
-	if len(reply.Answers) != 2 || reply.Answers[0].Body.(*dnsmessage.NSResource).NS.String() != "ns1.example.test." ||
+	if len(reply.Answers) != 2 || reply.Answers[0].Header.TTL != 60 || reply.Answers[1].Header.TTL != 60 ||
+		reply.Answers[0].Body.(*dnsmessage.NSResource).NS.String() != "ns1.example.test." ||
 		reply.Answers[1].Body.(*dnsmessage.NSResource).NS.String() != "ns2.example.test." {
 		t.Fatalf("NS reply: %+v", reply.Answers)
 	}

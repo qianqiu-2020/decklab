@@ -16,6 +16,16 @@ CREATE TABLE IF NOT EXISTS station_certificate_names(name TEXT PRIMARY KEY, node
     position INTEGER, reserved_until INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS station_certificates(node TEXT PRIMARY KEY, request TEXT NOT NULL,
     issued INTEGER NOT NULL, response TEXT NOT NULL);
+-- The request cache above retains only the newest issuance. Revocation
+-- must cover every still-valid leaf, even after renewal or an IP move.
+CREATE TABLE IF NOT EXISTS station_leaves(issuer TEXT NOT NULL, serial TEXT NOT NULL,
+    node TEXT NOT NULL REFERENCES nodes(id), fingerprint TEXT NOT NULL, dns TEXT NOT NULL,
+    expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(issuer,serial));
+CREATE INDEX IF NOT EXISTS station_leaves_node ON station_leaves(node,expires);
+CREATE TABLE IF NOT EXISTS station_crls(issuer TEXT PRIMARY KEY, number INTEGER NOT NULL,
+    issued INTEGER NOT NULL, refresh INTEGER NOT NULL, der BLOB);
+CREATE TABLE IF NOT EXISTS station_domain_releases(node TEXT PRIMARY KEY REFERENCES nodes(id),
+    domain TEXT NOT NULL, next_name TEXT NOT NULL, released_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS resources(node TEXT NOT NULL, id TEXT NOT NULL, serial TEXT NOT NULL,
     model TEXT NOT NULL, caps TEXT NOT NULL, available INTEGER NOT NULL, connection TEXT NOT NULL,
     PRIMARY KEY(node,id));

@@ -2,13 +2,17 @@ package store
 
 import (
 	"context"
+	"crypto/x509"
 	"database/sql"
 	"errors"
 )
 
 // Keep the original credential on a revoked node. This makes a lost unenroll
 // reply safe to retry even after a different node has claimed the same label.
-func retireNode(ctx context.Context, tx *sql.Tx, id string) error {
+func retireNode(ctx context.Context, tx *sql.Tx, id string, now int64) error {
+	if err := revokeLeaves(ctx, tx, id, "", now); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, "UPDATE nodes SET revoked=1,paused=1 WHERE id=?", id); err != nil {
 		return err
 	}
@@ -107,6 +111,10 @@ type ReclaimRequest struct {
 	NodeID, Project, Name, Zone string
 	LastSeen                    int64
 	Apply                       bool
+	// Only a separate operator decision on a previously retired station
+	// may release a legacy hold. No signing key is used by this command.
+	WithdrawnCRL string
+	IssuingCA    *x509.Certificate
 }
 
 type NameRelease struct {
@@ -116,6 +124,8 @@ type NameRelease struct {
 	ReleasedAt          int64  `json:"released_at"`
 	NameAvailable       bool   `json:"name_available"`
 	DomainReservedUntil int64  `json:"domain_reserved_until"`
+	DomainReleaseReady  bool   `json:"domain_release_ready,omitempty"`
+	DomainReleased      bool   `json:"domain_released,omitempty"`
 }
 
 // ReclaimStationName handles lost workstation data. Unlike revoke-node, it
@@ -149,7 +159,14 @@ func (s *Store) ReclaimStationName(ctx context.Context, req ReclaimRequest) (Nam
 			return out, err
 		}
 		now := s.now().Unix()
-		if !released {
+		if req.WithdrawnCRL != "" || req.IssuingCA != nil {
+			if !released || registered || !revoked || req.Zone == "" || req.WithdrawnCRL == "" || req.IssuingCA == nil {
+				return out, &Error{409, "station-domain-retirement-required"}
+			}
+			if err := s.releaseWithdrawnDomain(ctx, tx, req, &out); err != nil {
+				return out, err
+			}
+		} else if !released {
 			if cutoff := s.cutoff(); !revoked && (req.LastSeen == 0 || req.LastSeen > cutoff || issued > cutoff) {
 				return out, &Error{409, "station-not-confirmed-offline"}
 			}
@@ -169,7 +186,7 @@ func (s *Store) ReclaimStationName(ctx context.Context, req ReclaimRequest) (Nam
 			}
 			if req.Apply {
 				if registered {
-					if err := retireNode(ctx, tx, req.NodeID); err != nil {
+					if err := retireNode(ctx, tx, req.NodeID, now); err != nil {
 						return out, err
 					}
 					if err := releaseRetiredName(ctx, tx, req.NodeID, now, true); err != nil {

@@ -68,6 +68,10 @@ func TestStationIssuerRespectsIntermediateDNSAndIPConstraints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	issuer, err = issuer.WithCRL(testCRL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	makeCSR := func(domain, address string) string {
 		t.Helper()
 		value, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
@@ -94,6 +98,18 @@ func TestStationIssuerRespectsIntermediateDNSAndIPConstraints(t *testing.T) {
 			}
 			if err != nil || cert.Expires != child.NotAfter.Unix() || cert.Chain == "" || cert.Root == "" {
 				t.Fatalf("certificate is absent or invalid: %v, expiry %d", err, cert.Expires)
+			}
+			parsed := parseLeaf(t, cert.Chain)
+			if !issuer.Issued(parsed) || len(parsed.CRLDistributionPoints) != 1 || parsed.CRLDistributionPoints[0] != testCRL {
+				t.Fatal("missing intermediate CA issuance or CRL address")
+			}
+			der, err := issuer.RevocationList(1, now, []store.Revocation{{Serial: parsed.SerialNumber.Text(16), Revoked: now.Unix()}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			list, err := x509.ParseRevocationList(der)
+			if err != nil || list.CheckSignatureFrom(child) != nil || list.CheckSignatureFrom(root) == nil {
+				t.Fatal("the CRL must be signed by the direct issuing CA")
 			}
 			_, err = issuer.Issue(makeCSR(trial.domain, trial.ip), []string{trial.domain, "192.0.2.8"}, now)
 			var denied *store.Error
