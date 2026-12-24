@@ -97,7 +97,12 @@ func (w *execution) cleanup() {
 		w.record["lease_released"] = false
 	case b != nil:
 		if b.proof != nil {
-			w.record["lease_released"] = b.lease(ctx, "release") == nil
+			strict := w.isPinyin() || stationcases.K1LoginRule(str(w.record, "release_check")).Suite != ""
+			receipt, ok := b.release(ctx, str(w.board, "serial"), strict)
+			w.record["lease_released"] = ok
+			if strict && ok {
+				w.record["released_lease"] = receipt
+			}
 		}
 		if b.Revoke != nil && (b.proof == nil || w.record["lease_released"] == true) {
 			if e := b.Revoke(ctx); e != nil && w.record["error"] == nil {
@@ -117,16 +122,28 @@ func (w *execution) teamSequence() bool {
 	return obj(w.record, "team_case") != nil
 }
 
+func (w *execution) isPinyin() bool {
+	return stationcases.IsPinyin(str(w.record, "case_id"), str(obj(w.record, "team_case"), "code"), str(w.record, "visual_sha256"))
+}
+
 // A completed worker can have a failing test, and cleanup can still fail
 // after the last assertion. Preserve each step verdict independently.
 func (w *execution) summarizeTeam() {
 	w.record["team_verdict"] = "INCONCLUSIVE"
 	cases, results := rows(w.record["cases"]), rows(w.record["results"])
+	pinyin := w.isPinyin()
+	if pinyin {
+		w.record["pinyin_input_confirmed"] = false
+	}
 	for i, c := range cases {
 		if i >= len(results) || results[i]["id"] != c["id"] {
 			if w.record["current_case"] == c["id"] {
 				w.record["team_stopped_at"] = c["id"]
 			}
+			return
+		}
+		if pinyin && c["session"] != "login" && results[i]["verdict"] == "PASS" && results[i]["pinyin_input_confirmed"] != true {
+			w.record["team_stopped_at"] = c["id"]
 			return
 		}
 		if results[i]["verdict"] != "PASS" {
@@ -139,6 +156,12 @@ func (w *execution) summarizeTeam() {
 	}
 	if len(cases) > 0 && len(results) == len(cases) && w.record["desktop_cleanup_confirmed"] == true &&
 		w.record["lease_released"] == true && w.record["error"] == nil {
+		if pinyin {
+			if !stationcases.PinyinReceipts(w.record) {
+				return
+			}
+			w.record["pinyin_input_confirmed"] = true
+		}
 		w.record["team_verdict"] = "PASS"
 	}
 }

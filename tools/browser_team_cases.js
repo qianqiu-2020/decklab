@@ -17,6 +17,10 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
       review_status:2, reviewed:true, target:'desktop', desktop_access:'allowed', visual_sha256:'b'.repeat(64),
       steps:[{command:'打开画板',expected:'画板已打开'},{command:'选择画笔',expected:'画笔可用'},
         {command:'画一条线',expected:'出现直线'}]};
+    const pinyin = {...visual, id:4931, code:'OS_DEBIAN_FCITX_0001', name:'拼音专项', projects_explicit:true,
+      project:'K3', projects:[{code:'K3'}], visual_sha256:'500a22725e84bbc306efb20a2e4af30edf2c65e11af6df799550a66c47509a7a',
+      steps:Array.from({length:10},()=>({command:'模拟操作',expected:'检查输入'}))};
+    const pinyinDefinition = () => fixture.noCode ? {...pinyin,code:undefined} : pinyin;
     const login = {id:'SIGN-IN',session:'login',title:'登录桌面',login_action:'sign-in'};
     let local;
     const task = {id:'team-fixture', kind:'team-plan', state:'completed', progress:{total:2},
@@ -68,6 +72,8 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
           return Promise.resolve(Response.json(history));
         }
         if (params.view === 'detail') {
+          if (fixture.pinyin && params.id === '4931') return Promise.resolve(Response.json({
+            mapped:true, case:pinyinDefinition()}));
           if ((fixture.visual || scoped) && params.id === '1')
             return Promise.resolve(Response.json({mapped:true, case:{...visual,...fixture.override}}));
           const data = {mapped:true,case:catalogue[Number(params.id)-1]};
@@ -79,7 +85,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
         }
         if (params.view === 'round') return Promise.resolve(Response.json({round:{},commands:[],logs:[]}));
         if (fixture.catalogueFailure) return Promise.resolve(Response.json({error:'用例列表读取失败'}, {status:502}));
-        const items = fixture.visual ? [visual, catalogue[1]] :
+        const items = fixture.pinyin ? [pinyinDefinition()] : fixture.visual ? [visual, catalogue[1]] :
           params.name === '22' ? [catalogue[21]] : params.name === '第二次' ? catalogue.slice(0,4) : catalogue;
         const size = scoped || params.name === '第二次' ? 2 : 20;
         const page = Number(params.page);
@@ -91,7 +97,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
         return Promise.resolve(Response.json(result));
       }
       if (url.pathname === '/api/visual-case-catalog') return Promise.resolve(Response.json({
-        can_edit:true, desktop_usb_supported:true, revision:'fixture-catalogue', cases:[login,{session:'desktop',id:'DESKTOP',title:'内置桌面用例'}]}));
+        can_edit:true, desktop_usb_supported:true, pinyin_input_supported:fixture.input, revision:'fixture-catalogue', cases:[login,{session:'desktop',id:'DESKTOP',title:'内置桌面用例'}]}));
       if (url.pathname === '/api/visual-login-account') {
         fixture.accountQuery = Object.fromEntries(url.searchParams);
         return Promise.resolve(Response.json({password_saved:true, can_edit:true, revision:'c'.repeat(64)}));
@@ -418,14 +424,30 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   assert.equal(await evaluate('teamFixture.starts.length'),previousStarts);
   await evaluate(`teamFixture.stale=true;localNode('run').click()`);
   await until(() => evaluate(`localNode('status').textContent.includes('团队用例版本已变化')`), 'stale reference');
-  await evaluate(`teamNode('tab').click()`);
-  await until(() => evaluate(`Boolean(teamNode('list').querySelector('button'))`), 'return to original case');
+  // A direct selection of the pinned definition needs a true marker too.
+  // Reading the catalogue never starts another test.
+  for (const [input,noCode] of [[null,false],['true',false],[true,true],[true,false]]) {
+    const blocked=input!==true || noCode;
+    await evaluate(`teamFixture.pinyin=true;teamFixture.noCode=${noCode};teamFixture.input=${JSON.stringify(input)};teamNode('tab').click();teamSearch('拼音')`);
+    await until(() => evaluate(`teamNode('list').textContent.includes('拼音专项')`), 'Pinyin selection');
+    await evaluate(`teamNode('list').querySelector('button').click()`);
+    await until(() => evaluate(`teamNode('detail').textContent.includes('检查输入') && teamNode('local-visual')?.checkVisibility()`),
+      'reviewed Pinyin definition, input='+input+', code omitted='+noCode);
+    await evaluate(`teamNode('local-visual').click()`);
+    await until(() => evaluate(`localNode('case').value==='TX-4931' && localNode('login-first')?.checkVisibility()`),
+      'read Pinyin catalogue');
+    assert.equal(await evaluate(`localNode('run').disabled`),blocked);
+    assert.equal(await evaluate(`localNode('launch').textContent.includes('当前工位无法核验拼音输入')`),blocked);
+  }
+  assert.deepEqual(await evaluate('[teamFixture.starts.length,teamFixture.localRuns.length]'),[previousStarts,3]);
+  await evaluate(`teamFixture.pinyin=false;teamNode('tab').click();teamSearch('')`);
+  await until(() => evaluate(`teamNode('list').textContent.includes('画板绘制直线')`), 'return to original case');
   await evaluate(`teamNode('list').querySelector('button').click()`);
   await until(() => evaluate(`teamNode('detail').querySelector('button[type=submit]')?.checkVisibility()`), 'platform executor still available');
   await evaluate(`teamNode('detail').querySelector('form').requestSubmit()`);
   assert.equal(await evaluate('teamFixture.starts.at(-1).visual_sha256'),localRuns[0].visual_sha256);
   assert.deepEqual(await evaluate('[teamFixture.starts.length,teamFixture.localRuns.length]'),[previousStarts+1,3]);
-  return {same_visual_definition:true, local_step_outcomes:true, local_login_separate:true, local_lost_reply:true,
+  return {pinyin_input_selection:true, same_visual_definition:true, local_step_outcomes:true, local_login_separate:true, local_lost_reply:true,
     personal_job_and_round_logs:true, personal_receipt_link:true, server_paging:true, stale_list_and_detail_ignored:true, exact_team_scope:true,
     acknowledged_launch_clears_request:true, next_launch_available:true, retired_retry_blocked:true};
 };

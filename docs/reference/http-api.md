@@ -340,6 +340,31 @@ project, the same `device_code` and its own `release_check`. Check the
 actual USB boot ID, environment, cleanup and lease release on the original
 child runs. An older worker cannot execute this cross-project selection.
 
+The catalogue reports `debian_release_k1_login`, `debian_release_k1_desktop`
+and `debian_release_k1_pinyin` independently. Only explicit true permits
+checking that group on the same K1 board with the K3-only project. Each
+group needs a separate plan, one dedicated account, Debian GNOME, no
+existing graphical user session and verified USB. Use the
+[exact group order](../modules/mcp.md#生成-debian-自测草稿) in `checks`
+for `login` or `desktop`. Pinyin uses the `check` template without
+`checks` or `desktop_transport`. Append one USB `team-login-desktop`
+visual step for the reviewed ten-step `TX-4931` definition. Repeat any
+candidate verification unchanged after it. Preview the final draft and
+check each handoff and original step before starting. Inspect the original
+child run IDs, actual sessions and separate cleanup and release receipts.
+
+On either chip, selecting the reviewed Pinyin case requires
+`pinyin_input_supported=true` from `GET /api/visual-case-catalog`.
+This flag is independent of K1 project reuse. K3 previews retain their
+original fields. Read the original run with `GET /api/visual-case-run`.
+Check `pinyin_input_confirmed=true` on the run and each of the ten passing
+business results in order, from `TX-4931-1` through `TX-4931-10`.
+Verify sign-in separately. The same confirmation is present in the
+corresponding replay result. For K1 cross-project login, desktop and
+Pinyin, and K3 Pinyin, match the child run's `released_lease.serial`
+with the original board. Compare its `id` and `generation` with `lease`
+and require `lease_released=true`. Keep older receipts unchanged.
+
 Use `action:"preview"` to check the referenced versions without dispatching.
 Inspect `steps` and `writes_disk`. For `action:"start"` repeat the unchanged
 attachment and plan with its `review` and a unique `request_id`. Full image

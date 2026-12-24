@@ -52,6 +52,9 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	if caller.Setup != nil && (stage != "team-setup" || caller.Sequence != nil) {
 		return nil, nil, problem(409, "首次设置计划阶段不符")
 	}
+	if q := caller.Sequence; q != nil && q.Release != nil && (!q.ValidRelease() || q.Release.Stage() != stage || payload["desktop_transport"] != "usb") {
+		return nil, nil, problem(409, "登录计划阶段或通路不符")
+	}
 	if principal == "" || str(board, "serial") == "" || str(board, "key") == "" || str(board, "connection_id") == "" {
 		return nil, nil, problem(409, "板卡身份或当前连接已变化")
 	}
@@ -193,7 +196,7 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 		if len(business) == 0 {
 			return nil, nil, problem(409, "请核对原图形测试运行记录")
 		}
-		if err := checkSetupLink(caller.Setup, board, payload, teamItem, catalogue); err != nil {
+		if err := checkVisualLink(caller, board, payload, teamItem, catalogue); err != nil {
 			return nil, nil, err
 		}
 		if e := bindTeamEnvironment(stage, definition, business, rows(catalogue["cases"]), camera); e != nil {
@@ -245,7 +248,8 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 		if (fromAgent || principal != "web") && account["allow_mcp"] != true {
 			return nil, nil, problem(403, "板卡操作者尚未允许通过 MCP 启动此板的登录用例")
 		}
-		if combined && needsMedia && account["username"] != catalogue["media_test_user"] {
+		groupMedia := caller.Sequence != nil && caller.Sequence.Release != nil && stationcases.K1LoginRule(caller.Sequence.Release.Profile).Suite == "desktop"
+		if (groupMedia || combined && needsMedia) && account["username"] != catalogue["media_test_user"] {
 			return nil, nil, problem(409, "专用登录账号须与工位媒体用例账号一致")
 		}
 	}
@@ -290,6 +294,12 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	}
 	if link := caller.Sequence; link != nil {
 		record["plan_task_id"], record["plan_step"] = link.Plan, link.Step
+		if b := link.Release; b != nil {
+			record["chip"], record["project"], record["device_code"], record["release_check"] = "K1", "K3", b.Device, b.Profile
+			if b.Boot != "" {
+				record["previous_boot_id"] = b.Boot
+			}
+		}
 		if link.Previous != "" {
 			record["previous_run_id"] = link.Previous
 		}

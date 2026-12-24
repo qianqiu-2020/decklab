@@ -117,7 +117,7 @@ func (s *Service) History(serial, before string) (Object, error) {
 			}
 		}
 		if obj(m, "team_case") != nil {
-			for _, k := range []string{"case_id", "case_code", "visual_sha256", "preferred_browser", "team_verdict", "team_stopped_at"} {
+			for _, k := range []string{"case_id", "case_code", "visual_sha256", "preferred_browser", "team_verdict", "team_stopped_at", "pinyin_input_confirmed"} {
 				if m[k] != nil {
 					row[k] = m[k]
 				}

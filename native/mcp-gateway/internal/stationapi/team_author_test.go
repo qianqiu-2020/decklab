@@ -407,7 +407,9 @@ func TestTeamAuthorDevicesRoundCapability(t *testing.T) {
 				reply["plan_temporary_upload"] = marker
 				reply["plan_team_batch"] = marker
 				reply["debian_release_batch"] = marker
-				reply["debian_release_k1_setup"] = marker
+				for _, suite := range []string{"setup", "login", "desktop", "pinyin"} {
+					reply["debian_release_k1_"+suite] = marker
+				}
 			}
 			json.NewEncoder(w).Encode(reply)
 		})
@@ -415,7 +417,8 @@ func TestTeamAuthorDevicesRoundCapability(t *testing.T) {
 		out, err := s.Case(t.Context(), Attachment{}, "get_team_test_case_authoring", Object{"view": "devices", "source": "personal"})
 		if err != nil || out["team_round_status_only"] != (marker == true || marker == false) || out["debian_release_template"] != marker || out["plan_temporary_upload"] != (marker == true) ||
 			out["plan_team_batch"] != (marker == true) || out["debian_release_batch"] != (marker == true) ||
-			out["debian_release_k1_setup"] != (marker == true) {
+			out["debian_release_k1_setup"] != (marker == true) || out["debian_release_k1_login"] != (marker == true) ||
+			out["debian_release_k1_desktop"] != (marker == true) || out["debian_release_k1_pinyin"] != (marker == true) {
 			t.Fatalf("marker %v gave %v, err %v", marker, out, err)
 		}
 	}

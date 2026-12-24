@@ -290,6 +290,7 @@ func (r *registration) judge(c, result Object, d *stationagent.DesktopTurn, read
 	} else if !ready || result["verdict"] == "PASS" && !acknowledged(c, d.Events) {
 		result["verdict"], result["answer"] = "INCONCLUSIVE", "缺少已确认的图形输入或桌面清理回执"
 	}
+	delete(result, "pinyin_input_confirmed")
 	delete(result, "volume_comparison")
 	if c["volume_comparison"] == true {
 		ev := d.VolumeEvidence()
@@ -348,7 +349,17 @@ func (r *registration) judge(c, result Object, d *stationagent.DesktopTurn, read
 			}
 		}
 	}
-	return r.saveObservations(str(c, "id"), result, d.IntermediateScreenshots)
+	if e := r.saveObservations(str(c, "id"), result, d.IntermediateScreenshots); e != nil {
+		return e
+	}
+	if c["pinyin_step"] != nil {
+		if ready && d.PinyinInputConfirmed(integer(c["pinyin_step"])) {
+			result["pinyin_input_confirmed"] = true
+		} else if result["verdict"] == "PASS" {
+			result["verdict"], result["answer"] = "INCONCLUSIVE", "未核实本步拼音操作的原始按键、回执或前后画面"
+		}
+	}
+	return nil
 }
 
 func (r *execution) runCase(ctx context.Context, b *Backend, store *stationagent.Chats, model *Model, c Object, session string) (Object, error) {
@@ -358,7 +369,16 @@ func (r *execution) runCase(ctx context.Context, b *Backend, store *stationagent
 	}
 	d := b.newDesktop(str(r.board, "serial"), str(c, "desktop"), session, true, obj(c, "input_limits"))
 	d.CompareFirstInput = obj(r.record, "team_case") != nil && c["session"] == "desktop"
-	if c["volume_comparison"] == true {
+	message := str(c, "steps")
+	if c["pinyin_step"] != nil {
+		parent := r.teamDesktop
+		if r.login != nil {
+			parent = r.login.desktop
+		}
+		step := integer(c["pinyin_step"])
+		e = d.BindPinyinStep(parent, step)
+		message = pinyinInstructions(step) + "\n" + message
+	} else if c["volume_comparison"] == true {
 		d.CompareFirstInput = false
 		if r.login == nil {
 			return nil, problem(409, "无法核对音量用例的登录会话")
@@ -381,7 +401,7 @@ func (r *execution) runCase(ctx context.Context, b *Backend, store *stationagent
 	}
 	var result Object
 	if e == nil {
-		result, e = model.Run(ctx, str(c, "steps"), str(c, "assertion"), d, store, turn)
+		result, e = model.Run(ctx, message, str(c, "assertion"), d, store, turn)
 	}
 	if e != nil {
 		result = turnFailure(e)
@@ -402,7 +422,7 @@ func (r *execution) runCase(ctx context.Context, b *Backend, store *stationagent
 		result["desktop_connection"] = d.Connection
 	}
 	ready := (session != "" || result["desktop_cleanup_confirmed"] == true) && !d.InputUnconfirmed
-	if c["volume_comparison"] == true || c["video_comparison"] == true {
+	if c["pinyin_step"] != nil || c["volume_comparison"] == true || c["video_comparison"] == true {
 		ready = ready && e == nil
 		if ready && r.login != nil {
 			if check := r.login.current("no"); check != nil {

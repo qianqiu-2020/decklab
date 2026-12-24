@@ -93,6 +93,14 @@ func bindTeamEnvironment(stage string, definition Object, steps, catalogue []Obj
 		if target != "desktop" || camera {
 			return problem(400, "普通团队图形用例需要已登录桌面，请核对用例前置条件")
 		}
+		if stationcases.IsPinyin(fmt.Sprintf("TX-%d", integer(definition["id"])), str(definition, "code"), str(definition, "visual_sha256")) {
+			if len(steps) != 10 {
+				return problem(409, "请核对拼音专项的十个原步骤")
+			}
+			for i, step := range steps {
+				step["pinyin_step"] = i + 1
+			}
+		}
 		return nil
 	}
 	profile := find(catalogue, ref)

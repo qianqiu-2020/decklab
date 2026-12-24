@@ -120,7 +120,7 @@ func (s *Server) casePlan(w http.ResponseWriter, r *http.Request, c *invocation)
 	}
 	var index *stationcases.ReleaseIndex
 	if slices.ContainsFunc(expanded.Steps, func(step stationapi.CaseStep) bool {
-		return step.Kind == "titanx" || step.Kind == "visual" && step.Stage == "team-setup"
+		return step.Kind == "titanx" || step.Kind == "visual" && stationcases.K1VisualSuite(step) != ""
 	}) {
 		index, err = stationcases.InstalledReleaseIndex(s.cfg.Agent.Base, s.cfg.Agent.Root)
 		if err != nil {

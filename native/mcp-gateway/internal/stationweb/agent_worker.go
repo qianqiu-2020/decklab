@@ -270,6 +270,10 @@ func (s *Server) agentIdle() bool {
 // Older workers accept extra JSON properties on a run. Use a private path
 // they reject so a rolling upgrade cannot silently use the saved network.
 const usbVisualRun = "/internal/visual-case-run-usb"
+
+// Fail closed on an old worker which would otherwise ignore the new
+// private board and release fields on an ordinary login sequence.
+const releaseLoginRun = "/internal/visual-case-run-release-login"
 const sequenceVisualRun = "/internal/visual-case-run-sequence"
 const sequenceHeader = "X-DeckLab-Plan-Login"
 const setupVisualRun = "/internal/visual-case-run-setup"
@@ -297,9 +301,11 @@ func (s *Server) agentPrivate(w http.ResponseWriter, r *http.Request) {
 		}
 		r = r.WithContext(stationcases.WithSetupBinding(r.Context(), link))
 		r.URL.Path = "/api/visual-case-run"
-	} else if r.Method == http.MethodPost && r.URL.Path == sequenceVisualRun {
+	} else if r.Method == http.MethodPost && (r.URL.Path == sequenceVisualRun || r.URL.Path == releaseLoginRun) {
 		var link stationcases.LoginSequence
-		if len(r.Header.Values(sequenceHeader)) != 1 || json.Unmarshal([]byte(r.Header.Get(sequenceHeader)), &link) != nil {
+		if len(r.Header.Values(sequenceHeader)) != 1 || len(r.Header.Values(setupHeader)) != 0 ||
+			json.Unmarshal([]byte(r.Header.Get(sequenceHeader)), &link) != nil ||
+			(link.Release != nil) != (r.URL.Path == releaseLoginRun) || link.Release != nil && !link.ValidRelease() {
 			failure(w, 400, "缺少计划桌面交接信息", "")
 			return
 		}
@@ -425,7 +431,7 @@ func (s *Server) agentProxy(w http.ResponseWriter, r *http.Request, p principal)
 			failure(w, 400, "图形用例请求无效", "")
 			return
 		}
-		_, linked := stationcases.PlanLogin(ctx)
+		sequence, linked := stationcases.PlanLogin(ctx)
 		if link, setup := stationcases.PlanSetup(ctx); setup {
 			if linked || !link.Valid() || data["desktop_transport"] != "usb" || data["stage"] != "team-setup" {
 				failure(w, 409, "首次设置计划与桌面请求不一致", "")
@@ -434,6 +440,12 @@ func (s *Server) agentProxy(w http.ResponseWriter, r *http.Request, p principal)
 			// An older worker must reject the transfer instead of treating it
 			// as a regular USB run without the plan's project and board checks.
 			path = setupVisualRun
+		} else if linked && sequence.Release != nil {
+			if !sequence.ValidRelease() || data["desktop_transport"] != "usb" || data["stage"] != sequence.Release.Stage() {
+				failure(w, 409, "登录计划与桌面请求不一致", "")
+				return
+			}
+			path = releaseLoginRun
 		} else if linked {
 			path = sequenceVisualRun
 		} else if has(data, "desktop_transport") {
@@ -449,7 +461,7 @@ func (s *Server) agentProxy(w http.ResponseWriter, r *http.Request, p principal)
 		link, _ := stationcases.PlanSetup(ctx)
 		encoded, _ := json.Marshal(link)
 		req.Header.Set(setupHeader, string(encoded))
-	} else if path == sequenceVisualRun {
+	} else if path == sequenceVisualRun || path == releaseLoginRun {
 		link, _ := stationcases.PlanLogin(ctx)
 		encoded, _ := json.Marshal(link)
 		req.Header.Set(sequenceHeader, string(encoded))

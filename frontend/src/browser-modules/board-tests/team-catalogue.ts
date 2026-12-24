@@ -24,6 +24,7 @@ export interface Entry extends Environment {
   execution_mode?: string;
   visual_sha256?: string;
   reviewed?: boolean;
+  desktop_usb_available?: boolean;
   desktop_access?: 'allowed' | 'disabled' | 'unconfigured';
   personal?: boolean;
   target?: string;
@@ -46,6 +47,7 @@ export function teamRoundLimit(item: Entry) {
 export type ReceiptKind = 'serial-command' | 'ssh-command' | 'adb-command';
 export interface Receipt {id: string; round?: number; exit_code?: number; state: string; command_id?: string}
 export interface Details {
+  configured?: boolean;
   case: Entry & {runnable?: boolean; prerequisite?: string; steps: {command?: string; expected?: string}[]};
   mapped?: boolean;
 }

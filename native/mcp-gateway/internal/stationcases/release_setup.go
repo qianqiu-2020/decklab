@@ -22,7 +22,7 @@ const setupApproval = "308aa17544ca5b32a302238a0ca7cc4053336fd3238bae214f66b41b5
 
 var errSetup = errors.New("请核对首次设置原目录、实板型号、个人设备、已评审项目及 USB 桌面授权")
 
-type setupPin struct {
+type visualPin struct {
 	profile           string
 	ref               ReleaseReference
 	command, expected string
@@ -42,11 +42,12 @@ func CatalogueIndex(doc object, profiles []object, root string) (*ReleaseIndex, 
 	bundle, e := readCatalogue(root, root)
 	if e == nil && reflect.DeepEqual(bundle, doc) {
 		idx.setup = approvedSetup(doc, setupApproval)
+		idx.login = approvedLogin(doc, loginGroups)
 	}
 	return idx, nil
 }
 
-func approvedSetup(doc object, approval string) []setupPin {
+func approvedSetup(doc object, approval string) []visualPin {
 	raw, _ := doc["release_plan"].(object)
 	checks, e := objects(raw["checks"])
 	profiles, pe := objects(doc["gui_checks"])
@@ -59,14 +60,14 @@ func approvedSetup(doc object, approval string) []setupPin {
 	if err != nil || len(checks) != 4 || len(profiles) != 4 || fmt.Sprintf("%x", sha256.Sum256(content)) != approval {
 		return nil
 	}
-	pins := make([]setupPin, len(checks))
+	pins := make([]visualPin, len(checks))
 	for i, c := range checks {
 		ref, _ := c["both"].(object)
 		p := profiles[i]
 		if ref["target"] != "desktop" || c["id"] != p["id"] {
 			return nil
 		}
-		pins[i] = setupPin{profile: str(c["id"]), ref: ReleaseReference{ID: str(ref["id"]), Code: str(ref["code"]), SHA: str(ref["sha256"]), Target: "desktop"}, command: str(p["steps"]), expected: str(p["assertion"])}
+		pins[i] = visualPin{profile: str(c["id"]), ref: ReleaseReference{ID: str(ref["id"]), Code: str(ref["code"]), SHA: str(ref["sha256"]), Target: "desktop"}, command: str(p["steps"]), expected: str(p["assertion"])}
 	}
 	return pins
 }
@@ -85,7 +86,7 @@ func (idx *ReleaseIndex) SetupSelection(ids []string) bool {
 	return true
 }
 
-func setupObjects(v any) ([]object, error) {
+func visualObjects(v any) ([]object, error) {
 	if rows, ok := v.([]object); ok {
 		return rows, nil
 	}
@@ -98,7 +99,7 @@ func VisualNeedsBinding(chip string, item object) bool {
 	if !RequiresDebian(item, str(item["project"])) {
 		return false
 	}
-	options, err := setupObjects(item["projects"])
+	options, err := visualObjects(item["projects"])
 	if err != nil || chip == "" || item["projects_explicit"] != true {
 		return true
 	}
@@ -112,32 +113,49 @@ func VisualNeedsBinding(chip string, item object) bool {
 
 // Check the same live, effective definition at template generation, at
 // admission and on the executor's final load. No default project or draft.
-func (idx *ReleaseIndex) K1SetupMember(step PlanStep, item object) (string, error) {
+func checkedVisualSteps(step PlanStep, item object) []object {
 	switch item["review_status"] {
 	case json.Number("2"), int64(2), 2, float64(2):
 	default:
-		return "", errSetup
+		return nil
 	}
-	if !idx.HasK1Setup() || step.Kind != "visual" || step.Stage != "team-setup" || step.DesktopTransport != "usb" ||
+	if step.Kind != "visual" || step.DesktopTransport != "usb" ||
 		!releaseHash.MatchString(step.Catalog) || item["personal"] != true || item["projects_explicit"] != true || item["project"] != "K3" ||
 		item["runnable"] != true || item["reviewed"] != true ||
 		item["target"] != "desktop" || item["execution_mode"] != "ai_visual" || item["desktop_access"] != "allowed" || item["desktop_usb_available"] != true ||
 		item["required_system"] != "debian" || item["required_desktop"] != "gnome" || !planLabel(str(item["device_code"]), 256) ||
 		item["device_state"] != "idle" {
-		return "", errSetup
+		return nil
 	}
-	projects, err := setupObjects(item["projects"])
-	steps, e := setupObjects(item["steps"])
-	if err != nil || len(projects) != 1 || projects[0]["code"] != "K3" || e != nil || len(steps) != 1 {
-		return "", errSetup
+	projects, err := visualObjects(item["projects"])
+	steps, e := visualObjects(item["steps"])
+	if err != nil || len(projects) != 1 || projects[0]["code"] != "K3" || e != nil || len(steps) == 0 {
+		return nil
 	}
+	return steps
+}
+
+func (pin visualPin) matches(step PlanStep, item object, steps []object) bool {
+	ref := pin.ref
 	pre := str(item["prerequisite"])
+	if len(steps) == 0 || step.CaseID != "TX-"+ref.ID || step.CaseCode != ref.Code || step.VisualSHA != ref.SHA ||
+		fmt.Sprint(item["id"]) != ref.ID || item["code"] != ref.Code || item["visual_sha256"] != ref.SHA ||
+		VisualDigest(ref.Code, str(item["name"]), pre, steps) != ref.SHA {
+		return false
+	}
+	if pin.profile == PinyinCheck {
+		return len(steps) == 10 && VisualProfile(pre) == ""
+	}
+	return len(steps) == 1 && VisualProfile(pre) == pin.profile && steps[0]["command"] == pin.command && steps[0]["expected"] == pin.expected
+}
+
+func (idx *ReleaseIndex) K1SetupMember(step PlanStep, item object) (string, error) {
+	if !idx.HasK1Setup() || step.Stage != "team-setup" {
+		return "", errSetup
+	}
+	steps := checkedVisualSteps(step, item)
 	for _, pin := range idx.setup {
-		ref := pin.ref
-		if step.CaseID == "TX-"+ref.ID && step.CaseCode == ref.Code && step.VisualSHA == ref.SHA &&
-			fmt.Sprint(item["id"]) == ref.ID && item["code"] == ref.Code && item["visual_sha256"] == ref.SHA &&
-			VisualProfile(pre) == pin.profile && steps[0]["command"] == pin.command && steps[0]["expected"] == pin.expected &&
-			VisualDigest(ref.Code, str(item["name"]), pre, steps) == ref.SHA {
+		if pin.matches(step, item, steps) {
 			return pin.profile, nil
 		}
 	}

@@ -137,7 +137,7 @@ func (r *planRun) checkpoint(state, outcome, message string) error {
 	progress := Object{"phase": "case-plan", "done": r.done, "total": r.steps, "step": len(r.report), "degraded": r.degraded}
 	if r.row != nil {
 		progress["name"] = r.row["name"]
-		for _, key := range []string{"dispatch_check", "directory_retries", "completed_rounds", "total_rounds", "platform_task_id", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session"} {
+		for _, key := range []string{"dispatch_check", "directory_retries", "completed_rounds", "total_rounds", "platform_task_id", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "pinyin_input_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session"} {
 			if value := r.row[key]; value != nil {
 				progress[key] = value
 			}
@@ -620,12 +620,13 @@ func (r *planRun) visual(step CaseStep) error {
 	}
 	ctx := r.ctx
 	link := stationcases.LoginSequence{Plan: r.id, Step: r.done + 1, Previous: r.previousVisual, Handoff: str(r.row, "session_handoff")}
-	setup := str(r.row, "release_check") != ""
+	profile := str(r.row, "release_check")
+	shared, setup := profile != "", profile != "" && step.Stage == "team-setup"
 	boot := ""
+	if shared && (step.DesktopTransport != "usb" || !receiptID.MatchString(r.id) || r.row["chip"] != "K1" || r.row["project"] != "K3" || str(r.row, "device_code") == "") {
+		return visualSelectionError(stationcases.K1VisualSuite(step))
+	}
 	if setup {
-		if step.Stage != "team-setup" || step.DesktopTransport != "usb" || !receiptID.MatchString(r.id) || r.row["chip"] != "K1" || r.row["project"] != "K3" || str(r.row, "device_code") == "" {
-			return errSetupSelection
-		}
 		if r.done > 0 && r.report[r.done-1]["stage"] == "team-setup" {
 			prev := r.report[r.done-1]
 			connection := obj(prev, "desktop_connection")
@@ -635,8 +636,28 @@ func (r *planRun) visual(step CaseStep) error {
 			boot = str(connection, "boot_id")
 		}
 		ctx = stationcases.WithSetupBinding(ctx, stationcases.SetupBinding{Plan: r.id, Step: r.done + 1, Key: r.board.Key, Serial: r.board.Serial, Connection: r.board.Connection, Device: str(r.row, "device_code"), Profile: str(r.row, "release_check"), Boot: boot})
+	} else if shared {
+		if link.Previous != "" {
+			if r.done < 1 {
+				return errLoginSelection
+			}
+			prev := r.report[r.done-1]
+			attempts, _ := prev["attempts"].([]Object)
+			connection := obj(prev, "desktop_connection")
+			boot = str(connection, "boot_id")
+			if prev["state"] != "completed" || prev["stage"] != step.Stage || prev["release_check"] != stationcases.K1LoginRule(profile).Previous ||
+				prev["device_code"] != r.row["device_code"] || prev["login_boot_id"] != boot || !verifiedUSB(connection) ||
+				prev["session_handoff_confirmed"] != true || prev["desktop_cleanup_confirmed"] != true || prev["lease_released"] != true ||
+				len(attempts) != 1 || attempts[0]["run_id"] != link.Previous || attempts[0]["status"] != "completed" {
+				return errLoginSelection
+			}
+		}
+		link.Release = &stationcases.LoginBinding{Key: r.board.Key, Serial: r.board.Serial, Connection: r.board.Connection, Device: str(r.row, "device_code"), Profile: profile, Boot: boot}
+		if !link.ValidRelease() || link.Release.Stage() != step.Stage {
+			return errLoginSelection
+		}
 	}
-	linked := link.Handoff != "" || link.Previous != ""
+	linked := link.Release != nil || link.Handoff != "" || link.Previous != ""
 	if linked {
 		if !stationcases.LoginStage(step.Stage) || !receiptID.MatchString(r.id) {
 			return errors.New("桌面交接与当前计划不符")
@@ -648,11 +669,11 @@ func (r *planRun) visual(step CaseStep) error {
 		return r.rejected(a, e)
 	}
 	for {
-		if setup {
+		if shared {
 			index, ok := number64(data, "plan_step")
 			if !ok || data["plan_task_id"] != r.id || index != int64(r.done+1) || data["release_check"] != r.row["release_check"] ||
 				data["chip"] != "K1" || data["project"] != "K3" || data["device_code"] != r.row["device_code"] || data["visual_sha256"] != step.VisualSHA ||
-				str(data, "previous_boot_id") != boot || data["login"] != nil {
+				str(data, "previous_boot_id") != boot || setup && data["login"] != nil {
 				return r.unknown(a)
 			}
 		}
@@ -703,12 +724,26 @@ func (r *planRun) visual(step CaseStep) error {
 			r.row[key] = value
 		}
 	}
+	pinyin := stationcases.IsPinyin(step.CaseID, str(args, "case_code"), step.VisualSHA)
+	if (link.Release != nil || pinyin) && data["lease_released"] == true && !stationcases.MatchingVisualRelease(r.board.Serial, obj(data, "lease"), obj(data, "released_lease")) {
+		r.row["lease_released"] = false
+		return r.unknown(a)
+	}
 	if data["lease_released"] != true || data["desktop_cleanup_confirmed"] != true || data["state"] == "interrupted" {
 		return r.unknown(a)
 	}
 	results := list(data, "results")
 	if data["state"] != "completed" || len(results) == 0 || data["error"] != nil || strings.HasPrefix(step.Stage, "team-") && data["team_verdict"] != "PASS" {
 		return errors.New("桌面步骤未通过，请查看 AI 执行记录")
+	}
+	if pinyin {
+		if data["pinyin_input_confirmed"] != true || !stationcases.PinyinReceipts(data) {
+			return r.unknown(a)
+		}
+		r.row["pinyin_input_confirmed"] = true
+	}
+	if link.Release != nil && !stationcases.VerifiedLoginResults(data, step.CaseID, profile, str(obj(data, "desktop_connection"), "boot_id")) {
+		return r.unknown(a)
 	}
 	if setup && !verifiedSetupResult(data, step, boot) {
 		return r.unknown(a)
@@ -798,7 +833,7 @@ func verifiedPlanLogin(login Object, link stationcases.LoginSequence, report []O
 	case "lock":
 		return prev["login_session"] != nil && prev["login_session"] == row["login_session"]
 	case "logout":
-		return prev["login_session"] != nil && prev["login_session"] != row["login_session"]
+		return str(prev, "login_session") != "" && str(row, "login_session") != "" && prev["login_session"] != row["login_session"]
 	case "verify-empty":
 		return prev["login_session"] == nil
 	}

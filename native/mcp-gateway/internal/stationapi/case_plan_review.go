@@ -190,7 +190,7 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 		return r, err
 	}
 	model := str(obj(a.Row, "info"), "model")
-	setup := setupReview{index: idx}
+	shared := sharedVisualReview{index: idx}
 	batchDevice := ""
 	calls := 0
 	for i, step := range plan.Steps {
@@ -217,6 +217,10 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 			}
 			if strings.HasPrefix(step.Stage, "team-") {
 				row, err = s.planReference(ctx, a, step)
+				// case_code is optional on hand-written steps. Use the reviewed definition.
+				if err == nil && stationcases.IsPinyin(step.CaseID, str(row, "code"), step.VisualSHA) && visual["pinyin_input_supported"] != true {
+					return r, fmt.Errorf("第 %d 步需要支持拼音逐键核验的执行器", i+1)
+				}
 				if id := stationcases.VisualProfile(str(row, "prerequisite")); id != "" {
 					profile = byID(list(visual, "cases"), id)
 				}
@@ -336,18 +340,15 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 		case "visual":
 			summary["target"], summary["stage"] = "desktop", step.Stage
 			if strings.HasPrefix(step.Stage, "team-") && stationcases.VisualNeedsBinding(stationcases.BoardChip(model), row) {
-				if profile["required_system"] != "debian" || profile["session"] != "setup" || profile["custom"] == true || visual["debian_release_k1_setup"] != true {
-					return r, errSetupSelection
-				}
-				id, e := setup.member(a, step, row)
+				id, e := shared.member(a, step, row)
 				if e != nil {
 					return r, fmt.Errorf("第 %d 步，%w", i+1, e)
 				}
-				if id != profile["id"] || releaseDevice != "" && releaseDevice != setup.device {
-					return r, errSetupSelection
+				if !validSharedProfile(id, shared.suite, visual, account) || releaseDevice != "" && releaseDevice != shared.device {
+					return r, visualSelectionError(shared.suite)
 				}
-				releaseDevice = setup.device
-				summary["release_check"], summary["chip"], summary["device_code"] = id, "K1", setup.device
+				releaseDevice = shared.device
+				summary["release_check"], summary["chip"], summary["device_code"] = id, "K1", shared.device
 			}
 			if profile["required_system"] == "debian" {
 				summary["required_system"], summary["required_desktop"] = "debian", "gnome"
@@ -370,5 +371,5 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 		}
 		r.Items = append(r.Items, summary)
 	}
-	return r, setup.validate(plan, r)
+	return r, shared.validate(plan, r)
 }

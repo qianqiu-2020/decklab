@@ -44,6 +44,7 @@ export interface Dispatch {
   started:number; finished?:number; http_status?:number; exit_code?:number; purpose?:string; matched?:boolean;
 }
 export interface Report extends Summary {
+  pinyin_input_confirmed?:boolean;
   platform_created?:boolean; task_case_id?:number; job_id?:string;
   temporary_stopped?:boolean; upload_task_id?:string; upload_lease_generation?:number; upload_reservation_id?:string;
   exit_code?:number;

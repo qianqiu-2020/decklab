@@ -3,7 +3,10 @@ import {requestID,type Target} from './station-runs';
 import {taskError,type createClient} from '../tasks/client';
 import {confirmedGroups,joinPrevious,channelName,conditionText,handoffText,matchesUpload,temporaryLabel,validHandoff,localStep,readPlan,routeText,routes,sameBoard,sameStep,stageName,stepChannels,stepName,usbDesktopStage,
   type Channel,type Image,type Plan,type Preview,type Run,type Step,type Summary} from './case-plan-model';
-import {aging,graphical,suites,exclusions,k1Setup,releaseRequest,checkedTemplate,confirmedSetup,type ReleaseCheck,type TemplateForm,type TemplateResponse} from './release-template';
+import {aging,graphical,suites,exclusions,k1Group,hasPinyin,withPinyin,releaseRequest,checkedTemplate,confirmedVisual,
+  type ReleaseCatalogue,type ReleaseCheck,type TemplateDraft,type TemplateForm,type TemplateResponse} from './release-template';
+import {pinyin,pinyinStep,pinyinUnavailable} from './pinyin';
+import type {Details} from './team-catalogue';
 import type {Case} from './local-definition';
 import type {BoardTask} from './run-model';
 import {createPlanReport} from './case-plan-report';
@@ -28,7 +31,7 @@ interface Options {
 interface Check {board:Target; preview?:Preview; error?:string}
 type Panel='template'|'add'|'json'|'review'|'policy'|'';
 interface Graphical {id:string; title:string; session:string; camera_test_card?:boolean}
-interface Catalog {cases:Graphical[]; revision:string;debian_release_template?:boolean;debian_release_k1_setup?:boolean;release_checks?:ReleaseCheck[]}
+interface Catalog extends ReleaseCatalogue {cases:Graphical[]}
 
 function identity({key,serial,connection_id}:Target) {return {key,serial,connection_id};}
 function blank():Plan {return {name:'新建测试计划',steps:[]};}
@@ -77,12 +80,12 @@ export function createPlans(o:Options) {
   const host=o.byId('case-plan-editor');
   const report=createPlanReport({...o,host:o.byId('case-plan-report'),visible:()=>o.visible('report'),use:load});
   let plan=blank(), saved:Plan[]=[], scope='', selected:Target[]=[];
-  let composition:(Pick<Case,'id'|'revision'> & {draft:Plan;dirty:boolean;template?:TemplateResponse})|undefined;
+  let composition:(Pick<Case,'id'|'revision'> & {draft:Plan;dirty:boolean;template?:TemplateDraft})|undefined;
   let reviews:Check[]=[], latest:Run[]=[];
   let editing=-1, panel:Panel='', message='', json='', pending=false, confirmed=false, dirty=false;
   let generation=0, editorKey=0;
   const form:TemplateForm={chip:'',suite:'release',rounds:500,verify:'',check:'',usb:true};
-  let template:TemplateResponse|undefined,checks:ReleaseCheck[]=[];
+  let template:TemplateDraft|undefined,checks:ReleaseCheck[]=[];
   let cases:Case[]=[], visual:Catalog|undefined, images:Image[]=[];
   const titles=new Map<string,string>();
   const title=(s:Step)=>titles.get(s.case_id || s.artifact_id || '') || stepName(s);
@@ -300,8 +303,14 @@ export function createPlans(o:Options) {
     const batch=selected.map((board):Check=>({board}));
     reviews=batch;
     paint();
+    const fresh=plan.steps.some(pinyinStep)
+      ? request<Catalog>('/api/visual-case-catalog') : undefined;
     await Promise.all(batch.map(async row=>{
       try {
+        const cat=fresh && await fresh;
+        if (gen!==generation || !o.visible('plan')) return;
+        if (fresh && (cat?.pinyin_input_supported!==true || template?.pinyinDevice && !hasPinyin(template,cat)))
+          throw new Error(pinyinUnavailable);
         const data=await request<Preview>('/api/case-plans',{...identity(row.board),action:'preview',plan});
         const library=plan.steps.some(step=>step.kind==='mixed') ?
           (await o.catalog<{cases:Case[]}>('/api/board-test-cases')).cases : [];
@@ -309,7 +318,7 @@ export function createPlans(o:Options) {
         if (!sameBoard(data,row.board) || !data.review || data.steps?.length!==flat.length ||
             data.writes_disk!==plan.steps.some(s=>s.kind==='flash')) throw new Error('缺少当前板卡的完整预检结果。');
         if (!confirmedGroups(plan,data)) throw new Error('预检中的合批步骤、设备或项目不匹配。请核对工位版本和计划。');
-        if (!confirmedSetup(template,data)) throw new Error('首次设置的板卡、项目或步骤与草稿不一致，请重新生成。');
+        if (!confirmedVisual(template,plan,data,cat)) throw new Error('图形检查的板卡、项目、步骤或会话交接与草稿不一致，请重新生成。');
         flat.forEach((step,i)=>{
           const info=data.steps[i];
           if (!matchesUpload(flat,i,info)) throw new Error('第 '+(i+1)+' 步的临时文件、脚本或清理范围与计划不一致。');
@@ -372,18 +381,28 @@ export function createPlans(o:Options) {
       empty && h('option',{value:''},empty),items.map(([k,v])=>h('option',{key:k,value:k},v))));
   }
   async function generateTemplate() {
-    if (pending || composition || selected.length!==1 || !form.chip || panel!=='template') return;
+    if (pending || composition || selected.length!==1 || !form.chip || panel!=='template' || !visual) return;
     if (dirty && !window.confirm('用生成的发版步骤替换当前未保存的计划？')) return;
     const gen=++generation,board=selected[0];
     pending=true;message='正在逐项核对编号、项目和内容版本…';paint();
     try {
-      const enabled=visual?.debian_release_k1_setup===true;
-      const options=releaseRequest(form,cases,enabled);
+      const cat=visual,options=releaseRequest(form,cases,cat),extra=form.check===pinyin.id;
       const result=await request<TemplateResponse>('/api/case-plans',{...identity(board),action:'template',template:options});
       if (gen!==generation || !o.visible('plan')) return;
-      if (!selected.some(b=>sameBoard(b,board)) || !o.boards().some(b=>sameBoard(b,board))) throw new Error('板卡连接已变化，请重新选择。');
-      plan=checkedTemplate(result,board,options,checks,enabled);
-      change();editorKey++;editing=-1;panel='';template=result;
+      const current=()=>selected.length===1 && sameBoard(selected[0],board) && o.boards().some(b=>sameBoard(b,board));
+      if (!current()) throw new Error('板卡连接已变化，请重新选择。');
+      const draft=checkedTemplate(result,board,options,checks,cat);
+      let chosen:TemplateDraft=result;
+      if (extra) {
+        const query=new URLSearchParams({...identity(board),view:'detail',id:pinyin.id.slice(3),case_code:pinyin.code});
+        const data=await request<Details>('/api/team-test-cases?'+query);
+        if (gen!==generation || !o.visible('plan')) return;
+        if (!current()) throw new Error('板卡连接已变化，请重新选择。');
+        chosen={...result,...withPinyin(draft,cat.revision,data)};
+        titles.set(pinyin.id,data.case.name);
+      }
+      plan=chosen.plan;
+      change();editorKey++;editing=-1;panel='';template=chosen;
       for (const item of result.coverage.selected) titles.set(plan.steps[item.step-1].case_id!,item.title);
     } catch(e) {
       if (gen!==generation || !o.visible('plan')) return;
@@ -393,12 +412,15 @@ export function createPlans(o:Options) {
   }
   function templatePanel() {
     const scripts=cases.filter(c=>c.kind==='shell' && c.target!=='pc' && c.revision);
-    const ready=visual?.debian_release_template && checks.length;
+    const ready=visual?.debian_release_template===true && checks.length;
     const choices=checks.filter(c=>c.mode===(form.suite==='smoke'?'titanx':form.suite) &&
       (graphical(form.suite)||form.suite==='smoke'));
-    const setup=k1Setup(form,visual?.debian_release_k1_setup===true);
-    const options=choices.filter(c=>!setup || c.id!=='GUI-01').map(c=>[c.id,c.title+' · '+c.id+(setup?' · 仅限本板项目':'')]);
+    const group=k1Group(form,visual),setup=group && form.suite==='setup',interactive=group && !setup;
+    const extra=hasPinyin(form,visual);
+    const options=choices.filter(c=>!setup || c.id!=='GUI-01').map(c=>[c.id,c.title+' · '+c.id+(group?' · 仅限本板项目':'')]);
     if (setup) options.unshift(['setup-all','完整首次设置检查 · 4 项，含交互']);
+    if (interactive) options.unshift([form.suite+'-all',form.suite==='login'?'完整登录检查 · 4 项':'完整桌面检查 · 14 项']);
+    if (extra) options.push([pinyin.id,'拼音专项 · TX-4931 · 仅 USB']);
     return h('div',{class:'plan-step-config'},
       h('div',{class:'case-title'},h('strong',null,'Debian 发版自测'),entry('关闭',()=>togglePanel('template'))),
       !ready ? h('p',{class:'log-note'},visual ? '当前工位未提供有效的 Debian 发版清单，请核对安装版本。' : '需要读取工位的发版清单。') :
@@ -407,7 +429,8 @@ export function createPlans(o:Options) {
         h('div',{class:'plan-fields plan-template-fields'},
           chooser('芯片与板载存储',[['K1','K1 · eMMC'],['K3','K3 · UFS']],form.chip,v=>{form.chip=v;form.check='';}),
           chooser('测试阶段',suites,form.suite,v=>{form.suite=v;form.check='';},''),
-          !!choices.length && chooser('检查范围',options,form.check,v=>form.check=v,setup?'只观察首屏 · GUI-01':'本阶段全部可用项'),
+          !!options.length && chooser('检查范围',options,form.check,v=>form.check=v,
+            setup?'只观察首屏 · GUI-01':interactive?'请选择检查范围':extra?'仅系统与版本核对':'本阶段全部可用项'),
           aging(form.suite) && field('每项老化轮数',h('input',{type:'number',min:1,max:500,value:form.rounds,disabled:pending,
             onChange:(e:import('preact').TargetedEvent<HTMLInputElement>)=>{
               form.rounds=Math.min(500,Math.max(1,Math.floor(e.currentTarget.valueAsNumber || 1)));
@@ -417,14 +440,18 @@ export function createPlans(o:Options) {
           chooser('候选核版 · 板端 ADB',scripts.map(c=>[c.id,c.name+' · v'+c.revision]),form.verify,v=>form.verify=v,'仅核对 Debian 系统标识')),
         form.suite==='local-desktop' && h('p',null,'本机补充检查仅使用 USB 桌面，需要已配置的专用账号。'),
         setup && h('p',null,'K1 可通过 USB 使用 K3 项目的首屏观察或完整四项。完整检查会操作辅助功能菜单和语言搜索框。'),
+        interactive && h('p',null,'K1 复用 K3 项目时请选择完整检查。需要专用账号和 USB 桌面，开始前请退出已有图形会话。'),
+        extra && form.check===pinyin.id && h('p',null,'系统检查后用专用账号登录，再按原顺序执行 K3 项目的 10 步拼音检查。'),
         !form.verify && h('p',{class:'plan-warn'},'未选核版脚本，无法核对具体候选镜像、固件和包清单。'),
         selected.length!==1 && h('small',null,'请先选择一块已识别板卡。'),
-        entry('生成计划草稿',()=>void generateTemplate(),selected.length!==1 || !form.chip,'pri')));
+        entry('生成计划草稿',()=>void generateTemplate(),selected.length!==1 || !form.chip || !!interactive && !form.check,'pri')));
   }
-  function coveragePanel(c:TemplateResponse['coverage']) {
+  function coveragePanel({coverage:c,pinyinDevice,chip}:TemplateDraft) {
     const names=new Map(checks.map(x=>[x.id,x.title]));
     return h('details',{class:'plan-step-config'},
-      h('summary',null,'发版清单 · 已选 ',c.selected.length,' 项 / ',c.catalogue_count,' 项 · ',c.verify_case?'含候选核版脚本':'未选候选核版脚本'),
+      h('summary',null,pinyinDevice?'系统检查和清单外拼音专项 · TX-4931':['发版清单 · 已选 ',c.selected.length,' 项 / ',c.catalogue_count,' 项'],
+        ' · ',c.verify_case?'含候选核版脚本':'未选候选核版脚本'),
+      pinyinDevice && h('div',null,chip,' · ',pinyinDevice,' · K3 · ',pinyin.id),
       h('p',null,'以下为生成时的选项，执行结果以任务回执为准。'),
       c.selected.map(row=>h('div',{key:row.id},'第 ',row.step,' 步 · ',row.title,row.project && ' · '+row.project,
         row.requires && h('span',{class:'plan-warn'},' · 需提前准备 ',row.requires))),
@@ -588,7 +615,7 @@ export function createPlans(o:Options) {
             info.session_handoff && !preview.steps[i-1]?.session_handoff && h('small',null,'连续登录开始前须退出已有图形用户会话。'),
             info.code && h('small',null,'用例编号 ',info.code),
             info.project && h('small',null,'所属项目 ',info.project),
-            info.stage==='team-setup' && info.chip && h('small',null,info.chip,' · ',info.device_code,' · ',info.release_check),
+            s.kind==='visual' && info.chip && h('small',null,info.chip,' · ',info.device_code,' · ',info.release_check),
             s.kind==='titanx' && s.script_sha256 && h('small',{class:'plan-warn'},'脚本将在上位机运行，可以访问执行器账号的文件。'),
             (s.script_sha256||info.script_sha256||s.visual_sha256||s.catalogue_revision) && h('small',null,'SHA-256 ',s.script_sha256 || info.script_sha256 || s.visual_sha256 || s.catalogue_revision),
             [info.image,info.firmware].map((file,k)=>file && h('small',{key:k},k?'固件 ':'系统 ',file.name,' · SHA-256 ',file.sha256)),
@@ -635,7 +662,7 @@ export function createPlans(o:Options) {
               h('strong',null,'通路按步骤选择'),
               h('small',null,'独立命令默认 ADB → SSH → 串口。可固定通路，也可在确认未下发时自动换路。'))),
             panel==='template' && templatePanel(),
-            template && panel!=='template' && coveragePanel(template.coverage),
+            template && panel!=='template' && coveragePanel(template),
             panel==='add' && adder(),
             panel==='policy' && h('div',{class:'plan-step-config'},h('div',{class:'case-title'},h('strong',null,'统一调整通路'),entry('完成',()=>togglePanel('policy'))),policy(steps,true)),
             panel==='json' && jsonPanel(),

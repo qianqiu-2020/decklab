@@ -171,7 +171,7 @@ func TestAgentWorkerTLSAndPrincipalMatrix(t *testing.T) {
 	body := agentBody(object{"stage": "team-setup", "desktop_transport": "usb"})
 	for _, token := range []string{owner, maintainer, all} {
 		catalogue := output(t, call(t, s, bearer(request("/api/visual-case-catalog", ""), token), 200))
-		if catalogue["desktop_usb_supported"] != true || catalogue["session_handoff_supported"] != true {
+		if catalogue["desktop_usb_supported"] != true || catalogue["session_handoff_supported"] != true || catalogue["pinyin_input_supported"] != true || catalogue["debian_release_k1_login"] != false {
 			t.Fatal("unexpected USB capability", catalogue)
 		}
 		// A new worker must route the private path to visual board validation.
@@ -201,7 +201,12 @@ func TestAgentWorkerTLSAndPrincipalMatrix(t *testing.T) {
 	}
 	mixed := bearer(request("/api/visual-case-run", body), owner)
 	call(t, s, mixed.WithContext(stationcases.WithSetupBinding(ctx, setup)), 409)
-	if agentPath(usbVisualRun) || agentPath(sequenceVisualRun) || agentPath(setupVisualRun) {
+	pinyin := bearer(request("/api/visual-case-run", agentBody(object{"stage": "team-login-desktop", "desktop_transport": "usb"})), owner)
+	pin := stationcases.LoginSequence{Plan: strings.Repeat("e", 24), Step: 2, Release: &stationcases.LoginBinding{Profile: stationcases.PinyinCheck, Serial: "demo", Device: "demo:1", Connection: "current", Key: "sample"}}
+	if got := output(t, call(t, s, pinyin.WithContext(stationcases.WithLoginSequence(pinyin.Context(), pin)), 400)); got["error"] != "请选择在线板卡及当前连接" {
+		t.Fatal("private login did not reach worker", got)
+	}
+	if agentPath(usbVisualRun) || agentPath(sequenceVisualRun) || agentPath(setupVisualRun) || agentPath(releaseLoginRun) {
 		t.Fatal("private launch was added as a public route")
 	}
 	state := output(t, call(t, s, bearer(request("/api/device-agent", ""), owner), 200))
@@ -296,5 +301,58 @@ func TestAgentAdmissionAndRequestScope(t *testing.T) {
 	v := output(t, call(t, s, bearer(request("/api/device-agent/check", "{}"), s.admin()), 200))
 	if v["ready"] != false || v["runtime"] != "unconfigured" {
 		t.Fatal("unconfigured runtime")
+	}
+}
+
+func TestReleaseLoginWorkerCannotDowngrade(t *testing.T) {
+	binding := &stationcases.LoginBinding{Key: "demo", Serial: "sample", Device: "demo:3", Connection: "current", Profile: "GUI-27"}
+	link := stationcases.LoginSequence{Plan: strings.Repeat("e", 24), Step: 2, Handoff: "verify-empty", Release: binding}
+	for _, test := range []struct {
+		mode, route string
+		status      int
+	}{
+		{"normal", releaseLoginRun, 404},
+		{"injected", usbVisualRun, 404},
+		{"ambiguous", "", 409},
+		{"wrong-stage", "", 409},
+	} {
+		t.Run(test.mode, func(t *testing.T) {
+			s := &Server{}
+			calls := 0
+			s.cfg.Agent.link = &Link{origin: "https://worker.example.test", transport: backendFn(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if req.URL.Path != test.route || req.Header.Get(setupHeader) != "" {
+					t.Fatal(req.URL.Path)
+				}
+				var got stationcases.LoginSequence
+				if test.mode == "normal" {
+					if json.Unmarshal([]byte(req.Header.Get(sequenceHeader)), &got) != nil || !got.ValidRelease() || *got.Release != *binding || got.Plan != link.Plan {
+						t.Fatal("lost login binding")
+					}
+				} else if req.Header.Get(sequenceHeader) != "" {
+					t.Fatal("forwarded untrusted header")
+				}
+				w := httptest.NewRecorder()
+				w.WriteHeader(404)
+				return w.Result(), nil
+			})}
+			stage := "team-login"
+			if test.mode == "wrong-stage" {
+				stage = "team-login-desktop"
+			}
+			r := request("/api/visual-case-run", agentBody(object{"stage": stage, "desktop_transport": "usb"}))
+			r.Header.Set(sequenceHeader, "untrusted")
+			if test.mode != "injected" {
+				r = r.WithContext(stationcases.WithLoginSequence(r.Context(), link))
+			}
+			if test.mode == "ambiguous" {
+				r = r.WithContext(stationcases.WithSetupBinding(r.Context(), stationcases.SetupBinding{}))
+			}
+			w := httptest.NewRecorder()
+			s.agentProxy(w, r, principal{owner: true})
+			if w.Code != test.status || calls > 1 || (calls == 0) != (test.route == "") {
+				t.Fatal("unexpected fallback", w.Code, calls)
+			}
+		})
 	}
 }

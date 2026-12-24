@@ -8,6 +8,8 @@ import (
 	"maps"
 	"strings"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationcases"
 )
 
 // Backend is scoped by the authenticated Web service to one actor, serial and
@@ -92,19 +94,13 @@ func (b *Backend) desktop(ctx context.Context, path string, params Object, post 
 }
 
 func (b *Backend) lease(ctx context.Context, action string) error {
-	payload := Object{"scope": "board"}
-	if action != "release" {
-		payload["ttl"] = 300
-	}
+	payload := Object{"scope": "board", "ttl": 300}
 	reply, e := b.request(ctx, "/api/input-"+action, payload, true)
 	if e != nil {
 		return e
 	}
 	if reply["ok"] != true {
 		return problem(503, "板卡占用结果未确认")
-	}
-	if action == "release" {
-		return nil
 	}
 	p := obj(reply, "execution_lease")
 	if !validProof(p) {
@@ -115,6 +111,26 @@ func (b *Backend) lease(ctx context.Context, action string) error {
 	}
 	b.proof = p
 	return nil
+}
+
+// release sends the original proof once. An unknown response leaves the
+// lease unconfirmed. Older collectors can only confirm legacy suites.
+func (b *Backend) release(ctx context.Context, serial string, strict bool) (Object, bool) {
+	if !validProof(b.proof) {
+		return nil, false
+	}
+	reply, err := b.request(ctx, "/api/input-release", Object{"scope": "board"}, true)
+	if err != nil || reply["ok"] != true || reply["input_owner"] != nil {
+		return nil, false
+	}
+	if !strict && !has(reply, "released_lease") {
+		return nil, true
+	}
+	proof := obj(reply, "released_lease")
+	if !has(reply, "input_owner") || !stationcases.MatchingVisualRelease(serial, b.proof, proof) {
+		return nil, false
+	}
+	return Object{"id": proof["id"], "serial": serial, "generation": integer(proof["generation"])}, true
 }
 
 func rejected(err error) bool {

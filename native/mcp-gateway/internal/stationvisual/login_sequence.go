@@ -49,8 +49,13 @@ func (s *Service) loginOrigin(caller Caller, target Object, stage, revision, act
 		return nil, nil
 	}
 	invalid := problem(409, "未核实同一计划上一步的专用会话、账号和归还结果，已停止登录")
+	if b := q.Release; b != nil {
+		if !q.ValidRelease() || b.Stage() != stage || stationcases.K1LoginRule(b.Profile).Action != action {
+			return nil, invalid
+		}
+	}
 	if caller.FromAgent || !stationcases.LoginStage(stage) || !planID.MatchString(q.Plan) || q.Step < 1 || q.Step > 32 ||
-		q.Handoff == "" && q.Previous == "" || q.Handoff != "" && (q.Step == 32 ||
+		q.Release == nil && q.Handoff == "" && q.Previous == "" || q.Handoff != "" && (q.Step == 32 ||
 		q.Handoff != stationcases.LoginHandoff(action, "team-login") && q.Handoff != stationcases.LoginHandoff(action, "team-login-desktop")) {
 		return nil, invalid
 	}
@@ -63,6 +68,17 @@ func (s *Service) loginOrigin(caller Caller, target Object, stage, revision, act
 		prev["account_binding"] != digest([]byte(q.Previous+revision)) || prev["state"] != "completed" ||
 		!passedLoginStep(prev) || prev["error"] != nil || prev["session_handoff_confirmed"] != true ||
 		prev["desktop_cleanup_confirmed"] != true || prev["lease_released"] != true {
+		return nil, invalid
+	}
+	if b := q.Release; b != nil {
+		rule := stationcases.K1LoginRule(b.Profile)
+		if prev["stage"] != stage || prev["release_check"] != rule.Previous || prev["device_code"] != b.Device ||
+			prev["session_handoff"] != stationcases.K1LoginRule(rule.Previous).Handoff || prev["chip"] != "K1" || prev["project"] != "K3" ||
+			prev["desktop_transport"] != "usb" || obj(prev, "login")["boot_id"] != b.Boot ||
+			!stationcases.VerifiedLoginResults(prev, str(prev, "case_id"), rule.Previous, b.Boot) {
+			return nil, invalid
+		}
+	} else if has(prev, "release_check") {
 		return nil, invalid
 	}
 	login := obj(prev, "login")

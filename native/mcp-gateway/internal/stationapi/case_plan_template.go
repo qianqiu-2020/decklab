@@ -125,7 +125,7 @@ func (o releaseOptions) selection(idx *stationcases.ReleaseIndex) ([]string, err
 	return ids, nil
 }
 
-func (s *Session) releaseStep(ctx context.Context, a Attachment, o releaseOptions, row stationcases.ReleaseCheck, rev string, setup *setupReview) (CaseStep, string, error) {
+func (s *Session) releaseStep(ctx context.Context, a Attachment, o releaseOptions, row stationcases.ReleaseCheck, rev string, shared *sharedVisualReview) (CaseStep, string, error) {
 	ref := row.Reference(o.chip)
 	if ref == nil {
 		if o.suite == "local-desktop" && row.Mode == "desktop" {
@@ -158,16 +158,16 @@ func (s *Session) releaseStep(ctx context.Context, a Attachment, o releaseOption
 		return step, "", errors.New("团队用例的授权、执行位置、评审或内容摘要与发版清单不一致")
 	}
 	project, err := row.Project(o.chip, item)
-	if err != nil && o.chip == "K1" && o.suite == "setup" && step.Kind == "visual" {
-		if !setup.index.SetupSelection(o.checks) {
-			return step, "", errSetupSelection
+	if err != nil && o.chip == "K1" && step.Kind == "visual" {
+		if !shared.index.K1Selection(o.suite, o.checks) {
+			return step, "", visualSelectionError(o.suite)
 		}
-		id, e := setup.member(a, step, item)
+		id, e := shared.member(a, step, item)
 		if e != nil {
 			return step, "", e
 		}
 		if id != row.ID {
-			return step, "", errSetupSelection
+			return step, "", visualSelectionError(o.suite)
 		}
 		return step, "K3", nil
 	}
@@ -237,10 +237,10 @@ func (s *Session) ReleaseTemplate(ctx context.Context, a Attachment, opts Object
 	}
 	coverage["excluded"] = excluded
 	selected := []Object{}
-	setup := setupReview{index: idx}
+	shared := sharedVisualReview{index: idx}
 	for _, id := range ids {
 		row := checks[id]
-		step, project, err := s.releaseStep(ctx, a, o, row, revision, &setup)
+		step, project, err := s.releaseStep(ctx, a, o, row, revision, &shared)
 		if err != nil {
 			return nil, fmt.Errorf("%s（%s）%w", row.Title, id, err)
 		}
@@ -261,8 +261,25 @@ func (s *Session) ReleaseTemplate(ctx context.Context, a Attachment, opts Object
 		}
 	}
 	verify()
-	if len(setup.ids) > 0 && !slices.Equal(setup.ids, o.checks) {
-		return nil, errSetupSelection
+	if len(shared.ids) > 0 {
+		if !slices.Equal(shared.ids, o.checks) {
+			return nil, visualSelectionError(o.suite)
+		}
+		if o.suite != "setup" {
+			cat, e := s.Visual(ctx, "list_visual_cases", nil)
+			if e != nil || cat["revision"] != revision {
+				return nil, errLoginSelection
+			}
+			account, e := s.Visual(ctx, "get_visual_login_account", Object{"device": a.Key, "connection_id": a.Connection})
+			if e != nil {
+				return nil, e
+			}
+			for _, id := range shared.ids {
+				if !validSharedProfile(id, o.suite, cat, account) {
+					return nil, errLoginSelection
+				}
+			}
+		}
 	}
 	coverage["selected"] = selected
 	if _, err := ParseCasePlan(plan); err != nil {

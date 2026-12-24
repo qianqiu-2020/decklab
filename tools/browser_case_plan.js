@@ -37,7 +37,10 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
       {id:'MAN-01',mode:'manual',title:'键鼠实物抽测'},
     ];
     const setup=['GUI-01','GUI-02','GUI-03','GUI-17'].map((id,i)=>({id,mode:'setup',title:'首次设置 '+(i+1)}));
-    releaseChecks.push(...setup);
+    const login=['GUI-27','GUI-25','GUI-26','GUI-28'].map((id,i)=>({id,mode:'login',title:'登录 '+(i+1)}));
+    const desktop=['GUI-05','GUI-06','GUI-08','GUI-09','GUI-10','GUI-11','GUI-16',
+      'GUI-13','GUI-15','GUI-18','GUI-19','GUI-20','GUI-21','GUI-12'].map((id,i)=>({id,mode:'desktop',title:'桌面 '+(i+1)}));
+    releaseChecks.push(...setup,...login,...desktop);
     const verifyItem={...item,id:'shell-'+'a'.repeat(24),name:'核对候选镜像、内核与包清单'};
     f.templates=[];f.saves=[];
     const names={flash:'刷写系统镜像',shell:item.name,check:'核对操作系统',titanx:'软件重启与唤醒',visual:'检查应用窗口与标题'};
@@ -55,19 +58,24 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
           const verify=()=>template.verify_case && steps.push({kind:'shell',...template.verify_case,channels:['adb']});
           const local=template.suite==='local-desktop';
           verify();
-          if(template.suite==='setup'){
-            if(template.chip!=='K1' || serial!=='DEMO-001') return response({error:'Wrong demo board'},409);
-            const selected=setup.filter(c=>template.checks.includes(c.id)).map((c,i)=>{
-              const step=steps.push({kind:'visual',stage:'team-setup',desktop_transport:'usb',case_id:'TX-'+(31+i),
-                case_code:'SETUP_'+i,visual_sha256:'a'.repeat(64),catalogue_revision:'c'.repeat(64)});
+          if(['setup','login','desktop','check'].includes(template.suite)){
+            if (serial!==(template.chip==='K1'?'DEMO-001':'DEMO-002')) return response({error:'Wrong demo board'},409);
+            const group={setup,login,desktop,check:[]}[template.suite];
+            const chosen=template.checks || group.map(c=>c.id);
+            const selected=group.filter(c=>chosen.includes(c.id)).map(c=>{
+              const stage=c.mode==='desktop'?'team-login-desktop':'team-'+c.mode;
+              const step=steps.push({kind:'visual',stage,desktop_transport:'usb',case_id:'TX-'+(31+group.indexOf(c)),
+                case_code:'CASE_'+c.id,visual_sha256:'a'.repeat(64),catalogue_revision:'c'.repeat(64)});
               return {...c,step,project:'K3'};
             });
-            verify();
-            if(f.swapSetup) selected.reverse();
+            if (selected.length) verify();
+            if (f.swapSetup) selected.reverse();
+            if (f.mixedProject) selected.at(-1).project='K1';
+            if (f.staleRevision) steps.find(s=>s.kind==='visual').catalogue_revision='f'.repeat(64);
             return response({...target,template_id:template.id,chip:template.chip,suite:template.suite,
-              plan:{name:'Debian '+template.chip+' · 首次设置',steps},
+              plan:{name:'Debian '+template.chip+' · '+template.suite,steps},
               coverage:{catalogue_count:releaseChecks.length,verify_case:!!template.verify_case,selected,
-                excluded:{other_phases:releaseChecks.filter(c=>!template.checks.includes(c.id)).map(c=>c.id)}}});
+                excluded:{other_phases:releaseChecks.filter(c=>!chosen.includes(c.id)).map(c=>c.id)}}});
           }
           const row={...releaseChecks[local?1:0],step:steps.length+1};
           if (local) {
@@ -81,13 +89,24 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
           return response({...target,template_id:template.id,chip:template.chip,suite:template.suite,
             plan:{name:'Debian '+template.chip+' · '+row.title,steps},
             coverage:{catalogue_count:releaseChecks.length,verify_case:!!template.verify_case,selected:[row],excluded:{
-              manual_sampling:['MAN-01'],other_phases:[local?'SYS-09':'GUI-07',...setup.map(c=>c.id)]}}});
+              manual_sampling:['MAN-01'],other_phases:[local?'SYS-09':'GUI-07',...releaseChecks.slice(3).map(c=>c.id)]}}});
         }
-        if(action==='preview' && plan.name==='Debian K1 · 首次设置'){
-          const steps=plan.steps.map(s=>s.kind!=='visual'?s:{...s,code:s.case_code,personal:true,target:'desktop',chip:'K1',project:'K3',
-            required_system:'debian',required_desktop:'gnome',execution_mode:'ai_visual',device_code:'example:3',release_check:setup[Number(s.case_id.slice(3))-31].id});
-          if (f.movedSetup) steps.find(s=>s.kind==='visual').device_code='example:4';
-          return response({...target,steps,review:'setup-preview',writes_disk:false});
+        if(action==='preview' && /^Debian K[13] · /.test(plan.name)){
+          f.visualPlan=plan;
+          const steps=plan.steps.map((s,i)=>{
+            if (s.kind!=='visual') return s;
+            const release_check=s.case_id==='TX-4931'?s.case_id:s.case_code.slice(5);
+            const info={...s,code:s.case_id==='TX-4931'?'OS_DEBIAN_FCITX_0001':s.case_code,personal:true,target:'desktop',project:'K3',
+              required_system:'debian',required_desktop:'gnome',execution_mode:'ai_visual',
+              ...(serial==='DEMO-001' && {chip:'K1',device_code:'example:3',release_check})};
+            if (plan.steps[i+1]?.kind==='visual' && s.stage!=='team-setup')
+              info.session_handoff=s.stage==='team-login'?(release_check==='GUI-27'?'verify-empty':'logout'):'lock';
+            return info;
+          });
+          const first=steps.find(s=>s.kind==='visual');
+          if (f.movedSetup) first.device_code='example:4';
+          if (f.changedPreview) Object.assign(first,f.changedPreview);
+          return response({...target,steps,review:'visual-preview',writes_disk:false});
         }
         if (action==='preview' && plan.steps[0]?.kind==='mixed') {
           const m=f.mixed;
@@ -152,6 +171,13 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
         f.queries.push(query);
         const t=f.tasks.find(t=>query.id ? query.id===t.id : query.request_id===t.request_id);
         if (!t) return response({error:'原任务不可读'},404);
+        if (f.pinyinParent && t===f.tasks[1]) {
+          const {step,marker,override}=f.pinyinParent;
+          const report=[{...step,step:1,case_code:'OS_DEBIAN_FCITX_0001',state:'completed',name:marker,
+            pinyin_input_confirmed:true,...override}];
+          return response({task:{...t,state:'completed',progress:{done:1,total:1},
+            result:{case_name:marker,case_plan:{name:marker,steps:[step]},report}}});
+        }
         return response({task:f.stale ? {...t,request_id:'not-this-request'} : t});
       }
       if (path==='/api/task-cancel') {
@@ -176,8 +202,21 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
       }
       if (path==='/api/image-library') return response({artifacts:[image]});
       if (path==='/api/visual-case-catalog') return response({revision:'c'.repeat(64),
-        ...(query.template==='debian-release' && {debian_release_template:true,release_checks:releaseChecks,debian_release_k1_setup:f.setup}),
+        ...(query.template==='debian-release' && {debian_release_template:true,release_checks:releaseChecks}),
+        debian_release_k1_setup:f.setup,debian_release_k1_login:f.login,debian_release_k1_desktop:f.desktop,
+        debian_release_k1_pinyin:f.pinyin,pinyin_input_supported:f.input,
+        desktop_usb_supported:!f.noUSB,session_handoff_supported:!f.noHandoff,
         cases:[{id:'window',title:names.visual,session:'desktop'}]});
+      if (path==='/api/team-test-cases' && query.view==='detail' && query.id==='4931') {
+        if (init?.body || query.serial!==(f.pinyinSerial || 'DEMO-001') || !query.connection_id || !query.key || query.case_code!=='OS_DEBIAN_FCITX_0001')
+          f.unexpected.push('unbound Pinyin lookup');
+        return response({configured:true,mapped:true,case:{id:4931,code:'OS_DEBIAN_FCITX_0001',name:'拼音输入',target:'desktop',
+          project:'K3',projects:[{code:'K3'}],projects_explicit:true,device_code:query.serial==='DEMO-001'?'example:3':'example:2',device_state:'idle',
+          personal:true,required_system:'debian',required_desktop:'gnome',review_status:2,reviewed:true,runnable:true,
+          desktop_access:'allowed',desktop_usb_available:true,execution_mode:'ai_visual',prerequisite:'测试环境',
+          steps:Array.from({length:10},()=>({command:'模拟步骤',expected:'模拟预期'})),
+          visual_sha256:'500a22725e84bbc306efb20a2e4af30edf2c65e11af6df799550a66c47509a7a',...f.changedPinyin}});
+      }
       if (path==='/api/team-test-cases') return response({configured:true,personal:true,plans:[],cases:[],total:0,page:1,page_size:20});
       if (path==='/api/task-start') { f.unexpected.push(path);return response({error:'unexpected'},400); }
       return original(input,init);
@@ -277,10 +316,180 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
   for(const moved of [true,false]){
     await evaluate('planFixture.movedSetup='+moved);
     await press('核对计划');
-    await waitText(root,moved?'首次设置的板卡、项目或步骤与草稿不一致':'K1 · example:3 · GUI-17');
+    await waitText(root,moved?'图形检查的板卡、项目、步骤或会话交接与草稿不一致':'K1 · example:3 · GUI-17');
     if(!moved) await snapshot('k1-setup-preview');
     await press('返回编辑');
   }
+  assert.deepEqual(await evaluate('planFixture.start'),[]);
+  // Cross-project checks are separate opt-ins. A legacy response, a string
+  // marker, another chip or a non-USB route cannot enable a selection.
+  const openRelease=async suite=>{
+    await press('Debian 发版自测');
+    await waitText(root,'芯片与板载存储');
+    await fieldValue('测试阶段',suite);
+  };
+  const hasChoice=choice=>run(value=>!!document.querySelector('#case-plan-editor option[value="'+value+'"]'),choice);
+  await evaluate("Object.assign(planFixture,{login:'true',desktop:1,pinyin:false,input:true})");
+  for (const [suite,key] of [['login','login-all'],['desktop','desktop-all'],['check','TX-4931']]){
+    await openRelease(suite);
+    assert.equal(await hasChoice(key),false);
+    await press('关闭');
+  }
+  for (const flag of ['noUSB','noHandoff']) {
+    await run(k=>{Object.assign(planFixture,{login:true,desktop:true,pinyin:true,[k]:true});},flag);
+    await openRelease('login');
+    assert.equal(await hasChoice('login-all'),false);
+    await fieldValue('测试阶段','desktop');
+    assert.equal(await hasChoice('desktop-all'),false);
+    await fieldValue('测试阶段','check');
+    assert.equal(await hasChoice('TX-4931'),false);
+    await press('关闭');
+    await run(k=>{planFixture[k]=false;},flag);
+  }
+  const expectPreview=async (override,text)=>{
+    await run(o=>{planFixture.changedPreview=o;},override);
+    await press('核对计划');
+    await waitText(root,override?'图形检查的板卡、项目、步骤或会话交接与草稿不一致':text);
+    await press('返回编辑');
+  };
+  for (const [suite,order] of [
+    ['login',['GUI-27','GUI-25','GUI-26','GUI-28']],
+    ['desktop',['GUI-05','GUI-06','GUI-08','GUI-09','GUI-10','GUI-11','GUI-16',
+      'GUI-13','GUI-15','GUI-18','GUI-19','GUI-20','GUI-21','GUI-12']],
+  ]){
+    await run(s=>{planFixture.login=s==='login';planFixture.desktop=s==='desktop';},suite);
+    await openRelease(suite);
+    await waitText(root,'K1 复用 K3 项目时请选择完整检查');
+    assert.equal(await evaluate("[...document.querySelectorAll('#case-plan-editor button')].find(b=>b.textContent==='生成计划草稿').disabled"),true);
+    await fieldValue('桌面通路','default');
+    assert.equal(await hasChoice(suite+'-all'),false);
+    await fieldValue('桌面通路','usb');
+    await fieldValue('芯片与板载存储','K3');
+    assert.equal(await hasChoice(suite+'-all'),false);
+    await fieldValue('芯片与板载存储','K1');
+    await fieldValue('检查范围',suite+'-all');
+    await snapshot('k1-'+suite);
+    for (const fault of ['swapSetup','mixedProject','staleRevision']){
+      await run(f=>{planFixture[f]=true;},fault);
+      await press('生成计划草稿');
+      await waitText(root,'生成的步骤与所选条件不一致');
+      await run(f=>{planFixture[f]=false;},fault);
+    }
+    await press('生成计划草稿');
+    await waitText(root,'发版清单 · 已选 '+order.length+' 项');
+    const req=await evaluate('planFixture.templates.at(-1)');
+    assert.deepEqual(req.checks,order);
+    assert.equal(req.chip,'K1');
+    assert.equal(req.desktop_transport,'usb');
+    await expectPreview({session_handoff:suite==='login'?'logout':'verify-empty'});
+    await expectPreview({project:'K1'});
+    await expectPreview({device_code:'example:4'});
+    await expectPreview({visual_sha256:'d'.repeat(64)});
+    await expectPreview(null,'K1 · example:3 · '+order.at(-1));
+  }
+  for (const input of [null,false,'true']) {
+    await run(value=>{planFixture.pinyin=true;planFixture.input=value;},input);
+    await openRelease('check');
+    assert.equal(await hasChoice('TX-4931'),false);
+    await fieldValue('芯片与板载存储','K3');
+    assert.equal(await hasChoice('TX-4931'),false);
+    await fieldValue('芯片与板载存储','K1');
+    await press('关闭');
+  }
+  await evaluate('planFixture.input=true');
+  await openRelease('check');
+  await fieldValue('检查范围','TX-4931');
+  await waitText(root,'10 步拼音检查');
+  for (const bad of [{projects_explicit:false},{projects:[{code:'K1'},{code:'K3'}]},
+    {desktop_usb_available:false},{visual_sha256:'1'.repeat(64)},{steps:[]}]){
+    await run(o=>{planFixture.changedPinyin=o;},bad);
+    await press('生成计划草稿');
+    await waitText(root,'请核对拼音专项的原用例');
+  }
+  await evaluate('planFixture.changedPinyin=null');
+  await press('生成计划草稿');
+  await waitText(root,'系统检查和清单外拼音专项');
+  const check=await evaluate('planFixture.templates.at(-1)');
+  assert.equal(check.suite,'check');
+  assert.equal(check.checks,undefined);
+  assert.equal(check.desktop_transport,undefined);
+  // A capability can disappear between composing and reviewing a plan.
+  for (const flag of ['pinyin','input']) {
+    await run(key=>{planFixture[key]=false;},flag);
+    await press('核对计划');
+    await waitText(root,'当前工位无法核验拼音输入');
+    await press('返回编辑');
+    await run(key=>{planFixture[key]=true;},flag);
+  }
+  await expectPreview({device_code:'example:4'});
+  await expectPreview({chip:'K3'});
+  await expectPreview(null,'K1 · example:3 · TX-4931');
+  const pinyinSteps=await evaluate('planFixture.visualPlan.steps');
+  assert.deepEqual(pinyinSteps.map(s=>s.kind),['check','shell','visual','shell']);
+  assert.deepEqual(pinyinSteps[1],pinyinSteps[3]);
+  assert.equal(pinyinSteps[2].case_id,'TX-4931');
+  assert.equal(pinyinSteps[2].desktop_transport,'usb');
+  await size(390);await snapshot('k1-pinyin-mobile');await size(1480);
+  // No additional verifier requested. Reopening a draft without template
+  // metadata must still reject a mismatched visual handoff.
+  await openRelease('check');
+  await fieldValue('检查范围','TX-4931');
+  await fieldValue('候选核版','');
+  await press('生成计划草稿');
+  await waitText(root,'系统检查和清单外拼音专项');
+  await press('保存草稿');
+  await press('＋ 新建计划');
+  await click(root+' .plan-item');
+  await expectPreview({session_handoff:'lock'});
+  await expectPreview(null,'K1 · example:3 · TX-4931');
+  assert.deepEqual(await evaluate('planFixture.visualPlan.steps.map(s=>s.kind)'),['check','visual']);
+  await press('删除当前草稿');
+  // K3 keeps its own project and can still request a single login case.
+  await press('＋ 新建计划');
+  await selectDemo('DEMO-002');
+  await openRelease('login');
+  await fieldValue('芯片与板载存储','K3');
+  await fieldValue('检查范围','GUI-25');
+  await press('生成计划草稿');
+  await waitText(root,'发版清单 · 已选 1 项');
+  assert.deepEqual(await evaluate('planFixture.templates.at(-1).checks'),['GUI-25']);
+  await expectPreview(null,'所属项目 K3');
+  // K3 uses the ordinary project. Explicit selection still requires the
+  // input capability, independently of any K1 sharing flag.
+  await evaluate("Object.assign(planFixture,{pinyin:false,pinyinSerial:'DEMO-002'})");
+  await openRelease('check');
+  await fieldValue('检查范围','TX-4931');
+  await press('生成计划草稿');
+  await waitText(root,'系统检查和清单外拼音专项');
+  assert.ok(await evaluate("document.querySelector('#case-plan-editor .plan-step-config').textContent.includes('K3 · example:2 · K3 · TX-4931')"));
+  await expectPreview({chip:'K1'});
+  await expectPreview({project:'K1'});
+  await expectPreview({personal:false});
+  await expectPreview(null,'所属项目 K3');
+  assert.deepEqual(await evaluate('planFixture.visualPlan.steps.map(s=>s.kind)'),['check','visual']);
+  // A hand-written K3 step can omit case_code. Keep the exact draft,
+  // require current support and compare the resolved preview code.
+  const manual=await evaluate('planFixture.visualPlan');
+  const manualStep=manual.steps.at(-1);
+  delete manualStep.case_code;
+  await press('计划 JSON');
+  await change(root+' textarea',JSON.stringify(manual));
+  await press('导入为草稿');
+  for (const input of [null,'true',false]) {
+    await run(v=>{planFixture.input=v;},input);
+    await press('核对计划');
+    await waitText(root,'当前工位无法核验拼音输入');
+    await press('返回编辑');
+  }
+  await evaluate('planFixture.input=true');
+  for (const bad of [{code:null},{code:'OTHER'},{case_id:'TX-1'},{visual_sha256:'1'.repeat(64)}])
+    await expectPreview(bad);
+  await expectPreview(null,'所属项目 K3');
+  assert.deepEqual(await evaluate('planFixture.visualPlan'),manual);
+  await press('计划 JSON');
+  assert.deepEqual(await evaluate("JSON.parse(document.querySelector('#case-plan-editor textarea').value)"),manual);
+  await selectDemo('DEMO-001');
+  await expectPreview({chip:'K1',release_check:'TX-4931',device_code:'example:3'});
   assert.deepEqual(await evaluate('planFixture.start'),[]);
   await press('＋ 新建计划');
   await selectDemo('DEMO-002');
@@ -431,6 +640,20 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
   await press('刷新',report);
   await waitText(report,'停止后续步骤');
   await size(390);await snapshot('mobile-report');
+  // Reopening the original task must not use current capabilities, infer a
+  // missing code or label a different step's input as confirmed.
+  const receipts=[{}, {case_code:null}, {case_code:'OTHER'}, {step:2}, {case_id:'TX-1'},
+    {visual_sha256:'2'.repeat(64)}, {state:'failed'}, {chip:'K1',release_check:'TX-4931'}, {pinyin_input_confirmed:'true'}];
+  for (const [index,override] of receipts.entries()) {
+    const marker='历史回执 '+index;
+    await run(o=>{planFixture.pinyinParent=o;},{step:manualStep,marker,override});
+    await press('刷新',report);
+    await waitText(report,marker);
+    await waitText(report,index?'拼音输入未确认':'拼音输入已确认');
+  }
+  await evaluate('delete planFixture.pinyinParent');
+  await press('刷新',report);
+  await waitText(report,'停止后续步骤');
   await click('#case-return-records');
   await waitText('#case-record-list',testPlan.name);
   // Active records sort first. Open the completed cancellation from history.
@@ -518,5 +741,5 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
   await snapshot('temporary');
   assert.deepEqual(await evaluate('planFixture.start'),[]);
   assert.deepEqual(await evaluate('planFixture.unexpected'),[]);
-  return {mixedSaveRecovery:true, releaseTemplate:true, unstartedStepsOnly:true,planEditor:true,independentBoards:2,explicitFlash:true,lookupAfterDisconnect:true,reload:true};
+  return {optionalPinyinCode:true, pinyinReport:true, mixedSaveRecovery:true, releaseTemplate:true, unstartedStepsOnly:true,planEditor:true,independentBoards:2,explicitFlash:true,lookupAfterDisconnect:true,reload:true};
 };

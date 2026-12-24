@@ -36,6 +36,7 @@ type DesktopTurn struct {
 	retained                  int
 	reserved, openUnconfirmed bool
 	initialSetup              bool
+	pinyin                    *pinyinStep
 	setup                     *setupComparison
 	volume                    *volumeComparison
 	video                     *videoComparison
@@ -175,6 +176,9 @@ func (d *DesktopTurn) Capture(ctx context.Context) (Object, error) {
 	if image == "" || len(image) > 6<<20 || str(frame["id"]) == "" || !ow || !oh || w <= 0 || h <= 0 || s["id"] != d.SessionID || s["serial"] != nil && s["serial"] != d.Serial {
 		return nil, fail(502, "当前截图无效或过大")
 	}
+	if d.pinyin != nil && !d.pinyin.matches(s) {
+		return nil, fail(409, "拼音专项的桌面会话或启动已变化")
+	}
 	if d.volume != nil && !d.volume.matches(s) {
 		return nil, fail(409, "音量步骤的登录会话或启动已变化")
 	}
@@ -282,6 +286,13 @@ func (d *DesktopTurn) Input(ctx context.Context, name string, args Object) (Obje
 		}
 		op["text"] = text
 	}
+	var next pinyinProgress
+	if d.pinyin != nil {
+		var ok bool
+		if next, ok = d.pinyin.next(op); !ok || !d.pinyinEvidence() {
+			return nil, fail(409, "本步拼音操作与按键顺序或原图回执不符，未执行")
+		}
+	}
 	if v := d.volume; v != nil && (v.drags >= 2 || v.drags == 1 && action != "drag") {
 		return nil, fail(409, "请仅按用例拖低一次并恢复一次，再根据截图报告结果")
 	}
@@ -300,6 +311,9 @@ func (d *DesktopTurn) Input(ctx context.Context, name string, args Object) (Obje
 	}
 	n := len(d.IntermediateScreenshots)
 	receipt := d.sendInput(ctx, op)
+	if d.pinyin != nil {
+		d.acknowledgePinyin(next, receipt)
+	}
 	if requested != nil {
 		receipt["requested_input"] = requested
 	}
@@ -328,10 +342,10 @@ func (d *DesktopTurn) submit(ctx context.Context, payload Object) Object {
 		if str(t["id"]) == "" || taskID != "" && taskID != t["id"] || s != "running" && s != "queued" && !slices.Contains(terminalStates, s) {
 			return nil
 		}
-		if _, ok := t["request_id"]; (recovered || ok) && t["request_id"] != id {
+		if _, ok := t["request_id"]; (recovered || d.pinyin != nil || ok) && t["request_id"] != id {
 			return nil
 		}
-		if _, ok := t["kind"]; (recovered || ok) && t["kind"] != "desktop-input" {
+		if _, ok := t["kind"]; (recovered || d.pinyin != nil || ok) && t["kind"] != "desktop-input" {
 			return nil
 		}
 		return t

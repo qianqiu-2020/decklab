@@ -90,6 +90,19 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
         fixture.archiveAttempted = true;
         return Promise.resolve(Response.json({error:'模拟读取失败'},{status:503}));
       }
+      if (fixture.pinyin && id === 'archive-one') {
+        const mode = fixture.pinyin;
+        const visual_sha256 = '500a22725e84bbc306efb20a2e4af30edf2c65e11af6df799550a66c47509a7a';
+        const cases = [{id:'GUI-25',title:'专用账号登录',session:'login',login_action:'sign-in'},
+          ...Array.from({length:10},(_,i)=>({...screen,id:'TX-4931-'+(i+1),title:mode+' · 步骤 '+(i+1)}))];
+        const results = cases.map(({id},i)=>({id,verdict:'PASS',
+          ...(i && mode!=='legacy' && !(mode==='missing' && i===5) && {pinyin_input_confirmed:true})}));
+        if (mode==='reversed') [results[2],results[3]] = [results[3],results[2]];
+        return Promise.resolve(Response.json({run_id:id,state:'completed',stage:'team-login-desktop',
+          case_id:'TX-4931',case_code:mode==='conflict'?'OTHER':undefined,team_verdict:'PASS',visual_sha256,cases,results,
+          team_case:{code:'OS_DEBIAN_FCITX_0001',steps:cases.slice(1)},
+          ...(mode!=='legacy' && {pinyin_input_confirmed:mode!=='denied'})}));
+      }
       if (fixture.interrupted && id === 'archive-one') return Promise.resolve(Response.json({
         run_id:id,state:'interrupted',cases:[screen],current_case:screen.id,results:[],error:'服务重启，核对原占用',
       }));
@@ -271,11 +284,23 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
     visualNode('results').textContent.includes('执行中断') && !visualNode('run').disabled`),
     'interrupted archive keeps the original receipt and leaves no poll active');
   assert.equal(await evaluate(`visualHistoryFixture.starts.length`), 1);
+  // Loading an archived receipt never depends on the current catalogue.
+  for (const mode of ['complete','missing','reversed','denied','conflict','legacy']) {
+    await evaluate(`visualHistoryFixture.pinyin='${mode}';visualNode('history-list').querySelector('button').click()`);
+    await until(() => evaluate(`visualNode('results').textContent.includes('${mode} · 步骤 10')`),mode+' Pinyin archive');
+    const status = await evaluate(`visualNode('status').textContent`);
+    assert.match(status,/用例通过/);
+    if (mode==='legacy') assert.doesNotMatch(status,/拼音输入/);
+    else assert.ok(status.includes(mode==='complete'?'拼音输入已确认':'拼音输入未确认'),status);
+    const count = await evaluate(`visualNode('results').textContent.split('拼音输入已确认').length-1`);
+    assert.equal(count,mode==='legacy'?0:mode==='missing'?9:10);
+  }
+  assert.equal(await evaluate(`visualHistoryFixture.starts.length`),1);
   const queriedSerials = await evaluate(`[...new Set(visualHistoryFixture.history.map(item=>item.serial))]`);
   assert.deepEqual(queriedSerials,[serial]);
   return {video_frame_links:true, volume_input_replay:true, archive_scoped_by_board:true, original_screenshots:true, archive_keeps_live_polling:true,
     blocked_duplicate_while_browsing:true, stale_history_pages_ignored:true, page_deduplication:true, history_read_retry:true,
     return_to_latest:true, keyboard_source_navigation:true, stale_run_progress_rejected:true,
     resume_with_catalogue_offline:true, stale_replay_rejected:true, replay_request_deduplication:true,
-    replay_failure_is_scoped_and_retryable:true, interrupted_archive_receipt:true};
+    replay_failure_is_scoped_and_retryable:true, interrupted_archive_receipt:true, ordered_pinyin_receipts:true};
 };

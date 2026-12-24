@@ -58,7 +58,7 @@ func (f *simulation) request(ctx context.Context, path string, d Object, post bo
 		return Object{"ok": true, "execution_lease": f.proof}, nil
 	case "/api/input-release":
 		f.released = true
-		return Object{"ok": true}, nil
+		return Object{"ok": true, "input_owner": nil, "released_lease": Object{"id": f.proof["id"], "generation": f.proof["generation"], "serial": "example-board"}}, nil
 	case "/api/desktop/reserved-open":
 		f.opens++
 		f.session = str(d, "sid")
@@ -442,5 +442,46 @@ func TestVisualNativeAdHocAndFencing(t *testing.T) {
 	}
 	if _, _, e = BoardReplay(ctx, store, "example-board", "other", q); e == nil {
 		t.Fatal("other actor could read turn")
+	}
+}
+
+func TestVisualReleaseOriginalProof(t *testing.T) {
+	claim := Object{"token": uid(), "id": uid(), "generation": 3}
+	for _, mode := range []string{"valid", "wrong-board", "wrong-id", "missing", "conflict", "old", "absent-owner", "wrong-generation", "lost"} {
+		for _, strict := range []bool{true, false} {
+			b := Backend{Check: func(context.Context) error { return nil }, proof: claim}
+			calls := 0
+			b.Request = func(_ context.Context, path string, body Object, post bool) (Object, error) {
+				calls++
+				if !post || path != "/api/input-release" || !maps.Equal(obj(body, "execution_lease"), claim) {
+					t.Fatal("lost release binding")
+				}
+				fields := Object{"serial": "sample", "id": claim["id"], "generation": 3, "extra": true}
+				reply := Object{"ok": true, "input_owner": nil, "released_lease": fields}
+				switch mode {
+				case "wrong-board":
+					fields["serial"] = "other"
+				case "wrong-id":
+					fields["id"] = "other"
+				case "wrong-generation":
+					fields["generation"] = 4
+				case "missing":
+					delete(fields, "generation")
+				case "conflict":
+					reply["input_owner"] = Object{"state": "active"}
+				case "old":
+					delete(reply, "released_lease")
+				case "absent-owner":
+					delete(reply, "input_owner")
+				case "lost":
+					return nil, errors.New("lost")
+				}
+				return reply, nil
+			}
+			receipt, ok := b.release(t.Context(), "sample", strict)
+			if calls != 1 || ok != (mode == "valid" || mode == "old" && !strict) || mode == "valid" && (len(receipt) != 3 || receipt["extra"] != nil) {
+				t.Fatalf("mode %s, strict %v", mode, strict)
+			}
+		}
 	}
 }

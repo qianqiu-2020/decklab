@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"decklab/mcp-gateway/internal/stationcases"
 )
 
 func usbPlanStep(stage string) CaseStep {
@@ -203,7 +205,7 @@ func TestPlanMediaReview(t *testing.T) {
 
 func TestPlanSessionHandoffCompact(t *testing.T) {
 	for _, confirmed := range []bool{true, false} {
-		step := Object{"step": 1, "kind": "visual", "session_handoff": "lock", "session_handoff_confirmed": confirmed,
+		step := Object{"step": 1, "kind": "visual", "session_handoff": "lock", "session_handoff_confirmed": confirmed, "pinyin_input_confirmed": confirmed,
 			"login_boot_id": "current", "login_session": "s2", "desktop_cleanup_confirmed": true, "lease_released": confirmed,
 			"attempts": []any{Object{"run_id": "run"}}, "handoff_uid": "hidden", "account_binding": "hidden"}
 		task := Object{"kind": "case-plan", "state": "completed", "progress": step, "result": Object{"case_plan": Object{}, "report": []any{step}}}
@@ -214,7 +216,7 @@ func TestPlanSessionHandoffCompact(t *testing.T) {
 		}
 		r := results[0]
 		for _, got := range []Object{r, obj(v, "progress")} {
-			for _, k := range []string{"session_handoff", "session_handoff_confirmed", "login_session", "login_boot_id", "desktop_cleanup_confirmed", "lease_released"} {
+			for _, k := range []string{"session_handoff", "session_handoff_confirmed", "pinyin_input_confirmed", "login_session", "login_boot_id", "desktop_cleanup_confirmed", "lease_released"} {
 				if got[k] != step[k] {
 					t.Fatal("lost handoff field", k)
 				}
@@ -257,6 +259,62 @@ func TestPlanSessionHandoffMCP(t *testing.T) {
 		_, e := s.Case(t.Context(), recipeBoard, "run_test_plan", Object{"action": "preview", "plan": plan, "connection_id": "link"})
 		if (e == nil) != tc.valid {
 			t.Fatal(tc, e)
+		}
+	}
+}
+
+func TestPlanPinyinUsesReviewedCode(t *testing.T) {
+	board := recipeBoard
+	board.Row = Object{"info": Object{"model": "SpacemiT K3 Pico-ITX"}}
+	step := usbPlanStep("team-login-desktop")
+	step.CaseID, step.CaseCode, step.VisualSHA = "TX-4931", "", "500a22725e84bbc306efb20a2e4af30edf2c65e11af6df799550a66c47509a7a"
+	plan := CasePlan{Name: "Desktop", Steps: []CaseStep{step}}
+	for _, supported := range []any{nil, false, "true", true} {
+		client := PlanSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var reply Object
+			switch r.URL.Path {
+			case "/api/devices":
+				recipeDirectory(w, "link")
+				return
+			case "/api/input-owner":
+				reply = Object{"ok": true, "input_owner": nil}
+			case "/api/capabilities":
+				w.Write([]byte(durable))
+				return
+			case "/api/visual-case-catalog":
+				reply = Object{"revision": step.Catalog, "desktop_usb_supported": true}
+				if supported != nil {
+					reply["pinyin_input_supported"] = supported
+				}
+			case visualAccountPath:
+				reply = Object{"revision": strings.Repeat("c", 64), "can_start_login": true}
+			case "/api/team-test-cases":
+				reply = Object{"configured": true, "mapped": true, "case": Object{"id": 4931, "projects_explicit": true, "projects": []Object{{"code": "K3"}}, "project": "K3", "name": "Keyboard", "code": "OS_DEBIAN_FCITX_0001", "personal": true, "target": "desktop", "execution_mode": "ai_visual", "visual_sha256": step.VisualSHA, "runnable": true, "desktop_access": "allowed", "desktop_usb_available": true}}
+			default:
+				t.Fatalf("unexpected %s", r.URL.Path)
+			}
+			json.NewEncoder(w).Encode(reply)
+		}), true, "test")
+		review, err := client.ReviewPlan(t.Context(), board, plan)
+		if supported == true {
+			if err != nil || review.Items[0]["code"] != "OS_DEBIAN_FCITX_0001" {
+				t.Fatalf("preflight: %v", err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "逐键") {
+			t.Fatalf("capability %v: %v", supported, err)
+		}
+	}
+}
+
+func TestPlanLogoutRequiresNewSession(t *testing.T) {
+	for _, session := range []string{"", "previous", "next"} {
+		report := []Object{{"session_handoff": "logout", "login_session": "previous", "login_boot_id": "boot"}, {"stage": "team-login"}}
+		login := Object{"executor": "GNOME", "boot_id": "boot", "desktop_cleanup_confirmed": true}
+		if session != "" {
+			login["desktop_handoff"] = Object{"boot_id": "boot", "session": session}
+		}
+		if verifiedPlanLogin(login, stationcases.LoginSequence{Step: 2, Previous: "first"}, report) != (session == "next") {
+			t.Fatal("invalid logout transition", session)
 		}
 	}
 }

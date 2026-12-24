@@ -1,3 +1,4 @@
+import {isPinyin, pinyinLabel} from './pinyin';
 import type {VisualInputPolicy} from './visual-input';
 import type {VisualDefinition} from './team-catalogue';
 import {Steps} from './case-components';
@@ -27,6 +28,7 @@ interface TeamReceipt {
   preferred_browser?: string;
   team_verdict?: string;
   team_stopped_at?: string;
+  pinyin_input_confirmed?: boolean;
 }
 
 export function appDescription(run: TeamReceipt) {
@@ -49,9 +51,29 @@ function teamCompleted(run: VisualRun) {
   return run.results.filter(row => row.id.startsWith(run.case_id + '-')).length;
 }
 
+// Keep the original verdict visible. Older runs carry neither marker.
+// The dedicated sign-in precedes the ten business steps and has no marker.
+function pinyinEvidence(run: VisualRun) {
+  if (!isPinyin(run.case_id, run.team_case?.code, run.visual_sha256) ||
+      run.pinyin_input_confirmed === undefined && !run.results.some(r => r.pinyin_input_confirmed !== undefined)) return;
+  const first = run.stage === 'team-login-desktop' ? 1 : 0;
+  return run.pinyin_input_confirmed === true && run.team_case?.steps.length === 10 &&
+    (run.case_code === undefined || run.case_code === run.team_case.code) &&
+    run.cases.length === 10 + first && run.results.length === run.cases.length &&
+    run.cases.every((item, i) => {
+      const row = run.results[i];
+      if (row?.id !== item.id || row.verdict !== 'PASS') return false;
+      if (i < first) return item.session === 'login' && item.login_action === 'sign-in';
+      return item.id === run.case_id + '-' + (i - first + 1) && item.session === 'desktop' &&
+        !row.input_unconfirmed && row.pinyin_input_confirmed === true;
+    });
+}
+
 export function progress(run: VisualRun, running: boolean) {
   if (run.team_case) {
-    return teamSummary(run, running, teamCompleted(run), run.team_case.steps.length);
+    const summary = teamSummary(run, running, teamCompleted(run), run.team_case.steps.length);
+    const evidence = !running ? pinyinEvidence(run) : undefined;
+    return evidence === undefined ? summary : summary + ' · ' + pinyinLabel(evidence);
   }
   return [run.results.length + ' / ' + run.cases.length, !running && verdictSummary(resultCounts(run)).join(' · ')].filter(Boolean).join(' · ');
 }
@@ -74,6 +96,8 @@ export interface VisualCase extends VisualInputPolicy {
 interface VisualResult {
   id: string;
   verdict: string;
+  input_unconfirmed?: boolean;
+  pinyin_input_confirmed?: boolean;
   answer?: string;
   turn_id?: string;
   screenshot?: {id?: string} | true;
@@ -135,6 +159,7 @@ export function syncHistory(rows: VisualHistory[], run?: VisualRun) {
     row.team_total = run.team_case.steps.length;
     row.team_verdict = run.team_verdict;
     row.team_stopped_at = run.team_stopped_at;
+    row.pinyin_input_confirmed = pinyinEvidence(run);
   }
 }
 
@@ -245,6 +270,8 @@ export class VisualResults extends Component<VisualResultsProps & import('preact
             h('span', {'data-i18n-ignore':''}, item.assertion)),
         explanation && h('p', null, row?.answer && h('strong', null, '判定依据 · '),
           h('span', {'data-i18n-ignore':''}, explanation)),
+        item.session === 'desktop' && row?.pinyin_input_confirmed !== undefined &&
+          h('p', null, pinyinLabel(!row.input_unconfirmed && row.pinyin_input_confirmed)),
         volume && h('p', null, '滑块右端 ',volume.initial_x,' → ',volume.lower_x,' → ',volume.current_x,' px · ',
           volume.restored ? '已恢复原位' : '未精确恢复', ' · ', '第 ' + lowerInput + ' 次输入前为调低画面'),
         restore && h('p', null, '请求拖动', ' ', dragCoordinates(restore.requested), h('br', null),
@@ -289,6 +316,7 @@ export function History({open, busy, rows, next, status, focusedId, liveId, task
         h('button', {type:'button', 'aria-current':focusedId === run.run_id ? 'true' : undefined,
           onClick:() => select(run.run_id)}, run.title),
         h('p', {title:run.visual_sha256, 'data-state':run.state}, [historyDate.format(run.created * 1000), taskStates[run.state], appDescription(run),
+          run.pinyin_input_confirmed !== undefined && pinyinLabel(run.pinyin_input_confirmed),
           run.visual_sha256 && run.team_total !== undefined && run.team_completed !== undefined
             ? teamSummary(run, run.state === 'running' || run.state === 'queued', run.team_completed, run.team_total)
             : [run.completed + ' / ' + run.total, ...verdictSummary(run.verdicts)].join(' · ')].filter(Boolean).join(' · '))))),

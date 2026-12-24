@@ -1,5 +1,6 @@
 import {active,stateLabel,taskError,type createClient} from '../tasks/client';
 import {channelName,cleanupText,checkedTask,conditionText,temporaryLabel,desktopEvidence,routeText,stepName,type Dispatch,type Plan,type Report,type Run} from './case-plan-model';
+import {matchesPinyin,pinyinLabel,pinyinStep} from './pinyin';
 import type {Task} from '../tasks/model';
 import type {BoardTask} from './run-model';
 import type {ReplayAgent} from './visual-panel';
@@ -227,6 +228,10 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
             info && s.kind==='visual' && (info.desktop_transport || info.desktop_connection?.transport) &&
               h('p',null,desktopEvidence(info.desktop_transport,info.desktop_connection)),
             s.kind==='pc' && info?.exit_code!=null && h('p',null,'上位机退出码 ',info.exit_code),
+            s.kind==='visual' && info?.chip && h('p',null,info.chip,' · ',info.device_code,' · ',info.release_check),
+            pinyinStep(s) && info?.pinyin_input_confirmed!==undefined &&
+              h('p',null,pinyinLabel(info.pinyin_input_confirmed===true && info.step===i+1 && info.state==='completed' &&
+                matchesPinyin(s,info,info.case_code))),
             info?.login_session && h('p',null,'专用会话 ',info.login_session),
             info && s.kind==='visual' && cleanupText(info) && h('p',null,cleanupText(info)),
             (s.case_id || info?.project) && h('p',null,[s.case_id,info?.case_code || s.case_code,s.case_revision && '版本 '+s.case_revision,

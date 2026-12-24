@@ -130,6 +130,24 @@ K1 MUSE-Pi-Pro 复用 K3 项目的首次设置用例，需设备视图明确返�
 
 上面是只观察首屏的 `template`。交互前须明确选择完整的 `["GUI-01","GUI-02","GUI-03","GUI-17"]`。保留 Debian 单系统 ADB 检查。有候选核版时保留原脚本。逐项核对预检里的 `chip=K1`、`project=K3`、同一 `device_code` 和原 `release_check`。按原 `run_id` 查 `get_visual_case_run`，用 `plan_task_id` 和 `plan_step` 对回父计划。`environment.observed` 应证实 K1、Debian 和 GNOME，`desktop_connection` 应为同一启动的 USB。用业务步骤和帧编号核对原图、输入与恢复画面。桌面清理和预约归还分别核对。
 
+K1 MUSE-Pi-Pro 复用 K3 的登录、桌面、拼音用例时，分别在个人设备视图和 `list_visual_cases` 核对下表中的能力。对应字段都须为布尔真。每次只选一组，保留 `chip="K1"` 和 `desktop_transport="usb"`。核对唯一显式 K3 项目、原个人设备和专用账号的运行许可。开始前不能已有图形用户会话。旧版缺字段或字段为假时不启用相应复用。
+
+| 能力 | `suite` | 原顺序 |
+| --- | --- | --- |
+| `debian_release_k1_login` | `login` | `checks=["GUI-27","GUI-25","GUI-26","GUI-28"]` |
+| `debian_release_k1_desktop` | `desktop` | `checks=["GUI-05","GUI-06","GUI-08","GUI-09","GUI-10","GUI-11","GUI-16","GUI-13","GUI-15","GUI-18","GUI-19","GUI-20","GUI-21","GUI-12"]` |
+| `debian_release_k1_pinyin` | `check` | 仅核对系统和可选的候选版本，另按下文追加一个图形步骤 |
+
+K1 和 K3 新选拼音专项时，`list_visual_cases` 还须返回 `pinyin_input_supported=true`。此字段只在图形目录中声明，不能用它推断 K1 的跨项目能力。K3 沿用原项目和原预检字段。
+
+拼音专项的 `check` 模板不传 `checks` 或 `desktop_transport`。先用 `get_team_test_case` 核对原编号 4931、编码 `OS_DEBIAN_FCITX_0001`、完整十步和已评审摘要。向草稿追加一个 `kind="visual"` 步骤，填原 `case_id="TX-4931"`、`case_code`、`visual_sha256`、当前 `catalogue_revision`、`stage="team-login-desktop"` 和 `desktop_transport="usb"`。若有候选核版，在末尾重复原核版步骤。K1 跨项目时不得单独启动图形运行或替换专用登录步骤。
+
+按原编号读取 `get_visual_case_run`。拼音专项须核对顶层 `pinyin_input_confirmed=true`，以及 `results` 中按顺序排列的 `TX-4931-1` 至 `TX-4931-10` 各自的 `pinyin_input_confirmed=true` 和 `verdict="PASS"`。内置登录另核对，不计入十步。用 `get_visual_case_replay` 核对各步原回放的 `result`，旧记录保留原状，不因缺字段重发。
+
+K1 跨项目登录、桌面、拼音和 K3 拼音均须在子运行中核对 `lease_released=true`、`released_lease.serial` 为原板号，以及 `released_lease.id` 和 `released_lease.generation` 与同一条记录中的 `lease` 一致。K3 原登录和桌面保留旧回执格式。
+
+预检和原任务逐步核对实板 K1、项目 K3、原检查编号、同一设备和各项摘要。登录组前三次交接依次为 `verify-empty`、`logout`、`logout`。桌面组前 13 次为 `lock`，下次须恢复原会话。最后一步和拼音专项均无后续交接。按原运行号检查同次启动、实际 USB、每步判定和截图。确认交接、桌面清理和预约归还，失联时只查原号。
+
 统计轮次前还可从上述设备视图读取 `team_round_status_only`。仅当其为布尔真时可对 `get_team_test_round` 分页使用 `status_only=true`。逐轮核对页级或行级的 `job_id` 和 `task_case_id`，缺失或冲突时保留为未确认。精简页不包含完整命令证据，仍须按原编号核实需要的退出码和日志。
 
 ### 用同一份计划运行多次自测

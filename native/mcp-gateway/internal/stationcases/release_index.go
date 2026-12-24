@@ -17,7 +17,8 @@ import (
 type ReleaseIndex struct {
 	// Optional bundled pins, never read from user-supplied plan JSON.
 	batch   []ReleaseReference
-	setup   []setupPin
+	setup   []visualPin
+	login   map[string]visualPin
 	ID      string         `json:"id"`
 	Version int            `json:"version"`
 	Checks  []ReleaseCheck `json:"checks"`

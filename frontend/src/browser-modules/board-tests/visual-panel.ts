@@ -4,6 +4,7 @@ import type {BoardCaption} from './library-view';
 import {ChoiceList, Steps, icon, revealChoice} from './case-components';
 import {InputEditor, InputSummary, inputDraft, inputPolicy, type InputDraft} from './visual-input';
 import * as visualLogin from './visual-login';
+import {pinyin, pinyinReference, pinyinUnavailable} from './pinyin';
 import * as visualRuns from './visual-runs';
 import * as teamCatalogue from './team-catalogue';
 import {taskError} from '../tasks/client';
@@ -36,7 +37,7 @@ export interface ReplayAgent {
 const {h, render:mount, Fragment, createRef} = window.preact;
 
 type VisualCase = visualRuns.VisualCase;
-interface VisualCatalog {desktop_usb_supported?: boolean; cases: VisualCase[]; revision: string; can_edit?: boolean}
+interface VisualCatalog {desktop_usb_supported?: boolean; pinyin_input_supported?: boolean; cases: VisualCase[]; revision: string; can_edit?: boolean}
 const maxVisualPairs = 16;
 interface EditorPair {key: number; command: string; expected: string}
 type VisualEditorAction = 'draft' | 'save';
@@ -218,6 +219,11 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     visualCaseId = id;
     previewSelection();
   }
+  function missingPinyin() {
+    const team = teamChoice();
+    return !!team && pinyinReference('TX-' + team.id, team.visual_sha256) &&
+      (team.code !== pinyin.code || visualCatalog?.pinyin_input_supported !== true);
+  }
   function canLaunchVisual() {
     const cases = visualSelection();
     const item = cases.find(entry => entry.id === visualCaseId);
@@ -225,7 +231,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     if (!dialog.open || board?.serial !== selected.serial || board.key !== selected.key || board.connectionId !== selected.connectionId) return false;
     if (loginFirst && (!offersLogin(item) || !loginFirst.revision || item?.camera_test_card && !visualCamera)) return false;
     const team = teamChoice();
-    if (team && (profileId() && !teamProfile() || teamProfile()?.camera_test_card && !visualCamera ||
+    if (team && (missingPinyin() || profileId() && !teamProfile() || teamProfile()?.camera_test_card && !visualCamera ||
         teamStage() === 'team-login' && !login.revision())) return false;
     return !!(shown && !visualRunBusy() && selected?.connectionId && visualCatalog &&
       (team ? !scopedVisual() && visualCaseId === 'TX-' + team.id : visualCaseId ? item : cases.some(entry => !entry.custom)) &&
@@ -291,10 +297,10 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       h(Route,{where:'上位机 · DeckLab 图形执行器',via:'远程桌面操作板卡'}),
       unassigned && h('p',{class:'log-note'},usesCamera ? '相机用例需要从单板入口确认测试卡。' : '选择一条用例后，可在本机预检并选择执行板卡。'),
       add && visualCatalog && (team || item && visualCaseId) && canEdit() && !scopedVisual() &&
-        h('button',{type:'button',id:'case-visual-add-step',disabled:visualBusy || visualCamera || !!preferredApp.trim(),
+        h('button',{type:'button',id:'case-visual-add-step',disabled:visualBusy || visualCamera || !!preferredApp.trim() || missingPinyin(),
           title:visualCamera || preferredApp.trim() ? '计划使用已保存的用例参数，请取消临时覆盖' : '按当前桌面阶段加入计划',
           onClick:()=>{
-            if (!visualCatalog || !canEdit() || scopedVisual()) return;
+            if (!visualCatalog || !canEdit() || scopedVisual() || missingPinyin()) return;
             const step=team ? {case_id:'TX-'+team.id,...(team.code && {case_code:team.code}),visual_sha256:team.visual_sha256,stage:teamStage(),...desktopChoice()} :
               {case_id:visualCaseId,stage:loginFirst ? 'login-desktop' : visualStage};
             add({kind:'visual',catalogue_revision:visualCatalog.revision,...step},launchTitle);
@@ -310,6 +316,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
           h('span', {id:'board-tests-visual-app-note',class:'log-note'}, '仅在用例未指定应用时使用。请填应用名称。')),
       team && h('p', {class:'visual-login-first log-note'}, scopedVisual()
         ? '需要主访问身份或板卡维护权限才能在本地运行团队图形用例。'
+        : missingPinyin() && visualCatalog ? pinyinUnavailable
         : profileId() && visualCatalog && !teamProfile() ? '本机缺少用例所需的内置执行环境，请核对前置条件和工位版本。'
         : teamStage() === 'team-login' ? '按本机受保护的登录步骤执行。请核对专用账号和本轮操作。'
         : 'DeckLab 将按下方定义执行 1 轮，共 ' + team.steps.length + ' 步。结果保存在本机，不创建 TitanX 计划。'),

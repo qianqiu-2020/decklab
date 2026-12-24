@@ -130,7 +130,7 @@ func taskStatus(task Object) Object {
 	if progress := fields(obj(task, "progress"), []string{
 		"phase", "done", "total", "step", "round", "completed_rounds", "total_rounds", "channel",
 		"task_id", "run_id", "platform_task_id", "status", "degraded", "dispatch_check", "directory_retries",
-		"session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released",
+		"session_handoff_confirmed", "pinyin_input_confirmed", "desktop_cleanup_confirmed", "lease_released",
 	}); len(progress) > 0 {
 		row["progress"] = progress
 	}
@@ -174,7 +174,7 @@ func copyPlanStatus(result, data Object) {
 		step, _ := raw.(Object)
 		entry := fields(step, []string{
 			"step", "kind", "state", "case_id", "exit_code", "platform_task_id", "completed_rounds", "total_rounds",
-			"session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "release_pending", "dispatch_check", "temporary_role", "temporary_stopped", "upload_task_id",
+			"session_handoff_confirmed", "pinyin_input_confirmed", "desktop_cleanup_confirmed", "lease_released", "release_pending", "dispatch_check", "temporary_role", "temporary_stopped", "upload_task_id",
 		})
 		copyOperationStatus(entry, step)
 		if has(step, "case_id") || step["state"] != "completed" {
@@ -232,7 +232,7 @@ func taskListRow(task Object) Object {
 		"targets", "board_targets", "flash_targets", "plan_url", "command_session_id", "command_index", "lease_channel", "lease_generation", "session_name",
 	})
 	if progress := obj(task, "progress"); progress != nil {
-		row["progress"] = fields(progress, []string{"phase", "done", "total", "round", "storage", "partition", "step", "degraded", "name", "completed_rounds", "total_rounds", "channel", "task_id", "run_id", "platform_task_id", "status", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session", "dispatch_check", "directory_retries"})
+		row["progress"] = fields(progress, []string{"phase", "done", "total", "round", "storage", "partition", "step", "degraded", "name", "completed_rounds", "total_rounds", "channel", "task_id", "run_id", "platform_task_id", "status", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "pinyin_input_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session", "dispatch_check", "directory_retries"})
 	}
 	if data := obj(task, "result"); data != nil {
 		summary := fields(data, []string{
@@ -292,7 +292,7 @@ func taskView(result Object, compact bool) Object {
 				if !has(step, "total_rounds") && !has(step, "dispatch_check") && !has(step, "temporary_role") && step["kind"] != "flash" && step["kind"] != "visual" && step["kind"] != "pc" {
 					continue
 				}
-				entry := fields(step, []string{"step", "kind", "case_id", "case_code", "state", "platform_created", "platform_task_id", "completed_rounds", "total_rounds", "stage", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session", "dispatch_check", "directory_retries", "temporary_role", "temporary_stopped", "upload_task_id", "release_pending"})
+				entry := fields(step, []string{"step", "kind", "case_id", "case_code", "state", "platform_created", "platform_task_id", "completed_rounds", "total_rounds", "stage", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "pinyin_input_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session", "dispatch_check", "directory_retries", "temporary_role", "temporary_stopped", "upload_task_id", "release_pending"})
 				if has(step, "release_check") {
 					for _, k := range []string{"project", "chip", "release_check", "required_system", "required_medium"} {
 						if has(step, k) {
