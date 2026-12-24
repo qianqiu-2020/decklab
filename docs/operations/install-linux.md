@@ -107,4 +107,14 @@ sudo apt install "./decklab_${VERSION}_amd64.deb"
 systemctl status decklab decklab-collector decklab-agent-runner
 ```
 
-卸载完整包可用 `sudo apt remove decklab`。设备库和日志会保留。恢复数据库或审计文件前请阅读[存储升级与恢复](storage-upgrades.md)。
+## 卸载和重装
+
+先等任务结束、归还占用并[备份运行目录](storage-upgrades.md)。`sudo apt remove decklab` 保留 `/etc/decklab/decklab.env` 等软件包配置。用 `sudo apt purge decklab` 会清除这些配置。若改过启动目录，先记下位置并备份配置。两种方式都保留运行目录，包括设备库、历史日志、本机密码设置和本地 HTTPS 文件。轻量工位将包名换成 `decklab-station`。
+
+带预设中心的工位包在确认卸载、工位服务停止后，默认尝试退出自动登记。正常升级、在 APT 确认时取消、对已经移除的软件包再执行清除配置，都不会发起退出。通过注册码加入的工位保留登记。若要用原数据恢复原登记，执行 `sudo env DECKLAB_KEEP_REGISTRATION=1 apt remove decklab`。
+
+中心确认退出后，原登记凭据失效，工位保留历史回执。全新安装可在向导中用原名重新登记并申请新证书。若保留了管理员密码，或卸载中途出错且工位已退出中心，登录后打开「系统配置 → 刷机与接线 → 初始化向导」重新登记。
+
+**未确认退出时请勿删除数据**。断网、工位未停止或仍有分配时，软件可以卸载，登记可能仍在。恢复网络后，用原数据重装，恢复原启动目录设置，在「系统配置 → 资源共享」核对原登记后点「退出中心」。也可以在卸载前先运行 `sudo -u decklab decklab-admin leave-center` 预览，工位完全停止后加 `--apply` 退出。
+
+回执中，`retired` 为真表示中心已确认退出本次登记，`domain_released` 为真表示域名也已释放。若只确认退出，无需重复操作。旧版中心或自行维护 HTTPS 证书的工位可能仍需等待域名保护期，期间可先用 HTTPS IP 地址访问。数据已丢失时请联系[中心管理员](../modules/fleet.md)。

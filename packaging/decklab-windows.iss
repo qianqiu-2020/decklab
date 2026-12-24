@@ -21,6 +21,10 @@
 #if FileExists(BundleDir + "\_internal\station-defaults.json")
   #define PrivateStation
 #endif
+#if FileExists(BundleDir + "\_internal\fleet-center.json")
+  #define FleetAdminDigest GetSHA256OfFile(BundleDir + "\decklab.exe")
+  #define FleetConfigDigest GetSHA256OfFile(BundleDir + "\_internal\fleet-center.json")
+#endif
 #if FileExists(BundleDir + "\_internal\station-docker-installer.txt")
   #define StationDockerInstaller
 #endif
@@ -158,6 +162,14 @@ english.StoppedStationDirectory=Setup already stopped DeckLab. Keep the original
 chinesesimplified.StoppedStationDirectory=安装器已停止原工位。请保留原安装目录，或取消安装以重新启动原工位。
 english.StationStillRunning=DeckLab could not confirm that the workstation and its workers stopped. Check running tasks and board ownership before retrying.
 chinesesimplified.StationStillRunning=安装器未确认工位和后台程序都已停止。请检查在途任务和板卡占用后再试。
+#ifdef FleetAdminDigest
+english.LeaveCenterOnRemoval=Leave the center and release the automatically registered station name and domain?%n%nChoose Yes if you plan to reinstall from scratch. Close DeckLab first. Choose No to keep the registration with your existing data. Uninstall keeps your files either way.
+chinesesimplified.LeaveCenterOnRemoval=退出中心并释放自动登记的工位名和域名吗？%n%n全新重装请选择「是」，请先关闭 DeckLab。若要保留原登记并继续用原数据，请选「否」。卸载都会保留数据文件。
+english.CenterReleaseUnknown=The center release could not be confirmed. Keep your data directory. Reinstall with the original account and data, then choose System settings → Resource sharing → Leave center when online. If you lost the data, contact the center administrator.
+chinesesimplified.CenterReleaseUnknown=未确认退出中心。请保留原数据目录。用原账户和原数据重装后，联网在「系统配置 → 资源共享」点「退出中心」。数据已丢失时请联系中心管理员。
+english.CenterDomainPending=The station left the center. Immediate domain release was not confirmed. Use the HTTPS IP address after reinstalling until the domain becomes available. You do not need to leave the center again.
+chinesesimplified.CenterDomainPending=已退出中心，域名尚未确认即时释放。重装后可先用 HTTPS IP 地址，无需重复退出。
+#endif
 english.UsbDriverSkipped=DeckLab is installed. Before flashing, use the Start menu to install the USB driver or ask your administrator to provide it.
 chinesesimplified.UsbDriverSkipped=DeckLab 已安装。刷机前可从开始菜单安装 USB 驱动，或联系管理员统一安装。
 #ifdef StationDockerInstaller
@@ -189,6 +201,61 @@ function IsAutomaticUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:DECKLABUPDATE|0}') = '1';
 end;
+
+#ifdef FleetAdminDigest
+{ Setup runs per-user. Never launch an installed program with an elevated
+  uninstaller token, or after an unverified replacement of the program or CA. }
+function ElevatedUninstallToken: Integer;
+  external 'IsUserAnAdmin@shell32.dll stdcall';
+
+function UninstallOverride(Setting: String): Boolean;
+begin
+  Result := (GetEnv('DECKLAB_' + Setting) <> '') or (GetEnv('SERIALD_' + Setting) <> '');
+end;
+
+function LeaveCenterOnRemoval: Integer;
+var
+  Dir, ProgramFile: String;
+  Code: Integer;
+begin
+  Result := -1;
+  Dir := ExpandConstant('{app}');
+  ProgramFile := AddBackslash(Dir) + 'decklab.exe';
+  if (ElevatedUninstallToken <> 0) or UninstallOverride('BASE') or UninstallOverride('STATIC') or
+     UninstallOverride('FLEET_CENTER_URL') or UninstallOverride('FLEET_CENTER_CA') then Exit;
+  try
+    if (CompareText(GetSHA256OfFile(ProgramFile), '{#FleetAdminDigest}') <> 0) or
+       (CompareText(GetSHA256OfFile(AddBackslash(Dir) + '_internal\fleet-center.json'),
+         '{#FleetConfigDigest}') <> 0) then Exit;
+    if Exec(ProgramFile, 'admin --base "' + AddBackslash(Dir) + 'data" leave-center --apply --uninstall',
+      Dir, SW_HIDE, ewWaitUntilTerminated, Code) then Result := Code;
+  except
+    Result := -1;
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Notice: String;
+begin
+  { Only after the user has confirmed an actual uninstall, before deleting
+    the executable. Setup, updates and a cancelled uninstall cannot run this. }
+  if (CurUninstallStep <> usUninstall) or IsAutomaticUpdate or
+     (ExpandConstant('{param:KEEPREGISTRATION|0}') <> '0') then Exit;
+  if not FileExists(ExpandConstant('{app}\data\fleet-node.sqlite3')) and
+     not FileExists(ExpandConstant('{app}\data\web-settings.json')) then Exit;
+  if not UninstallSilent then
+    if MsgBox(ExpandConstant('{cm:LeaveCenterOnRemoval}'), mbConfirmation, MB_YESNO) <> IDYES then Exit;
+  case LeaveCenterOnRemoval of
+    0: Exit;
+    3: Notice := ExpandConstant('{cm:CenterDomainPending}');
+  else
+    Notice := ExpandConstant('{cm:CenterReleaseUnknown}');
+  end;
+  Log(Notice);
+  if not UninstallSilent then MsgBox(Notice, mbInformation, MB_OK);
+end;
+#endif
 
 procedure RegisterPreviousData(PreviousDataKey: Integer);
 begin

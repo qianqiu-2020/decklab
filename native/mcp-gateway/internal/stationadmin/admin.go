@@ -30,11 +30,11 @@ type cliError struct{ error }
 
 func (cliError) RegistryExitCode() int { return 2 }
 
-const usage = "usage: decklab-admin [--base PATH] {reset-password,import-legacy,correct-serial,confirm-serial,resolve-conflict,export-legacy-registry} [options]"
+const usage = "usage: decklab-admin [--base PATH] {reset-password,leave-center,import-legacy,correct-serial,confirm-serial,resolve-conflict,export-legacy-registry} [options]"
 
 type command struct {
 	base, action, serial, old, reason, source, mapping, output string
-	apply                                                      bool
+	apply, uninstall                                           bool
 	schema                                                     int
 }
 
@@ -47,7 +47,7 @@ func parse(args []string, out io.Writer) (command, error) {
 	if e := root.Parse(args); e != nil {
 		if errors.Is(e, flag.ErrHelp) {
 			fmt.Fprintln(out, usage)
-			fmt.Fprintln(out, "Offline administrator password reset, identity repair and archive import. Writes require --apply except export-legacy-registry.")
+			fmt.Fprintln(out, "Local administrator password reset, center departure, identity repair and archive import. Writes require --apply except export-legacy-registry.")
 		}
 		return c, e
 	}
@@ -60,6 +60,9 @@ func parse(args []string, out io.Writer) (command, error) {
 	switch c.action {
 	case "reset-password":
 		sub.BoolVar(&c.apply, "apply", false, "停止 Web 服务后在本机终端输入两次新管理员密码。--base 指向启动配置目录。")
+	case "leave-center":
+		sub.BoolVar(&c.apply, "apply", false, "停用工位后联网退出原自动登记。默认仅本机预览。--base 指向启动配置目录。")
+		sub.BoolVar(&c.uninstall, "uninstall", false, "供卸载器配合 --apply 使用。已退出中心但域名未确认即时释放时返回 3。")
 	case "import-legacy":
 		require("source", &c.source, "legacy data directory")
 		require("mapping", &c.mapping, "JSON array of serial/label/log_dirs mappings")
@@ -75,9 +78,9 @@ func parse(args []string, out io.Writer) (command, error) {
 		require("output", &c.output, "new directory for the verified registry copy")
 		sub.IntVar(&c.schema, "target-schema", 16, "rollback schema (13, 15 or 16)")
 	default:
-		return c, errors.New("choose a valid offline administration command")
+		return c, errors.New("choose a valid administration command")
 	}
-	if c.action != "export-legacy-registry" && c.action != "reset-password" {
+	if c.action != "export-legacy-registry" && c.action != "reset-password" && c.action != "leave-center" {
 		sub.BoolVar(&c.apply, "apply", false, "write offline after stopping the collector (default is dry-run)")
 	}
 	for _, arg := range root.Args()[1:] {
@@ -102,6 +105,9 @@ func parse(args []string, out io.Writer) (command, error) {
 	}
 	if sub.NArg() != 0 {
 		return c, errors.New("unexpected arguments")
+	}
+	if c.uninstall && !c.apply {
+		return c, errors.New("leave-center --uninstall requires --apply")
 	}
 	for key, p := range required {
 		if *p == "" {
@@ -128,7 +134,13 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 	encoder := json.NewEncoder(out)
 	encoder.SetIndent("", "  ")
 	encoder.SetEscapeHTML(false)
-	return encoder.Encode(result)
+	if err := encoder.Encode(result); err != nil {
+		return err
+	}
+	if c.uninstall && result["retired"] == true && result["domain_released"] != true {
+		return domainPending{}
+	}
+	return nil
 }
 func launchBase() (string, error) {
 	path := os.Getenv("DECKLAB_BASE")
@@ -163,6 +175,9 @@ func (c command) database() string { return filepath.Join(c.base, "registry.sqli
 func (c command) execute(ctx context.Context) (object, error) {
 	if c.action == "reset-password" {
 		return c.resetPassword(ctx, terminalPassword)
+	}
+	if c.action == "leave-center" {
+		return c.leaveCenter(ctx)
 	}
 	var e error
 	if c.base == "" {

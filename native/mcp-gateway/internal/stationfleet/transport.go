@@ -187,6 +187,10 @@ var badResponse = issue(502, "无法确认中心响应，请检查网络、TLS �
 
 // RoundTrip deliberately has no redirect, proxy, or automatic replay path.
 func (n *Node) center(ctx context.Context, address, route, token string, body object) (object, error) {
+	return n.centerRequest(ctx, address, route, token, body, false)
+}
+
+func (n *Node) centerRequest(ctx context.Context, address, route, token string, body object, domainWithdrawn bool) (object, error) {
 	endpoint, err := origin(address)
 	if err != nil {
 		return nil, err
@@ -242,6 +246,11 @@ func (n *Node) center(ctx context.Context, address, route, token string, body ob
 	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
+	// Older centers require the original JSON body without extra fields.
+	// The header confirms local withdrawal only, never caller authority.
+	if domainWithdrawn && (route == "self-rename" || route == "unenroll") && req.URL.Scheme == "https" {
+		req.Header.Set("X-DeckLab-Release-Domain", "1")
+	}
 	if route == "sync" {
 		req.Header.Set("X-DeckLab-Station-Version", n.version)
 	}

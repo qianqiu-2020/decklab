@@ -56,6 +56,102 @@ func managedFleet(t *testing.T, c *Config, dir string, selfEnrolled bool) {
 	t.Cleanup(func() { c.Fleet.Close() })
 }
 
+func TestManagedHTTPSRetiredDomain(t *testing.T) {
+	const oldHost = "desk.example.test"
+	var renamed atomic.Int32
+	center := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/fleet/self-enroll":
+			reply(w, 200, object{"node_id": strings.Repeat("a", 32)})
+		case "/api/fleet/self-rename":
+			if r.Header.Get("X-DeckLab-Release-Domain") != "1" {
+				t.Error("missing withdrawal receipt")
+			}
+			renamed.Add(1)
+			reply(w, 200, object{"name": "bench", "domain_released": true})
+		default:
+			w.WriteHeader(503)
+		}
+	}))
+	t.Cleanup(center.Close)
+	s := fixture(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }, func(c *Config) {
+		dir := c.StaticRoot
+		path := filepath.Join(dir, "ca.pem")
+		if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: center.Certificate().Raw}), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "release-edition.txt"), []byte("internal"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("DECKLAB_FLEET_CENTER_URL", center.URL)
+		t.Setenv("DECKLAB_FLEET_CENTER_CA", path)
+		var err error
+		c.Fleet, err = OpenFleet(t.Context(), dir, dir, *c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { c.Fleet.Close() })
+	})
+	admin, err := s.cfg.Store.OpenAdmin(t.Context(), s.admin())
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := func(host, sni, body string) *http.Request {
+		r := request("/api/fleet-node", body)
+		r.Host = host + ":8443"
+		r.TLS = &tls.ConnectionState{ServerName: sni}
+		r.Header.Set("Origin", "https://"+r.Host)
+		r.AddCookie(&http.Cookie{Name: s.cookieName(r, "admin"), Value: admin})
+		return r
+	}
+	call(t, s, page("192.0.2.7", "", `{"action":"self-enroll","name":"desk"}`), 200)
+	previous := page(oldHost, oldHost, "")
+	owner := s.resolve(previous)
+	if !owner.owner || !s.current(previous, owner) {
+		t.Fatal("missing owner session")
+	}
+	// Metadata is sufficient for withdrawal even if the listener has not
+	// loaded the managed keypair into memory yet.
+	dir := filepath.Join(s.cfg.StaticRoot, "web-tls")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "center-server.pem"), []byte("{\"names\":[\""+oldHost+"\",\"192.0.2.7\"]}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res := call(t, s, page(oldHost, oldHost, `{"action":"rename","name":"bench","revision":1}`), 200)
+	state, cookies := output(t, res), res.Result().Cookies()
+	if state["station_origin_retired"] != true || state["domain_released"] != true || len(cookies) != 1 || cookies[0].MaxAge >= 0 {
+		t.Fatal("retired origin was not signalled")
+	}
+	if s.current(previous, owner) {
+		t.Fatal("stream authorization survived domain withdrawal")
+	}
+	for _, r := range []*http.Request{previous, page("192.0.2.7", oldHost, ""), page(oldHost, "", `{"action":"rename","name":"desk","revision":2}`)} {
+		closed := call(t, s, r, 410)
+		if closed.Header().Get("Connection") != "close" || output(t, closed)["code"] != "station-origin-retired" {
+			t.Fatal("old host or TLS session still usable")
+		}
+	}
+	for _, host := range []string{"192.0.2.7", "localhost", "alias.example.test"} {
+		next := call(t, s, page(host, "", ""), 200)
+		if len(next.Result().Cookies()) != 0 || output(t, next)["name"] != "bench" {
+			t.Fatal("independent session affected")
+		}
+	}
+	config, stop, err := s.listenerTLS(t.Context(), s.cfg.StaticRoot, []string{"127.0.0.1"}, 8443, nil, &webTLS{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if _, err = config.GetConfigForClient(&tls.ClientHelloInfo{ServerName: oldHost}); err == nil {
+		t.Fatal("resumed TLS handshake could use retired domain")
+	}
+	if _, err = config.GetConfigForClient(&tls.ClientHelloInfo{}); err != nil || renamed.Load() != 1 {
+		t.Fatal("IP listener blocked or rename replayed")
+	}
+}
+
 func TestManagedHTTPSRedirect(t *testing.T) {
 	const (
 		domain = "https://station.example.test:8443"

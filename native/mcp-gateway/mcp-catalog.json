@@ -10751,7 +10751,7 @@
     },
     {
       "name": "unenroll_fleet_station",
-      "description": "Retire this workstation's registration after its allocations and commands are settled. The center must confirm retirement. A new invitation is needed to re-enroll.",
+      "description": "Retire this workstation's registration after its allocations and commands are settled. The center must confirm retirement. Only domain_released=true confirms early release of a managed name and domain. Recheck the registration after a lost response. Invited workstations need a new invitation to re-enroll.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,

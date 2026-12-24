@@ -27,6 +27,18 @@ func readStationActivity(ctx context.Context, db *sql.Conn) (stationActivity, er
 	return state, err
 }
 
+// IdleForRemoval checks the original journal while the caller holds the
+// collector lock. A stopped host cannot finish a pending command session.
+func IdleForRemoval(ctx context.Context, db *sql.Conn) (bool, error) {
+	state, err := readStationActivity(ctx, db)
+	if err != nil || state.ActiveTasks || state.BoardInputLeases || state.ResourceHolds {
+		return false, err
+	}
+	var pending bool
+	err = db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tasks WHERE state IN ('queued','running') AND kind='command-session')").Scan(&pending)
+	return !pending && err == nil, err
+}
+
 // A delegated plan may hold only team-plan:<serial>, even after interruption.
 // Include all live tasks and unreleased holds in one snapshot, without reading
 // task documents. As in checkBoardHolds, an unbound flash target cannot be

@@ -55,4 +55,30 @@ if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
   deb-systemd-invoke stop decklab-collector.service || true
   deb-systemd-invoke stop decklab-usb-throughput.socket || true
   deb-systemd-invoke stop decklab-update.socket || true
+  # A direct purge calls prerm remove first. Never repeat this in postrm
+  # or retire the station for a replacement (remove in-favour), an upgrade,
+  # or a staged image. Do not source service settings or run as root.
+  if [ "$#" -eq 1 ] && [ -z "${DPKG_ROOT:-}" ] && [ "${DECKLAB_KEEP_REGISTRATION:-0}" = 0 ] &&
+     [ -f /usr/lib/decklab/fleet-center.json ]; then
+    (
+      # A local policy may skip a stop request without returning an error.
+      # Agent and optional Edge work can outlive the Web process.
+      for unit in decklab.service decklab-agent-runner.service decklab-collector.service \
+                  decklab-titanx-boards.path decklab-titanx-boards.service decklab-titanx.service; do
+        case "$unit" in
+          decklab-titanx*) [ -e "/lib/systemd/system/$unit" ] || continue;;
+        esac
+        state=$(systemctl show --property=ActiveState --value "$unit") || exit 1
+        case "$state" in inactive|failed) ;; *) exit 1;; esac
+      done
+      cd /usr/lib/decklab || exit 1
+      /usr/sbin/runuser -u decklab -- /usr/bin/env -i PATH=/usr/bin:/bin \
+        HOME=/data/decklab-data /usr/bin/decklab-admin leave-center --apply --uninstall
+    ) || {
+      # Status 3 already reports a confirmed retirement with a pending domain.
+      if [ "$?" -ne 3 ]; then
+        echo 'DeckLab: center release not confirmed. Keep all data. Reinstall with the same data and use Resource sharing > Leave center, or ask the center administrator.' >&2
+      fi
+    }
+  fi
 fi

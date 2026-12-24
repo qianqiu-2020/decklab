@@ -63,7 +63,7 @@ export class FleetSharing extends Component<SharingProps, SharingState> {
   }
 
   private startMonitor() {
-    if (this.monitor || this.pending || !this.state.station || !this.props.active || document.hidden) return;
+    if (this.monitor || this.pending || !this.state.station || this.state.station.station_origin_retired || !this.props.active || document.hidden) return;
     const reader = this.monitor = new AbortController();
     const deadline = Date.now() + syncWindow;
     const refresh = async () => {
@@ -152,13 +152,15 @@ export class FleetSharing extends Component<SharingProps, SharingState> {
   }
 
   private unenroll(station: Station) {
-    if (window.confirm(window.DeckLabI18n.translate('退出后需要新注册码才能重新接入。是否继续？'))) {
+    const prompt = station.self_enrolled ? '退出将移除工位登记并停用原域名。是否继续？' : '退出后需要新注册码才能重新接入。是否继续？';
+    if (window.confirm(window.DeckLabI18n.translate(prompt))) {
       void this.update({action: 'unenroll', revision: station.revision});
     }
   }
 
   render(_: Readonly<SharingProps>, state: Readonly<SharingState>) {
     const {station, busy, stale, message} = state;
+    if (station?.station_origin_retired) return h('p', {role:'status'}, '已退出中心，原域名已停用。请在工位本机重新打开。');
     return h(Fragment, null,
       h('h3', null, '中心调度平台'),
       h('div', {class: 'settings-group'},

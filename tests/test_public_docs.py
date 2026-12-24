@@ -18,6 +18,19 @@ class PublicDocumentationTests(unittest.TestCase):
         (root / 'docs/reference/http-api.md').write_text('/healthz')
         return root
 
+    def test_withdrawal_and_registration_clients_keep_their_center_routes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.fixture(directory)
+            station = root / 'native/mcp-gateway/internal/stationfleet'
+            station.mkdir()
+            (station / 'node.go').write_text(
+                'n.center(ctx, c.Center, "sync", c.Token, m)\n'
+                'n.releaseRequest(ctx, c, "self-rename", m)\n'
+                'n.releaseRequest(ctx, c, "unenroll", m)\n'
+                'n.centerRequest(ctx, c.Center, route, c.Token, m, true)\n')
+            _, routes, _ = check(root)
+            self.assertEqual(routes, {'/healthz', '/api/fleet/sync', '/api/fleet/self-rename', '/api/fleet/unenroll'})
+
     def test_missing_new_route_and_environment_are_reported_without_import(self):
         with tempfile.TemporaryDirectory() as directory:
             root = self.fixture(directory)

@@ -236,6 +236,9 @@ export interface WiringGuide {
   leaving?: boolean;
   /** The origin a rename retired; its name stops resolving. */
   retiredOrigin?: string;
+  /** A signed IP from the same certificate as the current station domain. */
+  previousIP?: string;
+  reopenStation?: 'renamed' | 'unknown';
   wiringMode?: WiringMode;
   pendingKey: string;
   verified?: {serial: string; uart?: string; usb?: string};

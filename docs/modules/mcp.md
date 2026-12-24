@@ -641,7 +641,7 @@ SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用�
 | `check_device_agent_model` | 用内置样图检查已保存模型的读图和工具调用能力，与网页「检查图形模型」结果一致 |
 | `send_device_agent_message` / `read_device_agent_turn` | 在网页设备助手的同一会话中发消息，按原消息编号读取流式文字、工具步骤和最终回执。读取图形用例时也返回归档的运行状态和截图编号，可用 `get_device_agent_frame` 读取原图 |
 | `get_fleet_station` / `enroll_fleet_station` | 查询工位注册与同步状态，使用一次性码登记到中心 |
-| `configure_fleet_sharing` / `unenroll_fleet_station` | 按当前配置版本选板共享、暂停、恢复或退出中心。用 `synced_revision` 核对中心确认的版本 |
+| `configure_fleet_sharing` / `unenroll_fleet_station` | 按当前配置版本选板共享、暂停、恢复或退出中心。用 `synced_revision` 核对同步版本。退出回执中的 `domain_released=true` 表示原托管域名也已立即释放。响应丢失时先核对原登记 |
 | `list_control_slots` | 查询工位接线、控制器、已绑定的槽位及当前配置版本。可选的 `rack_layout` 仅供参考，不能代替实板绑定 |
 | `control_serial_slot` | 主用户按物理槽位复位或进入下载模式，无需先识别日志串口，不刷写 |
 | `bind_serial_control_slot` / `unbind_serial_control_slot` / `number_serial_controller` | 保存或移除串口接线，设置本地控制器编号 |

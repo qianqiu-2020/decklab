@@ -27,7 +27,12 @@ func OpenFleet(ctx context.Context, base, root string, cfg Config) (*stationflee
 	if cfg.Backend == nil {
 		return nil, unavailable
 	}
-	return stationfleet.Open(ctx, base, root, cfg.Version, public, cfg.Backend.fleet)
+	n, err := stationfleet.Open(ctx, base, root, cfg.Version, public, cfg.Backend.fleet)
+	if err == nil && cfg.HTTPS["state"] == "active" {
+		// The primary listener uses an explicitly supplied key pair.
+		n.SetTLSMode("provided", "")
+	}
+	return n, err
 }
 
 // The link adds its own backend credential. No public headers, center
@@ -140,6 +145,12 @@ func (s *Server) fleetSettings(w http.ResponseWriter, r *http.Request, p princip
 			return
 		}
 		state, err = node.Apply(r.Context(), body)
+		if node.RetiredDomain(r.Host) {
+			s.clearRetiredCookies(w, r)
+			if err == nil {
+				state["station_origin_retired"] = true
+			}
+		}
 	}
 	if err != nil {
 		if e := fleetLeaseProblem(err); e != nil {
@@ -150,6 +161,22 @@ func (s *Server) fleetSettings(w http.ResponseWriter, r *http.Request, p princip
 		return
 	}
 	reply(w, 200, state)
+}
+
+func (s *Server) retiredRequest(r *http.Request) bool {
+	n := s.cfg.Fleet
+	return n != nil && (n.RetiredDomain(r.Host) || r.TLS != nil && r.TLS.ServerName != "" && n.RetiredDomain(r.TLS.ServerName))
+}
+
+// Only remove cookies on the origin that is being retired. In particular,
+// do not log the user out of the local setup session or a separate IP tab.
+func (s *Server) clearRetiredCookies(w http.ResponseWriter, r *http.Request) {
+	share := s.cookieName(r, "share")
+	for _, name := range []string{s.cookieName(r, "admin"), share, strings.Replace(share, "decklab_", "seriald_", 1), fleetCookie} {
+		if cookie(r, name) != "" {
+			s.setCookie(w, r, name, "", -1)
+		}
+	}
 }
 
 func (s *Server) fleetExchange(w http.ResponseWriter, r *http.Request) {

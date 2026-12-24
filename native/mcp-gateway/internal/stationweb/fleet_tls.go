@@ -41,7 +41,7 @@ func (s *Server) tlsState() (*webTLS, object) {
 }
 
 func (s *Server) publicOrigin() string {
-	if s.cfg.Fleet != nil && s.cfg.PublicOrigin == "" {
+	if s.cfg.Fleet != nil {
 		return s.cfg.Fleet.PublicOrigin()
 	}
 	return s.cfg.PublicOrigin
@@ -199,11 +199,24 @@ func (s *Server) listenerTLS(ctx context.Context, base string, addresses []strin
 	stop := func() {}
 	if s.cfg.Fleet != nil {
 		stop = s.cfg.Fleet.Manage(ctx, port, mode)
+		if policy.center {
+			// Also invoked for TLS session resumption, which can otherwise
+			// skip GetCertificate on a connection to the old DNS name.
+			config.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+				if s.cfg.Fleet.RetiredDomain(hello.ServerName) {
+					return nil, errors.New("retired station domain")
+				}
+				return nil, nil
+			}
+		}
 	}
 	config.GetCertificate = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 		if s.cfg.Fleet != nil {
 			if active, _ := s.cfg.Fleet.Active(); active != nil {
 				return &active.Pair, nil
+			}
+			if s.cfg.Fleet.RetiredDomain(hello.ServerName) {
+				return nil, errors.New("retired station domain")
 			}
 		}
 		address := ""
@@ -221,6 +234,9 @@ func (s *Server) listenerTLS(ctx context.Context, base string, addresses []strin
 // until the loopback setup has committed. No collector or Web restart is
 // needed, and a bind or certificate failure leaves HTTP available locally.
 func (s *Server) StartHTTPSAfterSetup(ctx context.Context, base, bind string, env map[string]string) func() {
+	if s.cfg.Fleet != nil {
+		s.cfg.Fleet.SetTLSMode(env["HTTPS_CERT_MODE"], env["HTTPS_CERT"])
+	}
 	var stop func()
 	s.afterSetup = func() {
 		if ctx.Err() == nil {
@@ -250,6 +266,9 @@ func (s *Server) activateSetupHTTPS() {
 // the same authenticated handler before the primary listener starts. Failure
 // is reported via healthz and must leave the local management page usable.
 func (s *Server) StartHTTPS(ctx context.Context, base, bind string, env map[string]string) func() {
+	if s.cfg.Fleet != nil {
+		s.cfg.Fleet.SetTLSMode(env["HTTPS_CERT_MODE"], env["HTTPS_CERT"])
+	}
 	noop := func() {}
 	raw := env["HTTPS_PORT"]
 	if raw == "" {

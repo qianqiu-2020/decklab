@@ -50,7 +50,7 @@ def inventory(root):
             for group in re.findall(r'\bone\(n,([^)]*)\)', code):
                 routes.update('/api/' + s for s in re.findall(STRING, group))
         elif file.startswith('internal/stationfleet/'):
-            routes.update('/api/fleet/' + s for s in re.findall(r'\.center\([^,]+,[^,]+,\s*' + STRING + r'\s*,', code))
+            routes.update('/api/fleet/' + s for s in re.findall(r'\.(?:center|centerRequest|releaseRequest)\([^,]+,[^,]+,\s*' + STRING + r'\s*,', code))
     if not gateway.is_dir():
         raise ValueError('Missing native workstation sources')
     return environment, routes

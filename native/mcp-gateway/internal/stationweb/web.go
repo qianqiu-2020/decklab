@@ -180,6 +180,15 @@ func (s *Server) access(r *http.Request, p principal) object {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if s.retiredRequest(r) {
+		if s.cfg.Fleet.RetiredDomain(r.Host) {
+			s.clearRetiredCookies(w, r)
+		}
+		w.Header().Set("Connection", "close")
+		// Do not invite an automatic replay of a POST on a new connection.
+		failure(w, http.StatusGone, "此工位域名已停用，请从本机或工位 IP 地址重新打开。", "station-origin-retired")
+		return
+	}
 	path, method := r.URL.Path, r.Method
 	get := method == "GET"
 	if r.URL.IsAbs() || strings.ContainsAny(path, "\\\x00") || strings.Contains(path, "..") || strings.Contains(path, "//") || r.URL.RawPath != "" {

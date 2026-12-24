@@ -387,7 +387,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
 
     async function refreshAccess() {
       const guide = state.guide;
-      if (!guide || !present() || checkingAccess || guide.enrolling || guide.leaving) return;
+      if (!guide || !present() || checkingAccess || guide.enrolling || guide.renaming || guide.leaving || guide.reopenStation) return;
       global.clearTimeout(accessTimer);
       checkingAccess = true;
       const generation = accessGeneration;
@@ -400,6 +400,8 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         const handoff = Array.isArray(info?.setup_https_origins);
         guide.httpsHandoff = handoff;
         const managed = managedOrigins(info?.managed_https_origins);
+        guide.previousIP = managed.includes(global.location.origin) && isDomainOrigin(global.location.origin)
+          ? managed.find(origin => !isDomainOrigin(origin)) : undefined;
         const standalone = !managed.length && info?.https_center_managed === false && !!fleet
           && (fleet.enrolled || fleet.self_enrollment === false);
         let origins = guide.httpsLocalOnly ? [] : managed;
@@ -489,7 +491,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         }
       } finally {
         checkingAccess = false;
-        if (present() && !guide.enrolling) {
+        if (present() && !guide.enrolling && !guide.renaming && !guide.reopenStation) {
           draw();
           const retrySecure = !!guide.secureTries && guide.secureTries < secureTryLimit && canLeave(guide.httpsOrigin);
           const waitingForCertificate = !guide.httpsOrigin && !guide.httpsUnavailable && !(guide.enrolled && guide.httpsLocalOnly);
@@ -1258,7 +1260,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       guideRename: async () => {
         const guide = state.guide;
         const name = guide?.renameDraft?.trim().toLowerCase();
-        if (!guide?.selfEnrolled || guide.renaming || !name || guide.fleetRevision === undefined) return;
+        if (!guide?.selfEnrolled || guide.renaming || guide.reopenStation || !name || guide.fleetRevision === undefined) return;
         if (name === guide.registeredName) {
           guide.renameDraft = undefined;
           draw();
@@ -1269,27 +1271,37 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         guide.renaming = true;
         guide.renameError = '';
         draw();
+        let unknown = true;
         try {
           const response = await global.DeckLabUI.fetch('/api/fleet-node', {method:'POST',
             headers:{'Content-Type':'application/json'},
             body:JSON.stringify({action:'rename', name, revision:guide.fleetRevision})});
           const result = await response.json();
+          unknown = response.status >= 500 || response.status === 408 || response.status === 410 || response.ok && result.name !== name;
           if (!response.ok || result.name !== name) throw new Error(result.error || '无法修改工位名称');
           guide.registeredName = guide.stationName = name;
           guide.fleetRevision = result.revision;
           guide.renameDraft = undefined;
+          // The current hostname can already point at another station. Do
+          // not poll it for the result or transfer any login to a guessed URL.
+          if (result.station_origin_retired === true) {
+            guide.reopenStation = 'renamed';
+            return;
+          }
           // The center signs at most once a minute, so a rename right after enrollment waits for the next slot.
           guide.refreshUntil = Date.now() + 90000;
-          guide.retiredOrigin = guide.httpsOrigin;
+          guide.retiredOrigin = guide.httpsOrigin && isDomainOrigin(guide.httpsOrigin) ? guide.httpsOrigin : undefined;
           guide.secureTries = 0;
           guide.accessStatus = '工位名称已修改，正在按新名称换发 HTTPS 证书。';
         } catch (error) {
           guide.renameError = errorText(error);
+          if (unknown && (guide.previousIP || guide.httpsOrigin === global.location.origin && guide.secure
+            && isDomainOrigin(guide.httpsOrigin))) guide.reopenStation = 'unknown';
         } finally {
           guide.renaming = false;
           if (present()) {
             draw();
-            void refreshAccess();
+            if (!guide.reopenStation) void refreshAccess();
           }
         }
       },

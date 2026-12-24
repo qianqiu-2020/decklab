@@ -19,7 +19,8 @@ import (
 	"time"
 )
 
-func TestFleetManagedCertificateLifecycle(t *testing.T) {
+func sampleIssuer(t *testing.T) func(object, string, int64, time.Duration, string) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	checked(t, err)
 	now := time.Now().UTC().Truncate(time.Second)
@@ -28,6 +29,35 @@ func TestFleetManagedCertificateLifecycle(t *testing.T) {
 	checked(t, err)
 	root, err = x509.ParseCertificate(rootDER)
 	checked(t, err)
+	return func(answer object, csr string, count int64, lifetime time.Duration, crl string) {
+		block, _ := pem.Decode([]byte(csr))
+		if block == nil {
+			t.Error("invalid CSR")
+			return
+		}
+		request, e := x509.ParseCertificateRequest(block.Bytes)
+		if e != nil || request.CheckSignature() != nil || len(request.Extensions) != 1 || len(request.IPAddresses) != 1 || len(request.DNSNames) != 1 {
+			t.Error("incorrect CSR")
+			return
+		}
+		end := now.Add(lifetime)
+		leaf := &x509.Certificate{SerialNumber: big.NewInt(count + 1), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, NotBefore: now.Add(-time.Minute), NotAfter: end, IPAddresses: request.IPAddresses, DNSNames: request.DNSNames}
+		if crl != "" {
+			leaf.CRLDistributionPoints = []string{crl}
+		}
+		der, e := x509.CreateCertificate(rand.Reader, leaf, root, request.PublicKey, key)
+		if e != nil {
+			t.Error(e)
+			return
+		}
+		answer["root"] = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER}))
+		answer["chain"] = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+		answer["expires"] = end.Unix()
+	}
+}
+
+func TestFleetManagedCertificateLifecycle(t *testing.T) {
+	sign := sampleIssuer(t)
 	var response atomic.Int32
 	var issued atomic.Int64
 	flags := []string{"192.0.2.4", "desk.example.test"}
@@ -40,29 +70,11 @@ func TestFleetManagedCertificateLifecycle(t *testing.T) {
 		answer := object{"names": flags}
 		if csr := str(m, "csr"); csr != "" {
 			count := issued.Add(1)
-			block, _ := pem.Decode([]byte(csr))
-			if block == nil {
-				t.Error("invalid CSR")
-				return
-			}
-			request, e := x509.ParseCertificateRequest(block.Bytes)
-			if e != nil || request.CheckSignature() != nil || len(request.Extensions) != 1 || len(request.IPAddresses) != 1 || len(request.DNSNames) != 1 {
-				t.Error("incorrect CSR")
-				return
-			}
-			end := now.Add(48 * time.Hour)
+			lifetime := 48 * time.Hour
 			if count == 1 {
-				end = now.Add(12 * time.Hour)
+				lifetime = 12 * time.Hour
 			}
-			leaf := &x509.Certificate{SerialNumber: big.NewInt(count + 1), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, NotBefore: now.Add(-time.Minute), NotAfter: end, IPAddresses: request.IPAddresses, DNSNames: request.DNSNames}
-			der, e := x509.CreateCertificate(rand.Reader, leaf, root, request.PublicKey, key)
-			if e != nil {
-				t.Error(e)
-				return
-			}
-			answer["root"] = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER}))
-			answer["chain"] = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-			answer["expires"] = end.Unix()
+			sign(answer, csr, count, lifetime, "")
 		}
 		json.NewEncoder(w).Encode(answer)
 	}))

@@ -383,6 +383,13 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
   const taskId = state.details, details = actions.details, verified = state.verifiedSlot;
   const reset = state.resetReceipt, resetId = reset?.taskId;
   const guide = state.guide;
+  if (guide?.reopenStation) return h(Fragment, null,
+    h('div', {className:'agent-share-head'},
+      h('strong', {id:'wiring-title'}, guide.reopenStation === 'renamed' ? '工位名称已修改，原域名已停用。' : '更名结果未确认，请先核对原工位。'),
+      h('button', {type:'button', onClick:actions.close}, '关闭')),
+    h('div', {className:'wiring-body'},
+      h('p', {role:'status'}, '请在工位本机重新打开，或在证书就绪后通过原 HTTPS IP 访问。'),
+      guide.previousIP && h('a', {href:guide.previousIP, rel:'noopener noreferrer', 'data-i18n-ignore':''}, guide.previousIP)));
   const rack = guide?.rackStorage;
   const showWiring = !guide || guide.step === 'identify';
   const path = guide?.step === 'connect' || (guide?.step === 'identify' && guide.photo) ? nextDiagram(state) : undefined;

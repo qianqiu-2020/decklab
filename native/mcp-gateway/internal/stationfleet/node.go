@@ -41,6 +41,8 @@ type Node struct {
 	lastError, publicOrigin string
 	certificate             *Certificate
 	certificateStatus       string
+	retiredDomains          map[string]bool
+	externalTLS             bool
 	waitCancel              context.CancelFunc
 	wake, refresh           chan struct{}
 	cancel                  context.CancelFunc
@@ -267,6 +269,15 @@ func (n *Node) Apply(ctx context.Context, body object) (object, error) {
 	default:
 		return nil, invalidFields
 	}
+	// Serialize changes of identity with both certificate installation
+	// and publication. The order is dispatch, certificate, then settings.
+	if action == "rename" || action == "unenroll" {
+		guard, err := certificateLock(ctx, n.base)
+		if err != nil {
+			return nil, err
+		}
+		defer guard.Close()
+	}
 	guard, err := lock(ctx, filepath.Join(n.base, "fleet-node.settings"))
 	if err != nil {
 		return nil, err
@@ -285,21 +296,28 @@ func (n *Node) Apply(ctx context.Context, body object) (object, error) {
 			return nil, changed
 		}
 	}
+	var released bool
 	switch action {
 	case "enroll", "self-enroll":
 		err = n.register(ctx, cfg, body, false)
 	case "rename":
-		err = n.rename(ctx, cfg, str(body, "name"))
+		released, err = n.rename(ctx, cfg, str(body, "name"))
 	case "configure":
 		err = n.configure(ctx, cfg, body)
 	case "unenroll":
-		err = n.unenroll(ctx, cfg)
+		released, err = n.unenroll(ctx, cfg)
 	}
 	if err != nil {
 		return nil, err
 	}
-	n.notify(action != "configure")
-	return n.Snapshot(ctx)
+	if action != "rename" && action != "unenroll" {
+		n.notify(action != "configure")
+	}
+	state, err := n.Snapshot(ctx)
+	if err == nil && released {
+		state["domain_released"] = true
+	}
+	return state, err
 }
 
 func (n *Node) register(ctx context.Context, c settings, m object, bootstrap bool) error {
@@ -383,30 +401,37 @@ func registrationError(err error, rename bool) error {
 		"station-certificate-address-already-assigned": "此 IP 已分配给另一台工位，请联系中心管理员。",
 		"station-address-in-use":                       "工位当前 IP 仍登记在另一台工位名下，请联系中心管理员。",
 		"station-registration-changed":                 "中心已有此工位的登记记录，请核对原工位名称和网络。",
+		"node-has-unsettled-allocations":               "中心仍有未结清的分配，请处理原分配后重试",
 	}[e.Code]
 	if message != "" {
 		return issue(e.Status, message, e.Code)
 	}
 	return err
 }
-func (n *Node) rename(ctx context.Context, c settings, name string) error {
+func (n *Node) rename(ctx context.Context, c settings, name string) (bool, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
 	if !stationName.MatchString(name) {
-		return invalidName
+		return false, invalidName
 	}
 	if !c.Automatic {
-		return changed
+		return false, changed
 	}
-	answer, err := n.center(ctx, c.Center, "self-rename", c.Token, object{"name": name})
+	if name == c.Name {
+		return false, nil
+	}
+	// Even a lost reply requires an authoritative check. Notify once,
+	// after the local change has either committed or failed.
+	defer n.notify(true)
+	answer, err := n.releaseRequest(ctx, c, "self-rename", object{"name": name})
 	if err != nil {
-		return registrationError(err, true)
+		return false, registrationError(err, true)
 	}
 	if answer["name"] != name {
-		return issue(502, "中心未确认新的工位名称")
+		return false, issue(502, "中心未确认新的工位名称")
 	}
 	c.Name = name
 	c.Revision++
-	return n.save(ctx, c)
+	return answer["domain_released"] == true, n.save(ctx, c)
 }
 func (n *Node) configure(ctx context.Context, c settings, m object) error {
 	paused, p := m["paused"].(bool)
@@ -433,54 +458,55 @@ func (n *Node) configure(ctx context.Context, c settings, m object) error {
 	return n.save(ctx, c)
 }
 
-func (n *Node) unenroll(ctx context.Context, c settings) error {
+func (n *Node) unenroll(ctx context.Context, c settings) (bool, error) {
 	db, err := n.database(ctx, false)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var busy bool
 	if err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM allocations WHERE state!='released')
  OR EXISTS(SELECT 1 FROM commands WHERE pending=1 AND receipt IS NULL)`).Scan(&busy); err != nil {
-		return err
+		return false, err
 	}
 	if busy {
-		return issue(409, "请先完成或查清原中心分配，再退出工位登记")
+		return false, issue(409, "请先完成或查清原中心分配，再退出工位登记")
 	}
-	answer, err := n.center(ctx, c.Center, "unenroll", c.Token, object{"node_id": c.ID})
+	defer n.notify(true)
+	answer, err := n.releaseRequest(ctx, c, "unenroll", object{"node_id": c.ID})
 	if err != nil {
 		switch failure(err).Status {
 		case 404:
-			return issue(409, "中心版本不支持从工位退出，请先更新中心")
+			return false, issue(409, "中心版本不支持从工位退出，请先更新中心")
 		case 409:
-			return issue(409, "中心仍有未结清的分配，请处理原分配后重试")
+			return false, issue(409, "中心仍有未结清的分配，请处理原分配后重试")
 		}
-		return err
+		return false, err
 	}
 	if answer["node_id"] != c.ID || answer["retired"] != true {
-		return issue(502, "中心未确认退出原工位，请查看原登记")
+		return false, issue(502, "中心未确认退出原工位，请查看原登记")
 	}
 	fresh := n.defaultsConfig()
 	fresh.Revision = c.Revision + 1
 	data, _ := json.Marshal(fresh)
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	// Keep historical receipts but never send them under the next registration.
 	if _, err = tx.ExecContext(ctx, "UPDATE commands SET pending=0 WHERE pending=1"); err != nil {
-		return err
+		return false, err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE settings SET data=? WHERE id=1", string(data)); err != nil {
-		return err
+		return false, err
 	}
 	if err = tx.Commit(); err != nil {
-		return err
+		return false, err
 	}
 	n.mu.Lock()
 	n.lastSync, n.syncedRevision, n.lastError = 0, nil, ""
 	n.mu.Unlock()
-	return nil
+	return answer["domain_released"] == true, nil
 }
 
 // Reader shares the persisted registration and lease checks with a private

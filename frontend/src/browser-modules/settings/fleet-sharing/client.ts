@@ -1,5 +1,7 @@
 export interface Station {
   enrolled: boolean;
+  self_enrolled?: boolean;
+  station_origin_retired?: boolean;
   name: string;
   center_url: string;
   paused: boolean;

@@ -10636,6 +10636,36 @@ test('a renamed station does not move to the origin its rename retires', async (
   assert.deepEqual(assigned, [origin('bench') + '/?setup=wiring']);
 });
 
+test('renaming from the retiring domain stops polling it and offers only its signed IP', async () => {
+  for (const lost of [false, true]) {
+    const assigned = [], origin = 'https://desk.example.test:8443', ip = 'https://192.0.2.7:8443';
+    const h = harness({wiring:true, location:{origin, protocol:'https:', assign:url => assigned.push(url)}});
+    void h.wiring.openGuide(undefined, 'access');
+    h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({
+      managed_https_origins:[origin, 'https://alias.example.test', 'https://192.0.2.3/other', ip]}));
+    h.take('/api/fleet-node').resolve({enrolled:true, self_enrolled:true, name:'desk', revision:3});
+    h.take('/api/control-slots').resolve({revision:'revision-0', connections:[], controllers:[], bindings:[], boards:[],
+      serial_bindings:[], serial_controllers:[], pending_uarts:[]});
+    await drain();
+    const dialog = h.document.body.children.at(-1);
+    const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+    children(dialog).find(node => node.tagName === 'button' && node.textContent === '修改名称').click();
+    const input = children(dialog).find(node => node.tagName === 'input');
+    input.value = 'bench';
+    input.emit('input');
+    children(dialog).find(node => node.tagName === 'form').emit('submit', {type:'submit', preventDefault() {}});
+    const rename = h.take('/api/fleet-node', item => item.body?.action === 'rename');
+    const pending = h.requests.length;
+    if (lost) rename.reject(new TypeError('network'));
+    else rename.resolve({name:'bench', revision:4, station_origin_retired:true});
+    await drain();
+    assert.match(dialog.textContent, lost ? /更名结果未确认/ : /工位名称已修改，原域名已停用/);
+    assert.deepEqual(children(dialog).filter(node => node.tagName === 'a').map(node => node.textContent), [ip]);
+    assert.equal(h.requests.length, pending);
+    assert.deepEqual(assigned, []);
+  }
+});
+
 test('the wiring guide covers a board connected by its console alone', async () => {
   const h = harness({wiring:true});
   void h.wiring.openGuide(undefined, 'wiring');

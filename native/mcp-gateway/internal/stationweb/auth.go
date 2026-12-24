@@ -387,7 +387,7 @@ func (s *Server) resolve(r *http.Request) principal {
 // A revoked grant, downgraded invitation or changed administrator password
 // cannot be carried past a blocking read, task lookup or stream boundary.
 func (s *Server) current(r *http.Request, p principal) bool {
-	if !p.valid() {
+	if !p.valid() || s.retiredRequest(r) {
 		return false
 	}
 	q := s.resolve(r)

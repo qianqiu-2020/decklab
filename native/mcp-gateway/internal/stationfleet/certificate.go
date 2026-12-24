@@ -19,7 +19,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,19 +41,31 @@ type Certificate struct {
 	certificateRecord
 	Origins []string
 	Pair    tls.Certificate
+	file    os.FileInfo
 }
 
 func (n *Node) Active() (*Certificate, string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.certificate != nil && n.certificate.Expires <= time.Now().Unix() {
-		return nil, "retrying"
+	if c := n.certificate; c != nil {
+		n.checkFileLocked(c)
+		if c.Expires <= time.Now().Unix() {
+			return nil, "retrying"
+		}
 	}
 	return n.certificate, n.certificateStatus
 }
 func (n *Node) publish(c *Certificate, status string) {
 	n.mu.Lock()
 	changed := n.certificate != c
+	if previous := n.certificate; previous != nil && previous != c {
+		n.rememberLocked(previous.Names)
+	}
+	if c != nil {
+		for _, name := range c.Names {
+			delete(n.retiredDomains, name)
+		}
+	}
 	n.certificate, n.certificateStatus = c, status
 	n.mu.Unlock()
 	if changed {
@@ -64,7 +75,9 @@ func (n *Node) publish(c *Certificate, status string) {
 
 func (n *Node) PublicOrigin() string {
 	if n.publicOrigin != "" {
-		return n.publicOrigin
+		if u, err := url.Parse(n.publicOrigin); err == nil && !n.RetiredDomain(u.Host) {
+			return n.publicOrigin
+		}
 	}
 	c, _ := n.Active()
 	if c == nil {
@@ -124,6 +137,11 @@ func (m manager) load(identity [2]string) *Certificate {
 		return nil
 	}
 	c, _ := verifyCertificate(r, material, m.port)
+	if c != nil {
+		if c.file, err = os.Lstat(m.path); err != nil {
+			return nil
+		}
+	}
 	return c
 }
 
@@ -137,13 +155,16 @@ func (n *Node) Manage(ctx context.Context, port int, mode string) func() {
 	if !n.UsesCenterCertificate(mode) {
 		return func() {}
 	}
-	m := manager{node: n, path: filepath.Join(n.base, "web-tls", "center-server.pem"), port: port, automatic: mode == "auto"}
-	_, identity, err := m.identity(ctx)
-	var current *Certificate
-	if err == nil && identity[1] != "" {
-		current = m.load(identity)
+	m := manager{node: n, path: certificatePath(n.base), port: port, automatic: mode == "auto"}
+	if guard, err := certificateLock(ctx, n.base); err == nil {
+		_, identity, err := m.identity(ctx)
+		var current *Certificate
+		if err == nil && identity[1] != "" {
+			current = m.load(identity)
+		}
+		n.publish(current, "checking")
+		guard.Close()
 	}
-	n.publish(current, "checking")
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -162,6 +183,12 @@ func (n *Node) Manage(ctx context.Context, port int, mode string) func() {
 }
 
 func (m manager) refresh(ctx context.Context) {
+	guard, err := certificateLock(ctx, m.node.base)
+	if err != nil {
+		m.node.publish(nil, "retrying")
+		return
+	}
+	defer guard.Close()
 	cfg, identity, err := m.identity(ctx)
 	if err != nil {
 		m.node.publish(nil, "retrying")
@@ -171,40 +198,35 @@ func (m manager) refresh(ctx context.Context) {
 		m.node.publish(nil, "not-enrolled")
 		return
 	}
-	active, _ := m.node.Active()
-	if active != nil && active.Identity != identity {
-		active = nil
-	}
 	result, err := m.renew(ctx, cfg, identity)
 	if err == nil {
 		m.node.publish(result, "active")
 		return
 	}
 	status := "retrying"
+	active, _ := m.node.Active()
+	if active != nil && active.Identity != identity {
+		active = nil
+	}
 	var e *Error
 	if errors.As(err, &e) {
 		switch e.Status {
 		case 401:
+			_, _ = m.node.withdraw()
 			active, status = nil, "registration-refused"
 		case 403:
+			_, _ = m.node.withdraw()
 			active, status = nil, "address-not-assigned"
 		case 404:
 			status = "issuer-unavailable"
 		case 409:
+			_, _ = m.node.withdraw()
 			active, status = nil, "registration-changed"
 		}
 	}
 	m.node.publish(active, status)
 }
 func (m manager) renew(ctx context.Context, cfg settings, identity [2]string) (*Certificate, error) {
-	if err := os.MkdirAll(filepath.Dir(m.path), 0700); err != nil {
-		return nil, err
-	}
-	guard, err := lock(ctx, m.path)
-	if err != nil {
-		return nil, err
-	}
-	defer guard.Close()
 	current := m.load(identity)
 	check := func() error {
 		now, id, err := m.identity(ctx)
@@ -230,7 +252,22 @@ func (m manager) renew(ctx context.Context, cfg settings, identity [2]string) (*
 	if _, err = origins(names, m.port); err != nil {
 		return nil, err
 	}
-	if current != nil && slices.Equal(current.Names, names) && current.Expires > time.Now().Unix()+86400 {
+	if current != nil && !slices.Equal(current.Names, names) {
+		if _, err := m.node.withdraw(); err != nil {
+			return nil, err
+		}
+		current = nil
+	}
+	if cfg.Automatic && answer["self_enrolled_name"] != nil && answer["self_enrolled_name"] != cfg.Name {
+		if err := m.node.reconcileName(ctx, &cfg, str(answer, "self_enrolled_name")); err != nil {
+			return nil, err
+		}
+	}
+	crl, valid := answer["crl_url"].(string)
+	if answer["crl_url"] != nil && (!valid || !validDistributionPoint(crl)) {
+		return nil, invalidCertificate
+	}
+	if current != nil && current.Expires > time.Now().Unix()+86400 && current.coversCRL(crl) {
 		return current, check()
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -274,6 +311,9 @@ func (m manager) renew(ctx context.Context, cfg settings, identity [2]string) (*
 	if err != nil {
 		return nil, err
 	}
+	if !c.coversCRL(crl) {
+		return nil, invalidCertificate
+	}
 	header, err := json.Marshal(record)
 	if err != nil {
 		return nil, err
@@ -283,7 +323,28 @@ func (m manager) renew(ctx context.Context, cfg settings, identity [2]string) (*
 	if err = stationowner.ReplacePrivate(m.path, append(append(header, '\n'), material...), check); err != nil {
 		return nil, err
 	}
+	if c.file, err = os.Lstat(m.path); err != nil {
+		return nil, err
+	}
 	return c, nil
+}
+
+func validDistributionPoint(value string) bool {
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" ||
+		u.User != nil || u.Path == "" || u.RawQuery != "" || u.ForceQuery || strings.Contains(value, "#") ||
+		strings.HasSuffix(u.Host, ":") || u.String() != value {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		return err == nil && n > 0
+	}
+	return true
+}
+
+func (c *Certificate) coversCRL(value string) bool {
+	return value == "" || slices.Equal(c.Pair.Leaf.CRLDistributionPoints, []string{value})
 }
 
 var invalidCertificate = errors.New("invalid center-issued Web certificate")
@@ -399,5 +460,6 @@ func verifyCertificate(r certificateRecord, material []byte, port int) (*Certifi
 			return nil, invalidCertificate
 		}
 	}
+	pair.Leaf = leaf
 	return &Certificate{certificateRecord: r, Origins: addresses, Pair: pair}, nil
 }
