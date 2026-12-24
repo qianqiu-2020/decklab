@@ -296,6 +296,7 @@ func (s *Station) replaceAttachment(a *attachment, id string, assigned *board, s
 	}
 	next := &attachment{echo: &s.echo, port: a.port, id: id, temporary: a.temporary, label: a.attachmentName(), settings: a.settings, device: a.device, stream: newWindow(s.config.Scrollback), started: epoch(), stop: make(chan struct{}), done: make(chan struct{}), newline: local.ending, board: assigned}
 	next.portID = portID
+	next.conflict.Store(a.conflict.Load())
 	next.log.root = s.logs
 	if assigned != nil {
 		next.log.directory = assigned.archive

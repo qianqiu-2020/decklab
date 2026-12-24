@@ -115,7 +115,7 @@ func TestSerialStatusOpeningBackoff(t *testing.T) {
 	var id string
 	for i, delay := range []time.Duration{5, 10, 20, 40, 60, 60} {
 		now := time.Now()
-		if e := s.attach(t.Context(), port); e == nil {
+		if e := s.attach(t.Context(), port, nil); e == nil {
 			t.Fatal("opened absent device")
 		}
 		a := s.failed[port.Key]

@@ -115,6 +115,9 @@ func (b *Board) Call(ctx context.Context, name string, args Object) (Object, err
 	}
 	if name == "get_device_status" {
 		out := Object{"online": true, "busy": busy(board["busy"]) || busy(board["operation"]), "serial_capture_paused": yes(board["capture_paused"]), "last_serial_at": board["last_rx"]}
+		if kind := str(obj(board["serial_conflict"])["kind"]); kind != "" {
+			out["serial_conflict"] = Object{"kind": kind}
+		}
 		if since := obj(board["serial_health"])["no_rx_since"]; since != nil {
 			out["serial_health"] = Object{"no_rx_since": since}
 		}

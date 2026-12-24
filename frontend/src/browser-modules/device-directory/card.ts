@@ -1,3 +1,4 @@
+import {serialWarning} from './serial-conflict';
 import type {Board, Translate} from './model';
 import {usageMetrics, usageValue, type DeviceUsage, type DeviceUsageKey, type DeviceUsagePoint} from './usage-model';
 
@@ -27,6 +28,7 @@ interface CardProps {
   addresses: string;
   rescueNote?: string;
   logError?: string;
+  conflict?: string;
   healthError: string | null;
   identityWarning: string;
   candidates?: string[];
@@ -74,7 +76,9 @@ export function cardContent(d: Board, props: CardOptions): CardProps {
     : '未确认 BMC 可达');
   var status: string, tone: CardProps['tone'];
   const silent = d.alive && d.serial_health?.no_rx_since;
-  if (silent) { status = '串口无回传'; tone = 'pending'; }
+  const conflict = serialWarning(d, translate);
+  if (conflict) { status = conflict.label; tone = 'pending'; }
+  else if (silent) { status = '串口无回传'; tone = 'pending'; }
   else if (props.healthFailed) { status = '探测异常'; tone = 'dead'; }
   else if (props.flashOnly) { status = 'USB 下载模式'; tone = 'flash'; }
   else if (d.controller) { status = '板卡控制器'; tone = d.alive ? 'live' : 'dead'; }
@@ -107,12 +111,12 @@ export function cardContent(d: Board, props: CardOptions): CardProps {
         translate('上次是') + ' ' + row.label + ' (' + row.serial + ', ' + translate('见于') + ' '
         + new Date(row.observed_at * 1000).toLocaleString() + ')') : undefined,
     degraded:d.registry_degraded ? translate('注册库响应慢，暂时无法写入，请等待恢复') : undefined,
-    name:props.name, pending:props.pending, status:translate(status), tone, connection,
+    name:props.name, pending:props.pending, status:conflict?.label ?? translate(status), tone, connection,
     hostname:d.hostname !== d.label ? d.hostname : '',
     serial:d.serial ? 'SN ' + d.serial : d.by_path || (d.controller ? '' : '尚未绑定开发板序列号'),
     boardId:d.serial && d.key !== d.label ? d.key : '', flashAge:props.flashAge,
     addresses:(inf.ips || []).map(function (x) { return x.split(' ')[1].split('/')[0]; }).join(' '),
-    rescueNote:d.rescue_note, logError:d.log_error,
+    conflict:conflict?.detail, rescueNote:d.rescue_note, logError:d.log_error,
     healthError:silent ? translate('采集器在线，串口命令发出后一直未收到数据。')
       : props.healthFailed ? d.serial_health?.reason || '' : null,
     identityWarning, managementNote:managementNote ? translate(managementNote) : '', portAlias:props.portAlias,
@@ -138,6 +142,7 @@ function DeviceCard(props: CardProps & {telemetry: Telemetry}) {
       props.addresses ? h('span', {className:'device-addresses'}, props.addresses) : null,
       props.candidates?.map(text => h('span', {'data-i18n-ignore':''}, text)),
       props.candidates?.length ? h('span', null, '请重新识别串口以核对板号') : null),
+    props.conflict ? h('div', {className:'identity-error', role:'status'}, props.conflict) : null,
     props.degraded ? h('div', {className:'identity-error'}, props.degraded) : null,
     props.telemetry.activity, props.telemetry.usage,
     props.rescueNote ? h('div', {className:'last', style:{color:'var(--dead)'}}, props.rescueNote) : null,

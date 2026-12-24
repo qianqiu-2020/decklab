@@ -42,7 +42,7 @@ func openUART(req CaptureRequest, flushInput bool) (*Capture, error) {
 	}
 	fd, err := unix.Open(req.Path, unix.O_RDONLY|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return nil, openError(err, unix.EACCES, unix.EBUSY)
 	}
 	opened := false
 	defer func() {
@@ -55,7 +55,7 @@ func openUART(req CaptureRequest, flushInput bool) (*Capture, error) {
 	}
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		if errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, errors.New("串口已被另一个合作采集器占用")
+			return nil, ErrPortBusy
 		}
 		return nil, err
 	}

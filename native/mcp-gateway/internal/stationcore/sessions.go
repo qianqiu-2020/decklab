@@ -95,6 +95,9 @@ func (s *Station) terminalPage(ctx context.Context, v view, t terminalRead) obje
 	m["terminal_geometry"], m["terminal_initial_geometry"] = nil, nil
 	if v.a != nil {
 		v.a.presentSerial(m, t, p.Start)
+		if v.live() {
+			v.a.addSerialConflict(m, false)
+		}
 	}
 	if since := v.a.noRXSince(); since > 0 {
 		m["serial_health"] = object{"no_rx_since": since}
@@ -277,7 +280,7 @@ func (s *Station) events(w http.ResponseWriter, raw *http.Request, r request) er
 		}
 		t.wait = time.Second
 		end, _ := m["off"].(int64)
-		metadata, _ := json.Marshal([]any{m["input_owner"], m["registry_degraded"], m["terminal_state"], m["serial_health"]})
+		metadata, _ := json.Marshal([]any{m["input_owner"], m["registry_degraded"], m["terminal_state"], m["serial_health"], m["serial_conflict"]})
 		if end == t.off && m["alive"] == true && bytes.Equal(previous, metadata) {
 			if time.Since(last) < 10*time.Second {
 				continue

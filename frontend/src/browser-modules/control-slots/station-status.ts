@@ -1,6 +1,7 @@
 // A USB bus path is not the number printed on a hub. Resolve boards exclusively
 // through the selected serial controller's saved slots; the physical bay comes
 // from the user's drawing. No probe, task history or cached USB path is a live test.
+import {serialWarning} from '../device-directory/serial-conflict';
 import type {Board} from '../device-directory/model';
 import {fixedPort, type Inventory} from './model';
 import type {Plan} from './station-planner';
@@ -30,6 +31,8 @@ export const portTitle = ({kind, layer}: Target, plan: Plan) => {
 };
 
 function serialLink(board: Board): Reading {
+  const conflict = serialWarning(board, text => text);
+  if (conflict) return {tone:'warn', label:conflict.label, detail:board.dev};
   const h = board.serial_health;
   if (board.alive === false || board.links?.serial?.state === 'offline') {
     return board.last_dev || board.last_path || board.links?.serial?.state === 'offline'

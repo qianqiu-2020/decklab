@@ -749,6 +749,8 @@ Windows 只有 COM 名时，默认 `port_addressable=false`。管理员明确启
 
 串口任务会先核对带输入文件的包装命令、长命令和多行命令。K1 的短命令也会[交替收发并校验](serial-and-ssh.md#串口命令的校验和回执)。用原请求号查 `get_task`，简版的 `phase` 或完整版的 `task.progress.phase` 为 `verifying-command` 时，工位正在比对板端拼好的字节。校验不符或超时会停止在这一步，不发送执行指令。`input-discarded` 表示临时输入文件已清理，`input-unconfirmed` 表示还需核对临时文件和原任务占用。只有收到完整退出回执才能按退出码判定结果。`waiting-probe-response` 表示已写出执行指令，正在等待回执。
 
+`list_devices`（含精简模式）、实时串口 `read_terminal` 和 `device_status` 可返回 `serial_conflict.kind`。例如 `{"alive":true,"serial_conflict":{"kind":"reader"}}` 表示采集中有外部读取者，输出可能不完整。`lock` 表示存在其他进程的串口锁，`busy` 表示打开时占用冲突，`access_denied` 表示访问被拒绝，可能涉及占用或权限。先排查外部串口程序，恢复后重新核对连接。没有该字段也可能是系统限制或旧版本未提供检测。不要根据该字段接管预约或重发命令。
+
 串口的 `alive=true` 表示工位仍在采集。若 `list_devices`、`read_terminal` 或 `device_status` 中有 `serial_health.no_rx_since`，该连接自一条超时的串口命令发出后还没有收到数据。请查主机串口和 USB 连接，并用 `get_task` 核对原任务。即使 `compact=true`，也能在 `result.serial_receipt.wait_rx_bytes` 看到从开始写出这一条命令到超时的接收字节数。0 表示没有数据，缺少字段表示没有这项统计。收到字节也可能只是回显，不能据此判断执行结果或重发命令。
 
 `send_input` 成功只代表服务收到了输入，不代表命令执行完成。它适合 Buildroot、BusyBox、

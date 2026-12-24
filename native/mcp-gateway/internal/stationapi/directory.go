@@ -47,6 +47,9 @@ func fields(row Object, names []string) Object {
 // An active capture and a recent host-side poll do not verify the receiver.
 // Keep normal pages compact and only carry the current attachment's warning.
 func copySerialWarning(out, row Object) {
+	if kind := str(obj(row, "serial_conflict"), "kind"); kind != "" {
+		out["serial_conflict"] = Object{"kind": kind}
+	}
 	if since := obj(row, "serial_health")["no_rx_since"]; since != nil && row["alive"] == true {
 		out["serial_health"] = Object{"no_rx_since": since}
 	}

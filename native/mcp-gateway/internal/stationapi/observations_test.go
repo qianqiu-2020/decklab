@@ -254,3 +254,19 @@ func TestOptionalDeviceStatusUsesTheSelectedConnection(t *testing.T) {
 		t.Fatal("old task filters should not select a live connection")
 	}
 }
+
+func TestSerialConflictProjection(t *testing.T) {
+	for _, kind := range []string{"busy", "reader", "access_denied", "lock"} {
+		row := Object{"alive": kind == "reader" || kind == "lock", "serial_conflict": Object{"kind": kind, "process": "local", "pid": 123}}
+		a := Attachment{Key: "a", Connection: "one", Row: row}
+		status, err := a.ObservationStatus(Object{"include_status": true, "connection_id": "one"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, projected := range []Object{compactDevice(row), status} {
+			if c := obj(projected, "serial_conflict"); len(c) != 1 || c["kind"] != kind {
+				t.Fatal(projected)
+			}
+		}
+	}
+}

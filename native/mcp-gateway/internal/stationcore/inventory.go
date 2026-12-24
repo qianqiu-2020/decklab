@@ -452,7 +452,7 @@ func (s *Station) snapshotWithSSH(v view, owner, restricted bool, ssh object) ob
 			state = "online"
 		}
 	}
-	return object{
+	row := object{
 		"management_mode": mode,
 		"operation":       op, "input_owner": input, "profile": p.name, "probe_mode": p.probe, "ssh_settings": ssh, "serial_settings": settings, "settings_pending": a != nil && p.line != settings,
 		"key": key, "serial": serial, "connection_id": conn, "dev": dev, "by_path": path, "last_dev": lastDev, "last_path": lastPath, "last_seen": seen,
@@ -461,5 +461,20 @@ func (s *Station) snapshotWithSSH(v view, owner, restricted bool, ssh object) ob
 		"capture_paused": a.capturePaused(), "last_line": lastLine, "recent_output": recent, "system_usage": s.usageSnapshot(v, restricted), "log": log, "log_error": logError,
 		"probes": probes, "fail_count": failCount, "rescue_note": rescueNote, "busy": op != nil, "identity_error": note, "reported_serial": reported, "needs_provisioning": !v.byPort() && !a.controllerReady() && (serial == "" || info["needs_provisioning"] == true), "info": info,
 		"links": links, "usb_wiring": object{}, "flash_mode_current": "", "flash_target": nil,
+	}
+	if live || failCount > 0 {
+		a.addSerialConflict(row, owner && !restricted)
+	}
+	return row
+}
+
+func (a *attachment) addSerialConflict(row object, owner bool) {
+	if c := a.conflict.Load(); c != nil {
+		warning := object{"kind": c.Kind}
+		if owner && c.PID > 0 {
+			warning["pid"] = c.PID
+			warning["process"] = c.Process
+		}
+		row["serial_conflict"] = warning
 	}
 }

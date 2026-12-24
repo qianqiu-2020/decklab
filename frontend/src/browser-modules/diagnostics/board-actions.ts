@@ -1,13 +1,16 @@
 /* Device controls are shared with discovery and translation. */
+import {serialWarning, type SerialConflict} from '../device-directory/serial-conflict';
+
 interface View {key: string; serial?: string; connectionId?: string}
 interface Board {
   registry_degraded?: boolean;
+  serial_conflict?: SerialConflict;
   serial_health?: {no_rx_since?: number};
   management_mode?: 'port' | 'board'; by_path?: string; controller?: unknown; port_alias?: string;
   key: string; serial?: string; connection_id?: string; label?: string; dev?: string; attachment_label?: string; alive?: boolean;
 }
 type Action = 'label' | 'switch-mode' | 'rescue';
-interface Heading extends View {missing: boolean; degraded?: boolean; label: string; port: string; alive: boolean; silent: boolean}
+interface Heading extends View {missing: boolean; degraded?: boolean; label: string; port: string; alive: boolean; silent: boolean; conflict?: SerialConflict}
 
 function noSerialData(view: View, board?: Board) {
   return !!(board?.alive && board.connection_id === view.connectionId && board.serial_health?.no_rx_since);
@@ -140,6 +143,7 @@ function mountMenu(options: DeviceMenuOptions) {
 
 function bind(options: Options) {
   const hint = byId('d-hint');
+  const conflictHost = byId('terminal-serial-conflict');
   const identityHost = byId('terminal-board-identity');
   const switchHost = byId('terminal-board-switch');
   const reconnectHost = byId('terminal-board-reconnect');
@@ -155,6 +159,10 @@ function bind(options: Options) {
     const canManage = !!(options.managePorts() && current?.management_mode && current.by_path && current.alive
       && !current.controller && current.connection_id && current.connection_id === board?.connectionId);
     options.setPortMode(managed);
+    const warning = board && serialWarning({serial_conflict:board.conflict, alive:board.alive}, translate);
+    render(warning ? h(Fragment, null,
+      h('strong', null, warning.label), ' · ', warning.detail,
+      h('button', {type:'button', onClick:() => options.refreshDevices()}, translate('刷新状态'))) : null, conflictHost);
     const busy = (action: Action) => !board || !!board.missing || !!board.degraded || pending.has(actionKey(action, board));
     render(h(Fragment, null,
       h('button', {id:'d-name', className:'nm', type:'button', title:'点击修改设备名称',
@@ -180,6 +188,7 @@ function bind(options: Options) {
     if (!options.isCurrent(view)) return;
     const {key, serial, connectionId} = view;
     heading = {key, serial, connectionId, missing:!board, degraded:board?.registry_degraded,
+      conflict:connectionId && connectionId === board?.connection_id ? board.serial_conflict : undefined,
       label:board?.label || key, port:board?.dev || '', alive:!!board?.alive, silent:noSerialData(view, board)};
     paint();
   }
@@ -190,8 +199,10 @@ function bind(options: Options) {
     const matches = board && board.key === view.key && board.serial === view.serial && board.connection_id === view.connectionId;
     const label = matches ? board.label || board.key : heading.label, alive = matches ? !!board.alive : heading.alive;
     const silent = !!matches && noSerialData(view, board);
+    const conflict = matches ? board.serial_conflict : undefined;
     if (heading.label === label && heading.alive === alive && heading.degraded === degraded && heading.missing === missing
-      && heading.silent === silent) return;
+      && heading.silent === silent && JSON.stringify(heading.conflict) === JSON.stringify(conflict)) return;
+    heading.conflict = conflict;
     heading.silent = silent;
     heading.missing = missing;
     heading.degraded = degraded;

@@ -43,7 +43,7 @@ func openCOM(port string) (*comHandle, error) {
 	handle, err := windows.CreateFile(name, windows.GENERIC_READ|windows.GENERIC_WRITE, 0, nil,
 		windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL|windows.FILE_FLAG_OVERLAPPED, 0)
 	if err != nil {
-		return nil, comError(err)
+		return nil, comOpenError(err)
 	}
 	return ownCOMHandle(handle)
 }
@@ -62,6 +62,10 @@ func ownCOMHandle(handle windows.Handle) (*comHandle, error) {
 		return nil, err
 	}
 	return &comHandle{handle: handle, readEvent: read, writeEvent: write, writer: make(chan struct{}, 1)}, nil
+}
+
+func comOpenError(err error) error {
+	return openError(comError(err), windows.ERROR_ACCESS_DENIED, windows.ERROR_SHARING_VIOLATION, windows.ERROR_BUSY, windows.ERROR_LOCK_VIOLATION)
 }
 
 func comError(err error) error {

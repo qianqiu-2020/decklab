@@ -366,7 +366,7 @@ function create(options: Options) {
       !!device.management, device.management?.reachable, device.management?.power_state, flashOnly, flashAge,
       device.management_observation?.reachable, device.management_observation?.identity_verified,
       device.management_observation?.availability,
-      device.rescue_note, device.log_error, healthFailed && health.reason, healthFailed, !!health.no_rx_since,
+      device.serial_conflict, device.rescue_note, device.log_error, healthFailed && health.reason, healthFailed, !!health.no_rx_since,
       device.identity_error, device.reported_serial, device.needs_provisioning && Object.keys(info).length > 0,
       device.controller?.provider, device.port_candidate, device.registry_degraded,
       info.identity_status, info.serial_source, info.ips]);

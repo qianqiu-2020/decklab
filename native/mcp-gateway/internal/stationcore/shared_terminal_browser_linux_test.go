@@ -121,7 +121,7 @@ func TestSharedTerminalBrowser(t *testing.T) {
 	port := virtualPort(t, opts.Directory, "fixture-port")
 	prepareStation(t, opts, port)
 	s := newTestStation(t, opts)
-	if err := s.attach(t.Context(), port.port); err != nil {
+	if err := s.attach(t.Context(), port.port, nil); err != nil {
 		t.Fatal(err)
 	}
 	a := s.ports[port.port.Key]

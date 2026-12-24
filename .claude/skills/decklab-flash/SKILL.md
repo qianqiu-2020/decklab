@@ -9,6 +9,8 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 
 每项新操作用唯一的 `request_id`，由 8 至 100 个 ASCII 字母、数字、下划线或短横线组成。**响应丢失只按原请求号查 `get_task`，不要重发。** 下文的 `result` 和 `flash` 均为完整回执中 `task` 下的字段。
 
+若 `list_devices` 或 `read_terminal` 返回 `serial_conflict`，串口可能无法打开或丢失输出。先协调关闭其他串口程序，检查权限并核对新连接。不能仅凭缺少回显重发命令、复位或重刷。
+
 ## 只需复位或进入下载模式
 
 日志串口未识别时，主用户可在明确获准后按实际接线操作。先核实原板和槽位没有在途操作或占用，读取 `list_control_slots`，要求 `serial_slot_control=true`。用 `control_serial_slot` 传入当前 `revision`、串口控制器的 `controller_key` 和 `controller_connection_id`、整数 `slot`、`expected_serial` 和新 `request_id`。已绑定时核对 `serial_bindings` 唯一且 `controller_current=true`，沿用该条原板号。仅未绑定时板号填空字符串。固定接口另传该接口的 `port_connections`。接线有歧义就停止。

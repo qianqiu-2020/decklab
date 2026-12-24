@@ -1,4 +1,5 @@
 /* Diagnostics share one report model across the Web, device and task entry points. */
+import {serialWarning, type SerialConflict} from '../device-directory/serial-conflict';
 import {time, translate, known, errorText, sideError, addTo, type Field, type Section,
   type Report, type WindowLog, type View as ReportView} from './report-model';
 import {draw as drawReport} from './report-view';
@@ -48,6 +49,7 @@ interface Board {
   log_error?: string;
   fail_count?: number;
   rescue_note?: string;
+  serial_conflict?: SerialConflict;
   serial_health?: {running?: boolean; status?: string; reason?: string;
     last_attempt?: number; last_success?: number; next_check?: number; no_rx_since?: number};
   input_owner?: Controller | null;
@@ -184,7 +186,9 @@ export function create(options: DiagnosticsOptions) {
       ['最后收到数据', time(board.last_rx) || (board.alive ? translate('本次连接尚未收到数据') : '')],
       ['日志文件', board.log], ['日志错误', board.log_error], ['连续打开失败', board.fail_count || ''],
       ['最近一次恢复', board.rescue_note]]);
-    section('串口健康', [['串口接收', board.alive && health.no_rx_since
+    const conflict = serialWarning(board, translate);
+    section('串口健康', [['外部串口占用', conflict ? conflict.label + ' · ' + conflict.detail : '', 'warning'],
+      ['串口接收', board.alive && health.no_rx_since
       ? time(health.no_rx_since) + ' · ' + translate('采集器在线，串口命令发出后一直未收到数据。') : '', 'warning'],
       ['主动收发检查', health.running ? translate('正在检查') : known(healthStates, health.status)],
       ['检查原因', health.reason], ['上次检查', time(health.last_attempt)], ['上次通过', time(health.last_success)],

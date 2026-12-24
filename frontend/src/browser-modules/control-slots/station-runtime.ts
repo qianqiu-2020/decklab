@@ -60,7 +60,7 @@ export function boardSignals(board?:Board, now = 0, choices?:NicChoices):BoardSi
     at > (board.flash_last_seen || 0) && at <= now && now-at <= seconds;
   const sample = board.runtime_observation;
   const health = board.serial_health;
-  const receiving = !board.capture_paused && !health?.no_rx_since;
+  const receiving = !board.serial_conflict && !board.capture_paused && !health?.no_rx_since;
   // The hourly UART check may still show a past failure after a more recent
   // private resource sample has successfully read the board over that port.
   const serial = receiving && (health?.status !== 'error' ||

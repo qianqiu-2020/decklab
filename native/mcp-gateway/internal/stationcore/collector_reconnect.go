@@ -131,6 +131,7 @@ func (s *Station) openProfile(a *attachment, serial string) (*stationuart.Line, 
 	a.settings = s.localProfile(serial, a.port.Key).line
 	line, err := stationuart.OpenLine(a.port, a.settings.request())
 	if err != nil {
+		a.conflict.Store(stationuart.OpenConflict(err))
 		s.noteOpenFailure(a)
 		return nil, err
 	}

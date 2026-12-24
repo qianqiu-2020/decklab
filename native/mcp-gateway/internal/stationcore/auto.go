@@ -29,7 +29,7 @@ func (s *Station) armProbe(a *attachment) {
 	}
 }
 func (w *autoProbe) observe(a *attachment, data []byte) {
-	if a.probeEdited.Load() || w.started.Load() || a.stopping.Load() {
+	if a.conflict.Load() != nil || a.probeEdited.Load() || w.started.Load() || a.stopping.Load() {
 		return
 	}
 	now := time.Now()
@@ -65,6 +65,9 @@ func (j *job) checkAuto() error {
 	a := j.target.a
 	if e := j.ctx.Err(); e != nil {
 		return e
+	}
+	if a.conflict.Load() != nil {
+		return problem(409, "串口存在外部占用，暂停自动识别")
 	}
 	if !time.Now().Before(a.armedUntil) || a.probeEdited.Load() || !j.s.current(j.target) {
 		return problem(409, "自动识别连接或时限已变化")

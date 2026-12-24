@@ -2394,6 +2394,38 @@ test('serial silence is distinct from capture liveness and clears with new data 
   check(false);
 });
 
+test('external serial conflicts follow the selected attachment, including Windows open failures', async () => {
+  const h = harness();
+  const board = {key:'A', label:'A', serial:'SN-A', dev:'/dev/ttyUSB4', connection_id:'one', alive:true, state:'online'};
+  h.take('/api/devices').resolve({devices:[board]});
+  await drain();
+  h.select('A');
+  const refresh = async device => {
+    h.intervals.find(interval => interval.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices:[device]});
+    await drain();
+    return h.get('grid').children[0].textContent;
+  };
+  const banner = () => h.get('terminal-serial-conflict').textContent;
+  assert.equal(banner(), '');
+  const reader = {kind:'reader', process:'minicom', pid:123};
+  assert.match(await refresh({...board, serial_conflict:reader}), /串口占用冲突.*minicom/);
+  assert.match(banner(), /minicom.*PID 123.*丢失输出/);
+  await refresh({...board, serial_conflict:{kind:'lock'}});
+  assert.match(banner(), /串口可能被占用/);
+  assert.doesNotMatch(banner(), /PID/);
+  await refresh(board);
+  assert.equal(banner(), '');
+  await refresh({...board, serial_conflict:reader});
+  const next = {...board, dev:'COM7', connection_id:'two', state:'pending', alive:false, serial:''};
+  assert.match(await refresh({...next, serial_conflict:{kind:'busy'}}), /串口占用冲突.*自动重试/);
+  assert.equal(banner(), '', 'an old terminal must not follow a replaced port');
+  const denied = await refresh({...next, serial_conflict:{kind:'access_denied'}});
+  assert.match(denied, /串口访问被拒绝.*权限/);
+  assert.doesNotMatch(denied, /串口占用冲突/);
+  assert.doesNotMatch(await refresh({...next, alive:true, connection_id:'three'}), /占用|访问被拒绝/);
+});
+
 test('switching pending and confirmed devices never reuses identity details', async () => {
   const h = harness();
   h.take('/api/devices').resolve({ devices: [

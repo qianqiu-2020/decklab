@@ -115,6 +115,8 @@ vendor 内核暴露的原始 at24 NVMEM。有效的设备树 `serial-number` 直
 
 ## 输出和历史
 
+`decklabctl devices` 和串口 `read` 可能返回 `serial_conflict`。例如 `{"kind":"lock"}` 表示发现了其他进程的锁，仍需确认它是否正在读取串口。遇到[外部串口占用](serial-and-ssh.md#其他程序占用串口)时，先协调释放端口，重新核对连接和原任务状态。
+
 ```sh
 decklabctl --device riscv-118 read
 decklabctl --device riscv-118 read --off 12345 --tail 0

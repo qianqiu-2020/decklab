@@ -992,6 +992,17 @@ writes. Inspect `logging_ok`, `log_errors` and `storage.warning`. If disk status
 cannot be read, `storage.available=false`, `reason=unavailable` and the legacy
 `disk_total`/`disk_free` fields are zero; zero here is not a capacity measurement.
 
+Device entries and live serial reads may include `serial_conflict`. Its
+`kind` is `reader` for a verified external read handle, `lock` for an
+advisory lock with limited process visibility, `busy` for an open conflict,
+or `access_denied` when permissions or another application may prevent
+access. The owner’s device directory can also include `process` and `pid`.
+For example, `{"alive":false,"serial_conflict":{"kind":"busy"}}` describes
+an unavailable port waiting for an automatic retry. A live reader can lose
+output when another program opens the same Linux port. An absent warning
+does not guarantee exclusive access. This observation grants no input rights
+and is independent of `busy` and `input_owner`.
+
 Each `/api/devices` entry includes `serial_health`: `status` (`pending`, `waiting`,
 `ok`, `error`), `running`, `reason`, `last_attempt`, `last_success` and `next_check`
 (Unix timestamps). The collector verifies an idle Linux shell hourly; busy or

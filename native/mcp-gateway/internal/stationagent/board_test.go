@@ -17,9 +17,13 @@ func TestSerialWaitWarningInAgentStatus(t *testing.T) {
 			t.Fatal("unexpected input or probe")
 		}
 		return Object{"devices": []Object{{"key": b.Key, "connection_id": b.ConnectionID, "alive": true,
-			"serial_health": Object{"no_rx_since": 10, "last_success": 5}}}}, nil
+			"serial_conflict": Object{"kind": "reader", "pid": 123, "process": "local"},
+			"serial_health":   Object{"no_rx_since": 10, "last_success": 5}}}}, nil
 	}
 	row, err := b.Call(t.Context(), "get_device_status", nil)
+	if c := obj(row["serial_conflict"]); len(c) != 1 || c["kind"] != "reader" {
+		t.Fatal(row)
+	}
 	if err != nil || row["online"] != true || obj(row["serial_health"])["no_rx_since"] != 10 {
 		t.Fatal(row, err)
 	}

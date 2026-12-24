@@ -109,6 +109,7 @@ assert.equal(row({management_mode:'port'}).device,undefined);
 assert.equal(row({capture_paused:true}).uart.tone,'idle');
 assert.equal(row({alive:false,last_dev:'COM6'}).uart.tone,'warn');
 assert.equal(row({alive:false}).uart.tone,'idle');
+assert.equal(row({serial_conflict:{kind:'reader'}}).uart.label,'串口占用冲突');
 assert.equal(row({serial_health:{no_rx_since:11}}).uart.tone,'warn');
 assert.equal(row({serial_health:{status:'ok'}}).uart.tone,'good');
 assert.equal(row({connection_id:''}).uart.tone,'idle');

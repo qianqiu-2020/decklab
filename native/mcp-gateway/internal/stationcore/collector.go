@@ -166,6 +166,7 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 
 type attachment struct {
 	portID               string // immutable for this reader, empty in board mode
+	conflict             atomic.Pointer[stationuart.Conflict]
 	failCount            int
 	retryAt              time.Time
 	readFailedAt         time.Time // read only after done closes
@@ -606,6 +607,16 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 		delete(s.ports, a.port.Key)
 		s.mu.Unlock()
 	}
+	// Inspect all managed ports together. Never open a second reader to probe.
+	readers := stationuart.ExternalReaders(found)
+	for _, a := range s.ports {
+		// An exclusive helper temporarily owns the port by design.
+		if a.capturePaused() {
+			a.conflict.Store(nil)
+		} else {
+			a.conflict.Store(readers[a.port])
+		}
+	}
 	var first error
 	for _, v := range plan {
 		if v.Next != "create" && v.Next != "replace" {
@@ -617,10 +628,11 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		p := byKey[v.Key]
 		if previous := s.failed[v.Key]; previous != nil && time.Now().Before(previous.retryAt) {
 			continue
 		}
-		if e := s.attach(ctx, byKey[v.Key]); e != nil && first == nil {
+		if e := s.attach(ctx, p, readers[p]); e != nil && first == nil {
 			first = e
 		}
 	}
@@ -629,7 +641,7 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 	}
 	if !s.degrading() {
 		for _, a := range s.ports {
-			if a.portID == "" && !a.stopping.Load() && a.roundTrip.claim(time.Now()) {
+			if a.portID == "" && a.conflict.Load() == nil && !a.stopping.Load() && a.roundTrip.claim(time.Now()) {
 				v := view{a, a.board}
 				s.workers.Go(func() { s.checkSerialHealth(v) })
 			}
@@ -638,7 +650,7 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 	return first
 }
 
-func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
+func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stationuart.Conflict) error {
 	pending, e := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "switch-pending", Port: &p.Key})
 	if e != nil {
 		return e
@@ -651,6 +663,14 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port) error {
 	a := &attachment{echo: &s.echo, port: p, id: randomID(), temporary: hex.EncodeToString(hash[:8]), label: *alias.Label, started: epoch()}
 	if a.portID, e = s.registry.OpenPort(ctx, p.Key, a.id); e != nil {
 		return e
+	}
+	a.conflict.Store(external)
+	if external != nil && external.Kind == "reader" {
+		// Wait for a verified reader without changing its termios. A lock
+		// file alone is advisory and cannot block an otherwise usable port.
+		a.settings = s.localProfile("", p.Key).line
+		s.noteOpenFailure(a)
+		return nil
 	}
 	line, screen, e := s.openReader(ctx, a, pending.SwitchPending != nil || a.portID != "")
 	if e != nil {
@@ -800,6 +820,11 @@ func (s *Station) noteOpenFailure(a *attachment) {
 		a.failCount += old.failCount
 	}
 	a.retryAt = time.Now().Add(min(time.Minute, 5*time.Second<<min(a.failCount-1, 4)))
+	if a.conflict.Load() != nil {
+		// Reconsider external contention at the next normal scan. Keep
+		// exponential backoff for unrelated driver and hardware failures.
+		a.retryAt = time.Time{}
+	}
 	a.stopping.Store(true)
 	s.failed[a.port.Key] = a
 }
