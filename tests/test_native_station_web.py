@@ -110,6 +110,20 @@ def seed_board(root, serial, key, device, label):
     path.chmod(0o600)
 
 
+def serial_pty():
+    # Keep the slave alive across collector restarts without competing with
+    # the collector for input. The simulated board uses only the master.
+    master, slave = os.openpty()
+    try:
+        keeper = os.open(os.ttyname(slave), os.O_WRONLY | os.O_NOCTTY)
+    except OSError:
+        os.close(master)
+        raise
+    finally:
+        os.close(slave)
+    return master, keeper
+
+
 def seed_terminal(root, serial, key, slave, label):
     directory = root / 'ports'
     directory.mkdir()
@@ -265,7 +279,7 @@ class NativeWebTests(unittest.TestCase):
         import re
         import select
 
-        terminals = [os.openpty() for _ in range(2)]
+        terminals = [serial_pty() for _ in range(2)]
         for pair in terminals:
             for fd in pair:
                 self.addCleanup(os.close, fd)
@@ -356,7 +370,7 @@ class NativeWebTests(unittest.TestCase):
         import re
         import select
 
-        terminals = [os.openpty() for _ in range(2)]
+        terminals = [serial_pty() for _ in range(2)]
         for pair in terminals:
             for fd in pair:
                 self.addCleanup(os.close, fd)
@@ -466,8 +480,8 @@ class NativeWebTests(unittest.TestCase):
     def test_mixed_modes_and_pinned_terminal_input_through_web_and_mcp(self):
         import select
 
-        board, slave = os.openpty()
-        port, other = os.openpty()
+        board, slave = serial_pty()
+        port, other = serial_pty()
         for fd in (board, slave, port, other):
             self.addCleanup(os.close, fd)
 
@@ -573,7 +587,7 @@ class NativeWebTests(unittest.TestCase):
             self.assertTrue(0 <= time.time() - hint['created'] <= 120)
             self.assertEqual([entry['serial'] for entry in hint['connections']], [serial])
 
-        master, slave = os.openpty()
+        master, slave = serial_pty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         serial = 'BOARD-PTY'
@@ -679,7 +693,7 @@ class NativeWebTests(unittest.TestCase):
         import select
 
         serial, key = 'BOARD-COPY', 'fixture-transfer'
-        master, slave = os.openpty()
+        master, slave = serial_pty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
 
@@ -792,7 +806,7 @@ class NativeWebTests(unittest.TestCase):
         import base64
         import select
 
-        master, slave = os.openpty()
+        master, slave = serial_pty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         serial = 'BOARD-UPLOAD'
@@ -891,7 +905,7 @@ class NativeWebTests(unittest.TestCase):
 
     def test_native_settings_switch_and_legacy_readback(self):
         import select
-        master, slave = os.openpty()
+        master, slave = serial_pty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         serial, key = 'BOARD-META', 'fixture-uart'
@@ -1194,7 +1208,7 @@ class NativeWebTests(unittest.TestCase):
         download = 'button.fixture_board_0_fastboot_mode'
         base = None
         if not usb_only:
-            master, slave = os.openpty()
+            master, slave = serial_pty()
             self.addCleanup(os.close, master)
             self.addCleanup(os.close, slave)
         presses = []
@@ -1810,7 +1824,7 @@ print(json.dumps(dict(event='result', result=result)))
             self.assertEqual(rpc('list_fastboot_sequences')['presets'], [])
 
     def test_os_login_defaults_through_mcp_settings(self):
-        master, slave = os.openpty()
+        master, slave = serial_pty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
 
@@ -1838,7 +1852,7 @@ print(json.dumps(dict(event='result', result=result)))
                 rpc('get_station_settings', _bearer=grant['token'])
 
     def test_exact_scope_projection(self):
-        master, slave = os.openpty()
+        master, slave = serial_pty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
         serial = 'BOARD-SCOPE'
