@@ -167,7 +167,9 @@ func (s *Server) requestOrigin(next http.Handler) http.Handler {
 			s.respond(w, nil, &store.Error{Status: 404, Code: "not-found"})
 			return
 		}
-		if r.URL.Path != "/healthz" && strings.HasPrefix(r.URL.Path, "/api/fleet/") && r.Method == "HEAD" {
+		// Only the signed, public CRL supports metadata-only requests.
+		crlRequest := s.crl != nil && r.URL.Path == StationCRLPath
+		if r.Method == http.MethodHead && strings.HasPrefix(r.URL.Path, "/api/fleet/") && !crlRequest {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}

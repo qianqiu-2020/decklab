@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -178,6 +179,31 @@ func (f *domainCenter) crl(previous *big.Int, revoked ...*x509.Certificate) *big
 	f.handler.ServeHTTP(w, r)
 	if w.Code != 200 || w.Header().Get("Content-Type") != "application/pkix-crl" {
 		f.t.Fatalf("public CRL: HTTP %d, type %q", w.Code, w.Header().Get("Content-Type"))
+	}
+	// Exercise the outer dispatcher as well as the distribution handler.
+	tag := w.Header().Get("ETag")
+	if tag == "" || w.Header().Get("Content-Length") != strconv.Itoa(w.Body.Len()) {
+		f.t.Fatal("incomplete CRL metadata")
+	}
+	for _, test := range []struct {
+		method, url, conditional string
+		status                   int
+	}{
+		{http.MethodHead, testStationCRL, "", 200},
+		{http.MethodHead, testStationCRL, tag, 304},
+		{http.MethodGet, testStationCRL, tag, 304},
+		{http.MethodHead, testCenterOrigin + "/api/fleet/nodes", "", 405},
+	} {
+		req := httptest.NewRequestWithContext(f.t.Context(), test.method, test.url, nil)
+		if test.conditional != "" {
+			req.Header.Set("If-None-Match", test.conditional)
+		}
+		reply := httptest.NewRecorder()
+		f.handler.ServeHTTP(reply, req)
+		if reply.Code != test.status || reply.Body.Len() != 0 || test.status != 405 && reply.Header().Get("ETag") != tag ||
+			test.status == 200 && reply.Header().Get("Content-Length") != w.Header().Get("Content-Length") {
+			f.t.Fatalf("%s %s: HTTP %d, want %d and no body", test.method, test.url, reply.Code, test.status)
+		}
 	}
 	list, err := x509.ParseRevocationList(w.Body.Bytes())
 	now := time.Now()
