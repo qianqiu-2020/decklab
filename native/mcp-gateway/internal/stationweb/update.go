@@ -6,10 +6,13 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationrelease"
@@ -31,10 +34,45 @@ func RunUpdate(args []string, installation, base string) error {
 	return stationupdate.Run(args, installation, base)
 }
 
+// Local setup may redirect a browser to the station's own HTTPS name.
+// Recognize only a signed-in browser on the same host, using the actual
+// socket endpoints and current listener, never a client-supplied IP.
+// Component installation and other loopback-only actions keep their scope.
+func (s *Server) localPackageRequest(r *http.Request, p principal) bool {
+	if !p.owner || !privateHeaders(r) {
+		return false
+	}
+	if direct(r) {
+		return true
+	}
+	if !p.session || r.TLS == nil || r.Context().Value(dedicatedTLS{}) == true ||
+		r.Header.Get("Sec-Fetch-Site") == "same-site" || r.Header.Get("Origin") != "" && !s.sameOrigin(r) {
+		return false
+	}
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	listener, _ := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+	if err != nil || listener == nil || peer.Addr().Unmap() != listener.AddrPort().Addr().Unmap() ||
+		peer.Addr().IsUnspecified() || peer.Addr().IsMulticast() {
+		return false
+	}
+	if name := r.TLS.ServerName; name != "" {
+		target, err := url.Parse("https://" + r.Host)
+		if err != nil || !strings.EqualFold(name, target.Hostname()) {
+			return false
+		}
+	}
+	_, status := s.tlsState()
+	return status["port"] == listener.Port && one("https://"+r.Host, s.setupOrigins()...)
+}
+
 func (s *Server) updateAccess(r *http.Request, p principal, result object) {
 	svc := s.cfg.Updates
-	if p.owner && direct(r) {
-		maps.Copy(result, svc.Receipt(true))
+	if svc != nil && s.localPackageRequest(r, p) {
+		for key, value := range svc.Receipt(true) {
+			if receipt, ok := value.(object); ok && (str(receipt, "component") == "" || direct(r)) {
+				result[key] = value
+			}
+		}
 	}
 }
 func (s *Server) titanxInstallStatus(r *http.Request) object {
@@ -103,13 +141,37 @@ func (s *Server) updateRequest(w http.ResponseWriter, r *http.Request, p princip
 		return true
 	}
 	local := direct(r)
+	if n == "update-install" || n == "update-check" {
+		local = s.localPackageRequest(r, p)
+	}
 	if get {
 		var m object
 		var e error
 		if n == "components/desktop" {
 			m, e = svc.Desktop(r.Context(), r.URL.Query().Get("status") == "1", local && svc.Available())
+		} else if q := r.URL.Query(); q.Has("installed_since") {
+			m, e = svc.InstalledHistory(q.Get("installed_since"))
+			if e != nil {
+				failure(w, 400, e.Error(), "")
+				return true
+			}
 		} else {
-			m, e = svc.Check(r.Context(), local && svc.Available() && s.coordinatedUpdate())
+			check := svc.Check
+			if q.Get("history") == "1" {
+				check = svc.CheckWithHistory
+			}
+			m, e = check(r.Context(), local && svc.Available() && s.coordinatedUpdate())
+			if e == nil && q.Get("history") == "summary" && m["available"] == true {
+				m["history_pending"] = !stationrelease.Adjacent(str(m, "current"), str(m, "latest")) || str(m, "notes") == ""
+			}
+			if e == nil && m["available"] == true && m["local_install"] != true {
+				switch {
+				case !local:
+					m["install_blocker"] = "local-browser-required"
+				case !svc.Available() || !s.coordinatedUpdate():
+					m["install_blocker"] = "installer-unavailable"
+				}
+			}
 		}
 		if e != nil {
 			failure(w, 503, e.Error(), "")
@@ -157,6 +219,10 @@ func (s *Server) updateRequest(w http.ResponseWriter, r *http.Request, p princip
 		kind = "titanx"
 	}
 	if kind == "" && !s.updateReady(w, r) {
+		return true
+	}
+	if kind == "" && (!s.current(r, p) || !s.localPackageRequest(r, p)) {
+		failure(w, 403, "请在控制机本机的 DeckLab 网页更新", "")
 		return true
 	}
 	if e := svc.Request(r.Context(), kind, version); e != nil {

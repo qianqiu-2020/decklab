@@ -25,6 +25,15 @@ let accessOverride = {}, accessStatus = 200;
 const mime = new Map([['.html', 'text/html'], ['.js', 'text/javascript'], ['.mjs', 'text/javascript'],
   ['.css', 'text/css'], ['.svg', 'image/svg+xml'], ['.png', 'image/png'], ['.woff2', 'font/woff2']]);
 let packageStatus = '', chrome, socket;
+let historyMode = '';
+const previous = '1.19.202', historyTarget = '1.19.207';
+const changes = [
+  {version:historyTarget, date:'2026-12-24', notes:'### Added\n- [测试计划](docs/modules/case-plans.md)支持合并同板的连续脚本，逐项查看轮次和日志。\n### Fixed\n- 串口被其他程序占用时，设备列表和终端会显示提示。'},
+  {version:'1.19.206', date:'2026-12-23', notes:'### Added\n- 首次设置时可在验证通过的 HTTPS 域名自动填入一次密码。\n### Changed\n- 可提前下载安装包，等工位空闲后再安装。'},
+  {version:'1.19.205', date:'2026-12-22', notes:'### Added\n- 可在同一个用例中组合本机脚本和 AI 桌面步骤。\n### Fixed\n- 识别设备时，终端不再随提示栏上下跳动。'},
+  {version:'1.19.204', date:'2026-12-22', notes:'### Added\n- 可单独预约串口、ADB 或 SSH。'},
+  {version:'1.19.203', date:'2026-12-21', notes:'### Fixed\n- ![sample](/inert-update-image) <i data-note>text</i>'},
+];
 
 function json(response, payload, status = 200) {
   response.writeHead(status, {'Content-Type':'application/json', 'Cache-Control':'no-store'});
@@ -43,6 +52,20 @@ const server = http.createServer(async (request, response) => {
       return json(response, accessStatus === 200 ? result : {error:'access temporarily unavailable'}, accessStatus);
     }
     if (pathname === '/api/update-check') {
+      if (historyMode) {
+        if (searchParams.has('installed_since')) {
+          assert.equal(searchParams.get('installed_since'), previous);
+          return json(response, {current:historyTarget, installed_since:previous, history:changes, history_complete:true});
+        }
+        if (historyMode === 'installed') return json(response, {current:historyTarget, latest:historyTarget, available:false});
+        const history = searchParams.get('history') === '1' ? changes : undefined;
+        const local = historyMode === 'local';
+        return json(response, {current:previous, latest:historyTarget, available:true, platform, channel:'nexus',
+          history_pending:searchParams.get('history') === 'summary',
+          local_install:local, local_prepare:local, package:{url:fullPackageURL.replace(latest, historyTarget)},
+          install_blocker:local ? undefined : 'local-browser-required', notes:changes[0].notes,
+          history, history_complete:history ? true : undefined});
+      }
       const code = checkStatus;
       const result = code === 200 ? {current:baseline, latest, available:true, platform, channel,
         local_install:true, local_prepare:canPrepare || undefined, package:{url:downloadURL}, notes,
@@ -430,9 +453,58 @@ const server = http.createServer(async (request, response) => {
   assert.equal(await evaluate(fullButton + '.disabled'), true, 'a preparation receipt cannot finish a cutover');
   await readAccess('installed');
   await until(`/更新已安装/.test(${installStatus})`, 'manual installation after preparation');
+  await press('update-close');
+  historyMode = 'local';
+  packageStatus = '';
+  const localVersion = platform === 'linux' ? previous + '+local.g0123456789abcdef' : previous;
+  accessOverride = {version:localVersion, package_version:localVersion, admin_signed_in:true};
+  await rpc('Page.navigate', {url:address});
+  await until(element('decklab-version') + '?.dataset.updateLabel === "有新版本 v' + historyTarget + '"', 'visible update badge');
+  assert.equal(await evaluate('getComputedStyle(' + element('decklab-version') + ',"::after").content'), '"有新版本 v' + historyTarget + '"');
+  await screenshot('available.png');
+  await press('decklab-version');
+  await until(fullButton + '?.checkVisibility() && !!' + element('update-older'), 'local history and installer');
+  assert.match(await evaluate(status), /共 5 个版本/);
+  const visibleVersions = 'Array.from(document.querySelectorAll(".update-release")).filter(el=>el.checkVisibility()).map(el=>el.querySelector("h3").firstChild.textContent)';
+  assert.deepEqual(await evaluate(visibleVersions), changes.slice(0, 3).map(row => 'v' + row.version));
+  assert.doesNotMatch(await evaluate(notesBody + '.textContent'), /docs\/modules|###|\[测试计划\]/);
+  assert.equal(await evaluate(notesBody+'.querySelectorAll("a,img,i[data-note]").length'), 0);
+  await paint();
+  await screenshot('history.png');
+  await evaluate(element('update-older') + '.querySelector("summary").click()');
+  assert.deepEqual(await evaluate(visibleVersions), changes.map(row => 'v' + row.version));
+  await rpc('Emulation.setDeviceMetricsOverride', {width:390, height:760, deviceScaleFactor:1, mobile:true});
+  await paint();
+  const dialog = element('update-dialog');
+  assert.equal(await evaluate(dialog + '.scrollWidth <= ' + dialog + '.clientWidth'), true);
+  assert.equal(await evaluate(fullButton + '.getBoundingClientRect().bottom < innerHeight'), true);
+  await screenshot('history-mobile.png');
+  await rpc('Emulation.setDeviceMetricsOverride', {width:1280, height:840, deviceScaleFactor:1, mobile:false});
+  historyMode = 'remote';
+  await press('update-check');
+  await until(element('update-blocker') + '?.checkVisibility() && !' + fullButton + '.checkVisibility()', 'remote update guidance');
+  await screenshot('remote.png');
+  await press('update-close');
+  historyMode = 'installed';
+  accessOverride = {version:historyTarget, package_version:historyTarget, admin_signed_in:true};
+  await rpc('Page.navigate', {url:address});
+  await until(element('update-dismiss') + '?.checkVisibility()', 'installed changes appear after reload');
+  assert.equal(await evaluate(status), '自 v' + previous + ' 以来的更新 · 共 5 个版本');
+  assert.equal(await evaluate(element('update-title') + '.textContent'), '已更新到 v' + historyTarget);
+  assert.equal(await evaluate(fullButton+'.checkVisibility()'), false);
+  await screenshot('installed.png');
+  await press('update-dismiss');
+  const pageID = await evaluate('DeckLabUI.clientId');
+  await rpc('Page.navigate', {url:address});
+  await until('window.DeckLabUI && DeckLabUI.clientId !== ' + JSON.stringify(pageID) + ' && ' +
+    element('decklab-version') + '?.textContent === "v' + historyTarget + '"', 'revisit after update');
+  await paint();
+  assert.equal(await evaluate(dialog + '.open'), false);
+  assert.equal(installs.length, 4);
+  assert.equal(preparations.length, 1);
   assert.deepEqual(errors, []);
   fs.writeFileSync(path.join(evidence, 'acceptance.json'), JSON.stringify({platform, checks, preparations, installs, access, lostReplyRecovered:true, markdown:{preloadedByShell:eager,beforeOffer,afterOffer:1},
-    browser:(await rpc('Browser.getVersion')).product, screenshots:['choices.png','access-denied.png','refresh.png','prepared.png']}, null, 2) + '\n');
+    browser:(await rpc('Browser.getVersion')).product, screenshots:['choices.png','access-denied.png','refresh.png','prepared.png','available.png','history.png','history-mobile.png','remote.png','installed.png']}, null, 2) + '\n');
   console.log(`ok - Chromium validates ${platform} package updates, stale offers and interrupted installer responses`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
   if (socket) socket.close();

@@ -4,7 +4,6 @@ package stationupdate
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,7 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -51,7 +49,7 @@ type Service struct {
 	Root, Base, Platform, Version, Language string
 	channel                                 *stationrelease.Channel
 	internalEdition                         bool
-	checkOnly                               func(context.Context) (*stationrelease.Release, error)
+	localBase                               string
 	setupErr                                error
 	thin                                    bool
 	statusPath                              string
@@ -156,20 +154,6 @@ func write(path string, m object) error {
 	}
 	return e
 }
-func newer(candidate, installed string) bool {
-	if !stationrelease.ValidVersion(candidate) || !stationrelease.ValidVersion(installed) {
-		return false
-	}
-	a, b := strings.Split(candidate, "."), strings.Split(installed, ".")
-	for i := range a {
-		x, _ := strconv.Atoi(a[i])
-		y, _ := strconv.Atoi(b[i])
-		if x != y {
-			return x > y
-		}
-	}
-	return false
-}
 func configDir(root, platform string) string {
 	if platform == "windows" {
 		return filepath.Join(root, "_internal")
@@ -211,28 +195,33 @@ func New(root, base, version string) *Service {
 	if s.Version == "" {
 		s.Version = installed
 	}
-	// A local Debian build can compare its source version with the release
-	// channel. Never give installers a release identity.
-	if platform == "linux" && strings.Contains(installed, "+local") {
-		baseVersion := localSuffix.ReplaceAllString(installed, "")
-		if installed == s.Version && stationrelease.ValidVersion(baseVersion) {
-			if source, err := stationrelease.Open(root, baseVersion); err == nil {
-				s.checkOnly = source.Latest
-				s.internalEdition = source.Internal()
-			}
+	// Only an exact local Debian build may follow the installed release
+	// channel to a strictly newer whole package. Keep the real build ID
+	// for dpkg and component checks, even in the socket worker.
+	channelVersion := s.Version
+	if platform == "linux" && localSuffix.MatchString(installed) {
+		base := localSuffix.ReplaceAllString(installed, "")
+		if installed != s.Version || !stationrelease.ValidVersion(base) {
+			return s
 		}
+		s.localBase, channelVersion = base, base
+	} else if installed != s.Version {
 		return s
 	}
-	if stationrelease.ValidVersion(installed) && installed != s.Version {
-		return s
-	}
-	s.channel, s.setupErr = stationrelease.Open(configDir(root, platform), s.Version)
+	s.channel, s.setupErr = stationrelease.Open(configDir(root, platform), channelVersion)
 	s.internalEdition = s.setupErr == nil && s.channel.Internal()
 	return s
 }
 
 // InternalEdition is determined by the installed channel, never by user settings.
 func (s *Service) InternalEdition() bool { return s != nil && s.internalEdition }
+
+func (s *Service) releaseVersion() string {
+	if s.localBase != "" {
+		return s.localBase
+	}
+	return s.Version
+}
 
 func (s *Service) Installed(kind string) bool {
 	switch kind {
@@ -250,7 +239,7 @@ func (s *Service) Installed(kind string) bool {
 	return false
 }
 func (s *Service) Needed(kind string) bool {
-	return s != nil && s.setupErr == nil && s.thin && (kind == "desktop" || kind == "titanx" && s.channel.Internal()) && !s.Installed(kind)
+	return s != nil && s.setupErr == nil && s.localBase == "" && s.thin && (kind == "desktop" || kind == "titanx" && s.channel.Internal()) && !s.Installed(kind)
 }
 func (s *Service) Available() bool { return s != nil && s.setupErr == nil && s.available() }
 func (s *Service) Receipt(includeError bool) object {
@@ -303,6 +292,9 @@ func (s *Service) Receipt(includeError bool) object {
 		data["update_install_failure"] = receipt
 	case "preparing", "prepared", "downloading", "installing", "installed":
 		receipt["state"] = state
+		if previous := get(m, "previous_version"); state == "installed" && kind == "" && stationrelease.Newer(get(m, "version"), previous) {
+			receipt["previous_version"] = previous
+		}
 		data["update_install_status"] = receipt
 	}
 	return data
@@ -317,6 +309,8 @@ func (s *Service) recordDownload(req request, state string, reason error, setup 
 	}
 	if req.kind != "" {
 		m["component"] = req.kind
+	} else if (state == "installed" || state == "installing") && stationrelease.Newer(req.version, s.releaseVersion()) {
+		m["previous_version"] = s.releaseVersion()
 	}
 	if reason != nil {
 		m["exit_code"] = 1

@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+## [1.19.208] - 2026-12-24
+
+### Changed
+
+- 工位顶部会提示可用的新版本。点击版本号可以按版本查看这次升级包含的变化，默认显示最近三个版本，其余可展开。升级后刷新页面，有上次访问记录或升级回执时也会显示更新摘要。
+- 在控制机本机通过工位自己的 HTTPS 地址登录管理账号后，可以点「立即更新」，也可先下载并校验安装包。远程访问时会显示手动安装指引。
+
+### Fixed
+
+- [Ubuntu 本地构建](docs/operations/install-linux.md)不再因版本后缀隐藏更新提示和安装包。包含本次修复的本地构建可升级到原渠道的新版整包。仅支持检查更新的旧构建需先手动安装一次。
+
 ## [1.19.207] - 2026-12-24
 
 ### Added
@@ -1391,7 +1402,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.207...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.208...HEAD
+[1.19.208]: https://github.com/qianqiu-2020/decklab/compare/v1.19.207...v1.19.208
 [1.19.207]: https://github.com/qianqiu-2020/decklab/compare/v1.19.206...v1.19.207
 [1.19.206]: https://github.com/qianqiu-2020/decklab/compare/v1.19.205...v1.19.206
 [1.19.205]: https://github.com/qianqiu-2020/decklab/compare/v1.19.204...v1.19.205

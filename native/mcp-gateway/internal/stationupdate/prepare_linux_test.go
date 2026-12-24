@@ -42,8 +42,17 @@ func stageFixture(t *testing.T, platform string) (*Service, *stagedChannel, requ
 }
 
 func TestUpdatePrepareAndCutover(t *testing.T) {
+	t.Run("release", func(t *testing.T) { testCutover(t, false) })
+	t.Run("local", func(t *testing.T) { testCutover(t, true) })
+}
+
+func testCutover(t *testing.T, localBuild bool) {
 	const task = "0123456789abcdef01234567"
 	s, source, req, p := stageFixture(t, "linux")
+	if localBuild {
+		s.localBase = s.Version
+		s.Version += "+local.g12345678"
+	}
 	listener, err := net.Listen("unix", s.collector)
 	if err != nil {
 		t.Fatal(err)
@@ -154,6 +163,27 @@ func TestUpdatePrepareAndCutover(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(s.temporary); err != nil || len(entries) != 0 {
 		t.Fatal("temporary copy left behind")
+	}
+}
+
+func TestLocalInstallRequiresUnchangedPackage(t *testing.T) {
+	s, source, req, p := stageFixture(t, "linux")
+	s.localBase, s.Version = s.Version, s.Version+"+local.g12345678"
+	s.run = func(_ context.Context, cmd string, args ...string) (string, error) {
+		if cmd != "/usr/bin/dpkg-query" {
+			t.Fatal("unexpected call after a version change", cmd)
+		}
+		return s.localBase + "+local.g87654321", nil
+	}
+	if err := s.installDeb(t.Context(), req, p, nil, true); !errors.Is(err, errVersion) || source.downloads != 0 {
+		t.Fatal("package identity changed", err, source.downloads)
+	}
+	req.prepare = false
+	if err := s.record(req, "installed", nil); err != nil {
+		t.Fatal(err)
+	}
+	if m := child(s.Receipt(true), "update_install_status"); m["previous_version"] != "1.2.3" {
+		t.Fatal(m)
 	}
 }
 

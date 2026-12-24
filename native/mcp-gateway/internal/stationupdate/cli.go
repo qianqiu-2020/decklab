@@ -40,7 +40,7 @@ func Run(args []string, installation, base string) error {
 	if role == "update-interrupted" {
 		return s.interrupted()
 	}
-	if s.setupErr != nil && !(s.checkOnly != nil && role == "update" && len(args) == 1) {
+	if s.setupErr != nil {
 		return s.setupErr
 	}
 	switch role {
@@ -83,6 +83,9 @@ func (s *Service) cli(ctx context.Context, args []string, out io.Writer) error {
 		}
 		delete(result, "local_install")
 		return json.NewEncoder(out).Encode(result)
+	}
+	if s.localBase != "" && flags.NFlag() != 0 {
+		return errComponent
 	}
 	if *sha != "" {
 		hash := strings.ToLower(*sha)

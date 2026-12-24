@@ -1201,6 +1201,113 @@ test('the installed administrator page checks for a new version with the dialog 
   assert.equal(h.get('decklab-version').classList.contains('has-update'), true);
 });
 
+test('an available release remains visible when older local builds omit package metadata', async () => {
+  const h = harness();
+  const installed = '1.19.206+local.g' + 'a'.repeat(40);
+  h.take('/api/access').resolve({version:installed, package_version:installed, admin_signed_in:true});
+  await drain();
+  const response = {current:'1.19.206', latest:'1.19.207', available:true, channel:'nexus', platform:'linux', local_install:false};
+  h.take('/api/update-check').resolve(response);
+  await drain();
+  assert.equal(h.get('decklab-version').classList.contains('has-update'), true);
+  assert.equal(h.get('decklab-version').getAttribute('aria-label'), '有新版本 v1.19.207');
+  h.get('decklab-version').click();
+  h.take('/api/update-check').resolve(response);
+  await drain();
+  assert.equal(h.get('update-install').hidden, true);
+  assert.match(h.get('update-status').textContent, /本地构建/);
+  assert.equal(h.get('decklab-version').classList.contains('has-update'), true);
+});
+
+test('update actions require the latest observed workstation version including the local build', async () => {
+  const installed = '1.19.206+local.g01234567';
+  for (const observed of [{current:'1.19.205'}, {current:'1.19.206', package_version:'1.19.206+local.g89abcdef'}]) {
+    const h = harness();
+    h.take('/api/access').resolve({version:installed, package_version:installed, admin_signed_in:true});
+    await drain();
+    h.get('decklab-version').click();
+    h.take('/api/update-check', r => r.url.includes('history=summary')).resolve({
+      ...observed, latest:'1.19.207', available:true, platform:'linux', local_install:true, local_prepare:true,
+      package:{url:'https://updates.example.test/new.deb'}});
+    await drain();
+    assert.match(h.get('update-status').textContent, /工位版本已变化/);
+    assert.equal(h.get('update-install').hidden, true);
+    h.get('update-open-installer').click();
+    h.get('update-prepare').click();
+    assert.equal(h.requests.some(r => r.url === '/api/update-install'), false);
+  }
+});
+
+test('slow history is display-only and cannot replace the current installation offer', async () => {
+  const h = harness();
+  const summary = {current:'1.19.8', latest:'1.19.11', available:true, channel:'nexus', platform:'linux',
+    local_install:true, history_pending:true, notes:'### Fixed\n- 最新说明', package:{url:'https://updates.example.test/new.deb'}};
+  h.get('decklab-version').click();
+  h.take('/api/update-check', req => req.url.endsWith('history=summary')).resolve(summary);
+  await drain();
+  const pending = h.take('/api/update-check', req => req.url.endsWith('history=1'));
+  assert.equal(h.get('update-open-installer').disabled, false);
+  assert.equal(h.get('update-open-installer').hidden, false);
+  const changed = {...summary, package:{url:'https://example.test/other.deb'}, local_install:false,
+    history_complete:true, history:[{version:'1.19.9', notes:'### Changed\n- 较早说明'},
+      {version:'1.19.11', notes:summary.notes}, {version:'1.19.10', notes:'### Added\n- 中间说明'},
+      {version:'1.19.8', notes:'- 当前版本不可重复'}, {version:'1.19.12', notes:'- 将来版本不可见'}]};
+  pending.resolve(changed);
+  await drain();
+  assert.match(h.get('update-notes-body').textContent, /最新说明.*中间说明.*较早说明/);
+  assert.doesNotMatch(h.get('update-notes-body').textContent, /不可/);
+  assert.match(h.get('update-notes').textContent, /部分版本/);
+  assert.equal(h.get('update-download').href, summary.package.url);
+  assert.equal(h.get('update-open-installer').hidden, false);
+  h.get('update-check').click();
+  h.take('/api/update-check').resolve(summary);
+  await drain();
+  const late = h.take('/api/update-check');
+  h.get('update-close').click();
+  h.get('decklab-version').click();
+  h.take('/api/update-check').resolve({error:'无权访问'}, 403);
+  late.resolve(changed);
+  await drain();
+  assert.equal(late.options.signal.aborted, true);
+  assert.equal(h.get('update-notes').hidden, true);
+  assert.equal(h.get('update-install').hidden, true);
+  assert.equal(h.requests.some(r => r.url === '/api/update-install'), false);
+});
+
+test('only a confirmed upgrade shows offline changes, once, with no installer controls', async () => {
+  const storage = new Map();
+  const page = async (version, extras = {}) => {
+    const h = harness({storage});
+    h.take('/api/access').resolve({version, package_version:version, admin_signed_in:true, ...extras});
+    await drain();
+    return h;
+  };
+  const first = await page('1.19.9+local.g1234abcd');
+  assert.equal(first.get('update-dialog').open, undefined);
+  const signedOut = await page('1.19.12', {admin_signed_in:false});
+  assert.equal(signedOut.requests.some(r => r.url.startsWith('/api/update-check')), false);
+  const next = await page('1.19.12');
+  next.take('/api/update-check', r => r.url.endsWith('installed_since=1.19.9')).resolve({
+    current:'1.19.12', installed_since:'1.19.9', history_complete:true, history:[{version:'1.19.12', notes:'- 更新'}],
+    available:true, latest:'1.19.14', package:{url:'https://example.test/ignored.deb'}, local_install:true});
+  await drain();
+  assert.equal(next.get('update-dialog').open, true);
+  assert.equal(next.get('update-title').textContent, '已更新到 v1.19.12');
+  assert.equal(next.get('update-open-installer').hidden, true);
+  next.get('update-dismiss').click();
+  const again = await page('1.19.12');
+  assert.equal(again.requests.some(r => r.url.includes('installed_since')), false);
+  storage.clear();
+  const replacement = await page('1.19.13', {update_install_status:{
+    version:'1.19.13', previous_version:'1.19.12', state:'installed'}});
+  const earlier = replacement.take('/api/update-check', r => r.url.includes('installed_since'));
+  replacement.get('decklab-version').click();
+  earlier.resolve({current:'1.19.13', installed_since:'1.19.12', history:[]});
+  await drain();
+  assert.equal(earlier.options.signal.aborted, true);
+  assert.equal(replacement.get('update-title').textContent, 'DeckLab 更新');
+});
+
 test('closing a pending update check cannot restore an obsolete installation offer after reopening', async () => {
   const h = harness();
   h.get('decklab-version').click();
@@ -1344,7 +1451,7 @@ test('legacy web metadata never offers an update, polls an installer or prompts 
     assert.equal(h.get('web-refresh-notice').hidden, true);
     assert.equal(h.get('decklab-version').textContent, 'v1.19.116');
     assert.equal(h.get('update-check').disabled, false);
-    assert.equal(h.requests.some(r => r.url.startsWith('/api/update-') && r.url !== '/api/update-check'), false);
+    assert.equal(h.requests.some(r => r.url.startsWith('/api/update-') && r.url.split('?')[0] !== '/api/update-check'), false);
   }
 });
 

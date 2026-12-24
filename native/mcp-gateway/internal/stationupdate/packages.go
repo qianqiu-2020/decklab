@@ -110,16 +110,35 @@ func (s *Service) Desktop(ctx context.Context, onlyStatus, local bool) (object, 
 }
 
 func (s *Service) Check(ctx context.Context, local bool) (object, error) {
-	current := s.Version
-	latest := s.checkOnly
-	if latest != nil {
-		current = localSuffix.ReplaceAllString(current, "")
-	} else if s.setupErr != nil {
-		return nil, s.setupErr
-	} else {
-		latest = s.channel.Latest
+	return s.check(ctx, local, false)
+}
+
+func (s *Service) CheckWithHistory(ctx context.Context, local bool) (object, error) {
+	return s.check(ctx, local, true)
+}
+
+// InstalledHistory reads only the document shipped with this installation.
+// A disconnected workstation can show its changes after an upgrade.
+func (s *Service) InstalledHistory(from string) (object, error) {
+	current := s.releaseVersion()
+	if !stationrelease.Newer(current, from) {
+		return nil, errInput
 	}
-	r, e := latest(ctx)
+	path := filepath.Join(s.Root, "CHANGELOG.md")
+	if s.Platform == "linux" {
+		path = filepath.Join(s.Root, "..", "..", "share", "doc", "decklab", "CHANGELOG.md")
+	}
+	raw, _ := read(path, stationrelease.MaxChangelog)
+	history, complete := stationrelease.Changelog(string(raw), from, current)
+	return object{"current": current, "installed_since": from, "history": history, "history_complete": complete}, nil
+}
+
+func (s *Service) check(ctx context.Context, local, history bool) (object, error) {
+	if s.setupErr != nil {
+		return nil, s.setupErr
+	}
+	current := s.releaseVersion()
+	r, e := s.channel.Latest(ctx)
 	if e != nil {
 		return nil, e
 	}
@@ -127,13 +146,18 @@ func (s *Service) Check(ctx context.Context, local bool) (object, error) {
 	if r.Internal() {
 		ch = "nexus"
 	}
-	m := object{"current": current, "latest": r.Version, "available": newer(r.Version, current), "platform": s.Platform, "channel": ch, "release_url": r.Link, "notes": r.Notes, "local_install": local && s.checkOnly == nil}
-	if s.checkOnly != nil {
-		// A package URL also enables the manual installer command in the Web UI.
-		return m, nil
+	pkg := s.upgrade(r).metadata()
+	available := stationrelease.Newer(r.Version, current)
+	canInstall := local && pkg != nil && available
+	m := object{"current": current, "latest": r.Version, "available": available, "platform": s.Platform,
+		"channel": ch, "release_url": r.Link, "notes": r.Notes, "local_install": canInstall, "package": pkg}
+	if history && available {
+		m["history"], m["history_complete"] = r.History(ctx, current)
 	}
-	m["package"] = s.upgrade(r).metadata()
-	if local && s.cache != "" {
+	if s.localBase != "" {
+		m["package_version"] = s.Version
+	}
+	if canInstall && s.cache != "" {
 		m["local_prepare"] = true
 	}
 	return m, nil
@@ -172,7 +196,7 @@ func (s *Service) resolveInstall(ctx context.Context, req request) (packages, er
 	if e != nil {
 		return packages{}, e
 	}
-	if r.Version != req.version || !newer(r.Version, s.Version) {
+	if r.Version != req.version || !stationrelease.Newer(r.Version, s.releaseVersion()) {
 		return packages{}, errVersion
 	}
 	p := s.upgrade(r)

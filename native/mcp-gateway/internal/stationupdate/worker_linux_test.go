@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationrelease"
 )
 
 func TestUpdateAgentIdle(t *testing.T) {
@@ -241,7 +243,7 @@ func TestUpdateDebValidation(t *testing.T) {
 	if entries, e := os.ReadDir(s.temporary); e != nil || len(entries) != 0 {
 		t.Fatal("stale downloads")
 	}
-	if !newer("1.10.0", "1.9.0") || newer("1.2.3a", "1.2.3") {
+	if !stationrelease.Newer("1.10.0", "1.9.0") || stationrelease.Newer("1.2.3a", "1.2.3") {
 		t.Fatal("release ordering")
 	}
 }

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.release_inputs import updates
 from tools.check_published_editions import CHECKSUM_MANIFEST, read_candidate, read_public_tag
-from tools.release_notes import extract
+from tools.release_notes import REFERENCE_LINK, extract
 from tools.check_native_install import check_release
 from tools.verify_release import release_file
 
@@ -168,6 +168,19 @@ class Nexus:
             raise ValueError('Nexus did not confirm ' + relative)
 
 
+def internal_changelog(version, changelog):
+    """Keep history out of latest.json and the package selection path."""
+    start = re.search(r'^## \[' + re.escape(version) + r'\] - ', changelog, re.MULTILINE)
+    if not start:
+        raise ValueError('Missing changelog section for ' + version)
+    body = REFERENCE_LINK.split(changelog[start.start():], maxsplit=1)[0].strip()
+    document = {'schema': 1, 'version': version, 'changelog': body}
+    content = (json.dumps(document, ensure_ascii=False, sort_keys=True) + '\n').encode()
+    if len(body.encode()) > 512 * 1024 or len(content) > 1024 * 1024:
+        raise ValueError('Changelog exceeds the updater read limit')
+    return content
+
+
 def internal_manifest(version, assets, notes):
     packages = {role: assets[role] for role in ('linux', 'windows')}
     components = {role: asset for role, asset in assets.items() if role not in (*packages, 'center')}
@@ -216,7 +229,7 @@ def checked_assets(directory, assets):
             raise ValueError('Attachment changed after verification: ' + name)
 
 
-def publish(args, pair, commit, notes, temporary):
+def publish(args, pair, commit, notes, history, temporary):
     tag = 'v' + args.version
     community, internal = (pair['assets'][edition] for edition in ('community', 'internal'))
     checked_assets(args.community, community)
@@ -252,6 +265,10 @@ def publish(args, pair, commit, notes, temporary):
         raise ValueError('Nexus already has a different versioned release manifest')
     if recorded is not None:
         internal_data = recorded
+    history_path = tag + '/changelog.json'
+    recorded_history, _ = nexus.read(history_path)
+    if recorded_history is not None and recorded_history != history:
+        raise ValueError('Nexus already has a different versioned changelog')
     current_public = subprocess.check_output(
         ['gh', 'release', 'list', '--repo', REPO, '--limit', '100',
          '--json', 'tagName,isLatest'], text=True)
@@ -265,6 +282,7 @@ def publish(args, pair, commit, notes, temporary):
                                args.internal / row['name']) for row in internal.values()]
         for future in futures:
             future.result()
+    nexus.write_manifest(history_path, history, recorded_history, {'If-None-Match': '*'})
     nexus.write_manifest(relative, internal_data, recorded, {'If-None-Match': '*'})
     print('Nexus versioned files and SHA-256 verified', flush=True)
 
@@ -314,7 +332,9 @@ def main():
         if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', args.version):
             raise ValueError('Expected a three-part release version')
         commit = git('rev-parse', args.commit + '^{commit}')
-        notes = extract(git('show', commit + ':CHANGELOG.md'), args.version)
+        changelog = git('show', commit + ':CHANGELOG.md')
+        notes = extract(changelog, args.version)
+        history = internal_changelog(args.version, changelog)
         args.receipt.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix='decklab-publish-') as directory:
             temporary = Path(directory)
@@ -336,7 +356,8 @@ def main():
                 raise ValueError('Candidate verification did not finish. See the error above.')
             pair = read_candidate(candidate, args.version)
             check_compression_parity(pair)
-            report = {'version': args.version, 'commit': commit, 'candidate': pair, 'result': 'candidates_verified'}
+            report = {'version': args.version, 'commit': commit, 'candidate': pair, 'result': 'candidates_verified',
+                      'nexus_changelog_sha256': sha256(history).hexdigest()}
             if updates.version_key(args.version) > (1, 19, 185):
                 report['native_installs'] = {
                     edition: check_release(getattr(args, edition), pair['assets'][edition], args.version, edition, RECEIPT)
@@ -345,7 +366,7 @@ def main():
             args.receipt.write_text(json.dumps(report, indent=2) + '\n')
             if not args.publish:
                 return 0
-            report.update(publish(args, pair, commit, notes, temporary))
+            report.update(publish(args, pair, commit, notes, history, temporary))
             command = [sys.executable, 'tools/check_published_editions.py', '--version', args.version,
                        '--internal-config', str(args.internal_config.resolve()), '--candidates', str(candidate)]
             if args.verify_github_downloads:

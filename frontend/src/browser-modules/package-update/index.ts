@@ -1,4 +1,4 @@
-import {checkedOffer, releaseNotes, matches, failedAttempt, preparedAttempt, installedVersion, targetVersion,
+import {checkedOffer, installedOffer, releaseNotes, releaseVersion, newer, matches, failedAttempt, preparedAttempt, installedVersion, targetVersion,
   type Access, type CheckResponse, type Install, type Offer, type Receipt} from './model';
 import {UpdateDialog, RefreshNotice} from './view';
 
@@ -6,6 +6,7 @@ const {h, render} = window.preact;
 const preparingStatus = '正在下载并校验安装包，准备完成后不会自动安装。';
 const preparedStatus = '安装包已准备好。工位空闲后，点“立即更新”安装。';
 const verifyingStatus = '正在核对发布渠道和已准备的安装包…';
+const lastVersionKey = 'decklab.last-package';
 
 function blocker(receipt?: Receipt) {
   const id = receipt?.blocking_task_id;
@@ -25,15 +26,20 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
   let pagePackage: string | undefined;
   let stationPackage: string | undefined;
   let backgroundCheck: AbortController | undefined, nextBackgroundCheck = 0;
+  let historyRequest: AbortController | undefined;
   let installPoll: number | undefined;
   let lastFailure: Receipt | undefined, lastPrepared: Receipt | undefined;
+  let lastVisitChecked = false;
   function showAvailability(checked?: Offer) {
-    const candidate = checked?.pkg?.version !== stationPackage ? checked?.pkg?.version : undefined;
+    const current = releaseVersion(stationPackage);
+    const candidate = checked?.availableVersion && (!current || newer(checked.availableVersion, current))
+      ? checked.availableVersion : undefined;
     const label = candidate ? '有新版本' : '检查 DeckLab 更新';
     const text = (window.DeckLabI18n?.translate(label) || label) + (candidate ? ' v' + candidate : '');
     trigger.classList.toggle('has-update', !!candidate);
     trigger.setAttribute('aria-label', text);
-    trigger.title = text;
+    trigger.dataset.updateLabel = candidate ? text : '';
+    trigger.title = stationPackage?.includes('+local.g') ? 'v' + stationPackage + ' · ' + text : text;
   }
   async function probeAvailability() {
     if (backgroundCheck || checking || starting || installing || Date.now() < nextBackgroundCheck) return;
@@ -43,7 +49,7 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
       const response = await fetch('/api/update-check', {cache:'no-store', signal:request.signal});
       if (!response.ok || request.signal.aborted) return;
       const result: CheckResponse = await response.json();
-      if (!request.signal.aborted) showAvailability(checkedOffer(result));
+      if (!request.signal.aborted) showAvailability(checkedOffer(result, stationPackage));
     } catch {
       // Keep the last successful availability check while the channel is unreachable.
     } finally {
@@ -79,18 +85,86 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
   function discardCheck() {
     checking?.abort();
     checking = undefined;
+    historyRequest?.abort();
+    historyRequest = undefined;
   }
   function close() { dialog.close(); discardCheck(); }
   dialog.addEventListener('close', () => { if (!dialog.open) discardCheck(); });
+  // Record a baseline only on a page served by that version. The old page
+  // can see the new service before the user chooses to reload it.
+  async function showInstalledChanges(current: string, receipt?: Receipt) {
+    if (lastVisitChecked || checking || starting || installing || dialog.open ||
+        document.visibilityState !== 'visible' || document.querySelectorAll('dialog[open]').length) return;
+    lastVisitChecked = true;
+    try {
+      const saved = window.localStorage.getItem(lastVersionKey);
+      const from = saved || (receipt?.state === 'installed' && receipt.version === current &&
+        !receipt.component ? receipt.previous_version : undefined);
+      if (!from || !newer(current, from)) {
+        if (saved !== current) window.localStorage.setItem(lastVersionKey, current);
+        return;
+      }
+      const request = checking = new AbortController();
+      try {
+        const response = await fetch('/api/update-check?installed_since=' + from, {cache:'no-store', signal:request.signal});
+        if (!response.ok) return;
+        const result: CheckResponse = await response.json();
+        if (checking !== request || stationPackage !== pagePackage || dialog.open ||
+            document.visibilityState !== 'visible' || document.querySelectorAll('dialog[open]').length ||
+            window.localStorage.getItem(lastVersionKey) !== saved) return;
+        offer = installedOffer(result, from, current);
+        window.localStorage.setItem(lastVersionKey, current);
+        installStatus = '';
+        blockingTaskId = undefined;
+        checking = undefined;
+        draw();
+        dialog.showModal();
+      } finally {
+        if (checking === request) checking = undefined;
+      }
+    } catch {
+      // A blocked browser store or an older server must not break manual checks.
+    }
+  }
   async function formatPendingNotes(checked: Offer) {
     const notes = checked.notes;
     if (!notes || !('text' in notes) || !await window.DeckLabUI.loadMarkdown?.() || checked !== offer) return;
     checked.notes = releaseNotes(notes.text);
     if (dialog.open) draw();
   }
+  async function loadHistory(checked: Offer, summary: CheckResponse) {
+    const request = historyRequest = new AbortController();
+    checked.loadingHistory = true;
+    try {
+      const response = await fetch('/api/update-check?history=1', {cache:'no-store', signal:request.signal});
+      if (!response.ok) throw new Error('检查更新失败');
+      const result: CheckResponse = await response.json();
+      if (request.signal.aborted || offer !== checked) return;
+      // A refresh can change the channel, version or permission. This reply
+      // supplies text only. Never replace the selected installer or its URL.
+      if (result.current !== summary.current || result.latest !== summary.latest ||
+          result.channel !== summary.channel || result.package_version !== summary.package_version ||
+          result.platform !== summary.platform || result.available !== true || !Array.isArray(result.history)) {
+        checked.partial = true;
+        return;
+      }
+      const detail = checkedOffer(result, stationPackage);
+      checked.history = detail.history || checked.history;
+      checked.partial = detail.partial;
+    } catch {
+      checked.partial = true;
+    } finally {
+      checked.loadingHistory = false;
+      if (historyRequest === request) {
+        historyRequest = undefined;
+        if (offer === checked && dialog.open) draw();
+      }
+    }
+  }
   async function check() {
     if (!dialog.open || checking || starting) return;
     if (installing) { refreshAccess(); return; }
+    discardCheck();
     backgroundCheck?.abort();
     nextBackgroundCheck = Date.now() + 15 * 60 * 1000;
     const request = checking = new AbortController();
@@ -100,11 +174,11 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
     hidePackage = false;
     draw();
     try {
-      const response = await fetch('/api/update-check', {cache:'no-store', signal:request.signal});
+      const response = await fetch('/api/update-check?history=summary', {cache:'no-store', signal:request.signal});
       const update: CheckResponse = await response.json();
       if (checking !== request || !dialog.open) return;
       if (!response.ok) throw new Error(update.error || '检查更新失败');
-      offer = checkedOffer(update);
+      offer = checkedOffer(update, stationPackage);
       if (offer.pkg?.local && offer.pkg.version === lastFailure?.version) {
         installStatus = lastFailure.error || '更新未完成，可以重试或下载安装包。';
         blockingTaskId = blocker(lastFailure);
@@ -112,6 +186,7 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
         installStatus = preparedStatus;
       }
       showAvailability(offer);
+      if (update.history_pending === true && offer.availableVersion) void loadHistory(offer, update);
       void formatPendingNotes(offer);
     } catch (error) {
       if (checking === request && dialog.open) offer = {status:message(error)};
@@ -167,11 +242,21 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
     const validPackage = typeof packageVersion === 'string' && installedVersion.test(packageVersion);
     if (validPackage && pagePackage === undefined) {
       pagePackage = packageVersion;
-      render('v' + packageVersion, trigger);
+      render('v' + (releaseVersion(packageVersion) || packageVersion), trigger);
       trigger.dataset.i18nIgnore = '';
+      trigger.title = 'v' + packageVersion;
     }
     if (validPackage) {
       if (stationPackage !== undefined && stationPackage !== packageVersion) {
+        backgroundCheck?.abort();
+        discardCheck();
+        if (!installing && !starting) {
+          offer = {status:'DeckLab 服务端已更新'};
+          hidePackage = true;
+          installStatus = '';
+          blockingTaskId = undefined;
+          if (dialog.open) draw();
+        }
         showAvailability();
         nextBackgroundCheck = 0;
       }
@@ -198,7 +283,22 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
       offer = {status:label + ' v' + receipt.version};
       followInstallation();
     }
-    if (validPackage && access.admin_signed_in === true && access.package_version) void probeAvailability();
+    if (validPackage && access.admin_signed_in === true && access.package_version) {
+      const current = releaseVersion(packageVersion);
+      if (current && packageVersion === pagePackage) void showInstalledChanges(current, receipt);
+      void probeAvailability();
+    } else if (access.admin_signed_in === false) {
+      backgroundCheck?.abort();
+      nextBackgroundCheck = 0;
+      showAvailability();
+      if (!installing && !starting) {
+        discardCheck();
+        offer = {status:'请先登录工位管理账号'};
+        installStatus = '';
+        blockingTaskId = undefined;
+        if (dialog.open) draw();
+      }
+    }
     if (!installing) return;
     const {restart, version} = installing;
     const matching = matches(receipt, installing) && preparing === !!installing.prepare;

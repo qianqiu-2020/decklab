@@ -8,6 +8,16 @@ from tools import publish_release as release
 
 
 class PublishReleaseTests(unittest.TestCase):
+    def test_versioned_changes_are_bounded_and_exclude_unreleased_content(self):
+        body = '## [1.2.4] - 2026-01-02\n\n### Fixed\n\n- 示例\n\n## [1.2.3] - 2026-01-01\n\n- Earlier'
+        raw = '## [Unreleased]\n\n- Later\n\n' + body + '\n\n[1.2.3]: https://example.test/old\n'
+        self.assertEqual(json.loads(release.internal_changelog('1.2.4', raw)),
+                         {'schema': 1, 'version': '1.2.4', 'changelog': body})
+        with self.assertRaises(ValueError):
+            release.internal_changelog('1.2.5', raw)
+        with self.assertRaises(ValueError):
+            release.internal_changelog('1.2.4', body + 'x' * (512 * 1024))
+
     def test_internal_default_installers_follow_verified_profiles(self):
         assets = {role: {'name': role, 'size': 10, 'sha256': '1' * 64}
                   for role in ('linux', 'windows', 'center', 'linux-station')}

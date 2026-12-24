@@ -308,6 +308,9 @@ func (s *Service) installDeb(ctx context.Context, req request, p packages, mark 
 	if e != nil {
 		return e
 	}
+	if s.localBase != "" && current != s.Version {
+		return errVersion
+	}
 	migrate := s.thin && req.kind == "" && p.main.Name == filename("linux", "", req.version)
 	items := []artifact{p.main}
 	names := []string{base}

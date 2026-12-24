@@ -1,8 +1,25 @@
 interface PackageOffer {version: string; url: string; windows: boolean; local: boolean; prepare: boolean}
 export type Notes = {text: string} | {html: string};
-export interface Offer {status: string; notes?: Notes; pkg?: PackageOffer}
+interface ReleaseNote {version: string; date?: string; notes: string}
+export interface Offer {
+  status: string;
+  availableVersion?: string;
+  installed?: string;
+  notes?: Notes;
+  history?: ReleaseNote[];
+  partial?: boolean;
+  loadingHistory?: boolean;
+  pkg?: PackageOffer;
+  blocker?: string;
+}
 export interface CheckResponse {
   current?: string;
+  package_version?: string;
+  history_pending?: boolean;
+  history?: ReleaseNote[];
+  history_complete?: boolean;
+  installed_since?: string;
+  install_blocker?: string;
   latest?: string;
   available?: boolean;
   platform?: 'linux' | 'windows';
@@ -14,6 +31,7 @@ export interface CheckResponse {
   error?: string;
 }
 export interface Receipt {
+  previous_version?: string;
   version?: string; component?: string; state?: string; error?: string; exit_code?: number; updated?: number;
   blocking_task_id?: string;
 }
@@ -65,26 +83,86 @@ export function releaseNotes(text: string): Notes {
   return markdown ? {html:markdown.render(text)} : {text};
 }
 
-export function checkedOffer(update: CheckResponse): Offer {
+export function releaseVersion(installed?: string) {
+  const version = installed?.replace(/\+local\.g[0-9a-f]{8,40}$/, '');
+  return version && targetVersion.test(version) ? version : undefined;
+}
+
+// The server uses three numeric fields, not lexical order (e.g. 1.9 < 1.10).
+function compare(left: string, right: string) {
+  const a = left.split('.').map(Number), b = right.split('.').map(Number);
+  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+}
+export function newer(left: string, right: string) {
+  return targetVersion.test(left) && targetVersion.test(right) && compare(left, right) > 0;
+}
+
+function addHistory(offer: Offer, update: CheckResponse, from: string, to: string) {
+  if (!Array.isArray(update.history)) {
+    offer.partial = update.history_complete === false;
+    return;
+  }
+  const rows: ReleaseNote[] = [];
+  const seen = new Set<string>();
+  for (const item of update.history) {
+    if (typeof item?.version !== 'string' || !newer(item.version, from) || newer(item.version, to)
+        || seen.has(item.version) || typeof item.notes !== 'string' || !item.notes.trim()) continue;
+    seen.add(item.version);
+    rows.push({version:item.version, notes:item.notes,
+      date:typeof item.date === 'string' && /^\d{4}-\d\d-\d\d$/.test(item.date) ? item.date : undefined});
+  }
+  offer.partial = update.history_complete !== true || rows.length !== update.history.length || !seen.has(to);
+  if (!seen.has(to) && typeof update.notes === 'string' && update.notes.trim()) rows.push({version:to, notes:update.notes});
+  if (rows.length) offer.history = rows.sort((a, b) => compare(b.version, a.version));
+}
+
+export const translate = (value: string) => window.DeckLabI18n?.translate(value) || value;
+
+export function installedOffer(update: CheckResponse, from: string, to: string): Offer {
+  if (update.current !== to || update.installed_since !== from || !newer(to, from)) throw new Error('检查更新失败');
+  const offer: Offer = {installed:to, status:translate('自 {version} 以来的更新').replace('{version}', 'v' + from)};
+  addHistory(offer, update, from, to);
+  return offer;
+}
+
+export function checkedOffer(update: CheckResponse, installed?: string): Offer {
   if (!update.latest || !targetVersion.test(update.latest) || !update.current || !targetVersion.test(update.current)) {
     throw new Error('检查更新失败');
   }
-  const translate = (value: string) => window.DeckLabI18n?.translate(value) || value;
+  const current = releaseVersion(installed);
+  if (current && (current !== update.current || update.package_version && update.package_version !== installed)) {
+    throw new Error('工位版本已变化，请刷新页面后重新检查更新。');
+  }
   const release = update.channel === 'nexus' ? 'Nexus 内部版' : 'GitHub 正式版';
   const offer: Offer = {status:translate('当前版本') + ' v' + update.current + ' · ' + translate(release) + ' v' + update.latest};
-  if (typeof update.notes === 'string' && update.notes.trim()) {
-    offer.notes = releaseNotes(update.notes);
-  }
   const platform = update.platform === 'windows' || update.platform === 'linux';
   const url = update.package?.url;
-  if (update.available !== true) {
+  if (update.available !== true || !newer(update.latest, update.current)) {
     offer.status += ' · ' + translate('暂无更新');
-  } else if (!platform || typeof url !== 'string' || !secureUrl.test(url)) {
-    offer.status += ' · ' + translate('当前平台暂无可校验的安装包');
   } else {
-    const local = update.local_install === true;
-    offer.pkg = {version:update.latest, url, windows:update.platform === 'windows', local,
-      prepare:local && update.local_prepare === true};
+    offer.availableVersion = update.latest;
+    addHistory(offer, update, update.current, update.latest);
+    if (!platform || typeof url !== 'string' || !secureUrl.test(url)) {
+      offer.status += ' · ' + translate(!update.package && !update.package_version && installed?.includes('+local.g')
+        ? '此本地构建仅支持检查更新，请在控制机上手动安装正式版。' : '当前平台暂无可校验的安装包');
+    } else {
+      const local = update.local_install === true;
+      offer.pkg = {version:update.latest, url, windows:update.platform === 'windows', local,
+        prepare:local && update.local_prepare === true};
+      if (!local && update.install_blocker === 'local-browser-required') {
+        offer.blocker = '要一键更新，请在运行 DeckLab 的控制机上直接打开工位网页并登录管理账号。';
+      } else if (!local && update.install_blocker === 'installer-unavailable') {
+        offer.blocker = '控制机的更新服务不可用，请手动安装。';
+      }
+    }
+  }
+  if (!offer.history && typeof update.notes === 'string' && update.notes.trim()) {
+    // Older servers return a single body, sometimes with an installer preamble.
+    if (/^### (Added|Changed|Fixed|Removed|Security|Deprecated)\s*$/m.test(update.notes)) {
+      offer.history = [{version:update.latest, notes:update.notes}];
+    } else {
+      offer.notes = releaseNotes(update.notes);
+    }
   }
   return offer;
 }
