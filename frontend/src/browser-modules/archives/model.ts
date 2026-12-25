@@ -52,18 +52,23 @@ export function archiveName(ctx: ArchiveContext, name: string) {
   return !ctx.serial && ctx.archiveConnection ? ctx.archiveConnection + ':' + name : name;
 }
 
-export function linkedArchive(board: Pick<ArchiveContext, 'key' | 'serial'>): LinkedArchive | undefined {
+export function linkedArchive(board: {key: string; serial?: string; archive_keys?: string[]}): LinkedArchive | undefined {
   var params = new URLSearchParams((window.location?.hash || '').slice(1));
   var target = params.get('device'), file = params.get('log'), offset = params.get('at');
-  if (!target || ![board.serial, board.key].includes(target) || !file ||
+  if (!target || !file ||
       !/^\d+$/.test(offset || '') || !Number.isSafeInteger(Number(offset))) return;
-  var connection = board.serial ? '' : params.get('connection') || '', boot = params.get('boot');
-  var query = new URLSearchParams({key:board.key, serial:board.serial || ''});
+  const connection = params.get('connection') || '', boot = params.get('boot');
+  const viaPort = ![board.serial, board.key].includes(target) || (!!board.serial && !!connection);
+  const query = new URLSearchParams({key:board.key, serial:viaPort ? '' : board.serial || ''});
+  if (viaPort) {
+    if (!board.archive_keys?.includes(target) || !/^[0-9a-f]{24}$/.test(connection)) return;
+    query.set('archive_key', target);
+  }
   if (boot) query.set('id', boot); else query.set('file', file);
   if (connection) query.set('archive_connection', connection);
   return {
     name: (connection ? connection + ':' : '') + (boot || file),
-    label: boot ? '启动日志 · ' + file : '串口日志 · ' + file,
+    label: viaPort ? '接口历史日志 · ' + file : boot ? '启动日志 · ' + file : '串口日志 · ' + file,
     url: '/api/' + (boot ? 'boot-log?' : 'log?') + query,
     anchor: {file:file, off:Number(offset)}
   };

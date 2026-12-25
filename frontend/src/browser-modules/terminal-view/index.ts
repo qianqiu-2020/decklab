@@ -89,14 +89,26 @@ function create(options: Options) {
     return !host.getClientRects || host.getClientRects().length > 0;
   }
 
+  function stopStream() {
+    stopReading?.();
+    stopReading = undefined;
+  }
+
+  // The replacement has its own connection ID. Preserve this terminal's
+  // scrollback even if the user tries to redraw while reading the banner.
+  function retireSerial(ctx: View) {
+    if (!isCurrent(ctx) || ctx.kind !== 'serial' || ctx.serialReplaced) return;
+    ctx.serialReplaced = true;
+    stopStream();
+  }
+
   function disposeView() {
     var old = view;
     view = null; loopGen++;
     if (!old) return;
     composer.clear();
     old.removeScrolling?.();
-    stopReading?.();
-    stopReading = undefined;
+    stopStream();
     clearTimeout(old.inputTimer);
     clearTimeout(old.sizeTimer);
     clearTimeout(old.serialSizeTimer);
@@ -222,9 +234,8 @@ function create(options: Options) {
 
   function redrawTerminal() {
     var ctx = view;
-    if (!isCurrent(ctx)) return;
-    stopReading?.();
-    stopReading = undefined;
+    if (!isCurrent(ctx) || ctx.serialReplaced) return;
+    stopStream();
     if (ctx.refreshFrame && window.cancelAnimationFrame) {
       window.cancelAnimationFrame(ctx.refreshFrame); ctx.refreshFrame = 0;
     }
@@ -726,7 +737,7 @@ function create(options: Options) {
   }
 
   function startStream(ctx: View) {
-    if (!isCurrent(ctx)) return;
+    if (!isCurrent(ctx) || ctx.serialReplaced) return;
     stopReading?.();
     stopReading = startTerminalOutput<Payload>(ctx, {
       browser: global, fetch, clientId: global.DeckLabUI.clientId,
@@ -755,7 +766,7 @@ function create(options: Options) {
     fontSizes: layout.fontSizes,
     isCurrent: isCurrent, create: createView, dispose: disposeView,
     resize: resizeTerm, redraw: redrawTerminal, syncSerialSize: syncSerialSize, setFontSize: setFontSize,
-    write: writeTerminalPayload, start: startStream, send: send, updateState: updateTerminalState,
+    write: writeTerminalPayload, start: startStream, retireSerial, send: send, updateState: updateTerminalState,
     setComposerReadonly, stageCommand, draft:composer.draft, clearDraft:composer.clear
   };
 }

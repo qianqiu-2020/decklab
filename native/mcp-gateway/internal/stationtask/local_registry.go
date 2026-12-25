@@ -234,8 +234,12 @@ func (r *LocalRegistry) Receipt(ctx context.Context, q ReceiptQuery) (ReceiptRep
 
 // Attach checks the short-lived handoff after waiting for write admission and
 // again within the transaction. An expired or replaced UART is never linked.
-func (r *LocalRegistry) Attach(ctx context.Context, serial, connection string, valid func() bool) error {
-	req := boardIdentityRequest{Action: "attach-connection", Serial: serial, ConnectionID: &connection}
+func (r *LocalRegistry) Attach(ctx context.Context, serial, connection string, reopened *ReopenedPort, valid func() bool) error {
+	if reopened != nil && (valid == nil || reopened.Path == "" || reopened.Device == "" ||
+		!validIdentityPath(reopened.Path) || !validIdentityPath(reopened.Device)) {
+		return &QueueFailure{400, "invalid reconnected serial port"}
+	}
+	req := boardIdentityRequest{Action: "attach-connection", Serial: serial, ConnectionID: &connection, reopened: reopened}
 	_, err := useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (boardIdentityReply, error) {
 		return mutateObservedIdentity(ctx, c, req, valid)
 	})

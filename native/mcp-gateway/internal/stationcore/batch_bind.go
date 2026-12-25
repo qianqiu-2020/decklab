@@ -175,7 +175,7 @@ func (b *identificationBatch) attach(row *batchRow) error {
 	}
 	// Leave previous bytes with the old board. The existing reader hands its
 	// descriptor to one new generation without reopening or changing termios.
-	previous, e := newBoard(v.b.record, "")
+	previous, e := newBoard(v.b.lastRecord(), "")
 	if e != nil {
 		return e
 	}

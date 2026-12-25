@@ -261,7 +261,12 @@ import {mountWorkbenchToolbar} from './toolbar';
       }
       inputMode.fromInventory(view, owner);
     },
-    updateBoardHeading: function (view, board) { boardHeading.updateBoard(view, board, deviceDirectory.degraded()); }, showUsage: function (key) {
+    updateBoardHeading(view, board) {
+      const degraded = deviceDirectory.degraded();
+      const replacement = boardHeading.updateBoard(view, board, degraded);
+      if (!degraded && replacement?.restored && isCurrent(view)) terminalView.retireSerial(view);
+    },
+    showUsage: function (key) {
       select(key); records.open('usage');
     }, updateUsageHistory: updateUsageHistory
   });

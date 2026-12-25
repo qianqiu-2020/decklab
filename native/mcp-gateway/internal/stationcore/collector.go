@@ -128,7 +128,7 @@ type Station struct {
 	ports      map[string]*attachment
 	failed     map[string]*attachment  // diagnostic-only, never available for input
 	retries    map[string]readerRetry  // protected by scan
-	detached   map[string]detachedPort // display only, protected by scan
+	detached   map[string]detachedPort // first reopen and display hints, protected by scan
 	readerLost chan stationuart.Port
 	boards     map[string]*board
 	degraded   atomic.Bool
@@ -143,11 +143,20 @@ type board struct {
 	adbRecent atomic.Pointer[string]
 	offline   atomic.Pointer[string]
 	renamed   atomic.Pointer[string]
+	reopened  atomic.Pointer[stationtask.ReopenedPort]
 	record    stationtask.BoardRecord
 	info      object
 	archive   string
 	adbPath   string
 	index     stationlog.Index
+}
+
+func (b *board) lastRecord() stationtask.BoardRecord {
+	record := b.record
+	if port := b.reopened.Load(); port != nil {
+		record.LastDev = port.Device
+	}
+	return record
 }
 
 func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
@@ -246,8 +255,18 @@ func (a *attachment) key() string {
 	}
 	return a.consoleKey()
 }
+
+// A management switch changes the console key but keeps the UART's archive root.
+// Neither key is an alias for selecting a board or issuing commands.
+func (a *attachment) archiveKeys() []string {
+	return []string{a.keyForMode(true), a.keyForMode(false)}
+}
+
 func (a *attachment) consoleKey() string {
-	if a.portID != "" {
+	return a.keyForMode(a.portID != "")
+}
+func (a *attachment) keyForMode(byPort bool) string {
+	if byPort {
 		return "interface-" + a.temporary
 	}
 	return "unprovisioned-" + a.temporary
@@ -667,6 +686,17 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 }
 
 func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stationuart.Conflict) error {
+	// Never follow a conflicting reader or a failed first open with an
+	// automatic board assignment. Retain only the owner's display hint.
+	old := s.detached[p.Key]
+	if old.confirmed != nil {
+		hint := old
+		hint.confirmed = nil
+		s.detached[p.Key] = hint
+		if external != nil {
+			old.confirmed = nil
+		}
+	}
 	pending, e := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "switch-pending", Port: &p.Key})
 	if e != nil {
 		return e
@@ -688,7 +718,7 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 		s.noteOpenFailure(a)
 		return nil
 	}
-	line, screen, e := s.openReader(ctx, a, pending.SwitchPending != nil || a.portID != "")
+	line, screen, e := s.openReader(ctx, a, pending.SwitchPending != nil || a.portID != "", old)
 	if e != nil {
 		return e
 	}
@@ -722,9 +752,9 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 	}
 	a.profile.Store(&selected)
 	a.newline = selected.ending
-	if old, ok := s.detached[p.Key]; ok {
+	if !old.until.IsZero() {
 		now := time.Now()
-		a.reconnected = pending.SwitchPending == nil && a.portID == "" && old.replacedBy(p, now)
+		a.reconnected = pending.SwitchPending == nil && a.portID == "" && (old.replacedBy(p, now) || a.brief.elapsedMS != 0)
 		if a.reconnected && a.board == nil && external == nil {
 			a.brief = old.briefReconnect(now)
 		}

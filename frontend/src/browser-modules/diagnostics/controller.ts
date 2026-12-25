@@ -1,4 +1,5 @@
 /* Diagnostics share one report model across the Web, device and task entry points. */
+import type {CaptureEvent} from '../device-directory/model';
 import {serialWarning, shortGap, type SerialConflict} from '../device-directory/serial-conflict';
 import {time, translate, known, errorText, sideError, addTo, type Field, type Section,
   type Report, type WindowLog, type View as ReportView} from './report-model';
@@ -18,16 +19,6 @@ interface DeviceContext {
 }
 
 interface Controller {actor?: string; client_id?: string; scope?: string}
-interface CaptureEvent {
-  event: string;
-  at: number;
-  reconnect_ms?: number;
-  disconnected_at?: number;
-  connection_id?: string;
-  received?: number;
-  from?: number;
-  to?: number;
-}
 interface Board {
   serial?: string;
   reported_serial?: string;

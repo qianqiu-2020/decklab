@@ -30,6 +30,7 @@ export interface RuntimeObservation {
   ethernet?: EthernetLink[];
 }
 export interface Board {
+  archive_keys?: string[];
   management_mode?: 'board' | 'port';
   registry_degraded?: boolean;
   port_candidate?: PreviousBoard & {others: PreviousBoard[]; reconnected?: boolean; reconnect_ms?: number};
@@ -76,8 +77,19 @@ export interface Board {
   bytes?: number;
   last_rx?: number;
   capture_started?: number;
+  capture_events?: CaptureEvent[];
   runtime_observation?: RuntimeObservation;
   system_usage?: DeviceUsage;
+}
+export interface CaptureEvent {
+  event: string;
+  at: number;
+  reconnect_ms?: number;
+  disconnected_at?: number;
+  connection_id?: string;
+  received?: number;
+  from?: number;
+  to?: number;
 }
 export interface SerialWarning {chip: string; port: string; brltty_rule?: boolean}
 export interface DeviceReply {

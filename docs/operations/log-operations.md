@@ -70,8 +70,15 @@ current connection's logs through the existing identity workflow.
 For a port without a board serial, links copied from daily and boot logs
 include the capture ID (`connection`). After a reconnect, the link opens the
 original line if the archive is still available and the reader can access it.
-Older links without this ID use the current connection. To replace one, select
-the original connection in the archive panel and copy the line again.
+Switching between port and board management starts a new capture. While the
+same port is online, a station-wide reader can still open a link to a previous
+port capture, even after identifying a board. Copying the line again keeps the
+original port and capture ID. The board's own archive remains separate.
+
+Older links without a capture ID cannot select a previous connection across
+modes. Select the original connection in the archive panel and copy the line
+again. A temporary capture moved into a board archive during identification
+is available from that board's log list.
 
 `GET /api/logs` includes `connections` for an unidentified attachment. The optional
 `archive_connection` selects a listed capture on `/api/logs`, `/api/log`,

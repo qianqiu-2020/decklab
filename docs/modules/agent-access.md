@@ -99,7 +99,8 @@ decklabctl --device 设备当前标签 rename --label riscv-118
 ```
 
 识别可能自动登录并在串口执行识别命令。已知序列号恢复原标签；标签变更不移动日志。
-服务运行中同一 by-path 重新枚举会沿用已绑定身份；换板前必须点击“准备换板”。
+已确认的板卡在同一 USB 位置中断后 2 秒内重连，符合[恢复条件](device-identity.md)时会直接沿用原板身份。
+重连后请重新读取设备列表，核对板号和新连接编号。若有任务结果未知，先按原请求编号查询。换板前先点「换板」。
 服务优先读取 EEPROM ONIE `0x23`：支持 upstream 的 `cells/serial-number@*`，也能校验解析
 vendor 内核暴露的原始 at24 NVMEM。有效的设备树 `serial-number` 直接作为正式板卡编号；带
 `/chosen/u-boot,version` provenance 的 U-Boot 注入编号会保留更具体的来源标识；

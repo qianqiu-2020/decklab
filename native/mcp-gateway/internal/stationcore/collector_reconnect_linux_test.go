@@ -168,6 +168,8 @@ func TestCollectorReadFailure(t *testing.T) {
 				}
 				if state == "replaced" {
 					p = virtualPort(t, s.config.Directory, "slot")
+					want = "BOARD-1"
+					hint = nil // A new UART has not presented a login banner.
 				} else {
 					if err := s.Scan(t.Context()); err != nil {
 						t.Fatal(err)
@@ -190,8 +192,8 @@ func TestCollectorReadFailure(t *testing.T) {
 	}
 }
 
-// A replacement on the same physical path is a useful explanation to
-// the owner. It must never supply an identity, a login or an input lease.
+// Without an observed read failure there is no measured interruption.
+// The previous path by itself remains a display hint only.
 func TestPendingPortReconnectHint(t *testing.T) {
 	for _, state := range []string{"replacement", "missing-scan", "same-instance", "cold-start", "reader-restart"} {
 		t.Run(state, func(t *testing.T) {
@@ -270,6 +272,74 @@ func TestDetachedPortLifetime(t *testing.T) {
 	}
 }
 
+func TestBriefReconnectEndpointIdentity(t *testing.T) {
+	now := time.Now()
+	original := stationuart.Port{Key: "usb-2-1", Device: "COM7", Identity: [3]uint64{1, 2, 3}}
+	b := &board{record: stationtask.BoardRecord{Serial: "BOARD-1", LastPath: original.Key}}
+	d := detachedPort{identity: original.Identity, lost: now, until: now.Add(2 * time.Minute), confirmed: b}
+	renumbered := original
+	renumbered.Device = "COM9"
+	changed := original
+	changed.Identity[1]++
+	wrong := original
+	wrong.Key = "usb-2-2"
+	exact := now.Add(2 * time.Second)
+	for _, tc := range []struct {
+		windows bool
+		port    stationuart.Port
+		want    bool
+	}{{true, original, true}, {true, renumbered, true}, {true, changed, false}, {true, wrong, false},
+		{false, original, false}, {false, changed, true}} {
+		if d.canResume(tc.port, exact, tc.windows) != tc.want ||
+			d.canResume(tc.port, exact.Add(time.Nanosecond), tc.windows) {
+			t.Errorf("wrong endpoint or duration check: %+v", tc)
+		}
+	}
+	unstable := original
+	unstable.Key = "COM7"
+	b.record.LastPath = unstable.Key
+	if d.canResume(unstable, exact, true) {
+		t.Fatal("COM number alone cannot establish a USB location")
+	}
+	watch := reconnectWatch{original.Key: {port: original}}
+	if watch.changed([]stationuart.Port{original}, true) || !watch.changed(nil, true) ||
+		watch.changed(nil, true) || !watch.changed([]stationuart.Port{original}, true) || len(watch) != 0 {
+		t.Fatal("same COM return must wake discovery once per observed edge")
+	}
+	watch[original.Key] = watchedReader{port: original}
+	if !watch.changed([]stationuart.Port{renumbered}, true) || len(watch) != 0 {
+		t.Fatal("a new COM number should wake discovery")
+	}
+}
+
+func TestBriefReconnectFailedOpen(t *testing.T) {
+	s, p := readerFixture(t)
+	old := failReader(t, s, assertReader(t, s, p, "BOARD-1"))
+	if err := os.Remove(filepath.Join(s.config.Directory, "slot")); err != nil {
+		t.Fatal(err)
+	}
+	p = virtualPort(t, s.config.Directory, "slot")
+	fd, err := unix.Open(p.port.Device, unix.O_WRONLY|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Scan(t.Context()); err == nil || s.failed["slot"] == nil || s.detached["slot"].confirmed != nil {
+		t.Fatal("a failed open must invalidate the brief reconnect")
+	}
+	if err = unix.Flock(fd, unix.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	s.failed["slot"].retryAt = time.Time{}
+	next := assertReader(t, s, p, "")
+	if next.id == old.id || next.board != nil {
+		t.Fatal("a later attempt followed a failed reopen")
+	}
+}
+
 func TestBriefReconnection(t *testing.T) {
 	now := time.Now()
 	d := detachedPort{lost: now, previousSerial: "BOARD-1"}
@@ -278,15 +348,15 @@ func TestBriefReconnection(t *testing.T) {
 		d.briefReconnect(now.Add(2*time.Second+time.Nanosecond)) != (briefReconnect{}) {
 		t.Fatal("must check the full duration before rounding to milliseconds")
 	}
-	for _, state := range []string{"quick", "missing", "twice", "late", "conflict", "unverified", "manual-stop"} {
+	for _, state := range []string{"quick", "missing", "twice", "late", "conflict", "unverified", "manual-stop", "duplicate", "pending-twice", "other-path", "armed"} {
 		t.Run(state, func(t *testing.T) {
 			s, p := readerFixture(t)
 			old := assertReader(t, s, p, "BOARD-1")
 			rounds := 1
-			if state == "twice" {
+			if state == "twice" || state == "pending-twice" {
 				rounds++
 			}
-			for range rounds {
+			for round := range rounds {
 				old.halt()
 				<-old.done
 				// Deterministic clock for the observed interruption, not the last received byte.
@@ -300,6 +370,18 @@ func TestBriefReconnection(t *testing.T) {
 					old.lastIdentity.Store(&identityFailure{serial: "BOARD-1"})
 				case "conflict":
 					old.conflict.Store(&stationuart.Conflict{Kind: "reader"})
+				case "armed":
+					old.armedUntil = time.Now().Add(time.Minute)
+				case "pending-twice":
+					if round == 0 {
+						old.readFailedAt = time.Now().Add(-3 * time.Second)
+					}
+				case "other-path":
+					old.board.record.LastPath = "elsewhere"
+				case "duplicate":
+					if _, err := s.registry.Identity(t.Context(), stationtask.IdentityRequest{Action: "mark-conflict", Serial: "BOARD-1"}); err != nil {
+						t.Fatal(err)
+					}
 				}
 				if err := os.Remove(filepath.Join(s.config.Directory, "slot")); err != nil {
 					t.Fatal(err)
@@ -310,20 +392,35 @@ func TestBriefReconnection(t *testing.T) {
 					}
 				}
 				p = virtualPort(t, s.config.Directory, "slot")
-				next := assertReader(t, s, p, "")
-				if next.watch != nil || next.id == old.id || s.current(view{old, old.board}) || next.board != nil || next.bytes.Load() != 0 {
-					t.Fatal("short gap carried over a reader, identity or probe")
-				}
-				rows, history := s.views()
-				c := s.candidate(view{a: next}, rows, history)
-				gap, has := c["reconnect_ms"].(int64)
 				quick := state == "quick" || state == "missing" || state == "twice"
-				if quick != has || has && (gap < 400 || gap > 2000 || c["serial"] != "BOARD-1") {
-					t.Fatalf("wrong display hint %v", c)
+				want := ""
+				if quick {
+					want = "BOARD-1"
 				}
-				for _, scope := range []struct{ owner, restricted bool }{{false, false}, {true, true}} {
-					for _, row := range s.inventory(t.Context(), scope.owner, scope.restricted)["devices"].([]object) {
-						if row["port_candidate"] != nil {
+				next := assertReader(t, s, p, want)
+				if next.watch != nil || next.id == old.id || s.current(view{old, old.board}) || next.bytes.Load() != 0 {
+					t.Fatal("short gap carried over a reader or probe")
+				}
+				if _, err := s.selectView(old.key(), old.serial(), old.id); err == nil {
+					t.Fatal("old connection still accepted")
+				}
+				gap := next.brief.elapsedMS
+				if quick && (next.board != old.board || next.log.directory != old.board.archive || gap < 400 || gap > 2000) {
+					t.Fatalf("did not resume original archive after %d ms", gap)
+				}
+				if quick {
+					row, err := s.registry.Directory(t.Context(), stationtask.DirectoryRequest{Action: "lookup", Serial: &want})
+					if err != nil || row.Record == nil || row.Record.Board == nil || row.Record.Board.LastDev != p.port.Device {
+						t.Fatalf("restored port number was not persisted: %v", err)
+					}
+				}
+				for _, scope := range []struct{ owner, restricted bool }{{true, false}, {false, false}, {true, true}} {
+					rows := s.inventory(t.Context(), scope.owner, scope.restricted)["devices"].([]object)
+					if quick && (len(rows) != 1 || rows[0]["state"] != "online" || rows[0]["serial"] != want || rows[0]["connection_id"] != next.id) {
+						t.Fatal("board did not return as a single online device")
+					}
+					for _, row := range rows {
+						if (quick || !scope.owner || scope.restricted) && row["port_candidate"] != nil {
 							t.Fatal("reconnection leaked board history")
 						}
 					}
@@ -381,7 +478,11 @@ func TestReaderHangupWakesDiscovery(t *testing.T) {
 	}
 	for until := time.Now().Add(1400 * time.Millisecond); time.Now().Before(until); {
 		for _, row := range s.inventory(t.Context(), true, false)["devices"].([]object) {
-			if row["dev"] == next.port.Device && row["state"] == "pending" && child(row, "port_candidate")["reconnect_ms"] != nil {
+			if row["dev"] == next.port.Device && row["state"] == "online" && row["serial"] == "BOARD-1" && row["connection_id"] != old.id {
+				v, err := s.selectView("", "BOARD-1", text(row, "connection_id"))
+				if err != nil || v.a.brief.elapsedMS < 380 || v.a.brief.elapsedMS > 2000 || v.a.brief.disconnectedAt == 0 {
+					t.Fatalf("missing measured interruption: %v", err)
+				}
 				var b [1]byte
 				if _, err := unix.Read(next.fd, b[:]); err != unix.EAGAIN {
 					t.Fatalf("unexpected serial input: %v", err)

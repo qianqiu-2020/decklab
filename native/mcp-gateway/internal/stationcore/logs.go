@@ -40,6 +40,18 @@ var serialName = regexp.MustCompile(`^(?:[0-9a-f]{12}(?:[0-9a-f]{12})?-)*serial-
 func (s *Station) logsFor(v view, r request) (logs, error) {
 	var l logs
 	id := r.q.Get("archive_connection")
+	if r.q.Has("archive_key") {
+		if (r.path != "log" && r.path != "boot-log") || r.q.Get("view") != "preview" ||
+			r.connection != "" || r.q.Get("serial") != "" || r.q.Get("key") == "" {
+			return l, problem(403, "port archive preview not permitted")
+		}
+		if !v.live() || !slices.Contains(v.a.archiveKeys(), r.q.Get("archive_key")) ||
+			!archiveID.MatchString(id) || id == v.a.id {
+			return l, problem(404, "no such archived connection")
+		}
+		// Read only the named past capture, never the attached board's archive.
+		v = view{a: v.a}
+	}
 	if id != "" && (r.connection != "" || v.b != nil) {
 		return l, problem(403, "archive not available to this connection")
 	}

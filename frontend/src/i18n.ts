@@ -2248,7 +2248,7 @@
     '介入失败：': 'Takeover failed: ', '关闭失败：': 'Close failed: ', '失败：': 'Failed: ', '自愈请求失败：': 'Recovery request failed: ',
     '已粘贴 ': 'Pasted ', '正在逐字符粘贴 ': 'Pasting character by character: ', ' 字符（固件模式）': ' characters (firmware mode)', ' 字符': ' characters',
     '（完整文件）': '(complete file)', '（内容未读完）': '(more content available)', 'SSH 记录 · ': 'SSH transcript · ',
-    '串口日志 · ': 'Serial log · ', '管理员核实': 'Verified by administrator', '身份确认': 'Confirm identity',
+    '接口历史日志 · ': 'Port archive · ', '串口日志 · ': 'Serial log · ', '管理员核实': 'Verified by administrator', '身份确认': 'Confirm identity',
     '身份更正': 'Correct identity', '身份升级': 'Promote identity', '自动配置 SSH': 'Provision SSH', '人工介入 SSH': 'SSH takeover',
     '串口自愈': 'Serial recovery', '准备更换设备': 'Prepare board change', '初始化 /boot 标记': 'Initialize /boot marker', '识别请求': 'Identification request'
   };

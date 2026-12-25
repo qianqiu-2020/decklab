@@ -1,4 +1,5 @@
 import type {DeviceInfo} from '../board-links/model';
+import {linkedArchive} from '../archives/model';
 import type {Board, BrowserFetch, ById, DeviceReply, Overview, PortAliases, SerialWarning, TerminalView} from './model';
 import {cardContent, cardTelemetry, mountDirectory, type DirectoryRow, type EmptyPortRow} from './card';
 import {loadStatusFilter, mountConnection, mountOverview, saveStatusFilter} from './overview';
@@ -7,7 +8,7 @@ import {mountOrder} from './order';
 import {comparePorts, createDirectoryOrder, portOf} from './directory-order';
 import {bindDeviceShortcuts} from './shortcuts';
 import {SerialWarningContent} from './serial-warning';
-import {previousBoard, reconnection} from './serial-conflict';
+import {previousBoard, reconnection, shortGap} from './serial-conflict';
 
 interface Options {
   byId: ById;
@@ -85,7 +86,16 @@ function create(options: Options) {
   function openLinkedDevice() {
     if (!requestedDevice) return false;
     const matches = lastDevices.filter(item => item.serial === requestedDevice);
-    const board = matches.length === 1 ? matches[0] : lastDevices.find(item => item.key === requestedDevice);
+    let board = matches.length === 1 ? matches[0] : lastDevices.find(item => item.key === requestedDevice);
+    // A board label can equal a former interface key. A pinned capture must
+    // never fall back to that board's same-day file or open its live terminal.
+    const params = new URLSearchParams(window.location.hash.slice(1));
+    if (params.has('connection') && params.has('log')) {
+      const ports = lastDevices.filter(item => item.archive_keys?.includes(requestedDevice));
+      if (ports.length > 1) return false;
+      board = ports[0] || board;
+      if (!board || !linkedArchive(board)) return false;
+    }
     if (!board || order.keyCount(board.key) !== 1) return false;
     options.open(board.key, true);
     return true;
@@ -342,6 +352,19 @@ function create(options: Options) {
 
   function replacement(view: TerminalView) {
     if (!view.serial && !(view.connectionId && view.byPath)) return;
+    // The collector already restored this board. Keep the old terminal
+    // pinned until the user opens a fresh view for the new connection.
+    if (view.serial && view.connectionId && view.byPath && order.primaryCount('board:' + view.serial) === 1
+        && order.keyCount(view.key) === 1) {
+      const live = lastDevices.find(row => row.key === view.key && row.serial === view.serial && row.by_path === view.byPath);
+      if (live?.alive && live.state === 'online' && live.connection_id && live.connection_id !== view.connectionId
+          && !live.registry_degraded && !live.identity_error && !live.serial_conflict && !live.controller) {
+        const event = live.capture_events?.find(e => e.event === 'serial-capture-started' && e.connection_id === live.connection_id);
+        if (shortGap(event?.reconnect_ms)) {
+          return {key:live.key, connection:live.connection_id, ms:event.reconnect_ms, restored:true};
+        }
+      }
+    }
     const candidates = lastDevices.filter(row => {
       const prior = previousBoard(row);
       if (!prior || row.connection_id === view.connectionId) return false;

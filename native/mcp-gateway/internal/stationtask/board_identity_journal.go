@@ -12,6 +12,12 @@ import (
 	"unicode/utf8"
 )
 
+// ReopenedPort is supplied only by the collector after a brief interruption.
+// The device number may change, but the registered USB path must not.
+type ReopenedPort struct {
+	Path, Device string
+}
+
 type boardIdentityRequest struct {
 	Action             string                   `json:"action"`
 	Actor              string                   `json:"actor,omitempty"`
@@ -29,6 +35,7 @@ type boardIdentityRequest struct {
 	IdentifyTaskID     string                   `json:"identify_task_id"`
 	PortAlias          string                   `json:"port_alias,omitempty"`
 	Pair               *slotPairEvidence        `json:"pair,omitempty"`
+	reopened           *ReopenedPort            // local observation, never a request field
 }
 
 type boardConflictResolution struct {
@@ -562,6 +569,16 @@ func mutateObservedIdentity(ctx context.Context, db *sql.Conn, req boardIdentity
 				AND NOT EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=b.serial))`, req.Serial).Scan(&registered)
 			if err == nil && !registered {
 				err = &QueueFailure{409, "board identity is missing or conflicts with another attachment"}
+			}
+			if port := req.reopened; err == nil && port != nil {
+				// Record the new tty/COM number with the new connection. This
+				// is not a new identification or a change of USB location.
+				var device string
+				err = tx.QueryRowContext(ctx, `UPDATE boards SET last_dev=? WHERE serial=? AND last_path=? RETURNING last_dev`,
+					port.Device, req.Serial, port.Path).Scan(&device)
+				if errors.Is(err, sql.ErrNoRows) {
+					err = boardSwitchStale
+				}
 			}
 			if err == nil {
 				err = bindBoardConnection(ctx, tx, req.Serial, req.ConnectionID, now)

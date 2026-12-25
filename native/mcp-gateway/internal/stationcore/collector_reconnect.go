@@ -49,7 +49,39 @@ const briefInterruption = 2 * time.Second
 // In between normal scans, check device metadata only while waiting for a
 // failed reader's replacement. A persistent error on an unchanged device
 // must not create a tight open/fail loop. Only Scan may open the new line.
-type reconnectWatch map[string]detachedPort
+type reconnectWatch map[string]watchedReader
+
+type watchedReader struct {
+	port    stationuart.Port
+	until   time.Time
+	missing bool
+}
+
+func (w reconnectWatch) changed(found []stationuart.Port, windows bool) bool {
+	changed := false
+	for key, watch := range w {
+		seen := false
+		for _, p := range found {
+			if p.Key != key {
+				continue
+			}
+			seen = true
+			if p.Identity != [3]uint64{} && (p.Identity != watch.port.Identity || windows && (watch.missing || p.Device != watch.port.Device)) {
+				delete(w, key)
+				changed = true
+			}
+			break
+		}
+		// Windows can return with both the adapter fingerprint and COM
+		// number unchanged. Have Scan observe each edge exactly once.
+		if windows && !seen && !watch.missing {
+			watch.missing = true
+			w[key] = watch
+			changed = true
+		}
+	}
+	return changed
+}
 
 func (w reconnectWatch) wait(ctx context.Context, s *Station, tick <-chan time.Time) {
 	var retry <-chan time.Time
@@ -66,7 +98,7 @@ func (w reconnectWatch) wait(ctx context.Context, s *Station, tick <-chan time.T
 			return
 		case p := <-s.readerLost:
 			if p.Identity != [3]uint64{} && p.Key != "" {
-				w[p.Key] = detachedPort{identity: p.Identity, until: time.Now().Add(briefInterruption)}
+				w[p.Key] = watchedReader{port: p, until: time.Now().Add(briefInterruption)}
 			}
 		case now := <-retry:
 			retry = nil
@@ -82,24 +114,21 @@ func (w reconnectWatch) wait(ctx context.Context, s *Station, tick <-chan time.T
 				continue
 			}
 			found, err := stationuart.Discover(s.config.Directory, keys)
-			if err == nil {
-				for _, p := range found {
-					if w[p.Key].replacedBy(p, now) {
-						delete(w, p.Key)
-						return
-					}
-				}
+			if err == nil && w.changed(found, runtime.GOOS == "windows") {
+				return
 			}
 		}
 	}
 }
 
-// Unlike readerRetry, a path hint cannot carry a board, a profile or a
-// terminal. The previous serial is only a selector for offline display rows.
+// Only a confirmed reader can supply a board for the first reopen after
+// a measured interruption. A display hint can outlive that opportunity,
+// but cannot turn a pending reader into a confirmed one.
 type detachedPort struct {
 	identity       [3]uint64
 	until          time.Time
 	lost           time.Time
+	confirmed      *board
 	previousSerial string
 	disconnectedAt float64
 }
@@ -122,6 +151,18 @@ func (d detachedPort) replacedBy(p stationuart.Port, now time.Time) bool {
 	return now.Before(d.until) && d.identity != [3]uint64{} && p.Identity != [3]uint64{} && d.identity != p.Identity
 }
 
+func (d detachedPort) canResume(p stationuart.Port, now time.Time, windows bool) bool {
+	if d.confirmed == nil || d.confirmed.record.LastPath != p.Key || d.briefReconnect(now).elapsedMS == 0 {
+		return false
+	}
+	// Linux fingerprints the tty device node, which is replaced on re-enumeration.
+	// Windows fingerprints the adapter itself, even when it gets a new COM number.
+	if windows {
+		return !transientCOM.MatchString(p.Key) && d.identity != [3]uint64{} && d.identity == p.Identity
+	}
+	return d.replacedBy(p, now)
+}
+
 // Called under scan after the reader and its last writer have released the line.
 func (s *Station) rememberReader(a *attachment, observed stationuart.Port) {
 	if a.port.Identity != [3]uint64{} && a.port != observed && a.portID == "" && a.controller == nil &&
@@ -140,6 +181,7 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port) {
 					d.previousSerial = a.brief.previousSerial
 				} else if s.boards[a.serial()] == a.board && text(a.board.info, "identity_status") == "confirmed" {
 					d.previousSerial = a.serial()
+					d.confirmed = a.board
 				}
 			}
 		}
@@ -161,13 +203,23 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port) {
 
 // Only an observed connection can select a board profile before opening.
 // Last-path history and stale handoff records remain display hints.
-func (s *Station) readerBoard(ctx context.Context, p stationuart.Port) (*board, *priorConnection, func() bool, error) {
+func (s *Station) readerBoard(ctx context.Context, p stationuart.Port, old detachedPort) (*board, *priorConnection, func() bool, error) {
 	if p.Identity == [3]uint64{} || runtime.GOOS == "windows" && transientCOM.MatchString(p.Key) || s.degrading() {
 		return nil, nil, nil, nil
 	}
 	v, ok := s.prior.match(p, epoch(), uptime())
 	eligible := func() bool { return s.prior.eligible(epoch(), uptime()) }
-	if r, retry := s.retries[p.Key]; retry {
+	if old.confirmed != nil {
+		// Restore the board profile and archive only. The previous terminal,
+		// its prompt, input owner and in-flight commands belong to the old ID.
+		v = priorConnection{Serial: old.confirmed.record.Serial}
+		eligible = func() bool { return old.canResume(p, time.Now(), runtime.GOOS == "windows") }
+		ok = eligible() && s.boards[v.Serial] == old.confirmed
+		if ok {
+			_, controller := stationuart.ControllerCandidate(p.Device)
+			ok = !controller
+		}
+	} else if r, retry := s.retries[p.Key]; retry {
 		eligible = func() bool { return r.matches(p, time.Now()) }
 		v.Serial, v.Banner, v.Screen, v.Geometry = r.board.record.Serial, r.banner, r.screen, r.grid
 		ok = eligible() && s.boards[v.Serial] == r.board
@@ -185,7 +237,8 @@ func (s *Station) readerBoard(ctx context.Context, p stationuart.Port) (*board, 
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if row.Record == nil || row.Record.Board == nil || row.Record.DetectedAt != nil {
+	if row.Record == nil || row.Record.Board == nil || row.Record.DetectedAt != nil ||
+		old.confirmed != nil && row.Record.Board.LastPath != p.Key {
 		return nil, nil, nil, nil
 	}
 	valid := func() bool {
@@ -194,10 +247,10 @@ func (s *Station) readerBoard(ctx context.Context, p stationuart.Port) (*board, 
 	return b, &v, valid, nil
 }
 
-func (s *Station) openReader(ctx context.Context, a *attachment, pending bool) (*stationuart.Line, *priorConnection, error) {
+func (s *Station) openReader(ctx context.Context, a *attachment, pending bool, old detachedPort) (*stationuart.Line, *priorConnection, error) {
 	p := a.port
 	if !pending {
-		b, screen, valid, err := s.readerBoard(ctx, p)
+		b, screen, valid, err := s.readerBoard(ctx, p, old)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -206,10 +259,19 @@ func (s *Station) openReader(ctx context.Context, a *attachment, pending bool) (
 			if err != nil {
 				return nil, nil, err
 			}
+			reopened := time.Now()
+			var port *stationtask.ReopenedPort
+			if old.confirmed != nil {
+				port = &stationtask.ReopenedPort{Path: p.Key, Device: p.Device}
+			}
 			// Registry checks for conflicts and calls valid again before commit.
-			err = s.registry.Attach(ctx, b.record.Serial, a.id, valid)
+			err = s.registry.Attach(ctx, b.record.Serial, a.id, port, valid)
 			if err == nil {
 				a.board = b
+				if port != nil {
+					b.reopened.Store(port)
+					a.brief = old.briefReconnect(reopened)
+				}
 				return line, screen, nil
 			}
 			line.Close()

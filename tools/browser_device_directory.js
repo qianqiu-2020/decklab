@@ -166,6 +166,11 @@ module.exports = async function deviceDirectory({evaluate, rpc, until, saveScree
         delete old.system_usage;
         data.devices.find(device => device.key === 'demo-offline').system_usage = latest[0];
         const board = data.devices.find(device => device.key === 'demo-k3');
+        board.by_path ||= 'fixture-k3';
+        if (fixture.restored) {
+          board.connection_id = 'restored-k3';
+          board.capture_events = [{event:'serial-capture-started', at:time, connection_id:board.connection_id, reconnect_ms:417}];
+        }
         board.system_usage = latest[fixture.snapshot];
         board.links = {...board.links, control:{state:'configured', capabilities:['hardware-reset','hardware-power-on'],
           routes:{reset:['esphome-board','home-assistant'],'power-on':['esphome-board']}}};
@@ -389,6 +394,19 @@ module.exports = async function deviceDirectory({evaluate, rpc, until, saveScree
     await click('#b-view-reconnect');
     await until(() => evaluate("document.getElementById('d-key').textContent === 'fixture-pending' && !!document.getElementById('b-reidentify')"),
       'a new view for the pending connection');
+    await click('#b-home');
+    await click(k3);
+    await until(() => evaluate("document.getElementById('d-key').textContent === 'SN DEMO-002'"), 'original board selected');
+    await evaluate("directoryFixture.restored = true; document.dispatchEvent(new Event('visibilitychange'))");
+    await until(() => evaluate("!!document.getElementById('b-view-reconnect')"), 'confirmed board reconnected');
+    const banner = await evaluate("document.getElementById('terminal-serial-conflict').textContent");
+    assert.match(banner, /串口已重连.*417 ms.*查看新连接/);
+    assert.doesNotMatch(banner, /板号待核|识别设备/);
+    assert.match(await evaluate(`document.querySelector('${k3}').textContent`), /在线/);
+    if (saveScreenshot) await saveScreenshot('brief-restore.png');
+    await click('#b-view-reconnect');
+    assert.equal(await selected(), 'demo-k3');
+    assert.equal(await evaluate("!!document.getElementById('b-view-reconnect')"), false);
   } finally {
     await rpc('Emulation.setTouchEmulationEnabled', {enabled:false});
     await rpc('Emulation.setDeviceMetricsOverride', desktop);

@@ -145,6 +145,7 @@ export interface View {
   byPath?: string;
   kind: Kind;
   registryDegraded?: boolean;
+  serialReplaced?: boolean;
   readonly: boolean;
   inputOwner: Owner | null;
   channelOwners?: ChannelOwners;

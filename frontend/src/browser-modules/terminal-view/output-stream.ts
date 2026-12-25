@@ -145,6 +145,10 @@ export function startTerminalOutput<Packet extends OutputPacket>(target: Target,
       const response = await fetch(url('/api/session'), {cache:'no-store', signal:request.signal});
       const packet: Packet | null = await response.json();
       if (!isCurrent() || pending !== request) return;
+      if (target.sid === 'serial' && target.connectionId && response.status === 404 && packet?.error === 'device connection changed') {
+        retryPoll('设备连接已变化，请重新选择设备');
+        return;
+      }
       if (!response.ok) throw new Error(packet?.error || String(response.status));
       if (!packet || packet.error) throw new Error(packet?.error || 'error');
       if ((packet.key && packet.key !== target.key) || (packet.sid && packet.sid !== target.sid)) {

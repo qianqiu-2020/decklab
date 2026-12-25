@@ -181,7 +181,7 @@ export function mountPreview(options: PreviewOptions) {
     // Pin the preview before the sidebar can switch captures. Connection-scoped
     // readers may guard the live attachment, but cannot request archive_connection.
     const capture = target.searchParams.get('archive_connection');
-    if (!ctx.serial && ctx.connectionId && (!capture || capture === ctx.connectionId)) {
+    if (!ctx.serial && ctx.connectionId && !target.searchParams.has('archive_key') && (!capture || capture === ctx.connectionId)) {
       target.searchParams.delete('archive_connection');
       target.searchParams.set('connection_id', ctx.connectionId);
     }
@@ -395,12 +395,13 @@ export function mountPreview(options: PreviewOptions) {
     const selection = view.selected, selected = selection.line;
     const origin = options.shareOrigin();
     if (!origin) { showTerminalStatus('未发现局域网地址，无法生成同事可访问的链接'); return; }
+    const device = view.url.searchParams.get('archive_key') || view.ctx.serial || view.ctx.key;
     const role = shareRole;
     const current = () => lineView === view && isCurrent(view.ctx) && view.selected === selection
       && shareRole === role && options.shareOrigin() === origin;
     let path = '/';
     if (role) {
-      const invite = view.invite ??= inviteLogReader(role, view.ctx.serial || view.ctx.key, selected.off);
+      const invite = view.invite ??= inviteLogReader(role, device, selected.off);
       view.shareUrl = '';
       paintPreviewTools();
       showTerminalStatus('正在创建分享链接…');
@@ -423,7 +424,7 @@ export function mountPreview(options: PreviewOptions) {
     const boot = source.get('id');
     if (connection) params.set('connection', connection);
     if (boot) params.set('boot', boot);
-    url.hash = 'device=' + encodeURIComponent(view.ctx.serial || view.ctx.key) + '&' + params;
+    url.hash = 'device=' + encodeURIComponent(device) + '&' + params;
     const showResult = (copied: boolean) => {
       if (!current()) return;
       if (copied && role) {

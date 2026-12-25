@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+## [1.19.212] - 2026-12-26
+
+### Changed
+
+- 已确认的板卡在同一 USB 位置断开，2 秒内首次重新打开成功且身份无冲突时，工位直接恢复原板在线，沿用名称、串口参数和日志。旧终端保留原画面，点「查看新连接」继续操作，旧输入不会转发。**更换开发板前请先点「换板」并确认**，仅换板端接线时电脑可能收不到 USB 插拔事件。详见[设备识别](docs/modules/device-identity.md)。
+
+### Fixed
+
+- 修复串口重连后编号变化时，历史设备仍显示旧串口号的问题。诊断页把同一次中断和恢复合并为一条重连记录。
+- 在接口管理和板卡管理之间切换后，原接口在线且日志仍保留时，有全工位读取权限的用户可通过带连接编号的[日志链接](docs/operations/log-operations.md)查看原行。再次复制链接仍指向原连接。
+
 ## [1.19.211] - 2026-12-25
 
 ### Added
@@ -1437,7 +1448,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.211...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.212...HEAD
+[1.19.212]: https://github.com/qianqiu-2020/decklab/compare/v1.19.211...v1.19.212
 [1.19.211]: https://github.com/qianqiu-2020/decklab/compare/v1.19.210...v1.19.211
 [1.19.210]: https://github.com/qianqiu-2020/decklab/compare/v1.19.209...v1.19.210
 [1.19.209]: https://github.com/qianqiu-2020/decklab/compare/v1.19.208...v1.19.209

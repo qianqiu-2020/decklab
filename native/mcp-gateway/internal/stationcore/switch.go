@@ -207,7 +207,7 @@ func (s *Station) prepareSwitch(r request) (object, error) {
 	}
 	var b *board
 	if v.b != nil {
-		b, e = newBoard(v.b.record, "")
+		b, e = newBoard(v.b.lastRecord(), "")
 		if e != nil {
 			return nil, stale
 		}

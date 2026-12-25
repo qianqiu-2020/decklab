@@ -10,7 +10,7 @@ interface Board extends ReconnectedPort {
   key: string; serial?: string; connection_id?: string; label?: string; dev?: string; attachment_label?: string; alive?: boolean;
 }
 type Action = 'label' | 'switch-mode' | 'rescue';
-interface Replacement {key: string; connection: string; ms: number}
+interface Replacement {key: string; connection: string; ms: number; restored?: boolean}
 interface Heading extends View {
   missing: boolean; degraded?: boolean; label: string; port: string; alive: boolean; silent: boolean;
   conflict?: SerialConflict; reconnect?: string; replacement?: Replacement;
@@ -167,13 +167,14 @@ function bind(options: Options) {
   }
 
   // Never attach the old terminal to another reader. Navigation starts a
-  // new view only if the user still sees the same pair of rows.
+  // new view only if the replacement is still the one shown to the user.
   function viewReplacement(shown: Heading, target: Replacement) {
     const view = options.current();
     if (shown !== heading || !view || !matchesHeading(view) || !options.isCurrent(view)
         || !options.managePorts() || shown.degraded || shown.missing) return;
     const current = options.replacement(view);
-    if (current?.key === target.key && current.connection === target.connection) options.select(current.key);
+    if (current?.key === target.key && current.connection === target.connection &&
+        current.restored === target.restored) options.select(current.key);
   }
 
   function paint() {
@@ -189,7 +190,7 @@ function bind(options: Options) {
       h('strong', null, warning.label), ' · ', warning.detail,
       h('button', {type:'button', onClick:() => options.refreshDevices()}, translate('刷新状态')))
       : board && target && !board.degraded && options.managePorts() ? h(Fragment, null,
-        translate('串口已重连'), ' · ', target.ms, ' ms · ', translate('板号待核'),
+        translate('串口已重连'), ' · ', target.ms, ' ms', target.restored ? '' : ' · ' + translate('板号待核'),
         h('button', {id:'b-view-reconnect', type:'button', onClick:() => viewReplacement(board, target)}, translate('查看新连接')))
       : board?.reconnect && !board.degraded && options.managePorts() ? h(Fragment, null,
         translate(board.reconnect), ' · ', translate('确认接线后，重新读取板号。'),
@@ -239,7 +240,8 @@ function bind(options: Options) {
     const replacement = board && options.managePorts() ? options.replacement(view) : undefined;
     if (heading.label === label && heading.alive === alive && heading.degraded === degraded && heading.missing === missing
       && heading.replacement?.connection === replacement?.connection && heading.replacement?.key === replacement?.key
-      && heading.silent === silent && heading.reconnect === reconnect && JSON.stringify(heading.conflict) === JSON.stringify(conflict)) return;
+      && heading.replacement?.restored === replacement?.restored && heading.replacement?.ms === replacement?.ms
+      && heading.silent === silent && heading.reconnect === reconnect && JSON.stringify(heading.conflict) === JSON.stringify(conflict)) return replacement;
     heading.conflict = conflict;
     heading.reconnect = reconnect;
     heading.replacement = replacement;
@@ -249,6 +251,7 @@ function bind(options: Options) {
     heading.label = label;
     heading.alive = alive;
     paint();
+    return replacement;
   }
 
   function updatePort(view: View, port: string) {

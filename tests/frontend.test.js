@@ -2672,6 +2672,52 @@ test('an open terminal stays on its own board until the owner chooses the curren
   assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 0);
 });
 
+test('a short verified reconnect stays online and offers a new terminal without probing', async () => {
+  const h = harness();
+  const board = {serial:'BOARD-1', key:'board-a', label:'Lab board', state:'online', alive:true,
+    dev:'/dev/ttyUSB1', by_path:'slot', connection_id:'before'};
+  h.take('/api/access').resolve({board_recovery_authorized:true});
+  h.take('/api/devices').resolve({devices:[board]});
+  await drain();
+  h.select(board.key);
+  const banner = () => h.get('terminal-serial-conflict').textContent;
+  h.take('/api/session').resolve({error:'device connection changed'}, 404);
+  await drain();
+  assert.match(h.get('d-status').textContent, /设备连接已变化/);
+  const retry = h.timer(250)[0];
+  const update = async (id, changes = {}) => {
+    h.intervals.find(interval => interval.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices:[{...board, dev:'/dev/ttyUSB2', connection_id:id,
+      capture_events:[{event:'serial-capture-started', connection_id:id, reconnect_ms:512}], ...changes}]});
+    await drain();
+  };
+  await update('next');
+  assert.equal(h.get('grid').children.length, 1);
+  assert.equal(h.get('d-status').textContent, '');
+  assert.equal(h.timers.has(retry), false, 'the old connection no longer retries');
+  const readCount = () => h.requests.filter(r => r.url.startsWith('/api/session?')).length;
+  const priorReads = readCount();
+  h.get('b-redraw').click();
+  await drain();
+  assert.equal(readCount(), priorReads, 'redraw does not restart the pinned terminal');
+  assert.match(h.get('grid').textContent, /Lab board.*在线/);
+  assert.match(banner(), /串口已重连.*512 ms.*查看新连接/);
+  assert.doesNotMatch(banner(), /板号待核|识别设备/);
+  const stale = h.get('b-view-reconnect');
+  await update('next', {capture_events:[{event:'serial-capture-started', connection_id:'before', reconnect_ms:512}]});
+  assert.equal(banner(), '');
+  stale.click();
+  assert.equal(h.requests.some(r => r.url.startsWith('/api/session?') && r.url.includes('connection_id=next')), false);
+  await update('next', {by_path:'another'});
+  assert.equal(banner(), '');
+  await update('latest');
+  h.get('b-view-reconnect').click();
+  assert.equal(banner(), '');
+  assert.equal(h.get('d-key').textContent, 'SN BOARD-1');
+  assert.ok(h.requests.some(r => r.url.startsWith('/api/session?') && r.url.includes('connection_id=latest')));
+  assert.equal(h.requests.filter(r => ['/api/task-start','/api/session-send'].includes(r.url)).length, 0);
+});
+
 test('switching pending and confirmed devices never reuses identity details', async () => {
   const h = harness();
   h.take('/api/devices').resolve({ devices: [
@@ -4113,6 +4159,46 @@ test('port log links keep the original capture across reload, reconnect and re-c
       assert.equal(hash, position + '&connection=first' + suffix);
       assert.equal(h.sends().length, 0);
     }
+  }
+});
+
+test('only a pinned log link follows an archive key across management modes', async () => {
+  const port = 'interface-0123456789abcdef', pending = 'unprovisioned-0123456789abcdef';
+  const capture = '1234567890abcdef12345678', file = 'serial-20260921.log';
+  const devices = [{key:'B', serial:'SN-B', alive:true, connection_id:'live', archive_keys:[port,pending]}];
+  for (const [source, key, serial] of [[port,'B','SN-B'], [port,pending,''], [pending,port,'']]) {
+    const hash = '#device='+source+'&log='+file+'&at=57&connection='+capture+'&boot=boot-abc';
+    const h = harness({hash,execCommand:()=>false});
+    h.take('/api/access').resolve({public_origin:'https://station.example.test'});
+    const rows = [{...devices[0],key,serial}];
+    if (serial) rows.unshift({key:port, serial:'UNRELATED', alive:false, connection_id:'offline'});
+    h.take('/api/devices').resolve({devices:rows});
+    await drain();
+    const preview = h.take('/api/boot-log');
+    const params = new URL(preview.url,'https://example.test').searchParams;
+    assert.equal(params.get('key'), key);
+    assert.equal(params.get('archive_key'), source);
+    assert.equal(params.get('archive_connection'), capture);
+    assert.equal(params.get('serial'), '');
+    assert.equal(params.get('off'), '57');
+    assert.equal(h.get('d-in').disabled, true);
+    preview.resolve({file,lines:[{file,off:57,text:'old port capture'}]});
+    await drain();
+    h.get('archive-copy-line').click();
+    assert.equal(new URL(h.get('archive-copy-fallback').value).hash, hash);
+    assert.equal(h.sends().length,0);
+  }
+  for (const suffix of ['', '&log='+file+'&at=57', '&log='+file+'&at=57&connection=invalid']) {
+    const h = harness({hash:'#device='+port+suffix});
+    h.take('/api/devices').resolve({devices});
+    await drain();
+    assert.equal(h.terminals.length,0);
+  }
+  for (const rows of [[{key:port,serial:'UNRELATED'}], [...devices,{...devices[0],key:'other'}]]) {
+    const h = harness({hash:'#device='+port+'&log='+file+'&at=57&connection='+capture});
+    h.take('/api/devices').resolve({devices:rows});
+    await drain();
+    assert.equal(h.terminals.length,0);
   }
 });
 

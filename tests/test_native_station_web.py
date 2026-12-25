@@ -562,6 +562,76 @@ class NativeWebTests(unittest.TestCase):
                 self.assertTrue(result.get('isError'))
             self.assertFalse(select.select([board, port], [], [], 0.1)[0])
 
+    def test_brief_reconnect_restores_board_but_never_follows_a_switch(self):
+        import select
+
+        path, serial = 'fixture-uart', 'BOARD-PTY'
+        ports = []
+        for _ in range(3):
+            master, slave = serial_pty()
+            self.addCleanup(os.close, slave)
+            output = os.fdopen(master, 'wb', buffering=0)
+            self.addCleanup(output.close)
+            ports.append((output, slave))
+
+        @contextmanager
+        def collector(root):
+            nonlocal directory
+            directory = seed_terminal(root, serial, path, ports[0][1], 'fixture-a')
+            with native_process(self, root, directory):
+                yield
+
+        def reconnect(index, old):
+            ports[index][0].close()
+            (directory / path).unlink()
+            time.sleep(0.35)
+            (directory / path).symlink_to(os.ttyname(ports[index + 1][1]))
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                rows = request('/api/devices')['devices']
+                for row in rows:
+                    if row['alive'] and row['by_path'] == path and row['connection_id'] != old:
+                        return row
+                time.sleep(0.03)
+            self.fail('replacement UART not discovered')
+
+        directory = None
+        with standalone(collector) as (request, rpc):
+            old, = request('/api/devices')['devices']
+            row = reconnect(0, old['connection_id'])
+            self.assertEqual((row['key'], row['serial'], row['state']), ('fixture-a', serial, 'online'))
+            self.assertNotIn('port_candidate', row)
+            event, = row['capture_events']
+            self.assertTrue(0 < event['reconnect_ms'] <= 2000)
+            self.assertGreater(event['disconnected_at'], 0)
+            connection = row['connection_id']
+            via_mcp, = rpc('list_devices', compact=True)['devices']
+            self.assertEqual((via_mcp['serial'], via_mcp['connection_id']), (serial, connection))
+            target = dict(key=row['key'], serial=serial, client_id='fixture-tab')
+            with self.assertRaises(HTTPError) as stale:
+                request('/api/session-send', dict(target, connection_id=old['connection_id'], sid='serial', data='old\r'))
+            with stale.exception as response:
+                self.assertIn(response.code, (404, 409))
+            stale_input = dict(device=serial, connection_id=old['connection_id'], data='old', enter=True)
+            result = request('/mcp', dict(jsonrpc='2.0', id=2, method='tools/call',
+                                          params=dict(name='send_input', arguments=stale_input)))['result']
+            self.assertTrue(result['isError'])
+            self.assertFalse(select.select([ports[1][0]], [], [], 0.1)[0])
+            ports[1][0].write(b'resumed\r\n')
+            packet = rpc('read_terminal', device=serial, connection_id=connection, wait_seconds=2)
+            self.assertEqual(packet['data'], 'resumed\r\n')
+            request('/api/switch-mode', dict(target, connection_id=connection))
+            devices = request('/api/devices')['devices']
+            switched, = [r for r in devices if r['alive']]
+            archived, = [r for r in devices if r['serial'] == serial]
+            self.assertEqual(archived['last_dev'], os.ttyname(ports[1][1]))
+            self.assertFalse(switched['serial'])
+            pending = reconnect(1, switched['connection_id'])
+            self.assertEqual((pending['state'], pending['serial']), ('pending', ''))
+            self.assertNotIn('port_candidate', pending)
+            self.assertFalse(select.select([ports[2][0]], [], [], 0.1)[0])
+            self.assertFalse(request('/api/tasks')['tasks'])
+
     def test_private_collector_and_web_share_the_same_terminal_and_lease(self):
         import re
         import select

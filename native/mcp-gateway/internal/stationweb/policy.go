@@ -224,6 +224,9 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 
 func (c *invocation) bindQuery() *problem {
 	n, g, q := c.name, c.grant, c.q
+	if q.Has("archive_key") {
+		return forbidden
+	}
 	// Shared definitions have no physical target. Board-specific
 	// reads below still require the exact attachment, including personal logs.
 	if c.managesCases() && !q.Has("key") && (n == "team-test-cases" && one(q.Get("view"), "authoring", "cases", "detail") ||

@@ -363,7 +363,8 @@ func (s *Station) snapshotWithSSH(v view, owner, restricted bool, ssh object) ob
 	label, path, dev, lastPath, lastDev, attachmentLabel := "", "", "", "", "", ""
 	var seen float64
 	if b != nil {
-		label, lastPath, lastDev, seen, info = key, b.record.LastPath, b.record.LastDev, b.record.LastSeen, v.sshInfo()
+		record := b.lastRecord()
+		label, lastPath, lastDev, seen, info = key, record.LastPath, record.LastDev, record.LastSeen, v.sshInfo()
 		if s.serialHidden(lastPath) || s.serialHidden(lastDev) {
 			lastPath, lastDev = "", ""
 		}
@@ -476,6 +477,9 @@ func (s *Station) snapshotWithSSH(v view, owner, restricted bool, ssh object) ob
 		"capture_paused": a.capturePaused(), "last_line": lastLine, "recent_output": recent, "system_usage": s.usageSnapshot(v, restricted), "log": log, "log_error": logError,
 		"probes": probes, "fail_count": failCount, "rescue_note": rescueNote, "busy": op != nil, "identity_error": note, "reported_serial": reported, "needs_provisioning": !v.byPort() && !a.controllerReady() && (serial == "" || info["needs_provisioning"] == true), "info": info,
 		"links": links, "usb_wiring": object{}, "flash_mode_current": "", "flash_target": nil,
+	}
+	if live && !restricted {
+		row["archive_keys"] = a.archiveKeys()
 	}
 	if live || failCount > 0 {
 		a.addSerialConflict(row, owner && !restricted)

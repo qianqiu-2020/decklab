@@ -1180,6 +1180,16 @@ For an unidentified UART, an authorized client can select an earlier capture by
 passing an `archive_connection` from `/api/logs` in archive requests. A grant
 limited to the current UART connection cannot read these earlier captures.
 
+For station-wide readers, an attached UART can advertise `archive_keys` in
+`/api/devices`. These are historical log identifiers only. To reopen a link
+after a management mode change, match its original device key to exactly one
+row's `archive_keys`. On `/api/log` or `/api/boot-log`, use `view=preview`,
+the row's current `key`, the original `archive_key` and the original
+`archive_connection`. Leave `serial` empty. The collector checks the port and
+reads only that earlier capture. Single-board and single-connection grants
+cannot use this selector. If the port or capture is unavailable, do not
+substitute the current board's file.
+
 | GET route | Additional parameters / result |
 | --- | --- |
 | `/api/logs` | File list and detected boots with stable IDs and their saved aliases. Use `view=page` for a bounded index. Each of `boots`, `files` and authorized `connections` uses the same `offset` (default 0) and `limit` (1–50, default 10). Check `totals`, then use `next_offset` while `more` is true. Omit `view` for the original full index. With `task_window=<task ID>`, reads up to five minutes of board serial archive within the original task's time range. The identified board must belong to the task. Agent grants may select their own tasks, excluding grants limited to a single attachment. |

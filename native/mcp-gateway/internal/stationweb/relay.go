@@ -103,6 +103,7 @@ func (c *invocation) directory(m object) (object, error) {
 	keep := []any{}
 	for _, v := range rows {
 		item := v.(object)
+		delete(item, "archive_keys")
 		if c.flashList {
 			link, _ := item["console_link"].(object)
 			if item["serial"] == g.Serial && !one(str(link, "state"), "mismatch", "ambiguous") {

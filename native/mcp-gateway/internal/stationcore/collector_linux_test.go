@@ -341,10 +341,20 @@ func TestRegistryConnectionRecheckedBeforeCommit(t *testing.T) {
 	s := newTestStation(t, opts)
 	n := 0
 	id := randomID()
-	e := s.registry.Attach(context.Background(), records[0].Serial, id, func() bool { n++; return n == 1 })
+	port := &stationtask.ReopenedPort{Path: v.port.Key, Device: "changed-device"}
+	e := s.registry.Attach(context.Background(), records[0].Serial, id, port, func() bool { n++; return n == 1 })
 	var f *stationtask.QueueFailure
 	if !errors.As(e, &f) || f.Status != 409 || n != 2 {
 		t.Fatal("late change accepted", e, n)
+	}
+	port.Path = "different-slot"
+	e = s.registry.Attach(t.Context(), records[0].Serial, id, port, func() bool { return true })
+	if !errors.As(e, &f) || f.Status != 409 {
+		t.Fatal("changed USB location accepted", e)
+	}
+	row, err := s.registry.Directory(t.Context(), stationtask.DirectoryRequest{Action: "lookup", Serial: &records[0].Serial})
+	if err != nil || row.Record == nil || row.Record.Board == nil || row.Record.Board.LastDev != v.port.Device {
+		t.Fatalf("failed attachment changed last device: %v", err)
 	}
 	if e = s.Scan(t.Context()); e != nil {
 		t.Fatal(e)

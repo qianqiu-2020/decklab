@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const key = 'musepi2', file = 'serial-20260102.log';
+const portKey = 'interface-0123456789abcdef', portCapture = '1234567890abcdef12345678';
 const command = name => 'echo "fixture ' + name + ' <&>"';
 function fixture() {
   let device, name = 'one';
@@ -14,6 +15,7 @@ function fixture() {
     name = next;
     Object.assign(device,{key,serial:'',label:'Fixture '+name,by_path:'fixture-port-'+name,
       connection_id:'fixture-attach-'+name,input_owner:null,state:'online',alive:true});
+    if (name==='identified') Object.assign(device,{serial:'BOARD-1',archive_keys:[portKey],management_mode:'board'});
   }
   const row = (n,board) => ({command:command(board+' history '+n),kind:n%2?'adb':'serial',
     file,off:n*128,repeat_count:n===30?3:1,at:'2026-01-02 03:04:05'});
@@ -34,7 +36,8 @@ function fixture() {
     if(u.pathname==='/api/log') {
       const query=Object.fromEntries(u.searchParams);previews.push(query);
       const off=Number(query.off)||0, capture=query.archive_connection==='fixture-previous-two' ? 'past-two'
-        : query.archive_connection==='fixture-attach-one' ? 'one' : name;
+        : query.archive_connection==='fixture-attach-one' ? 'one'
+        : query.archive_key===portKey && query.archive_connection===portCapture ? 'port' : name;
       json({file,current:false,lines:[{file,off,text:command(capture+' history '+off/128)}],range:{start:off,size:4096}});
       return true;
     }
@@ -62,10 +65,10 @@ async function run({evaluate,rpc,out,mock,posts}) {
   const click = selector=>evaluate(q(selector)+'.click()');
   const text = selector=>evaluate(q(selector)+'?.textContent');
   const clearDraft = ()=>evaluate(`{const input=${q('#d-in')};input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));}`);
-  async function checkLineLink(connection, off) {
+  async function checkLineLink(connection, off, device=key) {
     await click('#archive-copy-line');
     const hash = await evaluate('new URL(window.copiedLine).hash');
-    assert.deepEqual(Object.fromEntries(new URLSearchParams(hash.slice(1))), {device:key, log:file, at:String(off), connection});
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(hash.slice(1))), {device, log:file, at:String(off), connection});
     return hash;
   }
   const paint=()=>evaluate('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))');
@@ -184,9 +187,21 @@ async function run({evaluate,rpc,out,mock,posts}) {
   assert.equal(mock.previews.at(-1).archive_connection,'fixture-attach-one');
   await checkLineLink('fixture-attach-one',3840);
   assert.ok(mock.queries.filter(query=>query.key===key).every(query=>query.serial===''));
+  const lateResponses = await evaluate('historyReplies');
+  mock.replace('identified');
+  const hash = '#device='+portKey+'&log='+file+'&at=128&connection='+portCapture;
+  await evaluate('history.replaceState(null,"",'+JSON.stringify(hash)+')');
+  const beforeReload = mock.previews.length;
+  await rpc('Page.reload');
+  await wait(()=>mock.previews.length>beforeReload,'load the port link after identification');
+  await matches('#archive-pages .archive-line[aria-current="true"]',command('port history 1'));
+  assert.equal(mock.previews.at(-1).serial,'');
+  assert.equal(await evaluate(q('#d-in')+'.disabled'),true);
+  await evaluate(`Object.defineProperty(navigator.clipboard,'writeText',{value:async url=>{window.copiedLine=url;}})`);
+  assert.equal(await checkLineLink(portCapture,128,portKey),hash);
   assert.deepEqual(posts.filter(route=>route==='/api/session-send'),[]);
   const receipt={browser:(await rpc('Browser.getVersion')).product,queries:mock.queries,previews:mock.previews,
-    lateResponses:await evaluate('historyReplies'),writes:0,connections:['fixture-attach-one','fixture-attach-two']};
+    lateResponses,writes:0,connections:['fixture-attach-one','fixture-attach-two']};
   fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify(receipt,null,2)+'\n');
   console.log('Command history passed same-board tabs, pagination, archive offset and same-key physical replacement.');
 }

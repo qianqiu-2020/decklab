@@ -10,7 +10,37 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"decklab/mcp-gateway/internal/stationaccess"
 )
+
+func TestPortArchiveLinkScopes(t *testing.T) {
+	s := fixture(t, nil, nil)
+	const key = "interface-0123456789abcdef"
+	for _, scope := range []string{"device", "connection", "all"} {
+		g := &stationaccess.Grant{Scope: scope, Role: "observer", Serial: "BOARD-1", Connection: "active"}
+		p := principal{grant: g, actor: "shared-agent/1234567890abcdef"}
+		for _, route := range []string{"log", "boot-log"} {
+			r := request("/api/"+route+"?key=example&view=preview&archive_key="+key+"&archive_connection=0123456789abcdef01234567", "")
+			c, issue := s.plan(r, p, nil)
+			if scope == "all" {
+				if issue != nil || c.q.Get("archive_key") != key {
+					t.Fatalf("station reader: %+v", issue)
+				}
+			} else if issue == nil || issue.status != 403 {
+				t.Fatalf("%s reached %s: %+v", scope, route, issue)
+			}
+		}
+		if scope != "all" {
+			c := invocation{principal: p}
+			row := object{"serial": g.Serial, "connection_id": g.Connection, "alive": true, "archive_keys": []string{key}}
+			data, err := c.directory(object{"devices": []any{row}})
+			if err != nil || len(data["devices"].([]any)) != 1 || row["archive_keys"] != nil {
+				t.Fatalf("scoped directory: %+v %v", data, err)
+			}
+		}
+	}
+}
 
 func TestLoginKeepsDocumentFragment(t *testing.T) {
 	s := fixture(t, nil, nil)

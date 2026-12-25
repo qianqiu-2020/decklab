@@ -3,12 +3,16 @@
 package stationcore
 
 import (
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationuart"
 )
 
 func modeChange(a *attachment, mode string) object {
@@ -146,6 +150,53 @@ func TestManagedPortFromBoardAndBack(t *testing.T) {
 	if reopened.portID == port.portID {
 		t.Fatal("stale wiring identity reused")
 	}
+}
+
+func TestManagedPortArchiveLinksAcrossModes(t *testing.T) {
+	f := apiStation(t, false)
+	port := f.changeMode(t, f.a, "port")
+	original := "sys: 0x1234\r\nold port capture\r\n"
+	f.v.feed(t, original)
+	awaitBytes(t, port, original)
+	pending := f.changeMode(t, port, "board")
+	first := f.call(t, "logs?key="+pending.key()+"&archive_connection="+port.id, nil, 200)
+	file := first["files"].([]any)[0].(object)["name"].(string)
+	boot := first["boots"].([]any)[0].(object)["id"].(string)
+	key := port.key()
+	check := func(a *attachment) {
+		t.Helper()
+		end := "&key=" + url.QueryEscape(a.key()) + "&view=preview&archive_key=" + key + "&archive_connection=" + port.id
+		for _, path := range []string{"log?file=" + file, "boot-log?id=" + boot} {
+			data := f.call(t, path+end, nil, 200)
+			if !strings.Contains(fmt.Sprint(data["lines"]), "old port capture") || data["current"] == true {
+				t.Fatalf("wrong archive %v", data)
+			}
+		}
+	}
+	check(pending)
+	f.v.feed(t, "pending capture\r\n")
+	awaitBytes(t, pending, "pending capture\r\n")
+	pendingKey := pending.key()
+	again := f.changeMode(t, pending, "port")
+	reverse := "log?file=" + file + "&view=preview&key=" + again.key() + "&archive_key=" + pendingKey + "&archive_connection=" + pending.id
+	if data := f.call(t, reverse, nil, 200); !strings.Contains(fmt.Sprint(data["lines"]), "pending capture") {
+		t.Fatal(data)
+	}
+	board := f.changeMode(t, again, "board")
+	j := &job{ctx: t.Context(), automatic: true, target: view{a: board}, s: f.s}
+	if err := j.bind(object{"serial": "BOARD-1", "eeprom_serial": "BOARD-1"}, stationuart.IdentityEvidence{EEPROM: "BOARD-1", Reported: "BOARD-1", ReportedUsable: true}); err != nil {
+		t.Fatal(err)
+	}
+	check(board)
+	if keys := f.s.snapshot(view{board, board.board}, false)["archive_keys"]; !strings.Contains(fmt.Sprint(keys), key) {
+		t.Fatal("archive key missing from attached board", keys)
+	}
+	base := "log?file=" + file + "&key=" + url.QueryEscape(board.key()) + "&view=preview&archive_connection=" + port.id
+	f.call(t, base, nil, 403)
+	f.call(t, base+"&archive_key="+key+"&serial=BOARD-1", nil, 403)
+	f.call(t, base+"&archive_key=interface-ffffffffffffffff", nil, 404)
+	f.call(t, strings.Replace(base, "view=preview", "view=lines", 1)+"&archive_key="+key, nil, 403)
+	f.call(t, strings.Replace(base, port.id, randomID(), 1)+"&archive_key="+key, nil, 404)
 }
 
 func TestManagedPortParallelSerialCommands(t *testing.T) {
