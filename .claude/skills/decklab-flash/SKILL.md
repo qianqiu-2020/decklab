@@ -25,6 +25,8 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 4. 对 USB 目标调用 `flash_capabilities(target)`，取 `binding_revision`。查盘号、容量和分区时，仅当 `storage_inventory_supported=true` 才调用 `inspect_flash_disks(target, binding_revision, request_id)`。BootROM 下可能加载临时 U-Boot 到 RAM，无需选择镜像。等任务完成，读取 `result.storage_inventory.default_storage` 和 `storages[].id`，核对容量和授权。保留板号，换用 `result.target_generation` 并刷新能力。绑定版本变化时停止确认，核对板号和连接后重新预览。只批准刷某一盘时，必须能确认该盘就是写入目标，否则停止。刷机线不代表板上有 `usb:0`。
 5. 仅在需要 NOR 备份或交互选择分区且 `nor_workspace_supported=true` 时使用 `read_device_storage`。K1 BootROM 必须传 `read_system=false`，只能读 NOR，无法用它查 eMMC。它可能在 `awaiting-selection` 保持占用。沿用该工作区任务做选择，或请求取消并等待终态，别另开写入任务。
 
+K3 从 BootROM 启动临时加载器时默认优先尝试 USB 3.0。若单独使用 `read_board_eeprom` 后 USB 路径变化，核对回执的 `previous_usb_endpoint`、`previous_target_generation` 与原连接一致，再核对目标 ID 和板号，使用最新代次重新查询能力。只看端口或速率不能确认身份。
+
 ## 在有序自测中整包刷写
 
 先确认发起入口。TitanX 个人设备或平台计划的多镜像使用有序的 `images[].imageUrl`。平台每次只发一份完整镜像，沿同一槽位预约逐项等待结果。先核对固件、系统包是否分别只写预期介质，防止后一个整包重复覆盖 NOR。逐项记录任务号、板号、USB 代次、介质、校验策略和复位结果。前一项结果不明时只查原号，后项失败不会撤回已写的内容。DeckLab 创建的个人用例计划应无镜像和版本绑定，发现附加镜像就停止。不要把平台的镜像列表传给本机刷机工具。

@@ -101,17 +101,8 @@ func stagePreparedLoader(ctx context.Context, tx *sql.Tx, req flashPreviewReques
 		original.Serial != nil && *original.Serial != d.Serial {
 		return d, flashPreviewStale
 	}
-	if err := flashEndpointAvailable(ctx, tx, final.Endpoint, d.Attempt); err != nil {
+	if err := reserveLoaderEndpoint(ctx, tx, d.holds(), final, now); err != nil {
 		return d, err
-	}
-	if final.Endpoint != d.Endpoint {
-		if err := displaceFlashTargets(ctx, tx, d.holds(), final); err != nil {
-			return d, err
-		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES(?,?,'active',?)",
-			"flash-usb:local:"+final.Endpoint, d.Attempt, now); err != nil {
-			return d, err
-		}
 	}
 	planned, err := stationflash.Plan(stationflash.Snapshot{Observed: []stationflash.Observation{final},
 		Stored: []stationflash.StoredTarget{{Observation: stationflash.Observation{Endpoint: final.Endpoint},
@@ -226,4 +217,22 @@ func saveFlashPreviewTarget(ctx context.Context, tx *sql.Tx, d flashPreviewBindi
 	_, err = tx.ExecContext(ctx, "UPDATE flash_targets SET generation=?,serial=?,document=?,seen=?,present=1 WHERE id=?",
 		d.FinalGeneration, d.Serial, string(encoded), now, d.TargetID)
 	return err
+}
+
+// Keep the original endpoint reserved until completion, including recovery.
+// Moving the target and reserving the loader must commit together.
+func reserveLoaderEndpoint(ctx context.Context, tx *sql.Tx, d flashPrepareDetails, final stationflash.Observation, now float64) error {
+	if err := flashEndpointAvailable(ctx, tx, final.Endpoint, d.Attempt); err != nil {
+		return err
+	}
+	if final.Endpoint != d.Endpoint {
+		if err := displaceFlashTargets(ctx, tx, d, final); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES(?,?,'active',?)",
+			"flash-usb:local:"+final.Endpoint, d.Attempt, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }

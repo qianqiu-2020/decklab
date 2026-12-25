@@ -142,7 +142,7 @@ func (m *Materials) Installed(family, mode string, usb2 bool) bool {
 	return true
 }
 func imageKey(family, mode string, usb2 bool) string {
-	if family == "k3" && mode != "ram-boot" && (mode == "identity" || usb2) {
+	if family == "k3" && mode != "ram-boot" && usb2 {
 		return "usb2_uboot"
 	}
 	return "uboot"

@@ -2363,6 +2363,50 @@ test('a shared browser can identify an unresolved USB target but cannot edit EEP
   assert.equal(h.requests.some(request => request.payload?.action === 'eeprom-save'),false);
 });
 
+test('ordinary K3 flash follows only a verified BootROM to SuperSpeed handoff', async () => {
+  for (const state of ['ok','lost','wrong-port','stale','probe-port','probe-serial']) {
+    const h = harness(null, {isOwner:() => true});
+    const target = {target_id:'usb-rom', target_generation:'rom-gen', serial:'', mode:'bootrom', chip:'k3',
+      present:true, usb:{port_path:[1,5]}, eeprom_identity_supported:true, eeprom_identity_write_supported:true};
+    h.api.open(target);
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    h.take('/api/flash-target').resolve({target, capabilities:{...target, supported:false,
+      reason:'board-identity-read-required'}}); await drain();
+    h.get('fl-identity-read').click();
+    let read = h.take('/api/flash-target');
+    if (state === 'lost') {
+      const original = read.payload.request_id;
+      read.resolve({error:'lost response'},503); await drain();
+      h.get('fl-identity-read').click();
+      read = h.take('/api/task?request_id=');
+      assert.ok(read.url.includes(original));
+    }
+    const loader = {...target,mode:'loader',serial:'BOARD-TEST',target_generation:'loader-gen',usb_link_speed:4,usb:{port_path:[2,6]}};
+    read.resolve({task:{id:'read',state:'completed',result:{operation:'eeprom-read',...loader,mac:'02:01:02:03:04:05',
+      previous_usb_endpoint:state === 'wrong-port' ? '1.4' : '1.5',
+      previous_target_generation:state === 'stale' ? 'other' : 'rom-gen'}}}); await drain();
+    if (state === 'wrong-port' || state === 'stale') {
+      assert.equal(h.requests.some(r => r.url === '/api/flash-target'),false);
+      assert.equal(h.get('fl-identity-save').disabled,true);
+      continue;
+    }
+    const probe = h.take('/api/flash-target');
+    assert.equal(probe.payload.target_generation,'loader-gen');
+    const checked = state === 'probe-port' ? {...loader,usb:{port_path:[2,7]}}
+      : state === 'probe-serial' ? {...loader,serial:'OTHER-BOARD'} : loader;
+    probe.resolve({target:checked,capabilities:{...usbCapabilities,...checked}}); await drain();
+    if (state.startsWith('probe-')) {
+      assert.equal(h.get('fl-identity-save').disabled,true);
+      assert.match(h.get('fl-identity-status').textContent,/重新检测下载设备/);
+      continue;
+    }
+    assert.match(h.get('fl-usb-speed').textContent,/USB 3\.0/);
+    assert.match(h.get('fl-identity-location').textContent,/2\.6/);
+    assert.match(h.get('fl-identity-current').textContent,/BOARD-TEST/);
+    assert.equal(h.get('fl-identity').dataset.required,'false');
+  }
+});
+
 test('an uncertain EEPROM save looks up the original receipt without submitting another write', async () => {
   let confirmations=0;
   const h=harness(null,{isOwner:()=>true,confirm:()=>{confirmations++;return true;}});
@@ -5156,7 +5200,8 @@ test('an unidentified BootROM waits for Prepare and reuses its USB connection be
     const read = h.take('/api/flash-target');
     assert.equal(read.payload.action,'eeprom-read');
     assert.equal(read.payload.expected_serial,controlledBoard.serial);
-    const loader = {...target, serial:controlledBoard.serial, mode:'loader', supported:true, target_generation:'new-loader'};
+    const loader = {...target, serial:controlledBoard.serial, mode:'loader', supported:true, target_generation:'new-loader',
+      ...(knownPort ? {usb:{port_path:[4,2]}, previous_usb_endpoint:'3.4.2', previous_target_generation:target.target_generation} : {})};
     read.resolve({task:{id:'verified',state:'completed',result:{...loader,operation:'eeprom-read'}}}); await drain();
     const verify = h.take('/api/flash-target');
     assert.equal(verify.payload.target_generation,loader.target_generation);

@@ -42,7 +42,11 @@ func (a *eepromAttempt) prepareReader(j *job, candidate object) error {
 	defer release()
 	a.workspace = path
 	root := j.s.flashRoot()
-	m, e := materials.Stage(j.ctx, root, path, family, "identity", true, nil)
+	// Slot identification and USB-only controller children must stay on
+	// the parent's verified socket. A standalone read prepares the loader
+	// reused by disk discovery, preview and the actual flash.
+	preferUSB3 := family == "k3" && a.q.ParentTaskID == "" && j.s.flashFeatures(j.ctx)["k3_usb_speed"] && !j.s.useUSB2(a.device)
+	m, e := materials.Stage(j.ctx, root, path, family, "identity", !preferUSB3, nil)
 	if e != nil {
 		return e
 	}
@@ -62,7 +66,12 @@ func (a *eepromAttempt) prepareReader(j *job, candidate object) error {
 	if _, e = j.s.registry.EEPROM(j.ctx, ready); e != nil {
 		return e
 	}
-	base["profile"], base["task_id"], base["attempt_id"], base["skip_usb3"], base["identity_only"] = execution, a.q.TaskID, a.q.TaskID, true, family == "k3"
+	base["profile"], base["task_id"], base["attempt_id"] = execution, a.q.TaskID, a.q.TaskID
+	// No disk inspection is needed to establish identity, at either speed.
+	base["identity_only"] = family == "k3"
+	if !preferUSB3 {
+		base["skip_usb3"] = true
+	}
 	if family == "k1" {
 		base["mode"] = "partitions"
 	}
@@ -70,30 +79,30 @@ func (a *eepromAttempt) prepareReader(j *job, candidate object) error {
 	if e != nil {
 		return e
 	}
-	return a.handoff(j, prepared)
+	return a.handoff(j, prepared, preferUSB3)
 }
 
-// A physical port is necessary but insufficient. Require a fresh USB
-// enumeration, an unambiguous passive scan and the registry's loader proof.
-func (a *eepromAttempt) handoff(j *job, prepared object) error {
-	selector, final, e := j.observedLoader(child(prepared, "final_device"))
+// The executor matches a relocated loader against the SPL serial. Require
+// a fresh passive observation before the registry can bind the new port.
+func (a *eepromAttempt) handoff(j *job, prepared object, preferUSB3 bool) error {
+	observed, final, e := j.observedLoader(child(prepared, "final_device"))
 	if e != nil {
 		return e
 	}
-	if selector == a.q.Selector || stationflash.PhysicalPort(final) != stationflash.PhysicalPort(a.device) {
+	if observed.Selector == a.q.Selector || !preferUSB3 && stationflash.PhysicalPort(final) != stationflash.PhysicalPort(a.device) {
 		return problem(409, "准备后的 USB 连接已变化，请重新读取")
 	}
 	if e = a.check(j, true); e != nil {
 		return e
 	}
-	m := object{"final_device": final}
+	m := object{"final_device": final, "usb_link_speed": observed.LinkSpeed}
 	for _, k := range []string{"prepared", "final_checked", "final_identity", "write_result"} {
 		if val, ok := prepared[k]; ok {
 			m[k] = val
 		}
 	}
 	q := a.record("handoff")
-	q.Selector = selector
+	q.Selector = observed.Selector
 	if q.Result, e = flashDocument(m, 8192); e != nil {
 		return e
 	}
@@ -105,6 +114,6 @@ func (a *eepromAttempt) handoff(j *job, prepared object) error {
 		j.s.registry.Fence()
 		return stationtask.ErrRegistryLost
 	}
-	a.device, a.q.Generation, a.q.Selector = final, receipt.Generation, selector
+	a.device, a.q.Generation, a.q.Selector = final, receipt.Generation, observed.Selector
 	return a.check(j, false)
 }

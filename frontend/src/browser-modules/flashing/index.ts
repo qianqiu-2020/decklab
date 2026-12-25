@@ -7,7 +7,7 @@ import {mountCatalogue, mountInspectedCatalogue} from './evidence/catalogue';
 import {mountBoundBoards, type BoundBoardsOptions} from './evidence/bound-boards';
 import {createControlledDownload, createDownloadPreparation} from './evidence/controlled-download';
 import {createDeviceLaunch} from './evidence/device-launch';
-import {mountEEPROM} from './evidence/eeprom';
+import {mountEEPROM, matchesEEPROMPort, type EEPROMHandoff} from './evidence/eeprom';
 import {mountFastbootSequence} from './evidence/fastboot-sequence';
 import {mountFirmwareInputs} from './evidence/firmware-inputs';
 import {mountImageDelete} from './evidence/image-delete';
@@ -395,18 +395,21 @@ function create(options: FlashingOptions) {
       if (flow === 'fast') storage.setFastDisks(null);
       selectors.restoreDestination(''); renderSystemInventory(); invalidatePlan();
     },
-    refreshIdentity:async function (selected, seq) {
+    refreshIdentity:async function (selected, seq, serial) {
       const generation = selected.target_generation;
       try {
         const {target, capabilities: inspected} = await client.request<FlashTargetProbe>('/api/flash-target', scope(selected));
         if (!same(selected, seq) || selected.target_generation !== generation) return false;
-        if (!target?.serial || target.target_id !== selected.target_id || target.target_generation !== generation || !inspected) return false;
-        if (selected.serialIdentity && target.serial !== selected.serialIdentity) {
+        if (!target?.serial || !target.target_id || target.target_id !== selected.target_id || target.target_generation !== generation || !inspected) return false;
+        if (target.serial !== serial || targetView.portOf(target) !== targetView.portOf(selected)
+            || selected.serialIdentity && target.serial !== selected.serialIdentity) {
           status('USB 设备身份已变化，请检查当前开发板的接线。', true);
           return false;
         }
         Object.assign(selected, target);
         capabilities = inspected;
+        downloadTargets.update(target.target_id, target);
+        downloadTargets.rememberVerifiedPort(selected);
         connectedTarget.renderCapabilities(inspected);
         connectedTarget.showAttachment(selected);
         return true;
@@ -420,7 +423,7 @@ function create(options: FlashingOptions) {
   async function verifyDownloadIdentity(selected: Board, serial: string, current: () => boolean) {
     const target = selected.target_id || selected.id;
     const generation = selected.target_generation || selected.generation;
-    const port = targetView.portLabel(selected);
+    const port = targetView.portOf(selected);
     if (!target || !generation || !port || !current()) return null;
     const requestId = id();
     let task: Task;
@@ -433,18 +436,19 @@ function create(options: FlashingOptions) {
       const original = new URLSearchParams({request_id:requestId,target_id:target});
       ({task} = await client.request<{task: Task}>('/api/task?' + original));
     }
-    const result = await client.watchResult<Task, FlashTargetSnapshot & {operation?: string}>(task,
+    const result = await client.watchResult<Task, FlashTargetSnapshot & EEPROMHandoff & {operation?: string}>(task,
       {key:'',targetId:target}, null, current);
     if (!result || !current()) return null;
     if (result.operation !== 'eeprom-read' || result.target_id !== target || !result.target_generation
-        || result.serial !== serial || targetView.portLabel(result) !== port) {
+        || result.serial !== serial || !matchesEEPROMPort(result, port, generation)) {
       throw new Error(translate('任务响应与请求不匹配'));
     }
     const checked = await client.request<FlashTargetProbe>('/api/flash-target', {
       actor:'web',target_id:target,target_generation:result.target_generation});
     if (!current()) return null;
     if (checked.target?.serial !== serial || checked.target.target_id !== target
-        || checked.target.target_generation !== result.target_generation || !checked.capabilities) {
+        || checked.target.target_generation !== result.target_generation || !checked.capabilities
+        || targetView.portOf(checked.target) !== targetView.portOf(result)) {
       throw new Error(translate('USB 设备身份已变化，请检查当前开发板的接线。'));
     }
     return checked;

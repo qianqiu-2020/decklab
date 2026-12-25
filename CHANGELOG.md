@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+## [1.19.210] - 2026-12-25
+
+### Fixed
+
+- K3 [普通刷机](docs/modules/flashing.md)从 BootROM 读取板载身份或预览整包时，默认优先请求 USB 3.0。临时加载器切换到另一条 USB 总线路径后，工位会核对板号和新连接，网页可继续选盘和预览。仍支持仅使用 USB 2.0 和按端口设置例外。
+
 ## [1.19.209] - 2026-12-25
 
 ### Added
@@ -1417,7 +1423,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.209...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.210...HEAD
+[1.19.210]: https://github.com/qianqiu-2020/decklab/compare/v1.19.209...v1.19.210
 [1.19.209]: https://github.com/qianqiu-2020/decklab/compare/v1.19.208...v1.19.209
 [1.19.208]: https://github.com/qianqiu-2020/decklab/compare/v1.19.207...v1.19.208
 [1.19.207]: https://github.com/qianqiu-2020/decklab/compare/v1.19.206...v1.19.207

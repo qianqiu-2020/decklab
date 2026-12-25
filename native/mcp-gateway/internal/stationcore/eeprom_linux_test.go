@@ -196,8 +196,12 @@ func TestOfflineManagedIdentityProfile(t *testing.T) {
 	if path == "" || program == "" {
 		t.Skip("installed flash materials not specified")
 	}
-	for _, family := range []string{"k1", "k3"} {
-		t.Run(family, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, family string
+		usb2         bool
+	}{{"k1", "k1", true}, {"k3", "k3", false}, {"k3-usb2", "k3", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			family := tc.family
 			base := t.TempDir()
 			work := filepath.Join(base, "cache", "plan-12345678")
 			if e := os.MkdirAll(work, 0700); e != nil {
@@ -207,7 +211,7 @@ func TestOfflineManagedIdentityProfile(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			bundle, e := materials.Stage(t.Context(), base, work, family, "identity", true, nil)
+			bundle, e := materials.Stage(t.Context(), base, work, family, "identity", tc.usb2, nil)
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -228,6 +232,7 @@ func TestOfflineManagedIdentityProfile(t *testing.T) {
 
 type usbReaderFixture struct {
 	family, scenario  string
+	preferUSB3        bool
 	initial, prepared atomic.Bool
 	loads, reads      atomic.Int32
 }
@@ -245,6 +250,20 @@ func (sim *usbReaderFixture) executor(t *testing.T) stationflash.Execute {
 			if !sim.prepared.Load() {
 				return singleUSB(bootUSB(sim.family)), nil
 			}
+			if strings.HasPrefix(sim.scenario, "ss-") {
+				d := testUSB(43, "")
+				if q["probe"] == true {
+					d = testUSB(43, "BOARD-1")
+					child(d, "profile")["ram_loader_protocol"] = stationflash.K3RAM
+				}
+				child(d, "device")["port_path"] = []int{2, 3}
+				d["usb_link_speed"] = 4
+				if sim.scenario == "ss-stale" {
+					// The final scan contradicts the earlier SuperSpeed event.
+					d["usb_link_speed"] = 3
+				}
+				return singleUSB(d), nil
+			}
 			if q["probe"] == true {
 				return singleUSB(testUSB(43, "BOARD-1")), nil
 			}
@@ -260,7 +279,7 @@ func (sim *usbReaderFixture) executor(t *testing.T) stationflash.Execute {
 				t.Error("unexpected profile request")
 			}
 			path := text(child(q, "boot_materials", "uboot"), "path")
-			if strings.Contains(path, "usb2") != (sim.family == "k3") {
+			if strings.Contains(path, "usb2") != (sim.family == "k3" && !sim.preferUSB3) {
 				t.Error("unexpected loader")
 			}
 			p := preparedLoader(q)
@@ -270,7 +289,7 @@ func (sim *usbReaderFixture) executor(t *testing.T) stationflash.Execute {
 			return p, nil
 		case "prepare":
 			sim.loads.Add(1)
-			if q["skip_usb3"] != true || q["identity_only"] != (sim.family == "k3") || sim.family == "k1" && q["mode"] != "partitions" {
+			if (q["skip_usb3"] == true) == sim.preferUSB3 || q["identity_only"] != (sim.family == "k3") || sim.family == "k1" && q["mode"] != "partitions" {
 				t.Error("wrong RAM profile")
 			}
 			sim.prepared.Store(true)
@@ -279,6 +298,16 @@ func (sim *usbReaderFixture) executor(t *testing.T) stationflash.Execute {
 				id["version-bootloader"] = "U-Boot 2025-decklab-k1-nor"
 			}
 			d := child(testUSB(43, ""), "device")
+			if strings.HasPrefix(sim.scenario, "ss-") {
+				d["port_path"] = []int{2, 3}
+				id["serialno"], id["eeprom-serial"] = "BOARD-1", "BOARD-1"
+				if sim.scenario == "ss-missing" {
+					delete(id, "eeprom-serial")
+				}
+				if err := ev(object{"event": "usb-link", "usb_link_speed": 4}); err != nil {
+					return nil, err
+				}
+			}
 			if sim.scenario == "moves" {
 				d["port_path"] = []int{2, 3}
 			}
@@ -294,7 +323,7 @@ func (sim *usbReaderFixture) executor(t *testing.T) stationflash.Execute {
 			if !sim.prepared.Load() || q["field"] != nil || child(q, "device")["usb_address"] != float64(43) {
 				t.Error("read used a stale connection")
 			}
-			if sim.scenario == "wrong" {
+			if sim.scenario == "wrong" || sim.scenario == "ss-swapped" {
 				return fakeContents("WRONG-1"), nil
 			}
 			return fakeContents("BOARD-1"), nil
@@ -304,7 +333,7 @@ func (sim *usbReaderFixture) executor(t *testing.T) stationflash.Execute {
 }
 
 func TestEEPROMReaderTransition(t *testing.T) {
-	for _, kind := range []string{"k1", "k3", "tamper", "moves", "old", "unverified", "changed", "duplicate"} {
+	for _, kind := range []string{"k1", "legacy", "ss-ok", "ss-stale", "ss-missing", "ss-swapped", "ss-forced", "fallback", "forced", "port", "tamper", "moves", "old", "unverified", "changed", "duplicate"} {
 		t.Run(kind, func(t *testing.T) {
 			f := apiStation(t, false)
 			sim := &usbReaderFixture{scenario: kind, family: "k3"}
@@ -312,14 +341,29 @@ func TestEEPROMReaderTransition(t *testing.T) {
 				sim.family = kind
 			}
 			f.s.config.Loaders = loaderFixture(t)
-			f.s.config.FlashFlags = fakeIdentityFlags
+			sim.preferUSB3 = kind != "k1" && kind != "legacy" && kind != "forced" && kind != "port" && kind != "ss-forced"
+			if kind == "forced" || kind == "ss-forced" {
+				f.s.config.K3USBSpeed = "usb2"
+			}
+			if kind == "port" {
+				f.s.config.USB2Ports = "5.1, 1.2.3"
+			}
+			f.s.config.FlashFlags = func(context.Context) map[string]bool {
+				return map[string]bool{"eeprom_identity": true, "k3_usb_speed": kind != "legacy"}
+			}
 			f.s.config.Flash = sim.executor(t)
 			target := f.discoverOne(t)
 			req := object{"target_id": target["id"], "target_generation": target["generation"], "action": "eeprom-read", "request_id": randomID()}
 			id := text(child(f.call(t, "flash-target", req, 202), "task"), "id")
 			ret := f.waitJob(t, id)
-			pass := kind == "k3" || kind == "k1"
-			if pass != (ret["state"] == "completed") || pass != (sim.reads.Load() == 1) || (kind == "tamper") != (sim.loads.Load() == 0) {
+			pass := kind == "legacy" || kind == "k1" || kind == "ss-ok" || kind == "forced" || kind == "port" || kind == "fallback"
+			if kind == "ss-ok" {
+				result := child(ret, "result")
+				if result["previous_usb_endpoint"] != "1.2.3" || result["previous_target_generation"] != target["generation"] || stationflash.PhysicalPort(child(result, "usb")) != "2-3" || result["serial"] != "BOARD-1" {
+					t.Errorf("missing relocation receipt: %v", ret)
+				}
+			}
+			if pass != (ret["state"] == "completed") || (pass || kind == "ss-swapped") != (sim.reads.Load() == 1) || (kind == "tamper") != (sim.loads.Load() == 0) {
 				t.Fatalf("loads %d reads %d, result %v %v", sim.loads.Load(), sim.reads.Load(), ret["state"], ret["error"])
 			}
 			if pass && child(ret, "result")["target_generation"] == target["generation"] {

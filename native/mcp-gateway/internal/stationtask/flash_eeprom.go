@@ -38,6 +38,8 @@ type flashEEPROMBinding struct {
 	Issued           bool                `json:"dispatch_issued"`
 	Chip             string              `json:"bootrom_chip,omitempty"`
 	FinalGeneration  string              `json:"prepared_target_generation,omitempty"`
+	FinalEndpoint    string              `json:"prepared_usb_endpoint,omitempty"`
+	LoaderSerial     string              `json:"prepared_serial,omitempty"`
 	FinalFingerprint string              `json:"prepared_selector_digest,omitempty"`
 	Cleanup          bool                `json:"cleanup_confirmed"`
 	Recovery         bool                `json:"recovery_required"`
@@ -55,6 +57,10 @@ type FlashEEPROMChange struct {
 	Unchanged      string `json:"unchanged_field_value"`
 }
 
+func validLoaderSerial(sn string) bool {
+	return validRegistrySerial(sn) && sequenceBoardSerial(sn) != ""
+}
+
 func (d flashEEPROMBinding) saving() bool {
 	return d.Operation == flashEEPROMSave
 }
@@ -66,6 +72,14 @@ func (d flashEEPROMBinding) valid(id string) bool {
 		d.Parent != "" && (d.saving() || !taskReceiptID.MatchString(d.Parent)) ||
 		d.ExpectedSerial != "" && (d.saving() || d.Parent != "" || !validRegistrySerial(d.ExpectedSerial)) {
 		return false
+	}
+	if d.FinalEndpoint != "" || d.LoaderSerial != "" {
+		if d.saving() || d.Chip != "k3" || d.Parent != "" || d.FinalGeneration == "" ||
+			!validFlashPrepareEndpoint(d.FinalEndpoint) || d.FinalEndpoint == d.Endpoint ||
+			!validLoaderSerial(d.LoaderSerial) ||
+			d.ExpectedSerial != "" && d.ExpectedSerial != d.LoaderSerial {
+			return false
+		}
 	}
 	if d.saving() {
 		change := d.FlashEEPROMChange
@@ -86,12 +100,13 @@ func (d flashEEPROMBinding) valid(id string) bool {
 				desktopDigest.MatchString(d.FinalFingerprint))
 }
 
+func (d flashEEPROMBinding) holds() flashPrepareDetails {
+	return flashPrepareDetails{TargetID: d.Target, Serial: d.ExpectedSerial, Attempt: d.Attempt,
+		Endpoint: d.Endpoint, FinalEndpoint: d.FinalEndpoint, AdmittedAt: d.AcceptedAt}
+}
+
 func (d flashEEPROMBinding) resources() []string {
-	resources := []string{"flash-target:" + d.Target, "flash-usb:local:" + d.Endpoint}
-	if d.ExpectedSerial != "" {
-		resources = append(resources, "board:"+d.ExpectedSerial)
-	}
-	return resources
+	return d.holds().resources()
 }
 
 func (d flashEEPROMBinding) attachment() (string, string) {
@@ -147,7 +162,11 @@ func checkFlashEEPROMTarget(ctx context.Context, tx *sql.Tx, d flashEEPROMBindin
 	if err != nil {
 		return nil, err
 	}
-	if !row.Present || row.Generation != generation || endpoint != d.Endpoint || digest != fingerprint {
+	want := d.Endpoint
+	if d.FinalEndpoint != "" {
+		want = d.FinalEndpoint
+	}
+	if !row.Present || row.Generation != generation || endpoint != want || digest != fingerprint {
 		return nil, flashEEPROMStale
 	}
 	return device, flashEndpointAvailable(ctx, tx, endpoint, d.Attempt)
@@ -534,20 +553,24 @@ func handoffFlashEEPROM(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, r
 		return "", flashEEPROMStale
 	}
 	final, digest, err := flashEEPROMSelector(req.Selector)
-	if err != nil || final.Endpoint != d.Endpoint || digest == d.Fingerprint {
+	if err != nil || digest == d.Fingerprint {
 		return "", flashEEPROMStale
 	}
 	var receipt struct {
+		Speed    *int            `json:"usb_link_speed"`
 		Prepared bool            `json:"prepared"`
 		Checked  bool            `json:"final_checked"`
 		Device   json.RawMessage `json:"final_device"`
 		Identity struct {
+			Serial  string `json:"serialno"`
+			EEPROM  string `json:"eeprom-serial"`
 			Chip    string `json:"version-IC"`
 			Version string `json:"version-bootloader"`
 		} `json:"final_identity"`
 		Write string `json:"write_result"`
 	}
-	if json.Unmarshal(req.Result, &receipt) != nil || !receipt.Prepared || !receipt.Checked || receipt.Write != "not-started" {
+	if json.Unmarshal(req.Result, &receipt) != nil || !receipt.Prepared || !receipt.Checked || receipt.Write != "not-started" ||
+		receipt.Speed != nil && (*receipt.Speed < 1 || *receipt.Speed > 6) {
 		return "", flashEEPROMStale
 	}
 	_, receiptDigest, err := flashEEPROMSelector(string(receipt.Device))
@@ -567,19 +590,34 @@ func handoffFlashEEPROM(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, r
 		(row.Generation != d.Generation && (current != digest || !row.Present || row.Seen < d.AcceptedAt)) {
 		return "", flashEEPROMStale
 	}
-	if err := flashEndpointAvailable(ctx, tx, endpoint, d.Attempt); err != nil {
+	if final.Endpoint != endpoint {
+		// Never follow a different socket on port evidence alone. The
+		// executor has matched the SPL serial to the loader EEPROM. Pin
+		// that identity through the independent EEPROM read at finish.
+		sn := receipt.Identity.EEPROM
+		var usb flashUSBSelector
+		if d.Chip != "k3" || d.Parent != "" || receipt.Speed == nil || *receipt.Speed < 4 ||
+			!validLoaderSerial(sn) || receipt.Identity.Serial != sn ||
+			d.ExpectedSerial != "" && d.ExpectedSerial != sn || row.Serial != nil && *row.Serial != "" && *row.Serial != sn ||
+			json.Unmarshal(receipt.Device, &usb) != nil || usb.USBSerial != nil && !strings.EqualFold(*usb.USBSerial, sn) {
+			return "", flashEEPROMStale
+		}
+		d.FinalEndpoint, d.LoaderSerial = final.Endpoint, sn
+	}
+	if err := reserveLoaderEndpoint(ctx, tx, d.holds(), final, now); err != nil {
 		return "", err
 	}
 	planned, err := stationflash.Plan(stationflash.Snapshot{Observed: []stationflash.Observation{final},
-		Stored: []stationflash.StoredTarget{{Observation: stationflash.Observation{Endpoint: endpoint},
+		Stored: []stationflash.StoredTarget{{Observation: stationflash.Observation{Endpoint: final.Endpoint},
 			ID: d.Target, Generation: row.Generation}}})
 	if err != nil {
 		return "", err
 	}
 	d.FinalGeneration, d.FinalFingerprint = planned[0].Generation, digest
 	document, err := json.Marshal(map[string]any{
-		"device": json.RawMessage(req.Selector), "endpoint": endpoint, "fingerprint": final.Fingerprint,
+		"device": json.RawMessage(req.Selector), "endpoint": final.Endpoint, "fingerprint": final.Fingerprint,
 		"mode": "loader", "supported": false, "preparable": false, "reason": "EEPROM read prepared this USB loader",
+		"usb_link_speed": receipt.Speed,
 	})
 	if err != nil {
 		return "", err
@@ -638,10 +676,13 @@ func finishFlashEEPROM(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, re
 			return err
 		}
 		data, valid := checkedFlashEEPROMContents(req.Result)
-		if !valid || d.ExpectedSerial != "" && *data.Serial != d.ExpectedSerial {
+		if !valid || d.ExpectedSerial != "" && *data.Serial != d.ExpectedSerial || d.LoaderSerial != "" && *data.Serial != d.LoaderSerial {
 			return flashEEPROMInvalid
 		}
 		generation, _ := d.attachment()
+		if d.FinalEndpoint != "" {
+			result["previous_usb_endpoint"], result["previous_target_generation"] = d.Endpoint, d.Generation
+		}
 		result["operation"], result["target_id"], result["target_generation"], result["usb"] = d.Operation, d.Target, generation, device
 		result["ok"], result["serial"], result["mac"], result["digest"] = true, *data.Serial, *data.MAC, data.Digest
 		result["_task_outcome"], phase = "observed", "eeprom-read-completed"

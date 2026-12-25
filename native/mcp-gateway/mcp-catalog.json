@@ -9020,7 +9020,7 @@
     },
     {
       "name": "read_board_eeprom",
-      "description": "Read the board serial and base Ethernet MAC on the specified USB attachment. Maintainers must use a verified USB attachment. All-device maintainers must include target.serial matching this board. BootROM may need a temporary loader in RAM. Poll get_task for the completed result and final USB generation. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\"}.",
+      "description": "Read the board serial and base Ethernet MAC on the specified USB attachment. Maintainers must use a verified USB attachment. All-device maintainers must include target.serial matching this board. BootROM may need a temporary RAM loader. K3 prefers USB 3.0 unless configured otherwise. Poll get_task for the final USB path and generation. If the path changed, check previous_usb_endpoint, previous_target_generation and the board serial before proceeding. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\"}.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,

@@ -1,5 +1,19 @@
 import {BootEditor, IdentityEditor, type IdentityAction, type IdentityField} from './eeprom-view';
 
+export interface EEPROMHandoff {
+  previous_usb_endpoint?: string;
+  previous_target_generation?: string;
+}
+
+export function matchesEEPROMPort(result: EEPROMHandoff & FlashTargetSnapshot, port: string, generation: string) {
+  const path = result.usb?.port_path;
+  if (!Array.isArray(path) || !path.length || !port) return false;
+  if (path.join('.') === port) return true;
+  // Only the collector can attest a move between USB 2 and USB 3 buses.
+  return result.previous_usb_endpoint === port && result.previous_target_generation === generation
+    && !!result.serial && !!result.target_generation && result.target_generation !== generation;
+}
+
 // EEPROM actions use the selected physical USB attachment and its recorded state.
 export const {mountEEPROM} = (function (browser: Window) {
   'use strict';
@@ -9,7 +23,7 @@ export const {mountEEPROM} = (function (browser: Window) {
   const uncertain = '保存结果未确认，请重新读取设备存储。', reread = '请重新检测 USB 后读取板载身份。';
   interface USB {port_path?: number[]}
   type Board = FlashBoard;
-  interface Reading {operation: string; target_id: string; target_generation: string; usb: USB; mac: string; serial: string; verify_result?: string}
+  interface Reading extends EEPROMHandoff {operation: string; target_id: string; target_generation: string; usb: USB; mac: string; serial: string; verify_result?: string}
   interface ReadTask {id: string}
   interface PendingIdentity {request: string; target: string; generation: string; port?: string;
     action: IdentityAction; field: IdentityField; value: string}
@@ -26,7 +40,7 @@ export const {mountEEPROM} = (function (browser: Window) {
     current(board: Board, sequence: number): boolean;
     busy(value: boolean): void;
     invalidate(): void;
-    refreshIdentity(board: Board, sequence: number): Promise<boolean>;
+    refreshIdentity(board: Board, sequence: number, serial: string): Promise<boolean>;
     observe(job: Task, board: Board, sequence: number): void;
     status(message: string, failed?: boolean): void;
     copyText(text: string, silent?: boolean, container?: HTMLElement): boolean;
@@ -100,8 +114,9 @@ export const {mountEEPROM} = (function (browser: Window) {
         const result = await options.client.watch(task,{key:''},null,current);
         if (!result || !current()) return;
         if (!task.id || result.operation !== action || result.target_id !== target || !result.target_generation
-            || typeof result.mac !== 'string' || typeof result.serial !== 'string' || !Array.isArray(result.usb?.port_path)
-            || !result.usb.port_path.length || port && result.usb.port_path.join('.') !== port
+            || typeof result.mac !== 'string' || typeof result.serial !== 'string' || !port
+            || !matchesEEPROMPort(result, port, original?.generation ?? before)
+            || writing && result.usb.port_path?.join('.') !== port
             || writing && (result.verify_result !== 'verified' || result[changedField] !== (changedField === 'mac' ? value.toLowerCase() : value)))
           throw new Error(tr(writing ? uncertain : '任务响应与请求不匹配'));
         pending = undefined;
@@ -110,12 +125,16 @@ export const {mountEEPROM} = (function (browser: Window) {
           return;
         }
         board.target_generation = generation = result.target_generation; board.usb = result.usb; draft = '';
+        if (before !== generation) delete board.usb_link_speed;
         if (writing || before !== generation) { board.serial = ''; options.invalidate(); }
         if (writing) note = tr('已回读校验。请重启板卡并重新识别。');
         else {
           receipt = {id:task.id,result}; note = '';
-          if (needsIdentity && !await options.refreshIdentity(board, sequence) && options.current(board, sequence))
+          if (needsIdentity && !await options.refreshIdentity(board, sequence, result.serial)
+              && options.current(board, sequence) && receipt?.id === task.id) {
+            receipt = undefined;
             note = tr('请重新检测下载设备后继续。');
+          }
         }
       } catch (error) {
         if (current()) {

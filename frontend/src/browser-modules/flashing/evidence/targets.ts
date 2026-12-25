@@ -514,7 +514,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         'aria-label':tr('重新检测 USB'), hidden:!v.canDiscover, disabled:v.locked,
         onClick:() => { if (!v.locked) options.discover(); }}, icon('refresh'), tr('重新检测 USB')), discovery);
     }
-    return {show, targetName, portLabel, eligible, linkedSerial, inventoryKey, speedLabel};
+    return {show, targetName, portOf, portLabel, eligible, linkedSerial, inventoryKey, speedLabel};
   }
 
   type StorageView = FlashStorageView;

@@ -2604,7 +2604,7 @@ or cleanup closes the native connection. Summaries omit keys, text and images.
 
 Managed external devices query the **original console**, not DeckLab, at `GET /api/ops/v1/devices`; activity updates go to that console's `/api/ops/v1/devices/<device>/reservations/<lease>`. These are integration dependencies, not additional DeckLab public routes. See [desktop configuration and reservation boundaries](../modules/remote-desktop.md).
 
-主访问身份和持有效网页分享会话的浏览器可以对 `POST /api/flash-target` 提交 `action=eeprom-read`。单板维护授权可读取已经核实属于该板的 USB 目标。仅主访问身份可以提交 `action=eeprom-save`。两种操作均通过 `target_id` 和 `target_generation` 指定物理下载连接，`request_id` 用于幂等。接口返回 202 和任务，可从 `GET /api/task?id=…` 查询。保存还需提供同一连接的已完成读取任务 `read_id`、`field`（`serial` 或 `mac`）和 `value`。以读取结果中的连接代号发起保存，保存尝试后需重新读取才能再次修改。
+主访问身份和持有效网页分享会话的浏览器可以对 `POST /api/flash-target` 提交 `action=eeprom-read`。单板维护授权可读取已经核实属于该板的 USB 目标。仅主访问身份可以提交 `action=eeprom-save`。两种操作均通过 `target_id` 和 `target_generation` 指定物理下载连接，`request_id` 用于幂等。接口返回 202 和任务，可从 `GET /api/task?id=…` 查询。保存还需提供同一连接的已完成读取任务 `read_id`、`field`（`serial` 或 `mac`）和 `value`。K3 从 BootROM 单独读取时优先尝试 USB 3.0，保留仅 USB 2.0 设置和端口例外。若 USB 路径变化，成功回执的 `previous_usb_endpoint` 和 `previous_target_generation` 标明原端口及代次。核对原连接和板号后，使用返回的 `usb` 和 `target_generation` 继续操作。保存尝试后需重新读取才能再次修改。
 
 Go 工位可在同一路由管理自定义 Fastboot。`sequence-list` 读取工位命令库。`sequence-save` 接收 `name` 和 `script`，编辑时另传 `id` 和 `revision`。`sequence-delete` 接收 `id` 和 `revision`。执行器声明 `custom_fastboot_sequence` 时，主访问身份可用 `sequence-run` 提交 `id`、`revision`、`target_id`、`target_generation` 和唯一的 `request_id`。接口返回 202 和 `flash.operation=fastboot-sequence` 的任务记录。`GET /api/flash-events` 读取 `sequence-step` 记录。出现提交超时，应按原 `request_id` 和 USB 目标查询。命令格式见[自定义 Fastboot](../modules/flashing.md#自定义-fastboot)。
 

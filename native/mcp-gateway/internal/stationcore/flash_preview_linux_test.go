@@ -214,7 +214,7 @@ func TestOfflinePreviewImport(t *testing.T) {
 }
 
 func TestFlashPreviewAutoSystemDisk(t *testing.T) {
-	for _, kind := range []string{"ssd", "ufs", "explicit", "missing", "mismatch", "unknown"} {
+	for _, kind := range []string{"ssd", "superspeed", "ufs", "explicit", "missing", "mismatch", "unknown"} {
 		t.Run(kind, func(t *testing.T) {
 			f := apiStation(t, false)
 			file := f.stageNamed(t, "image.img", []byte("sealed"))
@@ -226,7 +226,7 @@ func TestFlashPreviewAutoSystemDisk(t *testing.T) {
 				want = "scsi:0"
 			}
 			var reads, plans atomic.Int32
-			target := f.diskSetup(t, func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
+			executor := func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
 				if op == "storage-inventory" {
 					reads.Add(1)
 					raw := diskInventoryFixture()
@@ -261,7 +261,12 @@ func TestFlashPreviewAutoSystemDisk(t *testing.T) {
 					}
 				}
 				return value, nil
-			})
+			}
+			setup := f.diskSetup
+			if kind == "superspeed" {
+				setup = f.superSpeedPreviewSetup
+			}
+			target := setup(t, executor)
 			req := planInput(target, text(file, "id"))
 			req["mode"], req["target_storage"] = "full", "auto"
 			delete(req, "selections")
@@ -295,4 +300,47 @@ func TestFlashPreviewAutoSystemDisk(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Follow the same BootROM read, refresh, capability probe and local full-image
+// preview as the browser. A second prepare or a stale USB selector is a failure.
+func (f *apiFixture) superSpeedPreviewSetup(t *testing.T, plan func(context.Context, string, object, stationflash.EventSink) (object, error)) object {
+	t.Helper()
+	sim := &usbReaderFixture{family: "k3", scenario: "ss-ok", preferUSB3: true}
+	reader := sim.executor(t)
+	f.s.config.Loaders = loaderFixture(t)
+	f.s.config.FlashFlags = func(context.Context) map[string]bool {
+		return map[string]bool{"eeprom_identity": true, "k3_usb_speed": true}
+	}
+	f.s.config.Flash = func(ctx context.Context, op string, q object, sink stationflash.EventSink) (object, error) {
+		switch op {
+		case "discover", "prepare", "nor-read-profile", "eeprom-identity":
+			return reader(ctx, op, q, sink)
+		case "storage-inventory", "check-plan":
+			if stationflash.PhysicalPort(child(q, "device")) != "2-3" || q["board_serial"] != "BOARD-1" {
+				t.Errorf("%s used stale USB or board", op)
+			}
+		}
+		return plan(ctx, op, q, sink)
+	}
+	rom := f.discoverOne(t)
+	read := object{"target_id": rom["id"], "target_generation": rom["generation"], "action": "eeprom-read", "request_id": randomID(), "expected_serial": "BOARD-1"}
+	task := child(f.call(t, "flash-target", read, 202), "task")
+	result := child(f.waitJob(t, text(task, "id")), "result")
+	fresh := f.discoverOne(t)
+	if fresh["id"] != rom["id"] || fresh["generation"] != result["target_generation"] {
+		t.Fatalf("refresh changed handoff %v %v", fresh, result)
+	}
+	q := object{"target_id": fresh["id"], "target_generation": fresh["generation"]}
+	live := child(f.call(t, "flash-target", q, 200), "target")
+	if live["serial"] != "BOARD-1" || stationflash.PhysicalPort(child(live, "usb")) != "2-3" || live["usb_link_speed"] != float64(4) {
+		t.Fatalf("unexpected probe after USB 3 handoff: %v", live)
+	}
+	t.Cleanup(func() {
+		if sim.loads.Load() != 1 {
+			t.Errorf("loaded RAM %d times", sim.loads.Load())
+		}
+	})
+	q["binding_revision"], q["request_id"] = 1, randomID()
+	return q
 }

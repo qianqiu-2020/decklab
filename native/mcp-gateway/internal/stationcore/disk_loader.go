@@ -126,12 +126,12 @@ func (a *diskAttempt) loadRAM(j *job, identityOnly bool) error {
 	if identity["serialno"] != a.q.Serial || identity["eeprom-serial"] != a.q.Serial {
 		return problem(409, "prepared loader did not confirm the original EEPROM board identity")
 	}
-	selector, final, e := j.observedLoader(child(prepared, "final_device"))
+	observed, final, e := j.observedLoader(child(prepared, "final_device"))
 	if e != nil {
 		return e
 	}
 	if k1Inventory && (a.profile["ram_loader_protocol"] != stationflash.K1NOR ||
-		stationflash.PhysicalPort(a.device) != stationflash.PhysicalPort(final) || selector == a.q.Selector) {
+		stationflash.PhysicalPort(a.device) != stationflash.PhysicalPort(final) || observed.Selector == a.q.Selector) {
 		return problem(409, "K1 disk inspection requires a new loader on the same USB port")
 	}
 	if stationflash.PhysicalPort(a.device) != stationflash.PhysicalPort(final) && text(final, "usb_serial") != "" && text(final, "usb_serial") != a.q.Serial {
@@ -141,7 +141,7 @@ func (a *diskAttempt) loadRAM(j *job, identityOnly bool) error {
 		return e
 	}
 	hand := a.record("handoff")
-	hand.Selector, hand.Serial = selector, a.q.Serial
+	hand.Selector, hand.Serial = observed.Selector, a.q.Serial
 	reply, e := j.s.registry.Prepare(j.ctx, hand)
 	if e != nil {
 		return e
@@ -157,37 +157,37 @@ func (a *diskAttempt) loadRAM(j *job, identityOnly bool) error {
 	return nil
 }
 
-func (j *job) observedLoader(device object) (string, object, error) {
+func (j *job) observedLoader(device object) (*stationtask.FlashObservation, object, error) {
 	changed := problem(409, "准备后的 USB 连接已变化，请重新读取")
 	obs, e := stationtask.ObserveUSB(object{"device": device, "mode": "loader"})
 	if e != nil || device["usb_address"] == nil {
-		return "", nil, changed
+		return nil, nil, changed
 	}
 	var final object
 	if json.Unmarshal([]byte(obs.Selector), &final) != nil {
-		return "", nil, changed
+		return nil, nil, changed
 	}
 	list, e := j.s.usbDevices(j.ctx, nil, "")
 	if e != nil {
-		return "", nil, e
+		return nil, nil, e
 	}
-	matched := false
+	var matched *stationtask.FlashObservation
 	for _, candidate := range list {
 		v, e := stationtask.ObserveUSB(candidate)
 		if e != nil {
-			return "", nil, changed
+			return nil, nil, changed
 		}
 		if stationflash.PhysicalPort(child(candidate, "device")) == stationflash.PhysicalPort(final) {
-			if matched || v.Selector != obs.Selector {
-				return "", nil, changed
+			if matched != nil || v.Selector != obs.Selector {
+				return nil, nil, changed
 			}
-			matched = true
+			matched = &v
 		}
 	}
-	if !matched {
-		return "", nil, changed
+	if matched == nil {
+		return nil, nil, changed
 	}
-	return obs.Selector, final, nil
+	return matched, final, nil
 }
 
 func (a *diskAttempt) observeLoader(j *job, protocol string) (object, json.RawMessage, error) {

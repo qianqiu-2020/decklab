@@ -399,3 +399,84 @@ func TestNativeEEPROMSaveSerialReservationSpansUSBTargets(t *testing.T) {
 	}
 	flashEEPROMCall(t, db, other, "accept")
 }
+
+func TestK3EEPROMRelocationKeepsBothEndpointsUntilTerminal(t *testing.T) {
+	for _, scenario := range []string{"completed", "cancelled", "restart", "busy", "wrong-descriptor", "usb2"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			db, req := flashEEPROMFixture(t)
+			if _, err := db.ExecContext(ctx, "UPDATE flash_targets SET serial=NULL WHERE id=?", req.TargetID); err != nil {
+				t.Fatal(err)
+			}
+			flashEEPROMCall(t, db, req, "accept")
+			flashEEPROMCall(t, db, req, "issue")
+			req.Observation = json.RawMessage(fmt.Sprintf(`{"device":%s,"mode":"bootrom","supported":true,"preparable":true,
+                "profile":{"id":"auto-spacemit-gpt-v1","chip_family":"k3","bootrom_identity":{"version-IC":"K3"}}}`, req.Selector))
+			flashEEPROMCall(t, db, req, "bootrom")
+			speed, serial := 4, "serial-duplicated"
+			if scenario == "wrong-descriptor" {
+				serial = "other-board"
+			}
+			if scenario == "usb2" {
+				speed = 3
+			}
+			req.Action = "handoff"
+			req.Selector = fmt.Sprintf(`{"port_path":[2,8],"usb_address":8,"usb_serial":%q,"vendor_id":13852}`, serial)
+			req.Result = json.RawMessage(fmt.Sprintf(`{"prepared":true,"final_checked":true,"final_device":%s,"usb_link_speed":%d,
+                "final_identity":{"version-IC":"K3","version-bootloader":"U-Boot 2022.10-seriald-ram",
+                "serialno":"SERIAL-DUPLICATED","eeprom-serial":"SERIAL-DUPLICATED"},"write_result":"not-started"}`, req.Selector, speed))
+			// A concurrent refresh may already have seen the loader.
+			if _, err := commitFlashSnapshot(ctx, db, []flashObservation{{Selector: req.Selector, Mode: "loader"}}); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "busy" {
+				other := strings.Repeat("9", 24)
+				if _, err := db.ExecContext(ctx, "INSERT INTO tasks(id,kind,state) VALUES(?,'flash','running')", other); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES('flash-usb:local:2.8',?,'active',1)", other); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkHolds := func(want int) {
+				t.Helper()
+				var n int
+				if err := db.QueryRowContext(ctx, "SELECT count(*) FROM flash_resource_holds WHERE task_id=?", req.TaskID).Scan(&n); err != nil || n != want {
+					t.Fatalf("holds=%d want %d: %v", n, want, err)
+				}
+			}
+			ready, err := flashEEPROMJournal(ctx, db, req)
+			if scenario == "busy" || scenario == "wrong-descriptor" || scenario == "usb2" {
+				status := 409
+				if scenario == "busy" {
+					status = 423
+				}
+				checkDesktopFailure(t, err, status)
+				checkHolds(2)
+				return
+			}
+			if err != nil || ready.Generation == req.Generation {
+				t.Fatalf("handoff: %+v %v", ready, err)
+			}
+			checkHolds(3)
+			var observedSpeed int
+			if err := db.QueryRowContext(ctx, "SELECT json_extract(document,'$.usb_link_speed') FROM flash_targets WHERE id=?", req.TargetID).Scan(&observedSpeed); err != nil || observedSpeed != 4 {
+				t.Fatalf("negotiated speed %d: %v", observedSpeed, err)
+			}
+			req.Generation = ready.Generation
+			flashEEPROMCall(t, db, req, "check")
+			if scenario == "restart" {
+				if count, err := RecoverBoard(ctx, db); err != nil || count != 1 {
+					t.Fatalf("recovery %d %v", count, err)
+				}
+				checkHolds(3)
+				req.Attempt, req.Stopped, req.Reason = req.TaskID, true, "original helper stopped"
+				flashEEPROMCall(t, db, req, "recover")
+			} else {
+				req.Cleanup, req.Cancelled, req.Result = true, scenario == "cancelled", eepromContentsFixture()
+				flashEEPROMCall(t, db, req, "finish")
+			}
+			checkHolds(0)
+		})
+	}
+}

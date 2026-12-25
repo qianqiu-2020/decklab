@@ -75,9 +75,14 @@ func TestLoaderTrainingAndReuse(t *testing.T) {
 	if e != nil || checksum(stock) != sum {
 		t.Fatal("modified installed FSBL")
 	}
-	out, e = m.Stage(t.Context(), base, work, "k3", "identity", false, tr)
-	if e != nil || out["trained_for"] != nil || sub(out, "fsbl")["sha256"] != sum || sub(out, "uboot")["sha256"] != checksum([]byte("special")) {
-		t.Fatal("identity must be untrained", e)
+	for _, mode := range []struct {
+		usb2  bool
+		image string
+	}{{false, "normal"}, {true, "special"}} {
+		out, e = m.Stage(t.Context(), base, work, "k3", "identity", mode.usb2, tr)
+		if e != nil || out["trained_for"] != nil || sub(out, "fsbl")["sha256"] != sum || sub(out, "uboot")["sha256"] != checksum([]byte(mode.image)) {
+			t.Fatalf("identity must use untrained FSBL and %s loader: %v", mode.image, e)
+		}
 	}
 	b[32]++
 	if put("board3") == nil {
@@ -89,7 +94,7 @@ func TestLoaderTrainingAndReuse(t *testing.T) {
 	if e = os.WriteFile(str(sub(out, "uboot"), "path"), []byte("replacement"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = m.Stage(t.Context(), base, work, "k3", "identity", false, nil); e == nil {
+	if _, e = m.Stage(t.Context(), base, work, "k3", "identity", true, nil); e == nil {
 		t.Fatal("tampered cache reused")
 	}
 	first["file"] = "../outside"

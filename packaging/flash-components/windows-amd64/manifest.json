@@ -3,7 +3,7 @@
   "platform": "windows-amd64",
   "executor": {
     "path": "decklab-flash.exe",
-    "sha256": "53b5d9b24ee728eaa4f10d13e6b940808eec5cc4622563c811cf1a51ae46c5d3"
+    "sha256": "219c8489e8349d085b19ad428a330008bbf4001bdeed4821afbb303726adcdb9"
   },
   "loaders": {
     "path": "flash-loaders",

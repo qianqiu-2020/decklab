@@ -950,7 +950,7 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 
 ### 板载序列号与以太网 MAC
 
-工位主访问客户端使用 `list_flash_targets` 选定支持板载身份维护的物理 USB 设备，再用 `read_board_eeprom` 发起读取。维护者也可以读取已经核实的 USB 目标。全设备维护者必须在 `target` 中同时提供 `serial`、`target_id` 和 `target_generation`。通过 `get_task` 取得完成的读取回执，记录任务编号、USB 位置、序列号和基础 MAC。在 BootROM 模式读取时，工位可能加载临时 RAM 环境。后续使用读取结果中的 `target_generation`，因为加载过程可能改变 USB 枚举代次。
+工位主访问客户端使用 `list_flash_targets` 选定支持板载身份维护的物理 USB 设备，再用 `read_board_eeprom` 发起读取。维护者也可以读取已经核实的 USB 目标。全设备维护者必须在 `target` 中同时提供 `serial`、`target_id` 和 `target_generation`。通过 `get_task` 取得完成的读取回执，记录任务编号、USB 位置、序列号和基础 MAC。在 BootROM 模式读取时，工位可能加载临时 RAM 环境。K3 默认优先尝试 USB 3.0，可能改变 USB 路径。若位置变化，用 `previous_usb_endpoint` 和 `previous_target_generation` 核对原连接。确认板号和目标匹配后，使用读取结果中的 `usb` 和 `target_generation`。
 
 核对 USB 位置和新旧值后，用 `save_board_eeprom` 提交读取任务的 `read_id`、`field`（`serial` 或 `mac`）及新值。网页和 MCP 的读取回执可以互用。用原 `request_id` 跟踪任务，`outcome` 为 `verified` 才表示板上回读验证通过。如果保存结果不明，先查询原任务。再次修改前重新读取当前板载身份。 [实板操作与回读](flashing.md#修改-eeprom-中的序列号或以太网基础-mac)
 
