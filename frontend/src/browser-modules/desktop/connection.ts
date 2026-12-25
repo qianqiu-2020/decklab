@@ -1,9 +1,10 @@
 type Provider = 'rdp' | 'vnc';
+export type Detection = 'auto' | 'usb';
 type Policy = 'accept' | 'system' | 'pin';
 
 export interface SavedConnection {
   provider?: Provider;
-  transport?: 'network' | 'usb';
+  transport?: 'network' | Detection;
   host?: string;
   port?: number;
   username?: string;
@@ -20,6 +21,7 @@ export interface Setup {
   suggested_user?: string;
   quick_connect?: boolean;
   usb_recovery?: boolean;
+  auto_detect?: boolean;
 }
 export interface Service {
   id: string;
@@ -33,8 +35,11 @@ export interface Scope {key: string; serial: string; client_id: string}
 export interface Target {key: string; serial: string; connectionId?: string}
 interface Session {
   id: string;
+  transport?: string;
   login_stage?: string;
   auto_usb?: boolean;
+  auto_detect?: boolean;
+  identified_via?: 'adb' | 'serial-ssh';
   serial?: string;
   connection_id?: string;
   actor?: string;
@@ -43,13 +48,13 @@ interface Session {
 interface Availability {supported: boolean; quick_connect?: boolean; setup?: Setup; sessions?: Session[]}
 type OpenReply = {manual: true; login_stage?: string} | {manual?: false; session: Session};
 interface Discovery {candidates?: Service[]; reason?: string}
-interface OpenError extends Error {
+export interface OpenError extends Error {
   status?: number;
-  result?: {code?: string; login_stage?: string; details?: object};
+  result?: {code?: string; login_stage?: string; details?: object; serial_hosts?: string[]; saved_entry?: boolean};
 }
 export interface Editor {
   draw(): void;
-  fill(setup: Setup): void;
+  fill(setup: Setup, networkHost?: string): void;
   makeRequest(scope: Scope): object | undefined;
   show(hasSession: boolean): void;
   hide(): void;
@@ -85,12 +90,21 @@ interface Options {
 interface OpenActions {
   manual(stage?: string): void;
   connected(session: Session): Promise<void> | void;
-  failed(error: OpenError): boolean;
+  settingsChanged(error: OpenError): void;
+  failed(error: OpenError, noSession: boolean): boolean;
   previous(session?: Session): void;
 }
 
 function failure(error: unknown): OpenError {
   return error instanceof Error ? error : new Error(String(error));
+}
+
+function uncertain(error: OpenError) {
+  return !error.status || error.status === 408 || error.status >= 500;
+}
+
+function sameMethod(session: Session, method?: Detection) {
+  return (session.auto_detect === true) === (method === 'auto') && (session.auto_usb === true) === (method === 'usb');
 }
 
 export function createConnection(options: Options) {
@@ -100,6 +114,7 @@ export function createConnection(options: Options) {
   let discovering: object | null = null;
   let saving: object | null = null;
   let opening: number | null = null;
+  let pendingOpen: AbortController | null = null;
 
   const setup = () => availability?.setup;
   const isOpening = () => opening === options.version();
@@ -112,12 +127,22 @@ export function createConnection(options: Options) {
 
   async function closeSession(view: Target, sid: string, mode: 'owned' | 'previous' = 'owned') {
     const confirmation = mode === 'previous' ? {takeover:true, connection_id:view.connectionId} : {};
+    const version = options.version();
+    let result: {ok?: boolean};
     try {
-      const result = await request<{ok?: boolean}>('/api/desktop/close', {...scope(view), sid, ...confirmation});
-      if (result.ok !== true) throw new Error('未确认原桌面会话已断开，请重新读取连接状态。');
+      result = await request<{ok?: boolean}>('/api/desktop/close', {...scope(view), sid, ...confirmation});
     } catch (error) {
-      if (mode === 'previous' || failure(error).status !== 404) throw error;
+      const reason = failure(error);
+      if (mode === 'owned' && reason.status === 404) return;
+      // A dropped close reply is not permission to close a replacement
+      // session. Continue only if the same attachment now has no session.
+      if (view.connectionId && uncertain(reason) && options.current(view, version)) {
+        const state = await request<Availability>(sessions(view)).catch(() => null);
+        if (options.current(view, version) && Array.isArray(state?.sessions) && !state.sessions.length) return;
+      }
+      throw error;
     }
+    if (result.ok !== true) throw new Error('未确认原桌面会话已断开，请重新读取连接状态。');
   }
 
   function load(data: Availability) {
@@ -138,6 +163,8 @@ export function createConnection(options: Options) {
 
   function closeOperations() {
     cancelRead();
+    pendingOpen?.abort();
+    pendingOpen = null;
     discovering = null;
     saving = null;
     opening = null;
@@ -179,12 +206,12 @@ export function createConnection(options: Options) {
     if (automatic && saved.os_family !== 'buildroot') void discover(false);
   }
 
-  function openSettings() {
+  function openSettings(networkHost?: string) {
     const view = options.getView(), saved = setup();
     if (!view?.serial) return;
     if (editor.isOpen()) { editor.focus(); return; }
     if (saved) {
-      editor.fill(saved);
+      editor.fill(saved, networkHost);
       show();
     } else {
       void read(view, show, options.status);
@@ -230,7 +257,9 @@ export function createConnection(options: Options) {
         if (!active()) return;
         options.sessionClosed(closing);
       }
-      const data = await request<{setup: Setup}>('/api/desktop/configure', payload);
+      const automatic = 'transport' in payload && payload.transport === 'auto';
+      const data = await request<{setup: Setup}>('/api/desktop/configure',
+        automatic ? {...payload, connection_id:view.connectionId} : payload);
       if (!active()) return;
       load({supported:true, setup:data.setup});
       editor.message('连接设置已保存');
@@ -263,38 +292,58 @@ export function createConnection(options: Options) {
     return !availability.supported && setup() ? 'setup' : 'open';
   }
 
-  async function openSession(view: Target, version: number, route: 'quick-open' | 'open', actions: OpenActions, autoUSB = false) {
+  async function openSession(view: Target, version: number, route: 'quick-open' | 'open', actions: OpenActions, method?: Detection) {
     opening = version;
+    const revision = setup()?.revision;
+    const controller = new AbortController();
+    pendingOpen = controller;
+    const active = () => pendingOpen === controller && options.current(view, version);
     syncBusy();
     try {
       const payload = {...scope(view),
-        ...((route === 'quick-open' || setup()?.usb_recovery) && {connection_id:view.connectionId}),
-        ...(autoUSB && {auto_usb:true})};
-      const reply = await request<OpenReply>('/api/desktop/' + route, payload);
-      if (!options.current(view, version)) return;
+        ...((route === 'quick-open' || setup()?.usb_recovery || setup()?.auto_detect) && {connection_id:view.connectionId}),
+        ...(method === 'usb' && {auto_usb:true}),
+        ...(method === 'auto' && {auto_detect:true, revision})};
+      const reply = await request<OpenReply>('/api/desktop/' + route, payload, {signal:controller.signal});
+      if (!active()) return;
       if (reply.manual) actions.manual(reply.login_stage);
       else await actions.connected(reply.session);
     } catch (caught) {
-      if (!options.current(view, version)) return;
+      if (!active()) return;
       const error = failure(caught);
-      const uncertain = !error.status || error.status === 408 || error.status >= 500;
-      const readSessions = () => request<Availability>(sessions(view)).catch(() => null);
-      let data = uncertain ? await readSessions() : null;
-      if (!options.current(view, version)) return;
+      // The worker reports a confirmed authentication refusal as HTTP 502.
+      // An unrelated older session cannot supersede that receipt.
+      const lost = uncertain(error) && error.result?.code !== 'desktop-authentication-failed';
+      const conflict = error.status === 409 && !error.result?.code && !!revision;
+      const readSessions = () => request<Availability>(sessions(view), undefined, {signal:controller.signal}).catch(() => null);
+      let data = lost || conflict ? await readSessions() : null;
+      if (!active()) return;
       const maintainer = options.maintenanceActor?.();
-      const original = uncertain && view.connectionId && (maintainer || options.clientId) && data?.sessions?.find(session =>
+      const original = lost && view.connectionId && (maintainer || options.clientId) && data?.sessions?.find(session =>
         session.id && session.serial === view.serial && session.connection_id === view.connectionId
+        && sameMethod(session, method)
         && (maintainer ? session.actor === maintainer && !session.client_id
           : session.actor === 'web' && session.client_id === options.clientId));
       if (original) {
         await actions.connected(original);
         return;
       }
-      if (actions.failed(error)) return;
-      if (!uncertain) data = await readSessions();
-      if (options.current(view, version)) actions.previous(data?.sessions?.[0]);
+      // A revision belongs to the whole workstation. A change can be
+      // unrelated to this board, so refresh the choices but never silently
+      // submit the old action against the new settings.
+      const changed = data?.setup?.revision !== revision || method === 'auto' && !data?.setup?.auto_detect;
+      if (!editor.isOpen() && revision && (data?.setup?.revision || conflict) && changed) {
+        if (data?.setup?.revision) load(data);
+        else availability = null;
+        actions.settingsChanged(error);
+        return;
+      }
+      if (actions.failed(error, Array.isArray(data?.sessions) && data.sessions.length === 0)) return;
+      if (!lost && !conflict) data = await readSessions();
+      if (active()) actions.previous(data?.sessions?.[0]);
     } finally {
-      if (opening === version) {
+      if (pendingOpen === controller) {
+        pendingOpen = null;
         opening = null;
         syncBusy();
       }

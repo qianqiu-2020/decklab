@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="{{if .english}}en{{else}}zh-CN{{end}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DeckLab · {{.title}}</title>
+<style>
+:root{color-scheme:light;--bg:#f1f4fa;--surface:#fff;--ink:#17253a;--muted:#495b74;--border:#d4deea;
+  --field:#95a8c2;--link:#284eb2;--focus:#3158df;--bad:#aa2636;--ok:#216243}
+@media(prefers-color-scheme:dark){
+  :root{color-scheme:dark;--bg:#0d1117;--surface:#151c26;--ink:#e6edf5;--muted:#afbdd1;--border:#303d50;
+    --field:#627590;--link:#abc6ff;--focus:#97bbff;--bad:#ffa5ad;--ok:#86dbad}
+}
+*{box-sizing:border-box}
+body{display:grid;min-height:100vh;min-height:100dvh;place-items:center;grid-template-columns:minmax(0,1fr);
+  background:var(--bg);color:var(--ink);margin:0;padding:clamp(12px,3vw,36px);font:16px/1.55 system-ui,sans-serif}
+main{width:min(100%,462px);padding:clamp(20px,4vw,34px);background:var(--surface);border:1px solid var(--border);
+  border-radius:14px;box-shadow:0 8px 30px rgba(23,37,58,.06);overflow-wrap:anywhere}
+.brand{display:flex;align-items:center;gap:9px;font-size:20px;font-weight:750;letter-spacing:-.03em}
+h1{font-size:clamp(21px,4vw,25px);margin:1.15rem 0 .35rem;line-height:1.35}
+p,small,details,summary,label{font-size:.9rem}
+p,small,details{color:var(--muted)}
+p{margin:.4rem 0 .8rem}
+#destination{font-family:ui-monospace,monospace;margin-top:.8rem}
+label,small{display:block}
+label{font-weight:600;margin-top:.95rem}
+input,button{width:100%;font:inherit;font-size:1rem;padding:.62rem .75rem;border-radius:7px}
+input{margin-top:.3rem;border:1px solid var(--field);background:var(--surface);color:inherit}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+input[aria-invalid=true]{border-color:var(--bad)}
+button{background:#3158cf;color:#fff;cursor:pointer;font-weight:600;border:none;margin-top:1.25rem}
+button:hover{background:#2349b6}
+button[disabled]{opacity:.6;cursor:wait}
+[role=alert],[data-invalid=true]{color:var(--bad)}
+[data-valid=true]{color:var(--ok)}
+#rules{margin-top:.42rem}
+#match:not(:empty){margin-top:.3rem}
+.check{display:flex;align-items:flex-start;gap:.55rem;font-weight:400;cursor:pointer}
+.check + .check{margin-top:.5rem}
+.check input{margin:.21rem 0 0;padding:0;flex:none;width:1rem;height:1rem;accent-color:#3158cf}
+.save{padding-top:.9rem;margin:1.15rem 0 0;border-top:1px solid var(--border);font-size:.85rem}
+a,summary{color:var(--link);text-underline-offset:.18em}
+a.skip{display:block;text-align:center;margin-top:1rem}
+details{margin-top:1.05rem}
+summary{cursor:pointer;width:fit-content}
+details p{margin:.6rem 0}
+details code{display:block;overflow-wrap:anywhere;margin-top:.38rem;padding:.55rem;font-size:.82rem;background:var(--bg);border-radius:5px;user-select:all}
+details code span{white-space:nowrap}
+[hidden]{display:none}
+@media(max-height:700px){body{padding-block:10px}main{padding-block:16px}h1{margin-top:.65rem}label{margin-top:.6rem}}
+</style>
+</head>
+<body>
+<main>
+<div class="brand">
+<svg width="32" height="32" viewBox="0 0 128 128" aria-hidden="true">
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="#3158df"/>
+  <path fill="#fff" fill-rule="evenodd" d="M30 29H61C87 29 103 43 103 64S87 99 61 99H30V29ZM48 46V82H60C76 82 85 76 85 64S76 46 60 46H48Z"/>
+  <path d="M23 64H49" stroke="#3158df" stroke-width="7"/>
+  <rect x="24" y="60.5" width="14" height="7" rx="3.5" fill="#b4c8ff"/>
+</svg>DeckLab
+</div>
+<h1>{{.title}}</h1>
+{{if .hint}}<p>{{.hint}}</p>{{end}}
+{{if .first}}
+<small id="destination"></small>
+<p role="status" id="status">{{t . "正在为这个域名填写密码…" "Filling the password for this domain…"}}</p>
+{{end}}
+{{if .message}}<p role="alert">{{.message}}</p>{{end}}
+{{if .local}}
+<form method="post"{{if .action}} action="{{.action}}"{{end}}>
+<label for="password">{{t . "管理员密码" "Administrator password"}}</label>
+<input id="password" name="password" type="password"
+  autocomplete="{{if .setup}}new-password{{else}}current-password{{end}}" required maxlength="512"
+  {{if .setup}}minlength="12" aria-describedby="rules"{{end}} {{if .first}}readonly{{else}}autofocus{{end}}>
+{{if .setup}}
+<small id="rules" role="status">{{t . "输入 12–256 个字符。可以使用浏览器生成的密码。" "Use 12–256 characters. Your browser can generate a password."}}</small>
+<label for="confirm">{{t . "确认密码" "Confirm password"}}</label>
+<input id="confirm" name="confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="512" aria-describedby="match">
+<small id="match" role="status"></small>
+<label class="check"><input id="reveal" type="checkbox" autocomplete="off">{{t . "显示密码，方便核对和保存" "Show passwords"}}</label>
+<label class="check"><input name="fill" type="checkbox" value="domain" checked autocomplete="off">{{t . "在已验证的工位域名自动填入一次（5 分钟内）" "Fill once on the verified workstation domain within 5 minutes"}}</label>
+<script nonce="{{.nonce}}">
+const reveal = document.getElementById('reveal');
+const password = document.getElementById('password');
+const confirmation = document.getElementById('confirm');
+const rules = document.getElementById('rules');
+const instruction = rules.textContent;
+const match = document.getElementById('match');
+const english = {{.english}};
+function displayPassword(show) {
+  reveal.checked = show;
+  for (const field of [password, confirmation]) field.type = show ? 'text' : 'password';
+}
+// Keep server validation authoritative. Count Unicode code points as the server
+// does, even if a password manager fills both fields without input events.
+function check(field, output, error, fallback, success) {
+  field.setAttribute('aria-invalid', String(!!error));
+  output.dataset.invalid = String(!!error);
+  output.dataset.valid = String(!error && !!success);
+  const message = error || success || fallback;
+  if (output.textContent !== message) output.textContent = message;
+}
+function validate(submit) {
+  const value = password.value;
+  const count = Array.from(value).length;
+  let reason = '';
+  if (count || submit) {
+    if (/[\u0000-\u001f]/u.test(value) || /^\p{White_Space}+$/u.test(value))
+      reason = {{t . "密码不能全为空白或包含控制字符。" "Avoid control characters and passwords made entirely of whitespace."}};
+    else if (count < 12)
+      reason = english ? 'Enter at least 12 characters (' + count + ' entered).' : '至少需要 12 个字符，已输入 ' + count + ' 个。';
+    else if (count > 256)
+      reason = {{t . "密码最多 256 个字符。" "Use at most 256 characters."}};
+  }
+  const mismatch = (confirmation.value || submit) && (!confirmation.value || value !== confirmation.value);
+  check(password, rules, reason, instruction, '');
+  check(confirmation, match, mismatch ? {{t . "两次输入的密码不一致。" "Passwords do not match."}} : '', '',
+    !reason && confirmation.value ? {{t . "两次输入一致。" "Passwords match."}} : '');
+  return reason ? password : mismatch ? confirmation : null;
+}
+reveal.addEventListener('change', () => displayPassword(reveal.checked));
+for (const field of [password, confirmation]) {
+  field.addEventListener('input', () => validate(false));
+  field.addEventListener('change', () => validate(false));
+}
+reveal.form.addEventListener('submit', event => {
+  displayPassword(false);
+  const invalid = validate(true);
+  if (invalid) {
+    event.preventDefault();
+    invalid.focus();
+  }
+});
+reveal.form.addEventListener('invalid', () => { displayPassword(false); validate(true); }, true);
+window.addEventListener('pagehide', () => displayPassword(false));
+window.addEventListener('blur', () => displayPassword(false));
+</script>
+{{end}}
+<button type="submit"{{if .first}} disabled{{end}}>{{if .setup}}{{t . "设置密码并登录" "Set password and sign in"}}{{else if .first}}{{t . "登录并继续" "Sign in and continue"}}{{else}}{{t . "登录" "Sign in"}}{{end}}</button>
+</form>
+{{if .setup}}
+<p class="save">{{t . "请先保存好密码。向导会检查 HTTPS。首次切到工位域名时，在浏览器提示中再保存一次，方便下次登录。" "Save this password. The guide will check HTTPS. When you first reach the workstation domain, save it there too if your browser asks."}}</p>
+{{end}}
+{{end}}
+{{if .first}}
+<a class="skip" href="/?setup=wiring">{{t . "暂不保存，继续使用" "Continue without saving"}}</a>
+<script nonce="{{.nonce}}">
+(async () => {
+  const password = document.getElementById('password');
+  const form = password.form;
+  const status = document.getElementById('status');
+  const button = form.querySelector('button');
+  const controller = new AbortController();
+  document.getElementById('destination').textContent = location.origin;
+  const discard = () => {
+    controller.abort();
+    password.value = '';
+    form.hidden = true;
+    status.textContent = {{t . "本次自动填写已结束。可以继续使用，稍后登录时再输入密码。" "Autofill has ended. You can continue now and enter the password next time."}};
+  };
+  window.addEventListener('pagehide', discard);
+  const timeout = setTimeout(discard, 5000);
+  try {
+    // Reload and Back should never resubmit a consumed cross-origin ticket.
+    history.replaceState(null, '', '/login?setup=wiring');
+    const bytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+    if (!window.isSecureContext || !crypto.subtle || window.top !== window) throw new Error();
+    const res = await fetch('/setup/https', {
+      method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
+      cache: 'no-store', signal: controller.signal, headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({challenge: {{.challenge}}})
+    });
+    if (!res.ok) throw new Error();
+    const key = await crypto.subtle.importKey('raw', bytes((await res.json()).key), 'AES-GCM', false, ['decrypt']);
+    const sealed = bytes({{.sealed}});
+    const value = await crypto.subtle.decrypt({name:'AES-GCM',iv:sealed.subarray(0,12)}, key, sealed.subarray(12));
+    if (controller.signal.aborted) return;
+    password.value = new TextDecoder('utf-8', {fatal:true,ignoreBOM:true}).decode(value);
+    new Uint8Array(value).fill(0);
+    password.readOnly = false;
+    button.disabled = false;
+    button.focus();
+    status.textContent = {{t . "密码已填好。点击「登录并继续」，在浏览器提示时选择「保存」。" "Your password is ready. Choose Sign in and continue, then Save if your browser asks."}};
+    setTimeout(discard, 120000);
+  } catch (_) {
+    discard();
+  } finally {
+    clearTimeout(timeout);
+  }
+})();
+</script>
+{{else if not .setup}}
+<details>
+<summary>{{t . "忘记管理员密码？" "Forgot the administrator password?"}}</summary>
+<p>{{t . "若仍有已登录的管理员页面，可在「系统配置 → 访问与共享 → 网页登录」修改主访问密码，保存后点「重启并应用」。" "If you are signed in elsewhere, change the main password in System settings → Access and sharing → Web login. Save and restart to apply."}}</p>
+<p>{{t . "若已无法登录，请联系工位管理员。等任务结束后，在运行 DeckLab 的电脑上逐条执行以下命令。" "Otherwise, ask the workstation administrator to wait for all tasks to finish and run these commands on the computer running DeckLab."}}</p>
+{{if .windows}}
+<p>{{t . "使用原 Windows 账户，在安装目录打开 PowerShell。确认工位停止后再重置。" "Use the original Windows account and open PowerShell in the installation directory. Confirm the workstation has stopped before resetting."}}</p>
+<code>.\decklab.exe station-stop</code>
+<code>.\decklab-admin.cmd <span>reset-password --apply</span></code>
+<p>{{t . "按提示输入两次新密码，从开始菜单重新打开 DeckLab。" "Enter the new password twice and reopen DeckLab from the Start menu."}}</p>
+{{else}}
+<p>{{t . "Ubuntu 只需暂停网页服务。按提示输入两次新密码后恢复服务。" "On Ubuntu, stop just the web service. Enter the new password twice and restart the service."}}</p>
+<code>sudo systemctl stop decklab.service</code>
+<code>sudo -u decklab decklab-admin <span>reset-password --apply</span></code>
+<code>sudo systemctl start decklab.service</code>
+{{end}}
+<p>{{t . "密码输入时不显示。重置成功后，请用新密码重新登录。" "Your input stays hidden. Once the reset succeeds, sign in with your new password."}}</p>
+</details>
+{{end}}
+</main>
+</body>
+</html>

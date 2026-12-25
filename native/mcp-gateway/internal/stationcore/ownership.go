@@ -449,12 +449,18 @@ func (s *Station) control(r request, v view) (object, error) {
 		if off == 0 {
 			a.dispatch.Lock()
 			a.display.inputPending = true
+			a.display.submission.begin(data, r.owner && r.actor == "web" && r.share == "" && r.member == nil)
 			a.dispatch.Unlock()
 		}
 		return nil
 	}})
 	if n > 0 {
 		a.lastTerminalInput = time.Now()
+	}
+	if e != nil || n != len(data) {
+		a.dispatch.Lock()
+		a.display.submission = serialSubmission{}
+		a.dispatch.Unlock()
 	}
 	if e != nil {
 		var rejected *stationtask.QueueFailure

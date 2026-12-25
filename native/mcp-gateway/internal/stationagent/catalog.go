@@ -56,8 +56,13 @@ func catalog(d *DesktopTurn, visual, library, commands, terminal bool) []Object 
 	if visual {
 		report := Object{"verdict": choice("PASS", "FAIL", "INCONCLUSIVE"), "reason": text(1, 600)}
 		description := "Report a verdict after verifying a final screenshot."
-		if d != nil && d.video != nil {
-			description += " For PASS give both embedded video timer readings in the reason and as previous_ms and current_ms in milliseconds. Use only the attached pair. Report INCONCLUSIVE if unreadable."
+		if d != nil && d.playback != nil {
+			if d.playback.kind == MusicComparison {
+				description += " For PASS the bottom player must show DeckLab Tone 42 and the Pause button in BOTH images. Set player to target-and-pause-in-both only then. Read the elapsed m:ss to the left of the progress bar in each. Give both readings in the reason and in milliseconds as previous_ms and current_ms. Use only the attached pair. Report INCONCLUSIVE if unreadable."
+				report["player"] = choice(musicPlaying, "other", "unclear")
+			} else {
+				description += " For PASS give both embedded video timer readings in the reason and as previous_ms and current_ms in milliseconds. Use only the attached pair. Report INCONCLUSIVE if unreadable."
+			}
 			for _, key := range []string{"previous_ms", "current_ms"} {
 				report[key] = Object{"type": "integer", "minimum": 0, "maximum": 2147483647}
 			}

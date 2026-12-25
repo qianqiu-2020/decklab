@@ -42,6 +42,7 @@ export interface Board {
   probe_mode?: string;
   busy?: boolean;
   capture_paused?: boolean;
+  fail_count?: number;
   connection_id?: string;
   by_path?: string;
   last_path?: string;

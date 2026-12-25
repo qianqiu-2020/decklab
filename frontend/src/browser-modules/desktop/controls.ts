@@ -5,7 +5,9 @@ import type {Draft} from './settings-model';
 
 const {h, render, Fragment} = window.preact;
 const credentialsCommand = 'sudo grdctl --system status --show-credentials';
-const protocols = [['usb', '自动识别（USB）'], ['rdp', 'RDP（网络）'], ['vnc', 'VNC（网络）']] as const;
+const networkProtocols = [['rdp', 'RDP（网络）'], ['vnc', 'VNC（网络）']] as const;
+const protocols = [['usb', '自动识别（USB）'], ...networkProtocols] as const;
+const automaticProtocols = [['auto', '自动识别（ADB + 串口）'], ['usb', '仅 USB（ADB）'], ...networkProtocols] as const;
 const policies = [['accept', '不校验（默认）'], ['system', '校验系统信任链'], ['pin', '固定证书指纹']] as const;
 const scales = [['fit', '适应窗口'], ['0.5', '50%'], ['0.75', '75%'], ['1', '100%'],
   ['1.5', '150%'], ['2', '200%']] as const;
@@ -24,7 +26,7 @@ interface EditorState {
   discovery: string;
   credentialsMessage: string;
 }
-interface Entry {available: boolean; identified: boolean; previewAllowed: boolean; active: boolean; observing: boolean}
+interface Entry {available: boolean; identified: boolean; previewAllowed: boolean; active: boolean; observing: boolean; resumeAuto?: boolean}
 interface SessionControls {settings: boolean; actions: boolean; replace: boolean; fullscreen: boolean; scale: Scale}
 interface ComponentState {
   visible: boolean;
@@ -34,7 +36,10 @@ interface ComponentState {
   download?: {url: string; name: string; sha256: string};
   command?: string;
 }
-interface Recovery {title: string; message: string; usb: boolean}
+export interface Recovery {
+  title: string; message: string; usb?: boolean; retrySaved?: boolean;
+  automatic?: boolean; ssh?: boolean; networkHost?: string;
+}
 interface ErrorDetails {details: string; canReconnectWithoutPin: boolean; recovery?: Recovery}
 interface Actions {
   open: () => void;
@@ -42,6 +47,10 @@ interface Actions {
   settings: () => void;
   reconnect: () => void;
   connectUSB: () => void;
+  connectAuto: () => void;
+  openSSH: () => void;
+  configureHost: (host: string) => void;
+  retrySaved: () => void;
   openSerial: () => void;
   replace: () => void;
   disconnect: () => void;
@@ -70,7 +79,8 @@ function DesktopEntry({state, actions}: {state: Entry; actions: Actions}) {
     h('button', {id:'b-desktop', type:'button', 'aria-controls':'desktop-panel', 'aria-pressed':state.active,
       title:state.identified ? '' : translate('请先识别设备，再连接远程桌面'),
       disabled:!state.identified, onClick:actions.open},
-      h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-device-desktop'})), '桌面'));
+      h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-device-desktop'})),
+      state.resumeAuto ? translate('继续自动识别桌面') : '桌面'));
 }
 
 function DesktopControls({state, actions, onScale}: {state: SessionControls; actions: Actions; onScale(value: Scale): void}) {
@@ -123,9 +133,17 @@ function DesktopRecovery({state, actions}: {state: Recovery; actions: Actions}) 
     h('strong', {id:'desktop-recovery-title'}, translate(state.title)),
     h('p', {role:'status'}, translate(state.message)),
     h('div', {className:'desktop-actions'},
+      state.automatic && h('button', {id:'desktop-auto-detect', type:'button', className:'pri', onClick:actions.connectAuto},
+        '自动识别并连接'),
+      state.ssh && h('button', {id:'desktop-open-ssh', type:'button', className:'pri', onClick:actions.openSSH},
+        '打开 SSH 设置'),
+      state.networkHost && h('button', {id:'desktop-open-network', type:'button',
+        onClick:() => actions.configureHost(state.networkHost!)}, h('span', null, '手动连接'), ' ', state.networkHost),
       state.usb && h('button', {id:'desktop-auto-usb', type:'button', className:'pri', onClick:actions.connectUSB},
         '通过 USB 自动连接'),
-      h('button', {id:'desktop-open-serial', type:'button', className:state.usb ? '' : 'pri', onClick:actions.openSerial},
+      state.retrySaved && h('button', {id:'desktop-retry-saved', type:'button', onClick:actions.retrySaved},
+        '重试已保存的连接'),
+      h('button', {id:'desktop-open-serial', type:'button', className:state.usb || state.automatic || state.ssh ? '' : 'pri', onClick:actions.openSerial},
         '打开串口终端')));
 }
 
@@ -149,7 +167,9 @@ function credentialHelp(state: EditorState, actions: Actions, command: (reported
 function stockHelp(state: EditorState) {
   const family = state.setup?.os_family;
   const method = state.draft.protocol;
-  if (settings.isUsb(method))
+  if (method === 'auto')
+    return '优先使用 USB ADB。未接调试线时，保持串口已登录且空闲，板卡联网并配好 SSH 即可。DeckLab 会核对板号，自动连接 Debian GNOME 或 Bianbu LXQt。';
+  if (method === 'usb')
     return '每次连接都会识别当前桌面。Bianbu LXQt 使用 WayVNC，Debian GNOME 使用 RDP。更换系统后无需重选协议。';
   if (state.setup?.connection?.provider) return '';
   if (family === 'buildroot') return 'Buildroot 默认不提供远程桌面；自行启用后可手动连接。';
@@ -167,15 +187,16 @@ interface EditorBindings {
 
 function ConnectionEditor({state, actions, change, choose, command}: EditorBindings) {
   const draft = state.draft;
-  const rdp = draft.protocol === 'rdp', usb = settings.isUsb(draft.protocol), pinned = rdp && draft.policy === 'pin';
+  const choices: ReadonlyArray<readonly [Draft['protocol'], string]> = state.setup?.auto_detect ? automaticProtocols : protocols;
+  const rdp = draft.protocol === 'rdp', automatic = settings.isAutomatic(draft.protocol), pinned = rdp && draft.policy === 'pin';
   const help = stockHelp(state);
   return h(Fragment, null,
     h('div', {className:'desktop-detection'}, h('strong', null, '远程桌面设置'),
       h('button', {id:'desktop-setup-close', type:'button', onClick:actions.closeSetup}, '关闭'),
-      h('button', {id:'desktop-detect', type:'button', hidden:usb, disabled:state.detecting || state.saving,
+      h('button', {id:'desktop-detect', type:'button', hidden:automatic, disabled:state.detecting || state.saving,
         onClick:actions.detect}, '重新检测'),
       h('span', {id:'desktop-detect-status', role:'status'}, translate(state.discovery))),
-    h('label', {id:'desktop-services-field', hidden:usb || !state.candidates.length}, '发现的服务',
+    h('label', {id:'desktop-services-field', hidden:automatic || !state.candidates.length}, '发现的服务',
       h('select', {id:'desktop-services', value:draft.candidate,
         onChange:(event: SelectChange) => choose(event.currentTarget.value)},
         h('option', {value:''}, '手工填写'),
@@ -184,19 +205,19 @@ function ConnectionEditor({state, actions, change, choose, command}: EditorBindi
     h('div', {className:'desktop-connection-fields'},
       h('label', null, '连接方式',
         h('select', {id:'desktop-protocol', value:draft.protocol, onChange:(event: SelectChange) => {
-          const entry = protocols.find(([value]) => value === event.currentTarget.value);
+          const entry = choices.find(([value]) => value === event.currentTarget.value);
           if (entry) change('protocol', entry[0]);
-        }}, protocols.map(option))),
-      h('label', {id:'desktop-host-field', hidden:usb}, '主机或 IP',
-        h('input', {id:'desktop-host', autocomplete:'off', spellcheck:false, required:!usb,
+        }}, choices.map(option))),
+      h('label', {id:'desktop-host-field', hidden:automatic}, '主机或 IP',
+        h('input', {id:'desktop-host', autocomplete:'off', spellcheck:false, required:!automatic,
           value:draft.host, onInput:event => change('host', event.currentTarget.value)})),
-      h('label', {id:'desktop-port-field', hidden:usb}, '端口',
-        h('input', {id:'desktop-port', type:'number', min:1, max:65535, required:!usb,
+      h('label', {id:'desktop-port-field', hidden:automatic}, '端口',
+        h('input', {id:'desktop-port', type:'number', min:1, max:65535, required:!automatic,
           value:draft.port, onInput:event => change('port', event.currentTarget.value)})),
       h('label', {id:'desktop-user-field', hidden:!rdp}, '用户名',
         h('input', {id:'desktop-user', autocomplete:'off', spellcheck:false, required:rdp,
           value:draft.username, onInput:event => change('username', event.currentTarget.value)})),
-      h('label', {id:'desktop-password-field', hidden:usb}, '密码',
+      h('label', {id:'desktop-password-field', hidden:automatic}, '密码',
         h('input', {id:'desktop-password', type:'password', autocomplete:'new-password',
           placeholder:state.setup?.connection?.password_saved ? translate('已保存，留空保留') : '',
           value:draft.password, onInput:event => change('password', event.currentTarget.value)}))),
@@ -278,9 +299,16 @@ function editor(byId: (id: string) => HTMLElement, actions: Actions): Editor {
     draw();
   }
 
-  function fill(setup: Setup) {
-    state.setup = setup;
+  function fill(setup: Setup, networkHost?: string) {
+    // A live address is only a suggestion. Start a new draft without
+    // inheriting a previous image's password, pin or certificate exception.
+    state.setup = networkHost ? {...setup, connection:{allow_agent:setup.connection?.allow_agent}} : setup;
     state.draft = settings.fromSetup(setup);
+    if (networkHost) {
+      state.draft = {...settings.emptyDraft(), host:networkHost, policy:'system', allowAgent:state.draft.allowAgent};
+      state.candidates = [];
+      state.discovery = '';
+    }
     suggested = false;
     updateSuggestion();
     draw();
@@ -310,7 +338,7 @@ function editor(byId: (id: string) => HTMLElement, actions: Actions): Editor {
       edits++; draw();
     },
     isOpen: () => state.visible,
-    focus: () => byId(settings.isUsb(state.draft.protocol) ? 'desktop-protocol' : 'desktop-host').focus(),
+    focus: () => byId(settings.isAutomatic(state.draft.protocol) ? 'desktop-protocol' : 'desktop-host').focus(),
     setSession(available: boolean) { state.session = available; draw(); },
     busy(opening: boolean, detecting: boolean, saving: boolean) {
       state.opening = opening; state.detecting = detecting; state.saving = saving; draw();
@@ -318,7 +346,7 @@ function editor(byId: (id: string) => HTMLElement, actions: Actions): Editor {
     unpin() { change('policy', 'accept'); },
     discover(manual: boolean) {
       const draft = state.draft;
-      if (settings.isUsb(draft.protocol)) return null;
+      if (settings.isAutomatic(draft.protocol)) return null;
       const host = draft.host.trim(), generation = edits;
       const endpoint = manual && host ? {host, port:Number(draft.port), provider:draft.protocol} : {};
       return {endpoint, edited:() => edits !== generation};
@@ -367,7 +395,7 @@ export function mountControls(byId: (id: string) => HTMLElement, actions: Action
   function drawError() {
     recoveryRoot.hidden = !error?.recovery;
     render(error?.recovery ? h(DesktopRecovery, {state:error.recovery, actions}) : null, recoveryRoot);
-    errorRoot.hidden = !error;
+    errorRoot.hidden = !error?.details;
     render(h(DesktopError, {error, actions}), errorRoot);
   }
   function draw() {
@@ -383,6 +411,8 @@ export function mountControls(byId: (id: string) => HTMLElement, actions: Action
     hideLogin() { guideText = ''; drawGuide(); },
     clearComponent() { component = {...emptyComponent}; drawComponent(); },
     component(patch: Partial<ComponentState>) { Object.assign(component, patch); drawComponent(); },
+    canReconnectComponent: () => component.visible && component.reconnect,
+    recovery: () => error?.recovery,
     canReconnectWithoutPin: () => !!error?.canReconnectWithoutPin,
     error(value: ErrorDetails | null) { error = value; errorRoot.open = false; drawError(); },
   };

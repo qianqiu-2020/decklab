@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"decklab/mcp-gateway/internal/hostsetup"
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/stationcore"
@@ -288,6 +289,9 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 		}
 	} else if e = json.NewEncoder(os.Stdout).Encode(map[string]any{"port": cfg.LocalPort, "tools": len(c.Tools), "https": *cert != ""}); e != nil {
 		return e
+	}
+	if ready == nil && tlsConfig == nil {
+		defer hostsetup.PublishBrowser(*bind, cfg.LocalPort)()
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); h.Reconcile(ctx) }()

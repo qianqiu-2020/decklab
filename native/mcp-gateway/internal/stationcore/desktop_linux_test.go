@@ -238,60 +238,7 @@ func desktopRFB(t *testing.T) (int, <-chan []byte) {
 		}
 		defer c.Close()
 		c.SetDeadline(time.Now().Add(12 * time.Second))
-		in := bufio.NewReader(c)
-		exchange := func(data []byte, count int64) bool {
-			if _, e := c.Write(data); e != nil {
-				return false
-			}
-			_, e := io.CopyN(io.Discard, in, count)
-			return e == nil
-		}
-		header := make([]byte, 24)
-		header[1], header[3] = 4, 3
-		if !exchange([]byte("RFB 003.008\n"), 12) || !exchange([]byte{1, 1}, 1) || !exchange(make([]byte, 4), 1) || !exchange(header, 40) {
-			return
-		}
-		for {
-			kind, e := in.ReadByte()
-			if e != nil {
-				return
-			}
-			n := map[byte]int{3: 9, 4: 7, 5: 5, 6: 7}[kind]
-			if n == 0 {
-				return
-			}
-			msg := make([]byte, n+1)
-			msg[0] = kind
-			if _, e = io.ReadFull(in, msg[1:]); e != nil {
-				return
-			}
-			if kind == 3 {
-				if msg[1] == 1 {
-					continue
-				}
-				data := []byte{3, 0, 0, 0, 0, 0, 0, 2, 'A', 0xe9, 0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 3, 0, 0, 0, 0}
-				if _, e = c.Write(append(data, bytes.Repeat([]byte{56, 99, 255, 0}, 12)...)); e != nil {
-					return
-				}
-				continue
-			}
-			if kind == 6 {
-				size := binary.BigEndian.Uint32(msg[4:])
-				if size > 32768 {
-					return
-				}
-				body := make([]byte, size)
-				if _, e = io.ReadFull(in, body); e != nil {
-					return
-				}
-				msg = append(msg, body...)
-			}
-			select {
-			case events <- msg:
-			default:
-				return
-			}
-		}
+		serveDesktopRFB(c, c, events)
 	}()
 	t.Cleanup(func() {
 		listener.Close()
@@ -303,6 +250,63 @@ func desktopRFB(t *testing.T) (int, <-chan []byte) {
 	})
 	return listener.Addr().(*net.TCPAddr).Port, events
 }
+func serveDesktopRFB(input io.Reader, output io.Writer, events chan<- []byte) {
+	in := bufio.NewReader(input)
+	exchange := func(data []byte, count int64) bool {
+		if _, e := output.Write(data); e != nil {
+			return false
+		}
+		_, e := io.CopyN(io.Discard, in, count)
+		return e == nil
+	}
+	header := make([]byte, 24)
+	header[1], header[3] = 4, 3
+	if !exchange([]byte("RFB 003.008\n"), 12) || !exchange([]byte{1, 1}, 1) || !exchange(make([]byte, 4), 1) || !exchange(header, 40) {
+		return
+	}
+	for {
+		kind, e := in.ReadByte()
+		if e != nil {
+			return
+		}
+		n := map[byte]int{3: 9, 4: 7, 5: 5, 6: 7}[kind]
+		if n == 0 {
+			return
+		}
+		msg := make([]byte, n+1)
+		msg[0] = kind
+		if _, e = io.ReadFull(in, msg[1:]); e != nil {
+			return
+		}
+		if kind == 3 {
+			if msg[1] == 1 {
+				continue
+			}
+			data := []byte{3, 0, 0, 0, 0, 0, 0, 2, 'A', 0xe9, 0, 0, 0, 1, 0, 0, 0, 0, 0, 4, 0, 3, 0, 0, 0, 0}
+			if _, e = output.Write(append(data, bytes.Repeat([]byte{56, 99, 255, 0}, 12)...)); e != nil {
+				return
+			}
+			continue
+		}
+		if kind == 6 {
+			size := binary.BigEndian.Uint32(msg[4:])
+			if size > 32768 {
+				return
+			}
+			body := make([]byte, size)
+			if _, e = io.ReadFull(in, body); e != nil {
+				return
+			}
+			msg = append(msg, body...)
+		}
+		select {
+		case events <- msg:
+		default:
+			return
+		}
+	}
+}
+
 func openSynthetic(t *testing.T) (*apiFixture, object, <-chan []byte) {
 	return openSyntheticFor(t, "web")
 }

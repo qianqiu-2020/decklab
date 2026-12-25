@@ -818,7 +818,7 @@
     },
     {
       "name": "get_visual_case_run",
-      "description": "Read the original graphical run. Results may include video_comparison (frame IDs and timer readings) or volume_comparison (slider endpoints and any adjusted restore_drag). input_observations[].input_index identifies the original input when present. Check verdict and cleanup separately. For the reviewed TX-4931, check pinyin_input_confirmed=true on the run and all ten passing results TX-4931-1 through TX-4931-10 in order. Check the separate login independently. For K1 cross-project login, desktop and Pinyin, and K3 TX-4931, match released_lease.serial to the board and released_lease.id and generation to the original lease. Preserve older receipts.",
+      "description": "Read the original graphical run. Results may include video_comparison or music_comparison (adjacent frame IDs and timer readings). For reviewed music check player=target-and-pause-in-both and increasing elapsed previous_ms and current_ms. Volume results may include volume_comparison (slider endpoints and any adjusted restore_drag). input_observations[].input_index identifies the original input when present. Check verdict and cleanup separately. For the reviewed TX-4931, check pinyin_input_confirmed=true on the run and all ten passing results TX-4931-1 through TX-4931-10 in order. Check the separate login independently. For K1 cross-project login, desktop and Pinyin, and K3 TX-4931, match released_lease.serial to the board and released_lease.id and generation to the original lease. Preserve older receipts.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -881,7 +881,7 @@
     },
     {
       "name": "get_visual_case_replay",
-      "description": "Review a live or archived GUI case with the owner credential or a board grant. For replay_frame IDs including video_comparison.previous or current, set frame_id and omit recorded. For saved images set recorded=true and choose frame_id or before_input (1–4, position in input_observations, independent of input_index). Omit both selectors for the final image.",
+      "description": "Review a live or archived GUI case with the owner credential or a board grant. For replay_frame IDs including previous and current in video_comparison or music_comparison, set frame_id and omit recorded. For saved images set recorded=true and choose frame_id or before_input (1–4, position in input_observations, independent of input_index). Omit both selectors for the final image.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -3519,7 +3519,7 @@
     },
     {
       "name": "list_team_test_cases",
-      "description": "Search the TitanX catalogue by name. Owners, all-device and single-board maintainers and case authors can search without a device. Use get_team_test_case on each selected board before dispatch. For maintainers, view=plans returns assigned TitanX jobs and cases, including plans started outside DeckLab. Omit device for workstation scope or supply device and connection_id for one board. Follow has_more even on empty pages. started counts attempts, not passes.",
+      "description": "Search the TitanX catalogue by name. In view=cases, omit project on the first request. If project and projects are returned, keep the selected code when paging or choose another enabled code. The list includes general cases. This filter does not select the execution project. Owners, all-device and single-board maintainers and case authors can search without a device. Use get_team_test_case on each selected board before dispatch. For maintainers, view=plans returns assigned TitanX jobs and cases, including plans started outside DeckLab. Omit device for workstation scope or supply device and connection_id for one board. Follow has_more even on empty pages. started counts attempts, not passes.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -3536,6 +3536,11 @@
               "plans"
             ],
             "default": "cases"
+          },
+          "project": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$",
+            "description": "Enabled project code returned by view=cases. Omit for automatic selection or for legacy servers."
           },
           "plan_id": {
             "type": "string",

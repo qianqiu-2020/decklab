@@ -16,6 +16,7 @@ type pinyinStep struct {
 	session, serial, boot, provider, transport string
 	progress                                   pinyinProgress
 	inputs                                     []pinyinReceipt
+	editorControls                             map[string]Object
 }
 
 type pinyinReceipt struct {
@@ -30,7 +31,7 @@ type pinyinProgress struct {
 func (d *DesktopTurn) BindPinyinStep(parent *DesktopTurn, step int) error {
 	if step < 1 || step > 10 || parent == nil || !parent.reserved || parent.initialSetup || parent.openUnconfirmed || parent.InputUnconfirmed ||
 		d.SessionID == "" || d.SessionID != parent.SessionID || d.Serial == "" || d.Serial != parent.Serial ||
-		d.Mode != "interact" || !d.IncludeScreenshot || d.pinyin != nil || d.setup != nil || d.volume != nil || d.video != nil ||
+		d.Mode != "interact" || !d.IncludeScreenshot || d.pinyin != nil || d.setup != nil || d.volume != nil || d.playback != nil ||
 		d.frame != nil || d.Screenshot != nil || len(d.Events) != 0 || len(d.IntermediateScreenshots) != 0 || d.InputUnconfirmed || d.InputLimits != nil {
 		return fail(409, "无法核对拼音专项的原始会话和步骤")
 	}
@@ -39,6 +40,9 @@ func (d *DesktopTurn) BindPinyinStep(parent *DesktopTurn, step int) error {
 	d.InputLimits = Object{"press_desktop_key": 1}
 	switch step {
 	case 1:
+		// The first image can show the opposite Activities state. Keep it
+		// in the replay, but target only the current screen while launching.
+		d.CompareFirstInput = false
 		d.InputLimits = Object{"press_desktop_key": 14, "click_desktop": 1}
 	case 8:
 		d.InputLimits["click_desktop"] = 1

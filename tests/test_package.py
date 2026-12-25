@@ -34,6 +34,28 @@ def gateway_inventory(extracted):
 
 @unittest.skipUnless(Path('/bin/sh').is_file(), 'requires a POSIX shell')
 class LauncherTests(unittest.TestCase):
+    def test_first_desktop_install(self):
+        script = (ROOT / 'packaging/postinst').read_text()
+        setup = script[script.index('    setup_user='):script.index('    DECKLAB_SETUP_DESKTOP_USER=')]
+        # Test only desktop selection. Never call an installer, systemd or a browser.
+        setup = setup.replace('[ -d /run/systemd/system ]', '[ "$manager" = yes ]')
+        setup = setup.replace('[ -t 0 ]', '[ "$interactive" = yes ]')
+        setup = setup.replace('[ -t 1 ]', '[ "$console" = yes ]')
+        setup += '\nprintf %s "$setup_user"'
+        for expected, previous, options in [
+            ('operator', '', {}), ('operator', '', {'DISPLAY': '', 'WAYLAND_DISPLAY': 'wayland-0'}),
+            ('', '1.2.3', {}), ('', '', {'manager': 'no'}), ('', '', {'console': 'no'}), ('', '', {'interactive': 'no'}),
+            ('', '', {'SUDO_USER': ''}), ('', '', {'DISPLAY': ''}), ('', '', {'SSH_CLIENT': 'fixture'}),
+            ('', '', {'SSH_TTY': '/dev/pts/1'}), ('', '', {'SSH_CONNECTION': 'fixture'}),
+            ('', '', {'DEBIAN_FRONTEND': 'noninteractive'}), ('', '', {'SUDO_COMMAND': 'apt -y install test.deb'}),
+            ('', '', {'SUDO_COMMAND': 'apt --assume-yes install test.deb'}), ('', '', {'SUDO_COMMAND': 'apt-get -qqy install test.deb'}),
+        ]:
+            with self.subTest(previous=previous, options=options):
+                env = dict(SUDO_USER='operator', DISPLAY=':0', manager='yes', console='yes', interactive='yes')
+                result = subprocess.check_output(['/bin/sh', '-ec', setup, 'postinst', 'configure', previous],
+                                                 env={**env, **options}, text=True)
+                self.assertEqual(result, expected)
+
     def test_titanx_retire_only_old_helpers(self):
         old_path = 'decklab-titanx.path'
         old_enroll = 'decklab-titanx-enroll.service'
@@ -186,6 +208,7 @@ systemctl() {
         for complete, flash in ((False, False), (True, True), (False, True)):
             scripts = {}
             stage_launchers(lambda path, body, mode: scripts.update({path: body}), __version__, complete, flash)
+            self.assertIn('exec /usr/lib/decklab/decklab-mcp-gateway station-open "$@"', scripts['usr/bin/decklab-open'])
             self.assertNotIn('usr/bin/decklab-backend', scripts)
             self.assertNotIn('usr/bin/decklab-web-update', scripts)
             command = 'decklab-collector'
@@ -216,6 +239,15 @@ class PackageTests(unittest.TestCase):
         builder = mock.patch('tools.build_deb.build_gateway', side_effect=package_gateway_fixture)
         builder.start()
         self.addCleanup(builder.stop)
+
+    def assert_member_modes(self, root, members):
+        # Extraction runs as the owner, unlike the installed Web and collector.
+        for relative, mode in members.items():
+            with self.subTest(member=relative):
+                self.assertEqual((root / relative).lstat().st_mode & 0o777, mode, relative)
+                for parent in Path(relative).parents:
+                    if parent.parts:
+                        self.assertEqual((root / parent).lstat().st_mode & 0o777, 0o755, parent)
 
     def test_legacy_preinstall_uses_dpkg_inventory_even_when_channel_file_was_lost(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -324,6 +356,8 @@ class PackageTests(unittest.TestCase):
             for package, mode, embedded in ((complete, 'embedded', True), (station, 'separate', False)):
                 extracted = root / mode
                 subprocess.run(['dpkg-deb', '-x', package, extracted], check=True)
+                self.assert_member_modes(extracted, {'usr/lib/decklab/update-channel.json': 0o644,
+                                                     'usr/lib/decklab/flash-loaders/manifest.json': 0o644})
                 code = extracted / 'usr/lib/decklab'
                 info = json.loads((code / 'installation.json').read_text())
                 self.assertEqual((info['titanx_delivery'], info['titanx_worker']), (mode, embedded))
@@ -337,6 +371,9 @@ class PackageTests(unittest.TestCase):
                 dependencies = subprocess.check_output(['dpkg-deb', '-f', package, 'Depends'], text=True)
                 self.assertEqual('adb' in {item.strip() for item in dependencies.split(',')}, embedded)
             inspect_linux_titanx(addon, version, 'internal')
+            subprocess.run(['dpkg-deb', '-x', addon, root / 'titanx-only'], check=True)
+            self.assert_member_modes(root / 'titanx-only', {'usr/libexec/decklab/titanx/edge': 0o755,
+                                                           'lib/systemd/system/decklab-titanx.service': 0o644})
             with self.assertRaisesRegex(ValueError, 'requires an internal station'):
                 inspect_linux_titanx(addon, version, 'community')
             dependencies = subprocess.check_output(['dpkg-deb', '-f', addon, 'Depends'], text=True)
@@ -470,6 +507,9 @@ class PackageTests(unittest.TestCase):
             dependencies = subprocess.check_output(['dpkg-deb', '-f', addon, 'Depends'], text=True)
             self.assertIn(f'decklab-station-community (= {__version__})', dependencies)
             subprocess.run(['dpkg-deb', '-x', addon, base], check=True)
+            self.assert_member_modes(base, {'usr/lib/decklab/desktop-worker/' + worker.EXECUTABLE: 0o755,
+                                            'usr/lib/decklab/desktop-worker/' + desktop_sdk.RESOURCE_PATH +
+                                            '/runtime-manifest.json': 0o644})
             self.assertEqual(worker.verify(code / 'desktop-worker', 'linux-amd64'),
                              worker.verify(runtime, 'linux-amd64'))
 
@@ -486,9 +526,18 @@ class PackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             runtime = self.prepare_runtime_fixture(root)
+            self.terminal.chmod(0o700)
+            (self.terminal / 'source.json').chmod(0o600)
 
             def private_assets(source, target):
                 copy_assets(source, target)
+                stage = target.parents[2]
+                for name in ('usr/bin', 'usr/share/applications', 'usr/share/icons/hicolor/scalable/apps',
+                             'lib/systemd/system', 'etc/decklab'):
+                    (stage / name).mkdir(parents=True, exist_ok=True)
+                    (stage / name).chmod(0o700)
+                (target / 'private').mkdir(mode=0o700)
+                (target / 'private/fixture').touch(mode=0o600)
                 for name in ('index.html', 'static/app.css', 'static/app.js', 'static/board-tests.js', 'vendor/xterm.js'):
                     (target / name).chmod(0o600)
                 for directory in (target, target / 'static', target / 'vendor/ace'):
@@ -501,6 +550,19 @@ class PackageTests(unittest.TestCase):
             subprocess.run(['dpkg-deb', '--extract', package, extracted], check=True)
             code = extracted / 'usr/lib/decklab'
             verify_linux_browser_access(extracted)
+            self.assert_member_modes(extracted, {
+                'usr/bin/decklab-open': 0o755, 'usr/bin/decklab-web': 0o755, 'usr/bin/decklab-collector': 0o755,
+                'usr/share/applications/decklab.desktop': 0o644, 'usr/share/icons/hicolor/scalable/apps/decklab.svg': 0o644,
+                'lib/systemd/system/decklab.service': 0o644, 'usr/lib/decklab/decklab-mcp-gateway': 0o755,
+                'usr/lib/decklab/mcp-catalog.json': 0o644, 'usr/lib/decklab/release-edition.txt': 0o644,
+                'usr/lib/decklab/ramboot/ramboot-root.sh': 0o644, 'usr/lib/decklab/terminal-worker/source.json': 0o644,
+                'usr/lib/decklab/terminal-worker/decklab-terminal-worker': 0o755,
+                'usr/share/doc/decklab/operations/install-linux.md': 0o644,
+                'etc/decklab/decklab.env': 0o640, 'etc/sudoers.d/decklab-rescue': 0o440,
+            })
+            self.assertEqual((code / 'private').stat().st_mode & 0o777, 0o700)
+            self.assertEqual((code / 'private/fixture').stat().st_mode & 0o777, 0o600)
+            self.assertEqual((self.terminal / 'source.json').stat().st_mode & 0o777, 0o600)
             for name, mode in (('static/app.css', 0o644), ('static/app.js', 0o644), ('static/board-tests.js', 0o644),
                                ('static', 0o755), ('vendor/ace', 0o755)):
                 with self.subTest(name=name):
@@ -1033,9 +1095,16 @@ invoke() {
                 self.assertIn((ROOT / 'tools' / (script + '.py')).read_text().rstrip(), example.read_text())
             self.assertTrue((code / 'vendor/terminal/headless-LICENSE').is_file())
             self.assertTrue((extracted / 'usr/share/doc/decklab/examples/profiles.json').is_file())
+            desktop = extracted / 'usr/share/applications/decklab.desktop'
+            self.assertIn('Exec=/usr/bin/decklab-open', desktop.read_text().splitlines())
+            self.assertIn('Icon=decklab', desktop.read_text().splitlines())
+            self.assertEqual((extracted / 'usr/share/icons/hicolor/scalable/apps/decklab.svg').read_bytes(),
+                             (ROOT / 'static/decklab.svg').read_bytes())
+            if shutil.which('desktop-file-validate'):
+                subprocess.run(['desktop-file-validate', desktop], check=True)
             for command, subcommand in {'decklab-demo': 'demo', 'decklabctl': 'station-cli',
                                         'decklab-admin': 'station-admin', 'decklab-collector': 'station-collector',
-                                        'decklab-web': 'station-web',
+                                        'decklab-web': 'station-web', 'decklab-open': 'station-open',
                                         'decklab-control': 'station-agent', 'decklab-access': 'station-access',
                                         'decklab-update': 'update'}.items():
                 launcher = extracted / 'usr/bin' / command
@@ -1054,7 +1123,9 @@ invoke() {
             self.assertIn('RuntimeDirectory=decklab', collector_unit)
             self.assertIn('KillMode=mixed', collector_unit)
             self.assertIn('TimeoutStopSec=20', collector_unit)
-            self.assertNotIn('RuntimeDirectory=decklab', control_unit)
+            self.assertNotIn('RuntimeDirectory=decklab', control_unit.splitlines())
+            self.assertIn('RuntimeDirectory=decklab-web', control_unit.splitlines())
+            self.assertIn('RuntimeDirectoryMode=0755', control_unit.splitlines())
             self.assertIn('UMask=0007', collector_unit)
             self.assertIn('UMask=0007', control_unit)
             self.assertIn('Wants=decklab-agent-runner.service', control_unit)

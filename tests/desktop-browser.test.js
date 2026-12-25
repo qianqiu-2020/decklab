@@ -46,12 +46,14 @@ window.fetch = async (url, options) => {
   if (desktopOpen && fixture.loseOpenReply) {
     fixture.loseOpenReply = false;
     fixture.previousSession = {id:fixture.sessionId, serial:body.serial, actor:'web',
-      client_id:body.client_id, connection_id:body.connection_id};
+      client_id:body.client_id, connection_id:body.connection_id,auto_detect:body.auto_detect,
+      auto_usb:body.auto_usb,identified_via:fixture.via};
     throw new Error('fixture lost desktop open acknowledgment');
   }
   if (desktopOpen && fixture.openError)
-    return {ok:false, status:fixture.openError==='desktop-network-failed'?502:409,
-      json:async()=>({code:fixture.openError, error:'fixture open error',login_stage:fixture.loginStage})};
+    return {ok:false, status:fixture.openStatus || (fixture.openError==='desktop-network-failed'?502:409),
+      json:async()=>({code:fixture.openError === 'revision-conflict' ? undefined : fixture.openError, error:fixture.errorMessage || 'fixture open error',
+        login_stage:fixture.loginStage,serial_hosts:fixture.serialHosts,saved_entry:fixture.savedEntry})};
   if (url === '/api/components/desktop') {
     fixture.componentReads=(fixture.componentReads || 0)+1;
     if (fixture.holdComponent) await new Promise(resolve => {fixture.resumeComponent=resolve;});
@@ -65,10 +67,11 @@ window.fetch = async (url, options) => {
     return {ok:true,json:async()=>({update_install_failure:{version:'1.2.3',component:'titanx',error:'unrelated failure'}})};
   }
   if (url === '/api/components/desktop/install') return {ok:true,json:async()=>({state:'installed'})};
-  const setup = () => ({revision:'fixture-revision',connection:fixture.connection,quick_connect:fixture.quick,usb_recovery:fixture.usbRecovery,hosts:['10.0.0.88'],os_family:fixture.osFamily,suggested_user:fixture.osFamily?'':'user'});
+  const setup = () => ({revision:fixture.revision || 'fixture-revision',connection:fixture.connection,quick_connect:fixture.quick,usb_recovery:fixture.usbRecovery,auto_detect:fixture.automatic,hosts:['10.0.0.88'],os_family:fixture.osFamily,suggested_user:fixture.osFamily?'':'user'});
   let data = url.startsWith('/api/desktop/sessions') ? {supported: fixture.configured,
     sessions:fixture.previousSession ? [fixture.previousSession] : [], setup:setup()} :
-    desktopOpen ? {session: {id:fixture.sessionId, serial:fixture.board.serial}} : {ok: true};
+    desktopOpen ? {session: {id:fixture.sessionId, serial:fixture.board.serial,auto_detect:body.auto_detect,
+      auto_usb:body.auto_usb,identified_via:fixture.via,login_stage:fixture.stage}} : {ok: true};
   if (url.startsWith('/api/desktop/sessions?') && fixture.holdSettings) {
     await new Promise(finish => (fixture.settingsReads ||= []).push({url, finish, signal:options.signal}));
   }
@@ -165,7 +168,7 @@ class Stream {
     this.serial = fixture.board.serial; this.sid = new URL(url, location.href).searchParams.get('sid'); fixture.sockets.push(this);
     setTimeout(() => { this.readyState = 1; this.onopen(); this.server({type: 'ready', view_only:fixture.viewOnly === true,
       session: {id:this.sid, serial:this.serial, provider:fixture.detectedProvider || fixture.connection.provider,
-        transport:fixture.connection.transport || 'network'}, capabilities: {text:true,clipboard:{read:true,write:true,encoding:'utf-8'}}});
+        transport:fixture.transport || fixture.connection.transport || 'network'}, capabilities: {text:true,clipboard:{read:true,write:true,encoding:'utf-8'}}});
       this.frame(true); this.timer = setInterval(() => this.frame(false), 80); }, 10);
   }
   server(message) { if (this.readyState === 1) this.onmessage({data: JSON.stringify(message)}); }
@@ -205,6 +208,7 @@ class Stream {
 fixture.desktop = DeckLabDesktop.create({byId: $, fetch: window.fetch, clientId: 'fixture-page',
   copyText: DeckLabUI.copyText, isOwner: () => fixture.owner !== false, canPreview: () => true,
   showSerial: () => { fixture.serialSelected = true; },
+  showSSH: () => { fixture.sshSelected = true; },
   getView: () => controller.current, websocketFactory: (url, protocol) => new Stream(url, protocol)});
 fixture.desktop.refresh(controller.current);
 fixture.ready = true;
@@ -261,6 +265,129 @@ let chrome, ws;
   await rpc('Emulation.setDeviceMetricsOverride', {width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false});
   await until('window.fixture && fixture.ready && !document.getElementById("b-desktop").hidden', 'fixture startup');
   assert.equal(requests.includes(markdownRoute), false, 'startup does not download the assistant renderer');
+  if (process.argv.includes('--auto-detect-only')) {
+    await evaluate(`fixture.configured=false; fixture.quick=true; fixture.automatic=true;
+      fixture.openError='desktop-ssh-required'; fixture.serialHosts=['192.0.2.47'];
+      fixture.errorMessage='已通过串口确认板卡。请先在 SSH 设置配置免密登录或保存本板账号';
+      $('b-desktop').click(); $('b-desktop').click()`);
+    await until(`$('desktop-open-ssh')?.offsetWidth && $('desktop-open-network')?.offsetWidth`, 'serial to SSH recovery');
+    assert.deepEqual(await evaluate("fixture.posts.map(x => x.body)"),[{serial:'FIXTURE-SN',key:'fixture',client_id:'fixture-page',
+      connection_id:'fixture-board-link',auto_detect:true,revision:'fixture-revision'}]);
+    for (const width of [390, 1200]) {
+      await rpc('Emulation.setDeviceMetricsOverride', {width,height:760,deviceScaleFactor:1,mobile:false});
+      await until(`['desktop-open-ssh','desktop-open-network','desktop-open-serial'].every(id => {
+        const box=$(id).getBoundingClientRect();
+        return box.width>0 && box.left>=0 && box.right<=innerWidth && box.bottom<=innerHeight;
+      })`, 'visible retry choices');
+      const shot = await rpc('Page.captureScreenshot',{format:'png'});
+      fs.writeFileSync(path.join(output,'desktop-recovery-serial-'+width+'.png'),Buffer.from(shot.data,'base64'));
+    }
+    await evaluate(`$('desktop-open-ssh').click()`);
+    await until(`fixture.sshSelected && $('desktop-panel').hidden`, 'go to board SSH');
+    await evaluate(`$('b-desktop').click()`);
+    await until(`$('desktop-open-network')?.offsetWidth`, 'manual recovery');
+    await evaluate(`$('desktop-open-network').click()`);
+    await until(`$('desktop-host').value==='192.0.2.47' && $('desktop-host').offsetWidth`, 'current network host');
+    assert.equal(await evaluate("$('desktop-password').value"),'');
+    await evaluate(`$('desktop-protocol').value='auto'; $('desktop-protocol').dispatchEvent(new Event('change',{bubbles:true}))`);
+    await until(`$('desktop-stock-help').textContent.includes('SSH') && !$('desktop-host').offsetWidth && !$('desktop-password').offsetWidth`,
+      'combined desktop option');
+    const shot=await rpc('Page.captureScreenshot',{format:'png'});
+    fs.writeFileSync(path.join(output,'desktop-combined.png'),Buffer.from(shot.data,'base64'));
+    await evaluate(`fixture.openError=null; fixture.detectedProvider='rdp'; fixture.via='serial-ssh';
+      fixture.transport='network'; $('desktop-save-connect').click()`);
+    await until(`fixture.sockets.length===1`, 'auto mode saved and opened');
+    const calls=await evaluate("fixture.posts.slice(-2)");
+    assert.equal(calls[0].body.transport,'auto');
+    assert.equal(calls[0].body.connection_id,'fixture-board-link');
+    assert.ok(!('password' in calls[0].body) && !('host' in calls[0].body));
+    assert.equal(calls[1].body.auto_detect,true);
+
+    const reloadDesktop = async () => {
+      await evaluate('fixture.ready=false');
+      await rpc('Page.reload');
+      await until('window.fixture?.ready && !fixture.posts.length', 'reloaded desktop');
+    };
+    const savedRDP = `fixture.quick=true; fixture.automatic=true; fixture.usbRecovery=true;
+      fixture.connection={provider:'rdp',transport:'network',host:'192.0.2.21',port:3389,username:'rdp',password_saved:true};`;
+    await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:760,deviceScaleFactor:1,mobile:false});
+    await reloadDesktop();
+    await evaluate(`fixture.quick=true; fixture.automatic=true; fixture.usbRecovery=true;
+      fixture.connection={provider:'rdp',transport:'usb'};
+      fixture.openError='desktop-usb-unavailable'; fixture.loginStage='login'; $('b-desktop').click()`);
+    await until(`$('desktop-auto-detect')?.offsetWidth && $('desktop-recovery-title').textContent.includes('USB ADB')`,
+      'USB reached the login screen but could not verify the desktop entry');
+    await evaluate(`fixture.openError='desktop-ssh-required'; $('desktop-auto-detect').click()`);
+    await until(`$('desktop-open-ssh')?.offsetWidth`, 'explicit serial fallback prompts for SSH');
+    await evaluate(`$('desktop-open-ssh').click()`);
+    await until(`fixture.sshSelected && $('b-desktop').textContent.includes('继续自动识别桌面')`, 'same board can resume from SSH');
+    assert.equal(await evaluate('fixture.posts.length'),2);
+    const resumeButton = await evaluate(`(() => { const b=$('b-desktop').getBoundingClientRect();
+      return {width:b.width, left:b.left, right:b.right, viewport:innerWidth}; })()`);
+    assert.ok(resumeButton.width>0 && resumeButton.left>=0 && resumeButton.right<=resumeButton.viewport,JSON.stringify(resumeButton));
+    const resumeShot = await rpc('Page.captureScreenshot',{format:'png'});
+    fs.writeFileSync(path.join(output,'desktop-resume-ssh-390.png'),Buffer.from(resumeShot.data,'base64'));
+    await evaluate(`fixture.openError=null; fixture.via='serial-ssh'; fixture.transport='network';
+      $('b-desktop').click(); $('b-desktop').click()`);
+    await until(`fixture.sockets.length===1 && fixture.sent.some(m=>m.type==='observed')`, 'SSH return shows a live desktop');
+    assert.deepEqual(await evaluate(`fixture.posts.map(p => [p.url,!!p.body.auto_detect])`),
+      [['/api/desktop/quick-open',false],['/api/desktop/quick-open',true],['/api/desktop/quick-open',true]]);
+    await evaluate(`fixture.revision='fixture-updated'; fixture.openError='revision-conflict';
+      fixture.connection={provider:'rdp',transport:'auto'}; $('desktop-refresh').click()`);
+    await until(`$('desktop-overlay').textContent.includes('核对当前桌面设置')`, 'stale desktop settings require a fresh click');
+    assert.equal(await evaluate('fixture.posts.length'),5);
+    assert.equal(await evaluate('fixture.posts.at(-1).body.revision'),'fixture-revision');
+    await evaluate(`fixture.openError=null; $('desktop-refresh').click()`);
+    await until('fixture.sockets.length===2', 'reconnect uses the new revision');
+    assert.equal(await evaluate('fixture.posts.at(-1).body.revision'),'fixture-updated');
+
+    await reloadDesktop();
+    await evaluate(savedRDP + `fixture.stage='initial'; $('b-desktop').click()`);
+    await until(`fixture.sent.some(m=>m.type==='observed')`, 'manual RDP setup reached the first frame');
+    await evaluate(`fixture.sockets[0].close()`);
+    await until(`$('desktop-overlay').textContent.includes('重新连接画面')`, 'network setup must not retry credentials in the background');
+    assert.equal(await evaluate('fixture.posts.length'),1);
+    await reloadDesktop();
+    await evaluate(savedRDP + `fixture.openError='desktop-authentication-failed'; fixture.openStatus=502;
+      fixture.savedEntry=true; fixture.loginStage='usb-unavailable'; $('b-desktop').click()`);
+    await until(`$('desktop-auto-detect')?.offsetWidth && $('desktop-retry-saved')?.offsetWidth`, 'saved entry refusal via quick-open');
+    assert.equal(await evaluate('fixture.posts.length'),1);
+    assert.equal(await evaluate('fixture.posts[0].url'),'/api/desktop/quick-open');
+    assert.ok(await evaluate(`!fixture.posts[0].body.auto_detect && !$('desktop-auto-usb')`));
+    await until(`['desktop-auto-detect','desktop-retry-saved','desktop-open-serial'].every(id=>{
+      const box=$(id).getBoundingClientRect(); return box.width>0 && box.left>=0 && box.right<=innerWidth && box.bottom<=innerHeight;
+    })`, 'saved entry recovery controls fit the phone viewport');
+    const recoveryShot = await rpc('Page.captureScreenshot',{format:'png'});
+    fs.writeFileSync(path.join(output,'desktop-saved-recovery-390.png'),Buffer.from(recoveryShot.data,'base64'));
+    await reloadDesktop();
+    await evaluate(savedRDP + `fixture.localInstall=true; fixture.openError='desktop-component-missing'; $('b-desktop').click()`);
+    await until(`$('desktop-auto-detect')?.offsetWidth`, 'rejection remembered after reload');
+    assert.equal(await evaluate('fixture.posts.length'),0,'refresh never retries the old credentials');
+    await evaluate(`$('desktop-auto-detect').click()`);
+    await until(`$('desktop-component-install').offsetWidth`, 'component install offered on a temporary automatic connection');
+    await evaluate(`$('desktop-component-install').click(); $('desktop-component-install').click()`);
+    await until(`$('desktop-component-reconnect').offsetWidth`, 'wait for the user to reconnect');
+    assert.deepEqual(await evaluate('fixture.posts.map(p=>p.url)'),['/api/desktop/quick-open','/api/components/desktop/install']);
+    await evaluate(`fixture.openError='desktop-busy'; fixture.openStatus=423;
+      fixture.previousSession={id:'previous-desktop',client_id:'another-page'}; fixture.holdClose=true;
+      $('desktop-component-reconnect').click(); $('desktop-component-reconnect').click()`);
+    await until(`$('desktop-replace').offsetWidth`, 'previous desktop still needs confirmation');
+    await evaluate(`window.confirm=()=>true; $('desktop-replace').click(); $('desktop-replace').click()`);
+    await until('fixture.closes?.length===1', 'one confirmed close');
+    await evaluate(`fixture.openError=null; fixture.previousSession=null; fixture.loseOpenReply=true;
+      fixture.via='serial-ssh'; fixture.transport='network'; fixture.detectedProvider='rdp'; fixture.closes[0]()`);
+    await until('fixture.sockets.length===1 && fixture.sent.some(m=>m.type==="observed")', 'recover the existing session after a lost reply');
+    const attempts = await evaluate('fixture.posts');
+    assert.deepEqual(attempts.map(p=>p.url),['/api/desktop/quick-open','/api/components/desktop/install',
+      '/api/desktop/quick-open','/api/desktop/close','/api/desktop/quick-open']);
+    assert.equal(attempts[0].body.auto_detect,true);
+    assert.deepEqual(attempts[2].body,attempts[0].body);
+    assert.deepEqual(attempts[4].body,attempts[0].body);
+    assert.equal(attempts[3].body.sid,'previous-desktop');
+    assert.deepEqual(errors,[]);
+    console.log('Desktop auto detection, SSH settings, narrow recovery, saved refusal, refresh, component, takeover and lost reply passed');
+    return;
+  }
   if (process.argv.includes('--controls-only')) {
     await evaluate(`fixture.configured=false; fixture.discovered=[];
       fixture.connection={provider:'rdp',host:'192.0.2.10',port:3389,username:'rdp',password_saved:true};
@@ -362,14 +489,28 @@ let chrome, ws;
     assert.deepEqual(errors, []);
     return;
   }
-  await evaluate(`fixture.usbRecovery=true; fixture.quick=true; fixture.connection={provider:'rdp',transport:'network'};
+  await evaluate(`fixture.usbRecovery=true; fixture.quick=false; fixture.connection={provider:'rdp',transport:'network'};
+    fixture.openError='desktop-authentication-failed'; $('b-desktop').click()`);
+  await until(`!$('desktop-recovery').hidden && !!$('desktop-retry-saved')`, 'saved RDP authentication recovery');
+  assert.ok(await evaluate(`$('desktop-recovery').textContent.includes('Linux') && !$('desktop-settings').hidden &&
+    $('desktop-screen').hidden && !$('desktop-error').hidden && !!$('desktop-auto-usb')`));
+  const rejectedPosts = await evaluate('fixture.posts.length');
+  const authShot = await rpc('Page.captureScreenshot', {format:'png'});
+  fs.writeFileSync(path.join(output,'desktop-rdp-login.png'), Buffer.from(authShot.data,'base64'));
+  await evaluate(`$('desktop-close').click(); $('b-desktop').click()`);
+  await until(`!$('desktop-recovery').hidden && $('desktop-error').hidden`, 'remember rejection without inventing a new error');
+  assert.equal(await evaluate('fixture.posts.length'), rejectedPosts);
+  await evaluate(`$('desktop-retry-saved').click()`);
+  await until(`!$('desktop-recovery').hidden && !$('desktop-error').hidden`, 'explicit retry of saved RDP');
+  assert.equal(await evaluate('fixture.posts.length'), rejectedPosts + 1);
+  await evaluate(`$('desktop-close').click(); fixture.usbRecovery=true; fixture.quick=true; fixture.connection={provider:'rdp',transport:'network'};
     fixture.openError='desktop-network-failed'; fixture.loginStage='lxqt-initial'; $('b-desktop').click()`);
   await until(`!$('desktop-recovery').hidden && !!$('desktop-auto-usb')`, 'USB recovery after network failure');
   assert.ok(await evaluate(`$('desktop-recovery').textContent.includes('通过 USB 自动连接') && $('desktop-login-guide').hidden`));
   const recoveryShot = await rpc('Page.captureScreenshot', {format:'png'});
   fs.writeFileSync(path.join(output,'desktop-recovery-usb.png'), Buffer.from(recoveryShot.data,'base64'));
   await evaluate(`fixture.loginStage='lxqt-not-installed'; fixture.openError='desktop-network-failed';
-    $('desktop-close').click(); fixture.quick=false; fixture.connection={provider:'rdp'}; $('b-desktop').click()`);
+    $('desktop-close').click(); fixture.quick=false; fixture.connection={provider:'vnc'}; $('b-desktop').click()`);
   await until(`!$('desktop-recovery').hidden && $('desktop-recovery').textContent.includes('Minimal')`, 'minimal image guidance');
   assert.ok(await evaluate(`!$('desktop-auto-usb') && $('desktop-screen').hidden && $('desktop-input-tools').hidden`));
   await rpc('Emulation.setDeviceMetricsOverride', {width:390, height:780, deviceScaleFactor:1, mobile:false});

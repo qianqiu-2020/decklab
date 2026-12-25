@@ -2,7 +2,7 @@ import {isPinyin, pinyinLabel} from './pinyin';
 import type {VisualInputPolicy} from './visual-input';
 import type {VisualDefinition} from './team-catalogue';
 import {Steps} from './case-components';
-import {dragCoordinates, stepFrame, TraceRows, type ReplayInput, type ReplayStep, type VideoComparison} from '../device-agent/turn-trace';
+import {dragCoordinates, hasPlaybackPair, stepFrame, TraceRows, type PlaybackComparison, type ReplayInput, type ReplayStep} from '../device-agent/turn-trace';
 
 const {h, Fragment, Component} = window.preact;
 const verdicts: Record<string, string> = {PASS:'通过', FAIL:'失败', INCONCLUSIVE:'无结论'};
@@ -103,7 +103,8 @@ interface VisualResult {
   screenshot?: {id?: string} | true;
   input_observations?: {frame?: {id?: string}; input_index?: number}[];
   desktop_connection?: {provider: string; transport?: string};
-  video_comparison?: VideoComparison;
+  video_comparison?: PlaybackComparison;
+  music_comparison?: PlaybackComparison;
   volume_comparison?: {
     before_input:number; initial_x:number; lower_x:number; current_x:number; restored:boolean;
     restore_drag?: {requested:ReplayInput; actual:ReplayInput};
@@ -163,14 +164,29 @@ export function syncHistory(rows: VisualHistory[], run?: VisualRun) {
   }
 }
 
-function videoEvidence(runId: string, caseId: string, video: VideoComparison) {
-  const frame = (ref: VideoComparison['current'], ms?: number) => {
-    const params = new URLSearchParams({run_id:runId, case_id:caseId, frame_id:ref.replay_frame, format:'png'});
-    return h('a', {href:'/api/visual-case-replay?' + params, target:'_blank', rel:'noopener', title:ref.replay_frame},
-      '#', ref.index, ' · ', ms === undefined ? '无计时读数' : (ms / 1000).toFixed(3) + ' s');
+function playbackEvidence(runId: string, caseId: string, pair: PlaybackComparison, kind: 'video' | 'music') {
+  const music = kind === 'music';
+  const label = music ? '音乐播放对照' : '视频画面对照';
+  if (!hasPlaybackPair(pair)) return h('p', null, h('strong', null, label), ' · ', '对照截图记录不完整');
+  // GNOME Music shows elapsed m:ss. Never round a fractional reading to a
+  // different second or substitute the time between captures.
+  const reading = (ms?: number) => {
+    if (typeof ms !== 'number' || !Number.isSafeInteger(ms) || ms < 0 ||
+      music && (pair.reported !== true || ms % 1000 !== 0)) return '无计时读数';
+    return music ? Math.floor(ms / 60000) + ':' + String(ms / 1000 % 60).padStart(2, '0') : (ms / 1000).toFixed(3) + ' s';
   };
-  return h('p', null, h('strong', null, '视频画面对照'), ' · ',
-    frame(video.previous, video.previous_ms), ' → ', frame(video.current, video.current_ms));
+  const frame = (ref: PlaybackComparison['current'], ms?: number) => {
+    const params = new URLSearchParams({run_id:runId, case_id:caseId, frame_id:ref.replay_frame, format:'png'});
+    return h('a', {class:'playback-frame', href:'/api/visual-case-replay?' + params, target:'_blank', rel:'noopener', title:ref.replay_frame},
+      music && '原图 ', '#', ref.index, ' · ', reading(ms));
+  };
+  const player = pair.reported !== true ? '未收到播放状态报告'
+    : pair.player === 'target-and-pause-in-both' ? '两张图均显示指定曲名和暂停按钮'
+    : pair.player === 'other' ? '曲名或播放状态不符' : '无法确认曲名或播放状态';
+  return h('p', null, h('strong', null, label), ' · ',
+    frame(pair.previous, pair.previous_ms), ' → ', frame(pair.current, pair.current_ms),
+    pair.same_image && h(Fragment, null, ' · ', '两张截图相同'),
+    music && h(Fragment, null, h('br', null), player));
 }
 
 function caseScreenshots(runId: string, caseId: string, result?: VisualResult) {
@@ -276,7 +292,8 @@ export class VisualResults extends Component<VisualResultsProps & import('preact
           volume.restored ? '已恢复原位' : '未精确恢复', ' · ', '第 ' + lowerInput + ' 次输入前为调低画面'),
         restore && h('p', null, '请求拖动', ' ', dragCoordinates(restore.requested), h('br', null),
           '实际拖动', ' ', dragCoordinates(restore.actual)),
-        row?.video_comparison && videoEvidence(run.run_id, item.id, row.video_comparison),
+        row?.video_comparison && playbackEvidence(run.run_id, item.id, row.video_comparison, 'video'),
+        row?.music_comparison && playbackEvidence(run.run_id, item.id, row.music_comparison, 'music'),
         provider && h('p', null, [provider.toUpperCase(),
           transport === 'usb' ? 'USB' : transport === 'network' ? '网络' : ''].filter(Boolean).join(' · ')),
         live && h('section', {'aria-label':'实时步骤'},

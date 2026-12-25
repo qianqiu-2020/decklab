@@ -87,3 +87,52 @@ func TestTerminalParserExitIsIsolated(t *testing.T) {
 	first.Close()
 	second.Close()
 }
+
+func TestSerialGrubHistorySurvivesRejoin(t *testing.T) {
+	engine := installed(t)
+	screen := engine.Screen("serial", 80, 24, 8192)
+	const menu = "OpenSBI\r\n\x1b[2J\x1b[2;10HGNU GRUB  version 2.12\x1b[5;2H|*Desktop\x1b[48;2HBoot in 0s"
+	const clear = "\x1b[2J\x1b[H\x1b[2JLoading Linux ...\r\n"
+	const kernel = "[    0.000000] Booting Linux on hartid 0\r\n"
+	var off int64
+	feed := func(chunk string) {
+		off += int64(len(chunk))
+		if replies := screen.Feed([]byte(chunk), off, true); len(replies) != 0 {
+			t.Fatalf("unexpected input: %q", replies)
+		}
+	}
+	feed(menu)
+	feed(clear)
+	rejoin := func() {
+		saved := screen.Close()
+		screen = engine.Screen("serial", 80, 24, 8192)
+		if pos, ok := screen.Restore(saved); !ok || pos != off {
+			t.Fatalf("screen restore at %d, expected %d", pos, off)
+		}
+	}
+	rejoin()
+	prev, rev := off, number(screen.Metadata(), "revision")
+	feed(kernel)
+	check := func(pos, revision int64) {
+		t.Helper()
+		view := screen.Present(Object{}, pos, revision, true)
+		snap, ok := view["terminal_snapshot"].(Object)
+		if !ok || view["off"] != off || snap["phase"] != "text" || view["data_b64"] != "" {
+			t.Fatal("expected a single kernel snapshot with the unchanged UART offset")
+		}
+		data, err := base64.StdEncoding.DecodeString(snap["data"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"OpenSBI", "GNU GRUB", "*Desktop", "Boot in 0s", "Loading Linux", "Booting Linux"} {
+			if bytes.Count(data, []byte(want)) != 1 {
+				t.Fatalf("missing or repeated %q in restored view", want)
+			}
+		}
+	}
+	check(prev, rev) // an attached viewer crossing the kernel transition
+	check(0, 0)      // another viewer joining after it
+	rejoin()
+	check(0, 0)
+	screen.Close()
+}

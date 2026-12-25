@@ -43,6 +43,13 @@ func TestDefinitionGrantNativeMCP(t *testing.T) {
 			if !stationaccess.CaseRequest(r.URL.Query(), nil) {
 				t.Error("invalid view")
 			}
+			if project := r.URL.Query().Get("project"); project != "" {
+				if r.URL.Query().Get("view") != "cases" || project != "K3" {
+					t.Error("unexpected project", project)
+				}
+				json.NewEncoder(w).Encode(object{"ok": true, "project": project, "projects": []object{{"code": project, "name": "Example"}}})
+				return
+			}
 			json.NewEncoder(w).Encode(object{"ok": true, "name": "fixture"})
 			return
 		}
@@ -79,6 +86,11 @@ func TestDefinitionGrantNativeMCP(t *testing.T) {
 	}
 	read := "get_team_test_case_authoring"
 	invoke(token, "list_team_test_cases", object{"name": "fixture"}, true)
+	if result := invoke(token, "list_team_test_cases", object{"name": "fixture", "project": "K3"}, true); !strings.Contains(result, "K3") {
+		t.Fatal("missing project")
+	}
+	invoke(token, "list_team_test_cases", object{"project": "bad code"}, false)
+	invoke(token, "list_team_test_cases", object{"view": "plans", "project": "K3"}, false)
 	invoke(token, read, object{"view": "options"}, true)
 	invoke(token, read, object{"view": "case", "case_code": "TEST_0001"}, true)
 	invoke(token, read, object{"view": "guide"}, true)
@@ -102,7 +114,7 @@ func TestDefinitionGrantNativeMCP(t *testing.T) {
 			t.Errorf("unexpected %d at %s", w.Code, path)
 		}
 	}
-	if reads.Load() != 4 || writes.Load() != 1 {
+	if reads.Load() != 5 || writes.Load() != 1 {
 		t.Errorf("unexpected calls %d/%d", reads.Load(), writes.Load())
 	}
 	if _, err := store.Revoke(t.Context(), g.ID, false, nil); err != nil {

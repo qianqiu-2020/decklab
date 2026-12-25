@@ -161,7 +161,7 @@ export function create(host: HTMLElement, options: EditorOptions) {
     mount(h(Fragment, null,
       h('div', {class:'board-tests-log-head case-definition-head'},
         h('strong', {id:'board-tests-definition-title'}, editor
-          ? (editor.item.id ? '编辑用例' : '新建 TitanX 用例') : '步骤与预期'),
+          ? (editor.item.id ? '编辑用例' : '新建本地用例') : '步骤与预期'),
         h('div', {class:'board-tests-log-actions'},
           h('button', {id:'board-tests-edit-case', type:'button', hidden:!!editor || viewedCase?.kind !== 'shell',
             onClick:() => {if (viewedCase) editDefinition(viewedCase);}}, '编辑用例'),

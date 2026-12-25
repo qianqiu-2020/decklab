@@ -129,7 +129,17 @@ func bindTeamEnvironment(stage string, definition Object, steps, catalogue []Obj
 			source[0]["command"] != profile["steps"] || source[0]["expected"] != profile["assertion"] {
 			return problem(409, "视频样例、操作或预期与本机内置用例不一致")
 		}
-		steps[0]["video_comparison"] = true
+		steps[0][stationagent.VideoComparison] = true
+	}
+	if (stage == "team-login-desktop" || stage == "team-desktop") && integer(definition["id"]) == 4951 &&
+		definition["code"] == "OS_DESKTOP_VISUAL_0017" && definition["visual_sha256"] == "3289d8b336dbef640b574109ac55abdded668ac3c214dbc095a55c7379fb093c" {
+		source := rows(definition["steps"])
+		inputs, _ := profile["required_inputs"].([]any)
+		if ref != "GUI-21" || len(steps) != 1 || len(source) != 1 || profile["desktop"] != "interact" || camera || profile["fixture"] != "release-tone.ogg" ||
+			source[0]["command"] != profile["steps"] || source[0]["expected"] != profile["assertion"] || !slices.Equal(inputs, []any{"click_desktop"}) {
+			return problem(409, "音乐样例、操作或预期与本机内置用例不一致")
+		}
+		steps[0][stationagent.MusicComparison] = true
 	}
 	if stage == "team-login-desktop" && definition["visual_sha256"] == "1c2ce0f8624a637bd1d3a07479f40ab5d17ce5b97f7ffcfbd496385559fcba7b" {
 		source := rows(definition["steps"])

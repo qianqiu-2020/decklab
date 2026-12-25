@@ -191,7 +191,7 @@ K1 跨项目登录、桌面、拼音和 K3 拼音均须在子运行中核对 `le
 新建的 TitanX 计划申请 7 天总时限，涵盖全部轮次。单条命令超时不变。可分次用 `get_task` 等待同一任务，单次等待结束后不要重发用例。若工位在 7 天零 5 分钟后仍无法确认结果，请核对原计划的状态。
 
 1. 用 `list_devices` 取得目标板的 `key` 和当前 `connection_id`。
-2. 用 `list_team_test_cases(name="apt")` 查用例，再用 `get_team_test_case(case_id=42)` 查看执行条件、步骤和 `runnable`。主访问用户可以直接浏览。持板卡分享令牌时，两个工具都需要填 `device`，可附上 `connection_id` 固定到刚观察到的板卡连接。
+2. 用 `list_team_test_cases(name="apt")` 查用例。若返回 `project` 和 `projects`，翻页时带回 `project`，切换项目则传所选的 `code` 并从第一页查起。结果包含所选项目和通用用例。旧工位或旧平台未提供项目时省略该参数。列表筛选不改变执行项目。再用 `get_team_test_case(case_id=42)` 查看执行条件、步骤和 `runnable`。主访问用户可以直接浏览。持板卡分享令牌时，两个工具都需要填 `device`，可附上 `connection_id` 固定到刚观察到的板卡连接。
 3. 调用 `run_team_test_case(device, connection_id, case_id, request_id, rounds=1)`。每次新运行生成一个唯一的 `request_id`。个人工位的脚本用例可选 1–1000 轮，图形用例可选 1–100 轮。7 天是整份计划的超时，单条命令仍有独立时限。用例详情为 `target=board` 时，只用 `script_sha256` 核对版本，派发时省略 `script_sha256` 和 `visual_sha256`。个人设备的 `ai_visual` 用例还要传入刚核对的 `case.visual_sha256` 作为 `visual_sha256`，并确认 `desktop_access=allowed` 和 `runnable=true`。平台会操作桌面，可能完成首次设置并创建测试账户。步骤有变化时先重新查看详情。
    用同一授权调用 `get_team_test_round(device, task_id, round_number)` 查看本轮记录。再次查看详情或运行时用返回的 `case_id`，修改定义时用 `case_code`。`round.task_case_id` 仅标识这次计划中的用例。旧回执没有 `case_id` 时，按名称查询用例库，再核对编号。脚本用例结束后可以查看命令、标准输出和同期串口。个人脚本回执的 `target` 表示本轮执行位置（`board` 为板端，`pc` 为上位机），`script_sha256` 标识当时的脚本版本。旧任务可能没有 `target`，不可从 SSH、ADB 等命令通道推断执行位置。在原平台配置下可用 `plan_url` 打开个人计划。个人图形用例在执行中可能只有开始日志。打开 `plan_url`，在轮次旁选择「实时观看」，结束后可通过「查看最近一轮过程」查看平台已保存的回放。首条日志到达前可能返回 404。`pending=true` 表示仍在等待最终回执，日志中的文字不决定通过与否。
 4. 用相同的板卡和 `get_task(device, task_id)` 查看进度。若提交回执丢失，用 `get_task(device=device, request_id=request_id)` 找回原任务。完成后，`compact=true` 保留用例库编号 `result.case_id`、用例编码 `result.case_code` 和计划编号 `result.platform_task_id`。长计划结束后，`result.completed_rounds` 是已确认通过的轮数，`result.total_rounds` 是计划轮数，`result.first_issue` 指向首个失败或无结果的轮次。即使所有能核实的轮次都通过，仍应单独检查任务状态。
@@ -216,6 +216,8 @@ K1 跨项目登录、桌面、拼音和 K3 拼音均须在子运行中核对 `le
 工位重新读取已评审的版本，核对摘要后在本地逐步执行，不创建 TitanX 计划。要对比两次结果，先确认两边的定义摘要一致。用 `get_visual_case_run` 读取本地的 `results` 和 `team_verdict`，用结果中的步骤编号作为 `get_visual_case_replay` 的 `case_id`。登录和桌面清理单独核对。
 
 核准的团队视频用例在 `results[i].video_comparison` 中给出相邻画面的原编号。沿用 `run_id` 和 `results[i].id`，把 `previous.replay_frame` 或 `current.replay_frame` 作为 `get_visual_case_replay` 的 `frame_id`，省略 `recorded`。`previous_ms`、`current_ms` 为模型读到的视频计时。音量用例如调整第二次拖动，`volume_comparison.restore_drag` 会保留 `requested`、`actual` 和对应 `request_id`。历史回执可能没有这些字段，仍按原判定和归还状态核实。
+
+核准的团队音乐用例用 `results[i].music_comparison` 引用同一步的两张原图，取图参数与视频相同。先核对模型是否已提交报告（`reported=true`）。`player=target-and-pause-in-both` 表示模型在两张底部播放器中都看到了目标曲名和暂停按钮。`previous_ms`、`current_ms` 来自进度条左侧的已播放时间。结合原图、用例判定和归还结果核查，勿把读取截图当作重新执行。
 
 本地 Shell 和内置用例的历史轮次由 `get_local_test_round(device, task_id, round_number)` 读取。工具与网页使用同一个归档查询。若返回 `serial_artifact`，用 `read_download_artifact` 从 `offset` 开始读取，最多读取该轮的 `size` 个字节。`sha256` 对应串口归档整个文件。
 

@@ -1178,7 +1178,9 @@ async function until(check, description) {
             phase:'execute', exit_code:0, command:'true', stdout:'fixture-stdout-' + round, stderr:'fixture-stderr-' + round}],
             logs:['fixture-platform-log-' + round], serial:{data:'fixture-UART-' + round}}));
         }
-        if (!view) return Promise.resolve(Response.json({configured:true, personal:true, page:1, page_size:20, total:2, cases:[teamCase,visualCase]}));
+        if (view === 'cases' && url.searchParams.get('key') === 'demo-k3' &&
+            url.searchParams.get('serial') === 'DEMO-002' && url.searchParams.get('connection_id'))
+          return Promise.resolve(Response.json({configured:true, personal:true, page:1, page_size:20, total:2, cases:[teamCase,visualCase]}));
         return Promise.resolve(Response.json({error:'TitanX 读取参数不匹配'}, {status:400}));
       }
       if (url.pathname === '/api/task-start' && options?.method === 'POST') {

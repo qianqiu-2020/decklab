@@ -23,13 +23,15 @@ import (
 // A failed identity check is not evidence that adbd is offline. Only the
 // latter allows an explicit Web recovery to consider a serial restart.
 var (
-	ErrOffline   = errors.New("未找到与当前板卡匹配的在线 USB 调试连接，请检查数据线和板端 ADB 服务")
-	ErrUnknown   = errors.New("无法核实在线 USB 调试连接的板号和启动编号，请重新检测")
-	ErrChanged   = errors.New("USB 连接已变化，请重新检测")
-	ErrDuplicate = errors.New("多个 USB 调试连接报告同一板卡身份，请核对接线")
-	ErrListing   = errors.New("控制机暂时无法读取 USB 调试连接")
-	ErrMany      = errors.New("同一 USB 端口报告了多个在线 ADB 连接，请核对控制机的 adb devices -l。")
-	bootPattern  = regexp.MustCompile(`^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+	ErrOffline       = errors.New("未找到与当前板卡匹配的在线 USB 调试连接，请检查数据线和板端 ADB 服务")
+	ErrUnknown       = errors.New("无法核实在线 USB 调试连接的板号和启动编号，请重新检测")
+	ErrChanged       = errors.New("USB 连接已变化，请重新检测")
+	ErrDuplicate     = errors.New("多个 USB 调试连接报告同一板卡身份，请核对接线")
+	ErrListing       = errors.New("控制机暂时无法读取 USB 调试连接")
+	ErrUnauthorized  = errors.New("USB 调试未授权，请在板端授权控制机的 ADB 密钥")
+	ErrUSBPermission = errors.New("控制机没有访问 ADB USB 设备的权限，请检查 USB 设备权限。")
+	ErrMany          = errors.New("同一 USB 端口报告了多个在线 ADB 连接，请核对控制机的 adb devices -l。")
+	bootPattern      = regexp.MustCompile(`^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 )
 
 func ValidBoot(id string) bool { return bootPattern.MatchString(id) }
@@ -128,6 +130,9 @@ type Search struct {
 	Remembered string
 	Strict     bool
 	Fixed      bool
+	// A consumer considering another channel must distinguish an empty
+	// physical port from a different board on the expected cable.
+	GuardPort bool
 	// Prior successful observation belongs to this same serial connection.
 	Previous *Device
 	Stage    func(phase, port string) error
@@ -312,13 +317,13 @@ func (c *Client) Find(parent context.Context, s Search) (Device, error) {
 	if len(keys) == 0 && !win {
 		switch rows.state[preferred] {
 		case "unauthorized":
-			return Device{}, errors.New("USB 调试未授权，请在板端授权控制机的 ADB 密钥")
+			return Device{}, ErrUnauthorized
 		case "no":
-			return Device{}, errors.New("控制机没有访问 ADB USB 设备的权限，请检查 USB 设备权限。")
+			return Device{}, ErrUSBPermission
 		}
 	}
 	var found Device
-	started, unknownHint := false, false
+	started, unknownHint, portConflict := false, false, false
 	seen := map[string]bool{}
 	instances := map[string]stationusb.Instance{}
 	visit := func(port, id string) error {
@@ -366,6 +371,11 @@ func (c *Client) Find(parent context.Context, s Search) (Device, error) {
 			if s.Fixed && s.Previous != nil && s.Previous.Port == port && s.Previous.Serial == s.Serial && stationusb.ValidPath(port) {
 				return ErrChanged
 			}
+			if s.GuardPort && stationusb.ValidPath(port) && (port == preferred || port == s.Registered) {
+				// Continue looking for a verified move to a new port. A
+				// shared Windows logical identifier is never a cable.
+				portConflict = true
+			}
 			if unknownHint {
 				return ErrUnknown
 			}
@@ -383,6 +393,9 @@ func (c *Client) Find(parent context.Context, s Search) (Device, error) {
 			return Device{}, ErrUnknown
 		}
 		if found.Serial == "" {
+			if portConflict {
+				return Device{}, ErrChanged
+			}
 			return Device{}, ErrOffline
 		}
 		if found.Port == "USB" {
@@ -423,6 +436,9 @@ func (c *Client) Find(parent context.Context, s Search) (Device, error) {
 		}
 		ids, e := c.ExtraUSB(ctx)
 		if e != nil {
+			if portConflict {
+				return Device{}, ErrChanged
+			}
 			return Device{}, ErrListing
 		}
 		for _, id := range ids {

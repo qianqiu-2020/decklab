@@ -18,6 +18,7 @@ type adapter struct {
 	Phase        string    `json:"phase"`
 	Linux        bool      `json:"linux,omitempty"`
 	BootStage    string    `json:"boot_stage,omitempty"`
+	GrubMenu     string    `json:"grub_menu,omitempty"`
 	Scan         string    `json:"scan"`
 	TextGeometry *geometry `json:"text_geometry"`
 	Progress     *progress `json:"progress"`
@@ -154,6 +155,9 @@ func (s *session) restore(saved snapshot) error {
 	s.push(saved.Pending, false)
 	s.restoring = false
 	s.offset, s.pending, s.adapter = saved.Off, saved.Pending, saved.Adapter
+	if s.kind != "serial" || s.Phase != "firmware" || s.Linux || !validGrubMenu(s.GrubMenu) {
+		s.GrubMenu = ""
+	}
 	if s.Phase == "" {
 		s.Phase = initialPhase(s.kind)
 	}

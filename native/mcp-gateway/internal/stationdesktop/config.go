@@ -108,7 +108,7 @@ func Validate(doc Object) error {
 					return invalidConfig
 				}
 			}
-		case c["transport"] == "usb":
+		case Automatic(c):
 			if has(c, "secret_url") {
 				return invalidConfig
 			}
@@ -142,6 +142,10 @@ func AgentAllowed(c Object) bool {
 	return !has(c, "allow_agent") || c["allow_agent"] == true
 }
 
+// Both bindings discover the current protocol. The collector requires an
+// explicit, authorized request before "auto" can use anything beyond USB.
+func Automatic(c Object) bool { return c["transport"] == "usb" || c["transport"] == "auto" }
+
 // Older credentials can contain a literal Windows domain separator. Use
 // the desktop worker's interpretation for the saved form and diagnostics.
 func connectionURL(c Object) (*url.URL, error) {
@@ -158,8 +162,8 @@ func credentials(c Object) (Object, string) {
 		return Object{}, ""
 	}
 	fields := Object{"provider": p}
-	if c["transport"] == "usb" {
-		fields["transport"] = "usb"
+	if Automatic(c) {
+		fields["transport"] = c["transport"]
 		return fields, ""
 	}
 	u, e := connectionURL(c)

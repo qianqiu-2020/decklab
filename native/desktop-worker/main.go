@@ -19,18 +19,19 @@ import (
 type object = map[string]any
 
 type config struct {
-	Provider  string   `json:"provider"`
-	Engine    string   `json:"engine"`
-	URL       string   `json:"secret_url"`
-	Width     *int     `json:"width"`
-	Height    *int     `json:"height"`
-	TextInput string   `json:"text_input"`
-	Pin       string   `json:"certificate_sha256"`
-	Policy    string   `json:"certificate_policy"`
-	Transport string   `json:"transport"`
-	USBVNC    []string `json:"usb_vnc_argv"`
-	USBRDP    string   `json:"usb_rdp_endpoint"`
-	Handover  []string `json:"usb_rdp_handover_argv"`
+	Provider  string    `json:"provider"`
+	Engine    string    `json:"engine"`
+	URL       string    `json:"secret_url"`
+	Width     *int      `json:"width"`
+	Height    *int      `json:"height"`
+	TextInput string    `json:"text_input"`
+	Pin       string    `json:"certificate_sha256"`
+	Policy    string    `json:"certificate_policy"`
+	Transport string    `json:"transport"`
+	USBVNC    []string  `json:"usb_vnc_argv"`
+	SSHVNC    []uintptr `json:"ssh_vnc_pipes"`
+	USBRDP    string    `json:"usb_rdp_endpoint"`
+	Handover  []string  `json:"usb_rdp_handover_argv"`
 }
 
 type input struct {
@@ -98,6 +99,9 @@ func (s *session) capabilities(discrete bool) object {
 }
 
 func (s *session) open(c config) error {
+	if c.SSHVNC != nil && c.Provider != "vnc" {
+		return errConfig
+	}
 	var err error
 	switch c.Provider {
 	case "vnc":

@@ -2,14 +2,12 @@ package hostsetup
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +37,19 @@ func localAddresses() []netip.Addr {
 }
 
 func showAddresses(out io.Writer, c webConfig, addresses func() []netip.Addr) (bool, error) {
+	// Only direct loopback requests can create the first password. Advertising
+	// LAN or managed origins here would send a new administrator to a dead end.
+	if c.token == "" {
+		url, err := c.setupURL()
+		if err != nil {
+			fmt.Fprintln(out, "decklab:", err)
+			return false, nil
+		}
+		fmt.Fprintln(out, browserText("decklab: 请在这台电脑上打开应用菜单中的 DeckLab，或运行 decklab-open 设置管理员密码。",
+			"decklab: open DeckLab from the applications menu or run decklab-open on this computer to set your administrator password."))
+		fmt.Fprintln(out, "  local: "+url+"setup")
+		return true, nil
+	}
 	public, e := origin(c.origin)
 	if e != nil {
 		return false, e
@@ -48,9 +59,9 @@ func showAddresses(out io.Writer, c webConfig, addresses func() []netip.Addr) (b
 		fmt.Fprintln(out, "  public: "+public+"/")
 		return false, nil
 	}
-	local := c.wildcard() || c.bind == "localhost" || c.bind == "127.0.0.1"
+	local := browserHost(c.bind) != ""
 	if local {
-		fmt.Fprintf(out, "  local: http://127.0.0.1:%d/\n", c.port)
+		fmt.Fprintln(out, "  local: "+c.address()+"/")
 	}
 	if c.wildcard() {
 		hosts := addresses()
@@ -66,59 +77,59 @@ func showAddresses(out io.Writer, c webConfig, addresses func() []netip.Addr) (b
 	return local, nil
 }
 
-func managed(root string) bool {
-	raw, _, err := readFile(filepath.Join(root, "release-edition.txt"), 128, true)
-	if err != nil || strings.TrimSpace(string(raw)) != "internal" {
+// Match the installing user with their active, local graphical session. A
+// user manager can outlive the desktop or belong to a remote login.
+func desktopSession(user, uid, session, display, wayland, properties string) bool {
+	n, err := strconv.ParseUint(uid, 10, 32)
+	if err != nil || n == 0 || user == "" || strings.HasPrefix(user, "-") {
 		return false
 	}
-	address, provided := os.LookupEnv("DECKLAB_FLEET_CENTER_URL")
-	if !provided {
-		data, _, e := readFile(filepath.Join(root, "fleet-center.json"), 256<<10, true)
-		var doc struct {
-			URL string `json:"url"`
+	props := map[string]string{}
+	for _, line := range strings.Split(properties, "\n") {
+		if key, value, ok := strings.Cut(line, "="); ok {
+			props[key] = value
 		}
-		if e != nil || json.Unmarshal(data, &doc) != nil {
-			return false
-		}
-		address = doc.URL
 	}
-	v, e := origin(address)
-	return e == nil && v != ""
+	if props["User"] != uid || props["Name"] != user || props["Remote"] != "no" || props["Active"] != "yes" ||
+		session != "" && props["Id"] != session || display != "" && !strings.HasPrefix(display, ":") {
+		return false
+	}
+	switch props["Type"] {
+	case "wayland":
+		return wayland != "" || display != ""
+	case "x11":
+		return display != "" && strings.TrimSuffix(props["Display"], ".0") == strings.TrimSuffix(display, ".0")
+	}
+	return false
 }
 
-func property(kind, id, name string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	output, e := exec.CommandContext(ctx, "/usr/bin/loginctl", "show-"+kind, id, "-p", name, "--value").Output()
-	if e != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(output))
+func setupCommand(ctx context.Context, username, uid string) *exec.Cmd {
+	runtime := "/run/user/" + uid
+	cmd := exec.CommandContext(ctx, "/usr/sbin/runuser", "--user", username, "--", "/usr/bin/env", "XDG_RUNTIME_DIR="+runtime,
+		"DBUS_SESSION_BUS_ADDRESS=unix:path="+runtime+"/bus", "/usr/bin/systemd-run", "--user", "--quiet", "--collect",
+		"--", "/usr/bin/decklab-open", "--setup-only")
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
+	return cmd
 }
 
-func openSetup(username string, port int) bool {
-	user, e := account("passwd", username)
-	if e != nil || user == nil || user[0] != username {
+func openSetup(username string) bool {
+	uid := os.Getenv("SUDO_UID")
+	if username != os.Getenv("SUDO_USER") || uid == "" || strings.HasPrefix(uid, "-") {
 		return false
 	}
-	uid, e := strconv.ParseUint(user[2], 10, 32)
-	if e != nil || uid == 0 {
-		return false
-	}
-	display := property("user", user[2], "Display")
-	if display == "" || strings.HasPrefix(display, "-") {
-		return false
-	}
-	kind := property("session", display, "Type")
-	if (kind != "wayland" && kind != "x11") || property("session", display, "Active") != "yes" {
-		return false
-	}
-	runtime := "/run/user/" + user[2]
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, "/usr/sbin/runuser", "--user", username, "--", "env", "XDG_RUNTIME_DIR="+runtime,
-		"DBUS_SESSION_BUS_ADDRESS=unix:path="+runtime+"/bus", "systemd-run", "--user", "--quiet", "--collect",
-		"--", "xdg-open", fmt.Sprintf("http://127.0.0.1:%d/", port)).Run() == nil
+	id, err := exec.CommandContext(ctx, "/usr/bin/loginctl", "show-user", uid, "-p", "Display", "--value").Output()
+	session := strings.TrimSpace(string(id))
+	if err != nil || session == "" || strings.HasPrefix(session, "-") {
+		return false
+	}
+	properties, err := exec.CommandContext(ctx, "/usr/bin/loginctl", "show-session", session,
+		"-p", "Id", "-p", "User", "-p", "Name", "-p", "Active", "-p", "Remote", "-p", "Type", "-p", "Display").Output()
+	if err != nil || !desktopSession(username, uid, os.Getenv("XDG_SESSION_ID"), os.Getenv("DISPLAY"), os.Getenv("WAYLAND_DISPLAY"), string(properties)) {
+		return false
+	}
+	return setupCommand(ctx, username, uid).Run() == nil
 }
 
 func Welcome(out io.Writer) error {
@@ -132,8 +143,8 @@ func Welcome(out io.Writer) error {
 	}
 	local, e := showAddresses(out, c, localAddresses)
 	user := os.Getenv("DECKLAB_SETUP_DESKTOP_USER")
-	if user != "" && local && managed("/usr/lib/decklab") && !openSetup(user, c.port) {
-		fmt.Fprintln(out, "decklab: open the local address above to finish setup")
+	if user != "" && local && c.token == "" && !openSetup(user) {
+		fmt.Fprintln(out, browserText("decklab: 请在本机浏览器打开上面的地址完成设置。", "decklab: open the local address above to finish setup."))
 	}
 	return e
 }

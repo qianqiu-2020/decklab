@@ -90,20 +90,9 @@ func (s *Station) boardLogin(ctx context.Context, v view, custom *credentials) (
 	if cfg.Address == "" {
 		return cfg, problem(409, "本板暂无可用的 SSH 地址")
 	}
-	key, e := s.readBoardKey(v.serial())
-	if e != nil {
+	cfg, e := s.savedBoardLogin(ctx, v.serial(), cfg.Address)
+	if e != nil || cfg.LoginSource != "" {
 		return cfg, e
-	}
-	if key != nil && key.Pins != "" {
-		return key.login(cfg.Address), nil
-	}
-	saved, e := s.registry.BoardLogin(ctx, v.serial())
-	if e != nil {
-		return cfg, e
-	}
-	if saved != nil {
-		cfg.User, cfg.Password, cfg.LoginSource = saved.User, saved.Password, "saved"
-		return cfg, nil
 	}
 	// TitanX may populate a job account even when none was selected. Use
 	// the same local profile as the terminal and case-cli before considering it.
@@ -120,6 +109,24 @@ func (s *Station) boardLogin(ctx context.Context, v view, custom *credentials) (
 		return cfg, problem(409, "请先在本板的 SSH 设置保存登录信息")
 	}
 	return cfg, nil
+}
+
+// Only credentials explicitly saved for this board. In particular, an
+// interactive desktop discovery never attempts a profile or job password.
+func (s *Station) savedBoardLogin(ctx context.Context, serial, address string) (stationadb.SSHOptions, error) {
+	cfg := stationadb.SSHOptions{Address: address, Port: 22}
+	key, err := s.readBoardKey(serial)
+	if err != nil {
+		return cfg, err
+	}
+	if key != nil && key.Pins != "" {
+		return key.login(address), nil
+	}
+	saved, err := s.registry.BoardLogin(ctx, serial)
+	if err == nil && saved != nil {
+		cfg.User, cfg.Password, cfg.LoginSource = saved.User, saved.Password, "saved"
+	}
+	return cfg, err
 }
 
 func (s *Station) sshMetadata(ctx context.Context, v view) (object, error) {

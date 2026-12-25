@@ -73,7 +73,8 @@ func (t *terminalJob) checkRecovery(j *job) error {
 func (j *job) idleCommand(command string, before func() error) (string, error) {
 	a := j.target.a
 	busy := problem(409, "串口暂时无法自动取证")
-	if j.kind == "board-usage" {
+	sample := j.kind == "board-usage" || j.kind == "desktop-identify"
+	if sample {
 		finish := a.consoleTurns.tryMaintenance()
 		if finish == nil {
 			return "", busy
@@ -84,7 +85,8 @@ func (j *job) idleCommand(command string, before func() error) (string, error) {
 		return "", busy
 	}
 	defer a.write.Unlock()
-	if a.input.owner() != nil || !a.idleSerial(nil) {
+	desktop := j.kind == "desktop-identify"
+	if a.input.owner() != nil || !desktop && a.newline == "" || !a.idleLinuxPrompt(nil) {
 		return "", busy
 	}
 	if owner, e := j.s.ownership(j.ctx, j.target, false); e != nil || owner != nil {
@@ -97,23 +99,38 @@ func (j *job) idleCommand(command string, before func() error) (string, error) {
 	// A diagnostic and a background sample both require a complete idle
 	// Linux prompt. Firmware and application output may end in '#' too.
 	head := a.stream.cursor()
-	if !a.idleSerial(nil) {
+	if !a.idleLinuxPrompt(nil) {
 		return "", busy
 	}
 	c, e := j.console()
 	if e != nil {
 		return "", e
 	}
+	if sample {
+		if e := c.checkPendingTurn(false); e != nil {
+			return "", busy
+		}
+	}
 	if before != nil {
 		if e = before(); e != nil {
 			return "", e
 		}
 	}
-	if a.stream.cursor() != head || !a.idleSerial(nil) {
+	if desktop && a.newline == "" {
+		// Borrow the observed ending only for this foreground request.
+		// It must not enable unattended health checks, logins or jobs.
+		a.dispatch.Lock()
+		c.idleEnding = a.display.submission.ending
+		a.dispatch.Unlock()
+		if c.idleEnding == "" {
+			return "", errDesktopSerialEnding
+		}
+	}
+	if a.stream.cursor() != head || !a.idleLinuxPrompt(nil) {
 		return "", busy
 	}
 	c.idleAt = &head
-	return c.run(command, 5*time.Second, j.kind == "board-usage", nil, nil)
+	return c.run(command, 5*time.Second, sample, nil, nil)
 }
 func (j *job) diagnoseADB() error {
 	if e := j.stage("checking-adbd-over-serial"); e != nil {

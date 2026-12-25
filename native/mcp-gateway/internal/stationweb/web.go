@@ -153,6 +153,9 @@ func (s *Server) access(r *http.Request, p principal) object {
 	}
 	if p.owner && policy != nil {
 		payload["https_center_managed"] = policy.center
+		if count, ok := tlsStatus["pending_listeners"].(int); ok {
+			payload["https_pending_listeners"] = count
+		}
 	}
 	if g := p.grant; g != nil {
 		payload["grant_scope"], payload["grant_expires"] = g.Scope, g.Expires

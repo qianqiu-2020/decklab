@@ -106,6 +106,9 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 			}
 		}
 	case "list_team_test_cases":
+		if has(args, "project") && (has(args, "view") && args["view"] != "cases" || !stationcases.ValidProjectCode(str(args, "project"))) {
+			return nil, errors.New("Use an enabled TitanX project code with view=cases")
+		}
 		if args["view"] == "plans" {
 			if !s.managesCases() || s.proof != nil || a.Key != "" && (a.Serial == "" || a.Connection == "" || str(args, "connection_id") != a.Connection) {
 				return nil, errOwner
@@ -120,6 +123,9 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 				return nil, errors.New("Use view=plans for assigned plans")
 			}
 			q = Object{"view": "cases", "name": str(args, "name"), "page": args["page"]}
+			if has(args, "project") {
+				q["project"] = args["project"]
+			}
 		}
 	case "get_team_test_case":
 		q = Object{"view": "detail", "id": args["case_id"]}
@@ -183,6 +189,9 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 	result, e := s.Get(ctx, a, path, q)
 	if e != nil {
 		return nil, e
+	}
+	if name == "list_team_test_cases" && has(args, "project") && result["configured"] != false && result["project"] != args["project"] {
+		return nil, errors.New("The workstation did not confirm the selected project. Reload the catalogue without project")
 	}
 	if name == "get_team_test_round" && has(args, "task_case_id") {
 		rows := list(result, "rounds")

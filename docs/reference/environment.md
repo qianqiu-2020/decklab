@@ -143,7 +143,7 @@ archive scanner. It is not a persistent station setting.
 | `DECKLAB_TITANX_BROKER` | Optional MQTT server and port for the personal setup form, such as `ssl://mqtt.example.test:8883`. Overrides the packaged default. Plain `tcp://` needs explicit confirmation in the form. Provide both TitanX credentials through [personal setup](../modules/titanx-workbench.md#接入个人设备) |
 | `DECKLAB_TITANX_CASE_IMAGES` | Space-separated local Linux Docker image names allowed for optional container cases. Set in the Edge process environment. See [Docker case setup](../modules/titanx-workbench.md#按用例选择-docker-环境) |
 | `DECKLAB_HTTPS_BIND` | Optional IP address for a dedicated, authenticated native HTTPS listener. Set the ordinary HTTP bind address to loopback and configure a Web owner credential. When unset, HTTPS uses the existing HTTP bind address and access policy. |
-| `DECKLAB_HTTPS_LISTEN_ADDRESSES` | Comma-separated local IPs for native HTTPS while HTTP listens on all interfaces. Leave blank to use the HTTP bind address. Use separately from `DECKLAB_HTTPS_BIND`. |
+| `DECKLAB_HTTPS_LISTEN_ADDRESSES` | Comma-separated local IPs for native HTTPS while HTTP listens on all interfaces. Leave blank to use the HTTP bind address. Use separately from `DECKLAB_HTTPS_BIND`. With center-managed certificates, unavailable addresses are retried every 15 seconds while other listeners and certificate renewal continue. A fixed list never expands to other interfaces. |
 | `DECKLAB_MCP_ENABLED` | Enabled by default. `0` disables `/mcp` while the Web API remains available. |
 | `DECKLAB_MCP_ALLOWED_HOSTS` | Optional comma-separated public `hostname:port` authorities for MCP behind a proxy. Local hostnames, loopback and local LAN addresses are discovered automatically. A port wildcard such as `decklab.example.test:*` is allowed. Use an exact hostname |
 | `DECKLAB_FLEET_CENTER_URL` | Resource center origin to prefill on an unenrolled workstation. HTTPS, or HTTP on loopback. A local deployment override replaces the packaged URL and CA together. Existing registrations keep their saved origin. |
@@ -367,8 +367,10 @@ they do not rewrite cursor coordinates or force their own row count.
 Shell setup enables `echoctl`, UTF-8 editing in UTF-8 locales, and xterm-256color
 only when board terminfo is available. It disables XON/XOFF only for profiles
 without software flow control. Baud, parity and application raw modes stay intact.
-APT keeps its source coordinates. On the earliest kernel timestamp, the viewer
-clears the preceding firmware screen, attributes and cursor/scroll modes. Setup
+APT keeps its source coordinates. At the first kernel banner, the viewer
+resets the firmware screen, attributes and cursor/scroll modes. Serial
+scrollback retains the last GNU GRUB menu with a starred boot entry, including
+the selection colors, above the kernel output. Setup
 sends the short resize command before environment configuration; automatic later
 resizes omit the longer environment command. Captured bytes remain unchanged;
 SSH negotiates dimensions through its own PTY.

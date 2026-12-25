@@ -41,6 +41,7 @@ class UbuntuOfflineAPTTest(unittest.TestCase):
             version = '5:29.1.0' if name.startswith('docker-ce') else '2.3.0'
             directory = self.root / 'fixture-package'
             (directory / 'DEBIAN').mkdir(parents=True, exist_ok=True)
+            (directory / 'DEBIAN').chmod(0o755)
             (directory / 'DEBIAN/control').write_text(
                 f'Package: {name}\nVersion: {version}\nArchitecture: amd64\n'
                 'Maintainer: Fixture <fixture@example.test>\nDescription: Testing package\n')

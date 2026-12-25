@@ -20,7 +20,7 @@ LAUNCHERS = {
     'decklab-collector': 'station-collector',
     'decklab-web': 'station-web', 'decklab-control': 'station-web',
     'decklab-admin': 'station-admin', 'decklabctl': 'station-cli',
-    'decklab-access': 'station-access', 'decklab-update': 'update',
+    'decklab-access': 'station-access', 'decklab-open': 'station-open', 'decklab-update': 'update',
     'decklab-demo': 'demo',
 }
 
@@ -91,6 +91,9 @@ def installed_layout(version):
         assert os.access(path, os.X_OK) and 'python' not in script.lower(), name
         assert 'exec ' + str(GATEWAY) + ' ' + command + ' ' in script, name
     assert 'station-agent --socket' in Path('/usr/bin/decklab-control').read_text()
+    launcher = Path('/usr/share/applications/decklab.desktop').read_text().splitlines()
+    assert 'Exec=/usr/bin/decklab-open' in launcher and 'Icon=decklab' in launcher
+    assert Path('/usr/share/icons/hicolor/scalable/apps/decklab.svg').is_file()
     print('PASS: no Python payload or runtime, native station commands and exact Debian version', flush=True)
     return metadata
 

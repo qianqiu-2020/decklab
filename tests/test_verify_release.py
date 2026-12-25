@@ -235,6 +235,7 @@ class ReleaseVerificationTests(unittest.TestCase):
     def test_debian_community_archive_rejects_embedded_visual_inputs_after_extract(self):
         stage = self.root / 'stage'
         (stage / 'DEBIAN').mkdir(parents=True)
+        (stage / 'DEBIAN').chmod(0o755)
         (stage / 'DEBIAN/control').write_text('Package: decklab\nVersion: 1\nArchitecture: amd64\n'
             'Maintainer: Example <packager@example.test>\nDescription: fixture\nDeckLab-Edition: community\n')
         resources = stage / 'usr/lib/decklab'

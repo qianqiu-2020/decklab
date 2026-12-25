@@ -301,3 +301,25 @@ func TestCompactRoundPageRequiresOriginalSequence(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+func TestCatalogueFilterScope(t *testing.T) {
+	calls := 0
+	server := InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		q := r.URL.Query()
+		if r.Method != "GET" || r.URL.Path != "/api/team-test-cases" || q.Get("view") != "cases" || q.Get("project") != "K3" || q.Get("name") != "demo" {
+			t.Error(q)
+		}
+		// An older collector silently ignoring project must not confirm a filtered result.
+		io.WriteString(w, `{"configured":true,"cases":[]}`)
+	}))
+	session := server.Session("Bearer sample", "web", "")
+	for _, args := range []Object{{"project": "K3", "name": "demo"}, {"view": "plans", "project": "K1"}, {"project": "-"}, {"project": ""}, {"project": nil}} {
+		if _, err := session.Case(t.Context(), Attachment{}, "list_team_test_cases", args); err == nil {
+			t.Error("unexpected success", args)
+		}
+	}
+	if calls != 1 {
+		t.Fatal("unexpected requests", calls)
+	}
+}

@@ -1,9 +1,9 @@
 /* Convert the desktop settings form into the collector's connection contract. */
-import type {Setup, Scope, SavedConnection} from './connection';
+import type {Detection, Setup, Scope, SavedConnection} from './connection';
 
 type Provider = NonNullable<SavedConnection['provider']>;
 type Policy = NonNullable<SavedConnection['certificate_policy']>;
-type Protocol = Provider | 'usb';
+type Protocol = Provider | Detection;
 export interface Draft {
   protocol: Protocol;
   host: string;
@@ -17,10 +17,10 @@ export interface Draft {
   candidate: string;
 }
 type Configure = Scope & {revision: string; provider: Provider; allow_agent: boolean;
-  transport?: 'usb'; host?: string; port?: number; username?: string; password?: string; reuse_password?: boolean;
+  transport?: Detection; host?: string; port?: number; username?: string; password?: string; reuse_password?: boolean;
   certificate_policy?: Policy | ''; certificate_sha256?: string; trust_certificate?: boolean; candidate_id?: string};
 
-export function isUsb(method: Protocol): method is 'usb' { return method === 'usb'; }
+export function isAutomatic(method: Protocol): method is Detection { return method === 'auto' || method === 'usb'; }
 export function emptyDraft(): Draft {
   return {protocol:'rdp', host:'', port:'3389', username:'', password:'', policy:'accept',
     certificate:'', trust:true, allowAgent:true, candidate:''};
@@ -33,7 +33,8 @@ export function credentialTarget(draft: Draft): string {
 export function fromSetup(setup: Setup): Draft {
   const saved = setup.connection || {};
   const preferUSB = setup.os_family === 'bianbu' || (setup.quick_connect && !setup.hosts?.length);
-  const protocol = saved.transport === 'usb' ? 'usb' : saved.provider || (preferUSB ? 'usb' : 'rdp');
+  const protocol = saved.transport === 'usb' || saved.transport === 'auto' ? saved.transport
+    : saved.provider || (setup.auto_detect ? 'auto' : preferUSB ? 'usb' : 'rdp');
   return {protocol, host:saved.host || setup.hosts?.[0] || '', port:String(saved.port || 3389),
     username:saved.username || setup.suggested_user || '', password:'',
     policy:saved.certificate_policy || (saved.certificate_sha256 ? 'pin' : 'accept'),
@@ -43,12 +44,13 @@ export function fromSetup(setup: Setup): Draft {
 export function configure(setup: Setup, draft: Draft, scope: Scope): {payload: Configure} | {error: string} {
   const saved = setup.connection || {};
   const base = {...scope, revision:setup.revision, allow_agent:draft.allowAgent};
-  if (isUsb(draft.protocol)) {
-    // Keep the on-disk hint compatible with older stations. The current
-    // protocol is determined by the collector on every USB connection.
-    const provider = saved.transport === 'usb' && saved.provider ? saved.provider
+  if (isAutomatic(draft.protocol)) {
+    if (draft.protocol === 'auto' && !setup.auto_detect) return {error:'请刷新页面并重新确认板卡连接'};
+    // Keep the previous provider as a hint. The actual protocol is
+    // determined by the collector on every automatic connection.
+    const provider = (saved.transport === 'usb' || saved.transport === 'auto') && saved.provider ? saved.provider
       : setup.os_family === 'bianbu' ? 'vnc' : 'rdp';
-    return {payload:{...base, provider, transport:'usb'}};
+    return {payload:{...base, provider, transport:draft.protocol}};
   }
 
   const provider = draft.protocol === 'rdp' ? 'rdp' : 'vnc';

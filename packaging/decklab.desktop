@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=DeckLab
+GenericName=Board workbench
+GenericName[zh_CN]=开发板工作台
+Comment=Open the local DeckLab workbench in your browser
+Comment[zh_CN]=在浏览器打开本机工位，查看开发板串口和启动日志
+Exec=/usr/bin/decklab-open
+TryExec=/usr/bin/decklab-open
+Icon=decklab
+Terminal=false
+Categories=Development;
+Keywords=board;serial;UART;logs;
+Keywords[zh_CN]=开发板;串口;UART;日志;

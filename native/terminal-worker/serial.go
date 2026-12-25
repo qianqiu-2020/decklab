@@ -30,6 +30,9 @@ func (s *session) registerSerialGeometry() {
 		if !s.restoring && p.Params[0] == 2 && !s.Linux && s.Phase != "shell" {
 			rows := 24
 			if s.Phase == "firmware" {
+				// GRUB erases its menu before printing the loader messages.
+				// A second erase must not replace that frame with a blank one.
+				s.rememberGrubMenu("")
 				rows = s.term.Rows()
 			}
 			enterFirmware()
@@ -85,9 +88,7 @@ func bootStage(banner []byte) string {
 	}
 }
 
-// Only carry normal-buffer text into the next boot phase. In particular
-// neither the alternate menu nor its drawing attributes, margins and
-// pending control sequences belong in the kernel console.
+// Carry normal-buffer text separately from any retained GRUB screen.
 func (s *session) bootHistory() []byte {
 	buf := s.term.NormalBuffer()
 	var history bytes.Buffer
@@ -113,8 +114,9 @@ func (s *session) bootHistory() []byte {
 	return history.Bytes()
 }
 
-func (s *session) resetSerial(history []byte) {
+func (s *session) resetSerial(history []byte, menu string) {
 	s.internal, s.pending, s.Phase = nil, nil, "text"
+	s.GrubMenu = ""
 	s.Progress = newProgress()
 	target := geometry{Cols: 80, Rows: 24}
 	if s.TextGeometry != nil {
@@ -124,6 +126,12 @@ func (s *session) resetSerial(history []byte) {
 	s.revision++
 	if len(history) > 0 {
 		s.push(history, false)
+	}
+	if menu != "" {
+		// Scroll the frame above the live viewport. The first kernel line
+		// starts on a clean grid even on quiet boots with very few lines.
+		n := target.Rows - 1
+		s.push([]byte(menu+"\x1b[0m"+strings.Repeat("\n", n)+fmt.Sprintf("\x1b[%dA", n)), false)
 	}
 }
 
@@ -160,16 +168,20 @@ func (s *session) serialInput(input []byte, live bool) []byte {
 		fresh := s.internal != nil || s.Phase == "shell" && !loader || stage == "rom" ||
 			stage != "linux" && (s.Linux || s.BootStage == "uboot" || stage == "spl" && s.BootStage == "spl")
 		if fresh {
-			s.resetSerial(nil)
+			s.resetSerial(nil, "")
 			s.replies = []string{}
 			output, cursor, scanStart = nil, start, start
 		} else if stage == "linux" || s.Phase == "firmware" {
 			// A split prefix on the normal screen is already in history.
 			// Replay it only if it was drawn on the discarded menu.
+			var menu string
 			if s.term.IsAltBufferActive() {
+				if stage == "linux" && s.Phase == "firmware" {
+					menu = s.grubHistory(string(joined[start:cursor]))
+				}
 				cursor = start
 			}
-			s.resetSerial(s.bootHistory())
+			s.resetSerial(s.bootHistory(), menu)
 		}
 		s.BootStage, s.Linux = stage, stage == "linux"
 	}

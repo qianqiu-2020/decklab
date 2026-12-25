@@ -332,7 +332,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     mount(h('div', {class:'case-side-actions', role:'group', 'aria-label':'管理图形用例'},
       h('button', {type:'button', id:'board-tests-visual-create', hidden:scopedVisual() || reviewing || !canEdit(), disabled:visualSavePending,
         onClick:() => editing ? visualEditorHost.querySelector<HTMLInputElement>('[name=title]')?.focus() : newCase()},
-        icon('list-check'), editing ? '继续编辑' : '新建 TitanX 用例'),
+        icon('list-check'), editing ? '继续编辑' : '新建用例'),
       h('button', {type:'button', id:'board-tests-visual-history',hidden:unassigned, 'aria-expanded':visualHistory.open,
         disabled:editing, 'aria-controls':'board-tests-visual-history-panel', onClick:toggleVisualHistory},
         icon('log'), reviewing ? '返回图形用例' : '运行记录'),
@@ -446,7 +446,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     };
     mount(h('form', {id:'board-tests-visual-editor', class:'visual-case-editor', onSubmit:submit,
       'aria-busy':disabled},
-      h('h3', null, editor.original ? '编辑用例' : '新建 TitanX 用例'),
+      h('h3', null, editor.original ? '编辑用例' : '新建本地用例'),
       h('p',{class:'log-note'},'AI 按步骤执行 · 上位机通过远程桌面操作板卡。保存到本机后可调试，运行需要配置模型。'),
       field('title', '用例名称', 120),
       h('details', {class:'case-draft-tools', hidden:multiple},

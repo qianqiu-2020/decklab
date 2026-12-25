@@ -21,7 +21,7 @@ interface Options {
   renderInfo(info: DeviceInfo | undefined, board: Board | undefined): void;
   showUsage?(key: string): void;
   updateUsageHistory?(board: Board | undefined): void;
-  devicesChanged?(boards: Board[], serverTime?: number): void;
+  devicesChanged?(boards: Board[], serverTime?: number, warnings?: SerialWarning[]): void;
   devicesUnavailable?(): void;
   loadSessions(): void;
   loadActivity(): void;
@@ -421,7 +421,8 @@ function create(options: Options) {
     updateOverview(list, visible.some(numberablePort));
     visibleOrder = visible.map(orderId);
     emptyPorts = emptyAliases(list, query);
-    emptyMessage = query || filter !== 'all' ? '没有符合当前搜索和筛选条件的设备。' : '等待连接开发板串口。';
+    emptyMessage = query || filter !== 'all' ? '没有符合当前搜索和筛选条件的设备。' :
+      '把开发板的日志串口（UART / Debug）接到工位电脑并给板卡供电。检测到串口后，点设备即可查看日志。';
     const now = Date.now(), language = window.DeckLabI18n?.locale;
     const lightTheme = window.matchMedia?.('(prefers-color-scheme: light)').matches;
     const previous = rowViews;
@@ -500,11 +501,12 @@ function create(options: Options) {
       const slow = reply.registry_degraded || rows.some(row => row.registry_degraded);
       applied = seq;
       if (late && (!slow || registryDegraded)) return;
+      const warnings = !late && Array.isArray(reply.usb_serial_warnings) ? reply.usb_serial_warnings : [];
       if (!late) {
         if (order.mode === 'port') loadPortAliases();
         const storage = reply.storage?.warning ? reply.storage.available ? 'low' : 'unavailable' : undefined;
         renderConnection({kind:'connected', devices:rows.length, checkedAt:Date.now(), storage});
-        showSerialWarnings(reply.usb_serial_warnings || []);
+        showSerialWarnings(warnings);
       }
       // Empty legacy inventories have no recovery signal.
       registryDegraded = slow || (!rows.length && reply.registry_degraded == null && registryDegraded);
@@ -517,7 +519,7 @@ function create(options: Options) {
         for (const connection of wiringChecks.keys()) if (!liveConnections.has(connection)) wiringChecks.delete(connection);
       }
       renderDevices(list);
-      options.devicesChanged?.(list, reply.server_time);
+      options.devicesChanged?.(list, reply.server_time, warnings);
       const opened = !late && openLinkedDevice();
       if (selKey) refreshSelection(ownerRevision);
       // Opening a linked workspace already loads its sessions and activity.

@@ -40,6 +40,10 @@ func (s *Station) adbPort(serial string) string {
 }
 
 func (s *Station) findADB(ctx context.Context, v view, strict bool, stage func(string, string) error) (stationadb.Device, error) {
+	return s.searchADB(ctx, v, stationadb.Search{Strict: strict, Stage: stage})
+}
+
+func (s *Station) searchADB(ctx context.Context, v view, q stationadb.Search) (stationadb.Device, error) {
 	if !v.live() || v.b == nil || !s.current(v) {
 		return stationadb.Device{}, problem(409, "板卡串口连接已变化")
 	}
@@ -48,13 +52,13 @@ func (s *Station) findADB(ctx context.Context, v view, strict bool, stage func(s
 	if previous != nil && previous.Serial == v.serial() {
 		hint = previous.Port
 	}
-	q := stationadb.Search{Serial: v.serial(), Registered: s.adbPort(v.serial()), Remembered: hint, Previous: previous, Strict: strict, Stage: stage}
+	q.Serial, q.Registered, q.Remembered, q.Previous = v.serial(), s.adbPort(v.serial()), hint, previous
 	d, err := s.config.ADB.Find(ctx, q)
+	if (err == nil || q.GuardPort) && (!s.current(v) || q.Registered != s.adbPort(v.serial()) || q.GuardPort && ctx.Err() != nil) {
+		return stationadb.Device{}, stationadb.ErrChanged
+	}
 	if err != nil {
 		return stationadb.Device{}, err
-	}
-	if !s.current(v) || q.Registered != s.adbPort(v.serial()) {
-		return stationadb.Device{}, stationadb.ErrChanged
 	}
 	if d.Generation.Known() {
 		v.a.verifiedADB.Store(&d)

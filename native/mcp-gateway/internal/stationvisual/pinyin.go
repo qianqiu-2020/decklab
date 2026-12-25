@@ -8,7 +8,7 @@ func pinyinInstructions(step int) string {
 	const rule = "仅按本步操作，每次先核对最新画面及焦点，未确认时报告 INCONCLUSIVE。禁止直接输入文本或粘贴。"
 	switch step {
 	case 1:
-		return rule + "点击可见的 GNOME 文本编辑器图标，或按 Super_L 后用 press_desktop_key 逐键搜索 text 或 text editor（空格为 space），选中正确程序后按 Return。确认已打开该编辑器后按 Ctrl+n 新建空白文档。"
+		return rule + "先看最新画面。上方搜索框和底部程序坞表示已在 GNOME 总览，此时不要按 Super_L。仅在普通桌面按一次 Super_L，等总览出现。优先点击可确认的文本编辑器图标（通常是白纸和橙色铅笔）。若刚打开总览且没有图标，用 press_desktop_key 逐个搜 text，每次只发一个字母，核实搜索结果选中文本编辑器后才按 Return。等编辑器窗口位于前台，按一次 Control_L+n，再核对新文档、光标和正文。"
 	case 2, 9:
 		return rule + "仅发一次 Control_L 与 space 组合键。"
 	case 8:

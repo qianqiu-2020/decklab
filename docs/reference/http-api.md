@@ -481,6 +481,17 @@ the signed-in account's catalogue. Use `view=cases` for a paginated list and
 `view=detail&id=…&case_code=…` for a definition. A matching case code avoids
 relying on a previous list query. Include the board and its current connection
 to verify eligibility and the actual execution target.
+
+For `view=cases`, the first request can omit `project`. On platforms that
+support project filtering, the response includes the selected `project` code
+and the enabled `projects` as pairs of `code` and `name`. The default is the
+recognized board chip when it matches an enabled code, otherwise the first
+code in lexical order. Pass that code with `page` and `name` to keep the
+filter while paging. A search includes general cases. To change projects,
+start at page 1 with the new code. If a project becomes unavailable, reload
+without a filter. Legacy responses omit both fields. The filter has no effect
+on plan ownership or execution eligibility.
+
 An unconfigured collector returns `{"configured":false}`. To run one reviewed,
 automated case, send `kind:"board-test"`, `source:"titanx"`, its numeric `case`
 and `rounds` through the task API for the mapped board. Personal script plans
@@ -2232,6 +2243,16 @@ links `requested` and `actual` coordinates to the input `request_id`. The replay
 step keeps `input` as dispatched and adds `requested_input` only when adjusted.
 Older runs can omit these fields.
 
+The reviewed music step uses `results[i].music_comparison` with the same
+`previous` and `current` references. The corresponding `call_model` step
+links the two captures supplied to the model. A result can include those
+references without a verdict. Check `reported`, `same_image` and the
+step verdict. For a pass, `player=target-and-pause-in-both` records that
+the model saw the target title and Pause button in both bottom players.
+The elapsed readings `previous_ms` and `current_ms` come from the left
+of the progress bar. The latter must be greater. This check evaluates the
+screen only.
+
 The Web process reads saved result images and completed execution records even when
 the Agent runner is unavailable. The runner remains responsible for confirming live execution state.
 
@@ -2300,7 +2321,7 @@ and command examples; do not call the collector's internal revocation endpoint.
 | GET `/api/access` | `version` (application), `package_version` (installation package or `null`), `share_enabled`, `agent_share_enabled`, `board_recovery_authorized`, `open_access`, `loopback_open` (false), `lan_hosts`, `public_origin` (configured HTTPS address or empty), `local_origin` (station loopback listener), `share_host_allowed` (the presented Host is recognized), `default_language` (`en`, `zh-CN` or empty), `mcp_enabled`, `mcp_url`, `mcp_error`. For the primary user, `internal_image_catalog` indicates a configured organization catalog independently of network reachability. For the primary user, `prefer_internal_images` is true when the internal edition has a configured catalog. An absent field keeps the public default. For an Agent grant, `grant_scope` is `all`, `device` or `connection` and `grant_expires` is its Unix expiry in seconds when set. Both are `null` for browser and owner access. |
 | GET / POST `/setup` | First-run password form on the direct loopback listener. The optional `fill=domain` checkbox allows a single fill of the newly submitted password on the verified HTTPS name within five minutes. The browser receives a short-lived HttpOnly, SameSite=Strict cookie containing encrypted form input scoped to `/setup/https`. The temporary key stays in memory. Omit the field to continue with the session alone. |
 | GET / POST `/setup/https` | Browser-only continuation after local setup. A direct loopback administrator session receives `setup_https_origins` and `setup_https_state` in `/api/access`. With `https_center_managed=true`, only active center-issued origins qualify. An anonymous TLS GET proves the selected origin belongs to this Web process. A same-origin JSON POST on loopback checks the proof and issues a single-use ticket valid for 30 seconds. Only the ticket goes in the cross-origin form POST. For an eligible DNS name, the HTTPS document can POST its one-time `challenge` as same-origin JSON using the original active browser session to receive the temporary `key` once, within the ticket's remaining lifetime. IP destinations only continue the session. No credentials in URLs. |
-| GET / POST `/login` | Administrator sign-in from the station or over the network. The form submits `password` and starts a browser session. The initial HTTPS form at `/login?setup=wiring` verifies the password and keeps the existing session and expiry. Users may skip saving and continue to wiring. |
+| GET / POST `/login` | Administrator sign-in from the station or over the network. The form submits `password` and starts a browser session. The initial HTTPS form at `/login?setup=wiring` verifies the password and keeps the existing session and expiry. Users may skip saving and continue to quick start. |
 | POST `/logout` | Ends the current administrator browser session. |
 | GET `/manage` | Uses administrator sign-in and opens System Settings. |
 | POST `/api/access-password` | Legacy development mode only. Returns the password to an authenticated direct loopback request with the matching `Origin` and an empty JSON object. |
@@ -2461,7 +2482,19 @@ Board-scoped agents with desktop operation rights and TitanX may use a desktop b
 
 `POST /api/desktop/configure` also accepts `transport: "usb"` with `provider: "rdp"` or `provider: "vnc"`. Omit host, port, credentials and certificate settings for USB. The stored USB provider is a compatibility hint. Both `open` and `quick-open` determine the protocol from the current board and boot over verified USB ADB on each new session. This works for existing USB settings without a configuration change. Bianbu LXQt uses WayVNC. Debian GNOME uses RDP with the certificate read from the board for that session. While a session is open, the session list reports the live provider and display. Use `session.provider` and `session.transport` for the actual route. The original configuration remains in `setup.connection`.
 
+For the primary Web owner, `setup.auto_detect: true` also offers a combined path on a live, identified board. Send `POST /api/desktop/quick-open` with the current `serial`, `connection_id`, `client_id`, `revision` from setup and `auto_detect: true`. This one-off choice leaves the saved connection unchanged. Do not combine it with `auto_usb`, `system_login`, a target address or credentials. Saving the choice uses `POST /api/desktop/configure` with `transport: "auto"`, current board, attachment, revision, provider hint and existing access options. Omit manual endpoint and credential fields. Send the explicit quick-open flag for every serial-capable open, including after saving. If the capability is absent, use the existing USB or manual path.
+
+The collector tries USB ADB first. An unavailable transport or a confirmed lack of permission to read desktop settings can trigger one read-only identity command in an idle, already signed-in Linux console. If ADB identified the board, the serial result must also match that boot ID. Conflicting identities, ambiguous probe results and rejected desktop credentials stop the operation. A verified SSH connection checks the same serial and boot before use. GNOME uses a pinned network RDP connection. Bianbu streams WayVNC through SSH without a network VNC listener. Listing sessions and background reconnection do not write to the serial port. Agents, shared access and reserved runs cannot request this serial fallback.
+
+When a primary Web user receives `desktop-authentication-failed`, `saved_entry: true` identifies a rejected saved RDP connection even if a quick open tried USB first. A rejected temporary connection reports `false`. Clients can suppress further automatic attempts with the same rejected settings until the user chooses to retry.
+
+The controlling session reports `auto_detect: true` and `identified_via` (`adb` or `serial-ssh`), in addition to the actual provider and transport. After a lost response, query the original board, connection and client in `/api/desktop/sessions` before opening again. A blocked fallback returns a reason such as `desktop-serial-not-ready`, `desktop-serial-unconfirmed`, `desktop-identity-changed`, `desktop-network-required`, `desktop-ssh-required`, `desktop-ssh-unavailable` or `desktop-auto-unavailable`. An owner may receive current `serial_hosts` after successful identity verification. These addresses are hints for the manual form.
+
 If USB ADB is unavailable when the requested desktop requires it, the open request returns HTTP 409 with `code: "desktop-usb-unavailable"` and `login_stage: "usb-unavailable"`. The device's activity log records the ADB discovery failure.
+
+A USB-only Web owner request can also return `desktop-usb-unavailable` with `login_stage` set to `initial`, `finishing` or `login` when the current board was identified but the GNOME entry could not be verified. Keep that distinction in the UI. Wait for the operator to choose another connection. A missing certificate or an incomplete response never starts an automatic UART probe.
+
+A slow `POST /api/desktop/login-stage` check does not block desktop frames or input. An overlapping check returns HTTP 409. Closing the session cancels the pending check and discards its result.
 
 `GET /api/desktop/preview` requires Web spectator access or a board maintainer grant with desktop access. Supply `key`, `serial`, and the active `connection_id`. It reads the existing session and returns `state` (`waiting`, `busy` or `watching`). `watching` includes `png_base64` and the active session's `provider` and `transport`. The response contains no frame ID or session ID and preserves the session owner's observation and input state.
 

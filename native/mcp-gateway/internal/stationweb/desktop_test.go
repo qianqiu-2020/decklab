@@ -3,6 +3,7 @@
 package stationweb
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"net/http"
@@ -14,6 +15,36 @@ import (
 
 	"github.com/gorilla/websocket"
 )
+
+func TestDesktopForegroundDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		post, owner bool
+		detect      any
+		timeout     time.Duration
+	}{
+		{"desktop/quick-open", true, true, true, 90},
+		{"desktop/quick-open", true, false, true, 30},
+		{"desktop/quick-open", true, true, false, 30},
+		{"desktop/quick-open", true, true, "true", 30},
+		{"desktop/quick-open", false, true, true, 30},
+		{"desktop/login-stage", true, true, true, 30},
+		{"desktop/open", true, true, true, 30},
+	} {
+		parent, stop := context.WithCancel(t.Context())
+		r := httptest.NewRequestWithContext(parent, "POST", "/api/"+tc.name, nil)
+		c := invocation{principal: principal{owner: tc.owner}, name: tc.name, post: tc.post, payload: object{"auto_detect": tc.detect}}
+		ctx, cancel := c.deadline(r)
+		deadline, ok := ctx.Deadline()
+		wait := time.Until(deadline)
+		stop()
+		aborted := ctx.Err()
+		cancel()
+		if !ok || wait > tc.timeout*time.Second || wait < (tc.timeout-1)*time.Second || aborted != context.Canceled {
+			t.Fatalf("request %+v: wait=%v, parent cancellation=%v", tc, wait, aborted)
+		}
+	}
+}
 
 func TestDesktopNativeWebTunnel(t *testing.T) {
 	t.Run("WS", func(t *testing.T) { testDesktopNativeWebTunnel(t, "http") })

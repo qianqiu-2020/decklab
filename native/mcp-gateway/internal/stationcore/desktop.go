@@ -23,6 +23,7 @@ func desktopContract() object {
 		"availability_endpoint": "/api/desktop/sessions", "discovery_endpoint": "/api/desktop/discover", "discovery_scope": "known-board-ips-and-fixed-ports",
 		"configuration_endpoint": "/api/desktop/configure", "configuration_owner_only": true, "configuration_storage": "existing-web-settings-desktop-document",
 		"automatic_connection": object{"endpoint": "/api/desktop/quick-open", "owner_only": false, "device_maintainer": true, "availability_field": "setup.quick_connect", "login_stage_endpoint": "/api/desktop/login-stage"},
+		"automatic_detection":  object{"availability_field": "setup.auto_detect", "owner_only": true, "requires_current_connection": true, "order": []string{"adb", "serial-ssh"}},
 		"spectator":            object{"endpoint": "/api/desktop/preview", "owner_only": true, "requires_current_connection": true},
 		"providers":            []string{"helper", "vnc", "rdp"}, "capture": "png", "input_actions": []string{"click", "drag", "scroll", "key", "text"},
 		"requires_identified_board": true, "requires_configuration": false, "fresh_frame_required": true, "continuous_browser_stream": true,
@@ -49,8 +50,10 @@ type desktopSession struct {
 	created                               float64
 	ctx                                   context.Context
 	cancel                                context.CancelFunc
-	mu                                    sync.Mutex
+	mu, stageMu                           sync.Mutex
 	closed, systemLogin, autoUSB          bool
+	autoDetect                            bool
+	serialLink                            *desktopSerialLink
 	config                                object
 	stage, usbBoot                        string
 	worker                                *stationdesktop.Worker
@@ -198,6 +201,12 @@ func (d *desktopSession) public(r request) object {
 		if d.autoUSB {
 			m["auto_usb"] = true
 		}
+		if d.autoDetect {
+			m["auto_detect"], m["identified_via"] = true, "adb"
+			if d.serialLink != nil {
+				m["identified_via"] = "serial-ssh"
+			}
+		}
 		if d.usbBoot != "" && d.worker != nil && r.reservedDesktop() {
 			m["boot_id"] = d.usbBoot
 		}
@@ -322,6 +331,17 @@ func (s *Station) desktopRoute(r request) (int, object, error) {
 		return 503, nil, e
 	}
 	allowed := r.actor == "web" || stationdesktop.AgentAllowed(c)
+	if _, set := r.data["auto_detect"]; set {
+		if route != "quick-open" || r.data["auto_detect"] != true || !r.only("auto_detect", "revision") {
+			return 400, nil, problem(400, "自动识别仅用于独立的桌面快速连接")
+		}
+		if !desktopAutoOwner(r) {
+			return 403, nil, problem(403, "只有工位主用户可以使用串口识别桌面")
+		}
+		if !desktopAutoAvailable(r, v, c) || text(r.data, "serial") != sn || text(r.data, "connection_id") != v.connection() || rev == "" || text(r.data, "revision") != rev {
+			return 409, nil, problem(409, "板卡或桌面设置已改变，请重新打开桌面")
+		}
+	}
 	switch route {
 	case "sessions":
 		data, e := s.desktopList(r, v, c, rev)
@@ -400,13 +420,7 @@ func (s *Station) desktopRoute(r request) (int, object, error) {
 		data, e := d.capture(r, v)
 		return 200, data, e
 	case "login-stage":
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		if d.closed || d.stage != "initial" && d.stage != "finishing" {
-			return 403, nil, problem(403, "仅首次设置的当前操作者可以查询登录状态")
-		}
-		_, stage, e := d.quickConfig(r, v, c, true, false)
-		return 200, object{"login_stage": stage}, e
+		return d.loginStage(r, v, c)
 	case "input", "clipboard":
 		return d.input(r, v, route == "clipboard")
 	}
@@ -417,6 +431,10 @@ func (s *Station) desktopSetup(r request, v view, c object, rev string) (object,
 	hosts := stationdesktop.Hosts(v.b.info)
 	m := object{"revision": rev, "connection": stationdesktop.Fields(c), "hosts": hosts, "os_family": "", "suggested_user": "", "protocols": []string{"vnc", "rdp"}, "quick_connect": v.live() && stationadb.Executable() != "" && stationdesktop.Eligible(c, hosts)}
 	m["usb_recovery"] = s.desktopUSBRecovery(r, v, c)
+	m["auto_detect"] = rev != "" && desktopAutoAvailable(r, v, c)
+	if m["auto_detect"] == true && (c == nil || c["transport"] == "auto") {
+		m["quick_connect"] = true
+	}
 	if v.live() {
 		meta, e := s.sshMetadata(r.ctx, v)
 		if e != nil {
@@ -491,6 +509,9 @@ func (s *Station) configureDesktop(r request, v view) (object, error) {
 	if !r.owner {
 		return nil, problem(403, "只有主操作者可以配置桌面连接")
 	}
+	if r.data["transport"] == "auto" && (!desktopAutoOwner(r) || !v.live() || text(r.data, "connection_id") != v.connection() || text(r.data, "serial") != v.serial()) {
+		return nil, problem(409, "保存自动识别需要确认当前在线板卡")
+	}
 	rev := text(r.data, "revision")
 	if rev == "" {
 		return nil, stationconfig.ErrRevision
@@ -520,6 +541,9 @@ func (s *Station) configureDesktop(r request, v view) (object, error) {
 	previous := stationconfig.ObjectAt(active, v.serial())
 	if old == nil {
 		old = previous
+	}
+	if r.data["transport"] == "auto" && !desktopAutoAvailable(r, v, previous) {
+		return nil, problem(409, "当前设备不支持自动识别")
 	}
 	c, e := p.discovery.Configure(v.serial(), v.connection(), stationdesktop.Hosts(v.b.info), old, r.data)
 	if e != nil {
@@ -564,29 +588,79 @@ func (s *Station) desktopUSBRecovery(r request, v view, saved object) bool {
 	return r.owner && s.desktopUSBAvailable(v, saved)
 }
 
+// A stage poll may wait for ADB or SSH while the user is still typing
+// in first-run setup. Serialize only the polls, never frame/input/close.
+func (d *desktopSession) loginStage(r request, v view, saved object) (int, object, error) {
+	if !d.stageMu.TryLock() {
+		return 409, nil, problem(409, "正在检查桌面登录状态")
+	}
+	defer d.stageMu.Unlock()
+	d.mu.Lock()
+	initial := !d.closed && d.ctx.Err() == nil && (d.stage == "initial" || d.stage == "finishing")
+	link := d.serialLink
+	d.mu.Unlock()
+	if !initial {
+		return 403, nil, problem(403, "仅首次设置的当前操作者可以查询登录状态")
+	}
+
+	ctx, cancel := context.WithCancel(r.ctx)
+	defer cancel()
+	detach := context.AfterFunc(d.ctx, cancel)
+	defer detach()
+	r.ctx = ctx
+	var stage string
+	var err error
+	if link != nil {
+		// Do not type on the UART. Keep address selection private to
+		// the poll, without changing the running desktop's endpoint.
+		probe := *link
+		_, stage, err = probe.login(r, d.s, v, true)
+	} else {
+		_, stage, err = d.quickConfig(r, v, saved, true, false)
+	}
+	if d.ctx.Err() != nil || ctx.Err() != nil || !d.s.current(v) {
+		return 409, nil, problem(409, "桌面连接已变化，本次登录状态已丢弃")
+	}
+	if err != nil {
+		if link != nil {
+			info, failure := link.failure(err)
+			return 409, info, failure
+		}
+		return 409, nil, err
+	}
+	return 200, object{"login_stage": stage}, nil
+}
+
 func (d *desktopSession) quickConfig(r request, v view, saved object, stageOnly, system bool) (object, string, error) {
 	hosts := stationdesktop.Hosts(v.b.info)
 	initial := r.reservedDesktop() && r.data["initial_setup"] == true
 	binding := saved
-	if d.autoUSB || stageOnly || saved == nil && r.actor != "web" {
+	if d.autoUSB || d.autoDetect || stageOnly || saved == nil && r.actor != "web" {
 		// Use the verified USB attachment only. Never reuse a previous
 		// image's address, credentials, certificate or explicit protocol.
 		binding, hosts = nil, nil
 	} else if !system && !initial && !stationdesktop.Eligible(saved, hosts) {
 		return nil, "", nil
 	}
-	if !v.live() || d.s.config.ADB == nil {
+	if !v.live() || d.s.config.ADB == nil || d.autoDetect && stationadb.Executable() == "" {
 		return nil, "usb-unavailable", nil
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
 	defer cancel()
-	adb, e := d.s.findADB(ctx, v, false, nil)
+	automatic := d.autoDetect && !stageOnly && !system && !initial
+	adb, e := d.s.searchADB(ctx, v, stationadb.Search{GuardPort: automatic})
 	if e != nil || adb.Serial != v.serial() || !stationadb.ValidBoot(adb.BootID) {
 		d.log("desktop-adb", "无法建立已核实的 USB ADB 连接")
+		if d.autoDetect && !stageOnly && !desktopADBUnavailable(e) {
+			return nil, "", problem(409, "USB 板卡身份或接线无法确认，请核对后重新连接")
+		}
 		return nil, "usb-unavailable", nil
 	}
 	channel, e := d.s.config.ADB.Prepare(ctx, adb)
 	if e != nil {
+		if d.autoDetect && !stageOnly {
+			return nil, "", problem(409, "USB 连接已变化，请重新打开桌面")
+		}
 		return nil, "usb-unavailable", nil
 	}
 	defer channel.Close()
@@ -599,32 +673,40 @@ func (d *desktopSession) quickConfig(r request, v view, saved object, stageOnly,
 	} else if initial {
 		requiredStage = "initial"
 	}
-	c, stage, e := stationdesktop.Login(ctx, channel, adb, stationadb.Executable(), hosts, binding, stageOnly, requiredStage)
+	var c object
+	var stage string
+	if automatic {
+		c, stage, e = stationdesktop.LoginAutomatic(ctx, channel, adb, stationadb.Executable())
+	} else {
+		c, stage, e = stationdesktop.Login(ctx, channel, adb, stationadb.Executable(), hosts, binding, stageOnly, requiredStage)
+	}
 	if !d.s.current(v) || !d.s.config.ADB.Verify(adb) {
 		return nil, "", problem(409, "板卡接线已变化，结果已丢弃")
 	}
 	if e != nil {
+		if automatic && ctx.Err() == nil && errors.Is(e, stationdesktop.ErrDesktopAccessLimited) {
+			d.usbBoot = adb.BootID
+			d.log("desktop-adb", "ADB 无权读取桌面入口，将通过串口核对同次启动")
+			return nil, "usb-restricted", nil
+		}
 		d.log("desktop-adb", "读取桌面登录状态失败")
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && !d.autoDetect {
 			return nil, "usb-unavailable", nil
 		}
 		return nil, "", nil
 	}
 	d.log("desktop-adb", "USB ADB · "+adb.Port+" · 登录阶段 "+stage)
-	if c != nil && c["transport"] == "usb" && r.reservedDesktop() {
+	if !stageOnly && c != nil && c["transport"] == "usb" && r.reservedDesktop() {
 		d.usbBoot = adb.BootID
-	}
-	if c != nil && d.autoUSB {
-		for _, k := range []string{"allow_agent", "reservation", "scale", "width", "height"} {
-			if value, ok := saved[k]; ok {
-				c[k] = value
-			}
-		}
 	}
 	return c, stage, nil
 }
 
 func (s *Station) openDesktop(r request, v view, saved object, quick bool) (object, error) {
+	autoDetect := r.data["auto_detect"] == true
+	if autoDetect && (!quick || !desktopAutoAvailable(r, v, saved) || r.path != "desktop/quick-open") {
+		return nil, problem(403, "串口识别仅供工位主用户在网页快速连接时使用")
+	}
 	system, ok := r.data["system_login"].(bool)
 	initial := r.reservedDesktop() && r.data["initial_setup"] == true
 	if _, set := r.data["system_login"]; set && (!ok || !quick && !r.reservedDesktop()) {
@@ -653,7 +735,7 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	if implicitUSB && !r.reservedDesktop() && text(r.data, "connection_id") == "" {
 		return nil, problem(409, "自动连接需要确认当前板卡连接")
 	}
-	usb := saved["transport"] == "usb" || autoUSB || implicitUSB
+	usb := stationdesktop.Automatic(saved) || autoUSB || implicitUSB
 	quick = quick || usb || r.actor != "web" && saved["certificate_policy"] == "accept" && stationdesktop.Fields(saved)["port"] == 3389 && stationdesktop.Eligible(saved, stationdesktop.Hosts(v.b.info))
 	if !quick && saved == nil {
 		return nil, problem(404, "此设备未配置可用的图形接入")
@@ -671,7 +753,7 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 		p.mu.Unlock()
 		old.mu.Lock()
 		defer old.mu.Unlock()
-		if !r.reservedDesktop() && !reservedDesktop.MatchString(old.id) && !old.closed && old.worker != nil && old.controls(r) && (!system || old.stage == "login") && (!autoUSB || old.autoUSB) {
+		if !r.reservedDesktop() && !reservedDesktop.MatchString(old.id) && !old.closed && old.worker != nil && old.controls(r) && (!system || old.stage == "login") && (!autoUSB || old.autoUSB) && (!autoDetect || old.autoDetect) {
 			if old.connection != v.connection() {
 				return nil, problem(409, "板卡接线已变化，请关闭原会话后重新打开桌面")
 			}
@@ -689,6 +771,7 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	ctx, cancel := context.WithCancel(s.ctx)
 	d := &desktopSession{s: s, id: "desktop-" + randomID(), serial: v.serial(), connection: v.connection(), actor: r.actor, client: r.client, member: r.member, created: epoch(), ctx: ctx, cancel: cancel, config: saved}
 	d.autoUSB = autoUSB
+	d.autoDetect = autoDetect
 	if r.reservedDesktop() {
 		d.id = text(r.data, "sid")
 		d.systemLogin = system
@@ -730,11 +813,11 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 		if !s.current(v) || d.ctx.Err() != nil {
 			return problem(409, "板卡接线已变化，请重新打开桌面")
 		}
-		current, _, e := s.desktopConfig(v.serial())
+		current, revision, e := s.desktopConfig(v.serial())
 		if e != nil {
 			return e
 		}
-		if stationconfig.Digest(current) != stationconfig.Digest(saved) {
+		if stationconfig.Digest(current) != stationconfig.Digest(saved) || autoDetect && revision != text(r.data, "revision") {
 			return problem(409, "桌面连接设置已改变，请重新连接")
 		}
 		return nil
@@ -742,6 +825,7 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	if e := check(); e != nil {
 		return nil, e
 	}
+	savedEntry := saved != nil && saved["provider"] == "rdp" && !usb
 	if quick {
 		if !v.live() {
 			return nil, problem(409, "自动连接需要在线板卡")
@@ -753,6 +837,26 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 		if e != nil {
 			return nil, e
 		}
+		if autoDetect && c == nil && (stage == "usb-unavailable" || stage == "usb-restricted") {
+			if err := check(); err != nil {
+				return nil, err
+			}
+			var issue object
+			c, stage, issue, e = d.serialConfig(r, v)
+			if e != nil {
+				if issue != nil {
+					d.log("desktop-serial", "桌面自动识别未完成 · "+text(issue, "code"))
+				}
+				return issue, e
+			}
+		}
+		if c != nil && (autoUSB || autoDetect) {
+			for _, k := range []string{"allow_agent", "reservation", "scale", "width", "height"} {
+				if value, ok := saved[k]; ok {
+					c[k] = value
+				}
+			}
+		}
 		d.stage = stage
 		if initial && stage != "usb-unavailable" && (c == nil || stage != "initial") {
 			return object{"login_stage": stage}, problem(409, "未找到经过 USB 核验的 GNOME 首次设置桌面")
@@ -762,11 +866,20 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 			if stage == "lxqt-not-installed" {
 				return object{"code": "desktop-not-installed", "login_stage": stage}, problem(409, "当前 Bianbu 系统未检测到图形桌面，请使用串口终端")
 			}
+			if autoDetect {
+				return object{"code": "desktop-auto-unavailable", "login_stage": stage}, problem(409, "当前系统的桌面入口尚未就绪，可在连接设置中手动配置")
+			}
 			if stage == "usb-unavailable" && (usb || system || initial) {
 				return object{"code": "desktop-usb-unavailable", "login_stage": stage}, problem(409, "USB ADB 未就绪，无法核对板卡的桌面入口")
 			}
 			if system || usb {
-				return object{"login_stage": stage}, problem(409, "未找到经过 USB 核验的桌面入口")
+				issue := object{"login_stage": stage}
+				if usb && !system && desktopAutoOwner(r) && (stage == "login" || stage == "initial" || stage == "finishing") {
+					// A verified boot can still lack a usable GNOME entry.
+					// Offer the owner an alternative, without opening it.
+					issue["code"] = "desktop-usb-unavailable"
+				}
+				return issue, problem(409, "未找到经过 USB 核验的桌面入口")
 			}
 			if saved == nil || stage == "no-user" || stage == "initial" || stage == "finishing" || stage == "lxqt-unavailable" {
 				if r.actor != "web" {
@@ -776,6 +889,7 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 			}
 		} else {
 			d.config = c
+			savedEntry = false
 		}
 	}
 	if e := check(); e != nil {
@@ -795,7 +909,22 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 			return nil, e
 		}
 	}
-	worker, details, e := stationdesktop.Open(r.ctx, workerPath, d.config)
+	var worker *stationdesktop.Worker
+	var details object
+	var e error
+	if link := d.serialLink; link != nil && d.config["provider"] == "vnc" {
+		channel, err := link.connect(r, s, v)
+		if err != nil {
+			return link.failure(err)
+		}
+		if err := check(); err != nil {
+			channel.Close()
+			return nil, err
+		}
+		worker, details, e = stationdesktop.OpenWayVNC(r.ctx, d.ctx, workerPath, d.config, link.device, channel)
+	} else {
+		worker, details, e = stationdesktop.Open(r.ctx, workerPath, d.config)
+	}
 	if e != nil {
 		if errors.Is(e, stationdesktop.ErrMissing) {
 			return object{"code": "desktop-component-missing"}, problem(409, "此工位尚未安装桌面组件")
@@ -824,6 +953,9 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 			d.stage = stage
 		}
 		failedOpen = object{"code": details["code"], "details": details, "login_stage": d.stage}
+		if details["code"] == "desktop-authentication-failed" && r.owner && r.actor == "web" {
+			failedOpen["saved_entry"] = savedEntry
+		}
 		return failedOpen, problem(502, "远程桌面连接失败")
 	}
 	d.worker = worker

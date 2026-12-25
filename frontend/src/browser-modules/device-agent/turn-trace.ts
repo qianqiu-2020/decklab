@@ -1,12 +1,14 @@
 export interface ReplayInput {x?: number; y?: number; end_x?: number; end_y?: number; steps?: number}
 export interface ReplayFrame {id: string; width: number; height: number; image_digest?: string}
-interface VideoFrame {index:number; at:number; replay_frame:string}
-export interface VideoComparison {
-  previous: VideoFrame;
-  current: VideoFrame;
+interface PlaybackFrame {index:number; step:number; at:number; replay_frame:string}
+export interface PlaybackComparison {
+  previous: PlaybackFrame;
+  current: PlaybackFrame;
+  same_image?: boolean;
   previous_ms?: number;
   current_ms?: number;
   reported?: boolean;
+  player?: 'target-and-pause-in-both' | 'other' | 'unclear';
 }
 export interface ReplayStep {
   step?: string | number;
@@ -21,7 +23,8 @@ export interface ReplayStep {
   input?: ReplayInput;
   input_index?: number;
   requested_input?: ReplayInput;
-  video_comparison?: VideoComparison;
+  video_comparison?: PlaybackComparison;
+  music_comparison?: PlaybackComparison;
   input_limits?: Record<string, number>;
   duration_ms?: number;
   shortcut?: string[];
@@ -102,6 +105,13 @@ export function dragCoordinates(p: ReplayInput) {
   return '(' + p.x + ', ' + p.y + ') → (' + p.end_x + ', ' + p.end_y + ')';
 }
 
+export function hasPlaybackPair(pair: PlaybackComparison) {
+  const {previous, current} = pair;
+  return [previous, current].every(frame => Number.isSafeInteger(frame?.index) && frame.index > 0 &&
+    typeof frame.replay_frame === 'string' && frame.replay_frame.length > 0) &&
+    previous.index < current.index && previous.replay_frame !== current.replay_frame;
+}
+
 export function stepFacts(event: ReplayStep) {
   const facts = [], input = event.input;
   if (event.input_limits) {
@@ -109,10 +119,15 @@ export function stepFacts(event: ReplayStep) {
   }
   if (event.duration_ms !== undefined) facts.push(event.duration_ms < 1000 ?
     event.duration_ms + ' ms' : (event.duration_ms / 1000).toFixed(1) + ' 秒');
-  if (event.video_comparison) {
-    const {previous, current} = event.video_comparison;
-    const label = '视频画面对照';
+  const pair = event.music_comparison || event.video_comparison;
+  if (pair && hasPlaybackPair(pair)) {
+    const {previous, current} = pair;
+    const label = event.music_comparison ? '音乐播放对照' : '视频画面对照';
     facts.push((window.DeckLabI18n?.translate(label) || label) + ' #' + previous.index + ' → #' + current.index);
+    if (pair.same_image) {
+      const same = '两张截图相同';
+      facts.push(window.DeckLabI18n?.translate(same) || same);
+    }
   }
   if (event.frame) facts.push(event.frame.width + ' × ' + event.frame.height);
   if (event.input_index) {

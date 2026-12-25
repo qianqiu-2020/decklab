@@ -111,10 +111,14 @@ func (h *serialRoundTrip) finish(status string) {
 }
 
 func (a *attachment) idleSerial(capture *internalCapture) bool {
+	return a.newline != "" && a.idleLinuxPrompt(capture)
+}
+
+func (a *attachment) idleLinuxPrompt(capture *internalCapture) bool {
 	a.dispatch.Lock()
 	defer a.dispatch.Unlock()
 	p := a.profile.Load()
-	if p == nil || p.probe != "linux" || a.newline == "" || a.private != capture || !a.display.ready() || a.stopping.Load() {
+	if p == nil || p.probe != "linux" || a.private != capture || !a.display.ready() || a.stopping.Load() {
 		return false
 	}
 	phase := text(a.screen.Metadata(), "phase")

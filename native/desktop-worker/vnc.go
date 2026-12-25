@@ -5,6 +5,8 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,7 +39,12 @@ func openVNC(c config, frames *frames) (transport, error) {
 	var conn io.ReadWriteCloser
 	var password string
 	var err error
-	if c.USBVNC != nil {
+	if c.SSHVNC != nil {
+		if c.URL != "" || c.Transport != "" || c.USBVNC != nil {
+			return nil, errConfig
+		}
+		conn, err = inheritedVNC(c.SSHVNC)
+	} else if c.USBVNC != nil {
 		if c.URL != "" || c.Transport != "" && c.Transport != "usb" {
 			return nil, errConfig
 		}
@@ -82,6 +89,34 @@ func openVNC(c config, frames *frames) (transport, error) {
 		return nil, err
 	}
 	return v, nil
+}
+
+// The collector owns the verified SSH session. This worker only handles
+// RFB, with no address, login information or command on this path.
+type vncPipes struct {
+	io.ReadCloser
+	io.WriteCloser
+}
+
+func (p vncPipes) Close() error {
+	_ = p.WriteCloser.Close()
+	return p.ReadCloser.Close()
+}
+
+func inheritedVNC(handles []uintptr) (io.ReadWriteCloser, error) {
+	if len(handles) != 2 || handles[0] < 3 || handles[1] < 3 || handles[0] == handles[1] ||
+		runtime.GOOS != "windows" && (handles[0] != 3 || handles[1] != 4) {
+		return nil, errConfig
+	}
+	screen, actions := os.NewFile(handles[0], "desktop-screen"), os.NewFile(handles[1], "desktop-actions")
+	for _, f := range []*os.File{screen, actions} {
+		if info, err := f.Stat(); err != nil || info.Mode()&os.ModeNamedPipe == 0 {
+			screen.Close()
+			actions.Close()
+			return nil, errConfig
+		}
+	}
+	return vncPipes{screen, actions}, nil
 }
 
 // The reader and command loop share a socket but never interleave messages.

@@ -28,6 +28,7 @@ var ErrMissing = errors.New("desktop component unavailable")
 // are serialized. Event delivery must not block receipt or shutdown traffic.
 type Worker struct {
 	cmd          *exec.Cmd
+	stream       *wayVNCStream
 	in           io.WriteCloser
 	out          io.ReadCloser
 	reply        chan Object
@@ -64,7 +65,11 @@ func executable(path string) string {
 // Only the provider-specific fields cross the private pipe. In particular
 // the console credential file and reservation identity stay in the collector.
 func Open(ctx context.Context, path string, config Object) (*Worker, Object, error) {
-	w := &Worker{done: make(chan struct{}), reply: make(chan Object, 1), events: make(chan Object, 4)}
+	return open(ctx, path, config, nil)
+}
+
+func open(ctx context.Context, path string, config Object, stream *wayVNCStream) (*Worker, Object, error) {
+	w := &Worker{stream: stream, done: make(chan struct{}), reply: make(chan Object, 1), events: make(chan Object, 4)}
 	if config["provider"] == "helper" {
 		args, _ := config["argv"].([]any)
 		for _, v := range args {
@@ -96,7 +101,13 @@ func Open(ctx context.Context, path string, config Object) (*Worker, Object, err
 		w.in.Close()
 		return nil, nil, ErrWorker
 	}
-	if err = w.cmd.Start(); err != nil {
+	params := Object{}
+	if stream != nil {
+		params["ssh_vnc_pipes"], err = stream.start(w.cmd)
+	} else {
+		err = w.cmd.Start()
+	}
+	if err != nil {
 		w.in.Close()
 		w.out.Close()
 		if errors.Is(err, os.ErrNotExist) {
@@ -104,8 +115,14 @@ func Open(ctx context.Context, path string, config Object) (*Worker, Object, err
 		}
 		return nil, nil, ErrWorker
 	}
-	go w.read()
-	params := Object{}
+	go func() {
+		defer close(w.done)
+		if stream != nil {
+			stream.readWorker(w)
+		} else {
+			w.read()
+		}
+	}()
 	for _, k := range []string{"provider", "engine", "secret_url", "width", "height", "text_input", "certificate_sha256", "certificate_policy", "transport", "usb_vnc_argv", "usb_rdp_endpoint", "usb_rdp_handover_argv"} {
 		if has(config, k) {
 			params[k] = config[k]
@@ -135,7 +152,6 @@ func Open(ctx context.Context, path string, config Object) (*Worker, Object, err
 }
 
 func (w *Worker) read() {
-	defer close(w.done)
 	defer w.cmd.Wait()
 	defer w.out.Close()
 	defer w.in.Close()
@@ -213,6 +229,9 @@ func (w *Worker) Call(parent context.Context, command Object) (Object, error) {
 		return nil, ErrWorker
 	default:
 	}
+	if w.stream != nil && !w.stream.allows(command) {
+		return nil, ErrWorker
+	}
 	if w.cmd == nil {
 		return w.runHelper(ctx, command)
 	}
@@ -240,6 +259,19 @@ func (w *Worker) Call(parent context.Context, command Object) (Object, error) {
 	}
 	if integer(result["id"]) != w.id || result["ok"] != true {
 		return result, ErrWorker
+	}
+	if stream := w.stream; stream != nil {
+		if !stream.allows(command) {
+			return nil, ErrWorker
+		}
+		// A cancelled session is being closed, not merely hidden. Only
+		// attest to final release after the SSH command has exited cleanly.
+		if command["action"] == "stop_live" && stream.lifetime.Err() != nil {
+			w.Close()
+			if !stream.cleanExit || ctx.Err() != nil {
+				return nil, ErrWorker
+			}
+		}
 	}
 	return result, nil
 }

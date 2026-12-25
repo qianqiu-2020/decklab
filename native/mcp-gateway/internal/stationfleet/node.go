@@ -41,6 +41,7 @@ type Node struct {
 	lastError, publicOrigin string
 	certificate             *Certificate
 	certificateStatus       string
+	httpsListeners          []string
 	retiredDomains          map[string]bool
 	externalTLS             bool
 	waitCancel              context.CancelFunc

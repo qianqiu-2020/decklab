@@ -79,7 +79,7 @@ type desktopActivity struct {
 
 func recordDesktopActivity(ctx context.Context, db *sql.Conn, a desktopActivity) (bool, error) {
 	if a.Serial == "" || len(a.Serial) > 100 || a.Actor == "" || utf8.RuneCountInString(a.Actor) > 80 ||
-		len(a.Detail) > 2048 || (a.Action != "desktop-connection" && a.Action != "desktop-adb" && a.Action != "desktop-clipboard-read") {
+		len(a.Detail) > 2048 || (a.Action != "desktop-connection" && a.Action != "desktop-adb" && a.Action != "desktop-serial" && a.Action != "desktop-clipboard-read") {
 		return false, &QueueFailure{400, "invalid desktop activity"}
 	}
 	return recordTaskActivity(ctx, db, a)

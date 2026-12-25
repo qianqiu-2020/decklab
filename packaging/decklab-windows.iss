@@ -84,9 +84,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "chinesesimplified"; MessagesFile: "inno-languages\ChineseSimplified.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "Create a desktop shortcut / 创建桌面快捷方式"; Flags: unchecked
+Name: "desktopicon"; Description: "{cm:CreateShortcut}"; Flags: unchecked
 #if FileExists(BundleDir + "\usb-driver\spacemit_usb.inf")
-Name: "usbdriver"; Description: "Install USB flashing driver (optional, may require administrator approval) / 安装 USB 刷机驱动（可选，可能需要管理员确认）"; Check: UsbDriverNeeded; Flags: unchecked checkedonce
+Name: "usbdriver"; Description: "{cm:FlashDriverTask}"; Check: UsbDriverNeeded; Flags: unchecked checkedonce
 #endif
 
 [Files]
@@ -152,8 +152,12 @@ english.EditionMismatch=The installed DeckLab edition conflicts with this instal
 chinesesimplified.EditionMismatch=此安装包与现有 DeckLab 的发行渠道不符，或无法识别原渠道。请核对原安装渠道和安装清单后重试。
 english.TitanXMissing=To keep the installed TitanX worker, use the internal installer and keep the existing installation directory.
 chinesesimplified.TitanXMissing=请使用内部版安装器并保留原安装目录，才能继续使用已安装的 TitanX。
-english.LaunchProtectedLAN=Start DeckLab with password-protected LAN sharing
-chinesesimplified.LaunchProtectedLAN=启动 DeckLab（局域网有密码）
+english.CreateShortcut=Create a desktop shortcut
+chinesesimplified.CreateShortcut=创建桌面快捷方式
+english.FlashDriverTask=Install the USB driver for flashing boards (optional, may need administrator approval). Skip for serial logs.
+chinesesimplified.FlashDriverTask=安装 USB 刷机驱动（可选，可能需要管理员确认）。只看串口日志可跳过。
+english.LaunchProtectedLAN=Open DeckLab in your browser to set a password or sign in (LAN access)
+chinesesimplified.LaunchProtectedLAN=打开 DeckLab，在浏览器中设置密码或登录（支持局域网访问）
 english.CloseOtherSession=DeckLab is running from this directory in another Windows session. Close that DeckLab window and run Setup again.
 chinesesimplified.CloseOtherSession=另一个 Windows 登录会话正在从此目录运行 DeckLab。请关闭那个 DeckLab 窗口，再运行安装器。
 english.UnknownUpdateLauncher=Setup could not identify how to restart the current DeckLab. Open DeckLab from its Start menu shortcut and retry.
@@ -173,8 +177,8 @@ chinesesimplified.CenterDomainPending=已退出中心，域名尚未确认即时
 english.UsbDriverSkipped=DeckLab is installed. Before flashing, use the Start menu to install the USB driver or ask your administrator to provide it.
 chinesesimplified.UsbDriverSkipped=DeckLab 已安装。刷机前可从开始菜单安装 USB 驱动，或联系管理员统一安装。
 #ifdef StationDockerInstaller
-english.InstallContainerRuntime=Run the company container runtime installer (optional)
-chinesesimplified.InstallContainerRuntime=运行公司容器组件安装程序（设备助手 · 可选）
+english.InstallContainerRuntime=Install the company runtime for container-based tasks (optional)
+chinesesimplified.InstallContainerRuntime=为需要容器的任务安装公司容器组件（可选）
 #else
 english.InstallContainerRuntime=Install Rancher Desktop for container-based test cases (optional)
 chinesesimplified.InstallContainerRuntime=为需要容器的用例安装 Rancher Desktop（可选）
@@ -786,7 +790,9 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   LanguageFile, LanguageCode: String;
+#if FileExists(BundleDir + "\usb-driver\spacemit_usb.inf")
   DriverResult: Integer;
+#endif
 begin
   if CurStep = ssInstall then NativeInstallStarted := True;
   if CurStep = ssDone then CollectRetirement;

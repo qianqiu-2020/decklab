@@ -39,7 +39,7 @@ func CaseRequest(q url.Values, data map[string]any) bool {
 			return false
 		}
 		switch k {
-		case "view", "name", "page", "action", "request_id", "case_code":
+		case "view", "name", "page", "project", "action", "request_id", "case_code":
 		default:
 			return false
 		}
@@ -48,7 +48,7 @@ func CaseRequest(q url.Values, data map[string]any) bool {
 	case "cases":
 		return !q.Has("action") && !q.Has("request_id") && !q.Has("case_code")
 	case "authoring":
-		return CaseView(q.Get("action")) && !q.Has("name") && !q.Has("page")
+		return CaseView(q.Get("action")) && !q.Has("name") && !q.Has("page") && !q.Has("project")
 	}
 	return false
 }

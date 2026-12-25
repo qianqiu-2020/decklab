@@ -4,6 +4,7 @@
 
 ## 安装与维护
 
+- [第一次用 DeckLab 看串口日志](operations/first-run.md)从打开网页到看到第一行输出，附常见问题和处理方法。[English quick start](operations/first-run.en.md)
 - [Linux 安装和升级](operations/install-linux.md)介绍 Debian 包、systemd 服务、日志位置和数据保留。
 - [Windows 安装和升级](operations/install-windows.md)介绍安装器、USB 驱动、启动方式和局域网访问。
 - [日志和归档](operations/log-operations.md)说明如何定位串口日志、检查采集和设置保留时间。

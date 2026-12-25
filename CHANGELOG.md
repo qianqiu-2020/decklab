@@ -6,6 +6,21 @@
 
 ## [Unreleased]
 
+## [1.19.209] - 2026-12-25
+
+### Added
+
+- [快速开始](docs/operations/first-run.md)在向导里标出新接入的串口、接收状态和驱动或占用提示，单板可直接看日志。首次设密和密码找回提供中英文引导。Ubuntu 可从应用菜单或用 `decklab-open` 重新打开工位。没有开发板时，也能按向导提示启动演示工位。
+- [远程桌面](docs/modules/remote-desktop.md)支持「自动识别（ADB + 串口）」。主用户点「桌面」时优先使用 USB ADB。没有调试线时，可通过已登录的空闲串口和本板 SSH 连接 Debian GNOME 或 Bianbu LXQt。原 USB 设置仍只使用 USB。
+
+### Fixed
+
+- 图形用例在 GNOME 临时登录界面退出时重新核对会话。音乐用例对照同一步的两张播放画面，拼音用例根据当前总览状态打开编辑器并保留逐键核验。
+- [用例库](docs/modules/titanx-integration.md)适配 TitanX 按项目查询的要求。打开「TitanX 已收录」会自动选取可用项目，可切换项目并按名称搜索、翻页。
+- [远程桌面](docs/modules/remote-desktop.md)拒绝已保存的 RDP 入口凭据时，主操作者可改用本次自动识别。网页区分入口验证和 Linux 登录，同一标签页刷新后也能避免重试已被拒绝的保存入口。首次设置期间检查登录状态时，仍可操作画面或断开连接。
+- 工位使用[中心签发的证书](docs/modules/fleet.md)时，即使开机时网卡还没拿到 IP，仍会检查和续签证书。能监听的地址继续工作，暂时不可用的地址会自动重试。初始化向导会提示检查监听地址和端口。
+- Linux 开始输出后，在[串口终端](docs/modules/serial-and-ssh.md)向上滚动可以回看 GNU GRUB 菜单和当时选中的启动项。历史日志预览会分行显示可识别的菜单项，合并连续倒计时，也可切换回原文。
+
 ## [1.19.208] - 2026-12-24
 
 ### Changed
@@ -1402,7 +1417,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.208...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.209...HEAD
+[1.19.209]: https://github.com/qianqiu-2020/decklab/compare/v1.19.208...v1.19.209
 [1.19.208]: https://github.com/qianqiu-2020/decklab/compare/v1.19.207...v1.19.208
 [1.19.207]: https://github.com/qianqiu-2020/decklab/compare/v1.19.206...v1.19.207
 [1.19.206]: https://github.com/qianqiu-2020/decklab/compare/v1.19.205...v1.19.206

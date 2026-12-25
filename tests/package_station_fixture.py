@@ -48,9 +48,13 @@ class IsolatedStation(unittest.TestCase):
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         control = runner = None
 
-        def start_control():
-            return subprocess.Popen(['decklab-web', '--agent-socket', str(agent_socket)], cwd=CODE, env=env,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        hint = Path('/run/decklab-web/listener')
+        hint.parent.mkdir(mode=0o755)
+
+        def start_control(password=owner):
+            web_env = dict(env, RUNTIME_DIRECTORY=str(hint.parent), DECKLAB_AUTH_TOKEN=password)
+            return subprocess.Popen(['decklab-web', '--agent-socket', str(agent_socket)], cwd=CODE, env=web_env,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, umask=0o007)
 
         def stop(process):
             if process is None:
@@ -89,8 +93,18 @@ class IsolatedStation(unittest.TestCase):
                 time.sleep(.05)
             else:
                 self.fail('Agent execution socket did not start')
-            control = start_control()
             url = 'http://127.0.0.1:%d' % port
+            # There is no graphical session in this namespace. Exercise both
+            # launch targets using the real packaged Web and its ephemeral port.
+            control = start_control(password='')
+            self.assertEqual(subprocess.check_output(['decklab-open', '--setup-only'], text=True, timeout=18),
+                             url + '/setup\n')
+            self.assertEqual(hint.read_text(), '127.0.0.1:%d\n' % port)
+            self.assertEqual(hint.stat().st_mode & 0o777, 0o644)
+            stop(control)
+            control.stdout.close()
+            self.assertFalse(hint.exists())
+            control = start_control()
             failed_request = ''
             for _ in range(50):
                 try:
@@ -122,6 +136,8 @@ class IsolatedStation(unittest.TestCase):
                 web_access = json.load(response)
                 self.assertTrue(web_access['mcp_enabled'])
                 self.assertEqual(web_access['package_version'], VERSION)
+            self.assertEqual(subprocess.check_output(['decklab-open'], text=True, timeout=5), url + '/\n')
+            self.assertEqual(subprocess.check_output(['decklab-open', '--setup-only'], text=True, timeout=5), '')
             self.assertEqual([(d['key'], d['serial'], d['state']) for d in devices],
                              [('test-board', 'TEST-SERIAL', 'offline')])
             for route in ('/decklabctl.py', '/serialctl.py', '/client-downloads.json',
@@ -171,6 +187,7 @@ class IsolatedStation(unittest.TestCase):
             self.assertEqual(json.loads(cli.stdout)['devices'][0]['key'], 'test-board')
             stop(control)
             control.stdout.close()
+            self.assertFalse(hint.exists())
             control = start_control()
             for _ in range(50):
                 try:
@@ -181,6 +198,7 @@ class IsolatedStation(unittest.TestCase):
                     time.sleep(.05)
             else:
                 self.fail('control plane did not restart')
+            self.assertEqual(subprocess.check_output(['decklab-open'], text=True, timeout=5), url + '/\n')
             with urlopen(scoped) as response:
                 self.assertEqual(json.load(response)['devices'][0]['serial'], 'TEST-SERIAL')
             self.assertIsNone(collector.poll(), 'collector must survive control restart')
@@ -287,12 +305,19 @@ class IsolatedStation(unittest.TestCase):
         try:
             env = 'DECKLAB_BASE=/state\nDECKLAB_PORT=9123\nDECKLAB_BIND=0.0.0.0\n'
             command = [CODE / 'decklab-mcp-gateway', 'station-welcome']
-            config.write_text(env)
-            self.assertIn('http://127.0.0.1:9123/', subprocess.check_output(command, text=True))
-            config.write_text(env + 'DECKLAB_PUBLIC_ORIGIN=https://station.example.test\n')
+            public = 'DECKLAB_PUBLIC_ORIGIN=https://station.example.test\n'
+            for contents in (env, env + public):
+                config.write_text(contents)
+                addresses = subprocess.check_output(command, text=True)
+                self.assertIn('decklab-open', addresses)
+                self.assertIn('http://127.0.0.1:9123/setup', addresses)
+                self.assertNotIn('station.example.test', addresses)
+                self.assertNotIn('LAN:', addresses)
+            config.write_text(env + public + 'DECKLAB_AUTH_TOKEN=fixture-password\n')
             addresses = subprocess.check_output(command, text=True)
             self.assertIn('https://station.example.test/', addresses)
             self.assertNotIn('http://', addresses)
+            self.assertNotIn('fixture-password', addresses)
         finally:
             config.write_bytes(original)
 

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	xterm "github.com/gitpod-io/xterm-go"
 )
 
 func bootSession(t *testing.T) *session {
@@ -137,6 +139,150 @@ func TestSerialFirmwareBootHandoff(t *testing.T) {
 				t.Fatalf("incorrect normal buffer: %q", view)
 			}
 		})
+	}
+}
+
+func TestSerialGrubScrollback(t *testing.T) {
+	const menu = "\x1b[2J\x1b[02;20HGNU GRUB  version 2.12" +
+		"\x1b[36;44m\x1b[04;02H/--------------------------\\" +
+		"\x1b[05;02H|\x1b[1;37;44m*Debian GNU/Linux\x1b[0;36;44m\x1b[05;29H|" +
+		"\x1b[06;02H| Advanced options\x1b[06;29H|\x1b[07;02H| Firmware settings\x1b[07;29H|" +
+		"\x1b[0m\x1b[?25l\x1b[48;01HBoot in 1s\x1b[48;01HBoot in 0s\x1b[05;28H"
+	const clear = "\x1b[?25h\x1b[0;30;40m\x1b[2J\x1b[01;01H\x1b[2J\x1b[04D\x1b[0;37;40m"
+	const loading = "  Booting `Debian GNU/Linux'\r\n\r\nLoading Linux 6.18 ...\r\nLoading initial ramdisk ...\r\n"
+	const linux = "[    0.000000] Booting Linux on hartid 0\r\n"
+	const early = "OpenSBI\r\n\x1b[2J\x1b[50;1HUEFI prompt\r\n"
+	for _, mode := range []string{"packet", "bytes", "before clear", "after clear", "no clear"} {
+		t.Run(mode, func(t *testing.T) {
+			s := bootSession(t)
+			grid := geometry{Cols: 136, Rows: 42}
+			if _, err := s.handle(request{Action: "resize", geometry: grid, Presentation: true}); err != nil {
+				t.Fatal(err)
+			}
+			feed := func(chunk string) {
+				if replies := serialFeed(t, s, chunk)["replies"].([]string); len(replies) != 0 {
+					t.Fatalf("unexpected terminal response: %q", replies)
+				}
+			}
+			stream := early + menu + clear + loading + linux
+			switch mode {
+			case "packet":
+				feed(stream)
+			case "bytes":
+				for i := range len(stream) {
+					feed(stream[i : i+1])
+				}
+			case "no clear":
+				feed(early + menu + "\x1b[48;11H\r\n" + linux[:8])
+				feed(linux[8:])
+			default:
+				feed(early + menu)
+				if mode == "before clear" {
+					s = reconnectBoot(t, s, false)
+				}
+				feed(clear)
+				if mode == "after clear" {
+					s = reconnectBoot(t, s, false)
+				}
+				feed(loading + linux[:6])
+				feed(linux[6:])
+			}
+			current := s.term.NormalBuffer()
+			if top := current.Lines.Get(current.YBase).TranslateToString(true, 0, -1); top != strings.TrimSpace(linux) {
+				t.Fatalf("menu should be above the live kernel screen, got %q", top)
+			}
+			feed(strings.Repeat("kernel output\r\n", 65))
+			s = reconnectBoot(t, s, false)
+			if s.term.IsAltBufferActive() || s.Phase != "text" || s.layout() != grid || s.term.IsCursorHidden() {
+				t.Fatal("menu state leaked into the kernel")
+			}
+			buf := s.term.NormalBuffer()
+			var lines []string
+			for i := 0; i < buf.YBase; i++ {
+				lines = append(lines, buf.Lines.Get(i).TranslateToString(true, 0, -1))
+			}
+			text := strings.Join(lines, "\n")
+			want := []string{"OpenSBI", "GNU GRUB", "|*Debian GNU/Linux", "| Advanced options", "| Firmware settings", "Boot in 0s"}
+			if mode != "no clear" {
+				want = append(want, "Booting `Debian", "Loading Linux", "Loading initial ramdisk")
+			}
+			last := -1
+			for _, token := range append(want, strings.TrimSpace(linux)) {
+				at := strings.Index(text, token)
+				if at <= last || strings.Count(text, token) != 1 {
+					t.Fatalf("expected %q once in boot order, got %q", token, text)
+				}
+				last = at
+			}
+			if strings.Contains(text, "Boot in 1s") || strings.Contains(text, "UEFI prompt") || strings.Count(text, "[    0.") != 1 {
+				t.Fatalf("stale screen or partial kernel prefix in %q", text)
+			}
+			for i, line := range lines {
+				if strings.Contains(line, "*Debian") {
+					cell := buf.Lines.Get(i).LoadCell(2, xterm.NewCellData())
+					if cell.IsBold() == 0 || cell.GetBgColor() != 4 || !strings.HasPrefix(lines[i-3], "                   GNU GRUB") {
+						t.Fatal("lost menu geometry or selection colors")
+					}
+				}
+				if strings.Contains(line, "Booting Linux") && !buf.Lines.Get(i).LoadCell(0, xterm.NewCellData()).IsBgDefault() {
+					t.Fatal("kernel line inherited firmware background")
+				}
+			}
+		})
+	}
+}
+
+func TestSerialGrubMenuScope(t *testing.T) {
+	const clear = "\x1b[2J\x1b[H"
+	const title = "\x1b[2;10HGNU GRUB  version 2.12\x1b[5;1H"
+	const menu = clear + title + "|*First"
+	const linux = "\r\nLinux version 6.18\r\n"
+	for name, stream := range map[string]string{
+		"firmware":     clear + "Setup\x1b[5;1H|*Other" + clear + linux,
+		"editor":       clear + title + "edit commands" + clear + linux,
+		"masked input": clear + title + "******" + clear + linux,
+		"new boot":     menu + clear + "\x00sys: 0x1" + linux,
+		"application":  linux + "\x1b[?1049h" + menu + clear + "\x1b[?1049l" + linux,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := bootSession(t)
+			serialFeed(t, s, stream)
+			view := string(observerSnapshot(s.term))
+			if s.GrubMenu != "" || !strings.Contains(view, "Linux version") ||
+				strings.Contains(view, "GNU GRUB") || strings.Contains(view, "Other") {
+				t.Fatalf("saved unrelated screen: %q", view)
+			}
+		})
+	}
+	t.Run("last menu only", func(t *testing.T) {
+		s := bootSession(t)
+		serialFeed(t, s, menu+"\x1b[40m"+clear+title+"│*第二项\x1b[0m"+clear+clear+linux)
+		view := string(observerSnapshot(s.term))
+		if strings.Count(view, "GNU GRUB") != 1 || !strings.Contains(view, "第二项") ||
+			strings.Contains(view, "First") || s.GrubMenu != "" {
+			t.Fatalf("wrong final menu: %q", view)
+		}
+	})
+}
+
+func TestSerialGrubRestoredFrame(t *testing.T) {
+	s := bootSession(t)
+	if _, err := s.handle(request{Action: "resize", geometry: geometry{Cols: 140, Rows: 30}, Presentation: true}); err != nil {
+		t.Fatal(err)
+	}
+	serialFeed(t, s, "\x1b[40m\x1b[2J\x1b[2;10HGNU GRUB\x1b[5;1H|*Desktop\x1b[2J")
+	s = reconnectBoot(t, s, false)
+	serialFeed(t, s, "\r\nLinux version 6.18\r\n")
+	// Retain the 80-column background of the menu, not the larger shell grid.
+	line := s.term.NormalBuffer().Lines.Get(1)
+	if !strings.Contains(line.TranslateToString(true, 0, -1), "GNU GRUB") ||
+		line.LoadCell(79, xterm.NewCellData()).IsBgDefault() || !line.LoadCell(80, xterm.NewCellData()).IsBgDefault() {
+		t.Fatal("wrong menu background width")
+	}
+	for _, bad := range []string{"\x1b[6n\r\n", "\x1b[2J\r\n", strings.Repeat("x", maxGrubMenu) + "\r\n"} {
+		if validGrubMenu(bad) {
+			t.Fatal("accepted a control sequence or oversized menu")
+		}
 	}
 }
 

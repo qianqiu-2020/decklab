@@ -87,18 +87,55 @@ export function Definition({item}: {item: Details['case'] | VisualDefinition}) {
 
 const reviewStates = ['待评审', '评审中', '已评审', '评审未通过'];
 
+// This filter belongs to the list only. A plan's project must still come
+// from the individual case detail and the operator's choice there.
+export interface ProjectFilter {
+  projects: {code:string; name:string}[];
+  project: string;
+}
+
+export function checkedFilter({projects, project}: Partial<ProjectFilter>, requested?:string): ProjectFilter | undefined {
+  // Old platforms expose a single unfiltered list. An explicit project
+  // always needs a matching acknowledgement, even after a downgrade.
+  if (!requested && project === undefined && projects === undefined) return;
+  if (!project || requested && requested !== project || !Array.isArray(projects) ||
+      projects.some(p => typeof p?.code !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/.test(p.code) ||
+        typeof p.name !== 'string' || !p.name.trim()) ||
+      !projects.some(p => p.code === project) || new Set(projects.map(p => p.code)).size !== projects.length) {
+    throw new Error('用例列表与所选项目不符，请重新读取项目。');
+  }
+  return {project, projects};
+}
+
+// The editor returns project names. Only switch the list when an active
+// project is identified unambiguously. Unrestricted cases need no switch.
+export function editedFilter(filter:ProjectFilter | undefined, names:string[] = []) {
+  if (!filter || !names.length) return filter;
+  const matches = filter.projects.filter(p => names.includes(p.name));
+  if (matches.some(p => p.code === filter.project)) return filter;
+  const choice = matches.find(p => !matches.some(other => other !== p && other.name === p.name));
+  return choice ? {...filter, project:choice.code} : filter;
+}
+
 interface SearchProps {
   draft: string;
+  filter?: ProjectFilter;
   changeDraft(query: string): void;
+  changeProject(code: string): void;
   search(query: string): void;
 }
 
-export function Search({draft, changeDraft, search}: SearchProps) {
+export function Search({draft, filter, changeDraft, changeProject, search}: SearchProps) {
   return h('form', {id:'board-tests-team-search', class:'team-search',
     onSubmit:(event: import('preact').TargetedSubmitEvent<HTMLFormElement>) => {
       event.preventDefault();
       search(String(new FormData(event.currentTarget).get('name') || ''));
     }},
+  filter && h('label', {class:'ft-field team-catalogue-project', key:'project'}, '筛选项目',
+    h('select', {id:'board-tests-team-project-filter', value:filter.project,
+      onChange:(event:import('preact').TargetedEvent<HTMLSelectElement>) => changeProject(event.currentTarget.value)},
+      filter.projects.map(({code,name}) => h('option', {key:code, value:code, 'data-i18n-ignore':''},
+        name === code ? name : code + ' · ' + name)))),
   h('label', {class:'case-filter'}, icon('search'),
     h('input', {id:'board-tests-team-name', name:'name', type:'search', value:draft, maxLength:200,
       'aria-label':'搜索团队用例名称', placeholder:'输入用例名称', onInput:event => changeDraft(event.currentTarget.value)})),
@@ -112,13 +149,20 @@ interface ResultsProps {
   picked: number | null;
   busy: boolean;
   status: string;
+  hint?: string;
+  retry?: boolean;
+  filter?: ProjectFilter;
+  resetFilter(): void;
   select(id: number): void;
   loadPage(page: number): void;
 }
 
-export function Results({page, pages, items, picked, busy, status, select, loadPage}: ResultsProps) {
+export function Results({page, pages, items, picked, busy, status, hint, retry, filter, resetFilter, select, loadPage}: ResultsProps) {
   return h(Fragment, null,
     h('p', {id:'board-tests-team-status', role:'status'}, status),
+    hint && h('p', {class:'log-note'}, hint),
+    retry && h('button', {id:'board-tests-team-retry', type:'button', onClick:resetFilter},
+      filter ? '重置项目并重试' : '重试'),
     h('ul', {id:'board-tests-team-list', class:'case-list', 'aria-busy':busy}, items.map(item => {
       const subtitle = item.execution_mode === 'ai_visual' ? '图形用例' : item.automated ? '已自动化' : '待自动化';
       const review = reviewStates[item.review_status ?? -1];
@@ -129,7 +173,7 @@ export function Results({page, pages, items, picked, busy, status, select, loadP
           review && h('span', {'data-review':item.review_status}, review)),
         item.code && h('code', {'data-i18n-ignore':''}, item.code)));
     })),
-    h('div', {class:'team-pagination'},
+    h('div', {class:'team-pagination', hidden:!pages},
       h('button', {id:'board-tests-team-prev', type:'button', disabled:busy || page <= 1 || !pages,
         onClick:() => loadPage(page - 1)}, '上一页'),
       h('button', {id:'board-tests-team-next', type:'button', disabled:busy || page >= pages,
@@ -150,6 +194,7 @@ export function hostIssue(item:Details['case'], manager:boolean, station = false
 
 interface DetailProps {
   open: boolean;
+  back(): void;
   data?: Details;
   status?: string;
   target: string;
@@ -313,6 +358,9 @@ export function Detail(props: DetailProps) {
     h('div', {id:'team-detail-prompt', class:'case-empty', hidden:open}, icon('list-check'),
       h('strong', null, '选择用例查看执行方式'), h('p', null, '可从 TitanX 选择已有用例，也可先在本地调试。')),
     h('section', {id:'board-tests-team-detail', hidden:!open, 'aria-busy':open && !data && !status},
+      h('div',{class:'team-list-return'},
+        h('button',{id:'board-tests-team-back', type:'button', 'aria-controls':'board-tests-team-list',
+          disabled:props.choices?.checking, onClick:props.back},'← 返回用例列表')),
       data && item ? h(Fragment, null,
         h('div', {class:'case-title'}, h('h3', {'data-i18n-ignore':''}, item.name),
           h('span', {'data-review':item.review_status}, reviewStates[item.review_status ?? -1] || '评审状态未知')),

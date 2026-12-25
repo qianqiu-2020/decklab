@@ -92,17 +92,19 @@ function fixture(configuration = {}) {
     const body = options && options.body && JSON.parse(options.body); calls.push({url, body});
     if (url.startsWith('/api/desktop/sessions') && configuration.readSettings)
       await configuration.readSettings(options.signal);
+    if (url === '/api/desktop/quick-open' && configuration.onQuickOpen)
+      await configuration.onQuickOpen(options.signal);
     const serial = body && body.serial || new URL(url, 'http://decklab.test').searchParams.get('serial');
     let data = {ok: true};
     if (url.startsWith('/api/desktop/sessions')) data = {supported: configured, sessions: configuration.previous ? [configuration.previous] : [],
       ...(configuration.maintenanceActor ? {quick_connect:true} : {}),
-      ...(configuration.setup ? {setup:{revision:'revision-1',quick_connect:!!configuration.quick,usb_recovery:!!configuration.recovery,connection,hosts:['10.0.0.2'],suggested_user:'user'}} : {})};
+      ...(configuration.setup ? {setup:{revision:configuration.revision || 'revision-1',quick_connect:!!configuration.quick,usb_recovery:!!configuration.recovery,auto_detect:configuration.auto,connection,hosts:['10.0.0.2'],suggested_user:'user'}} : {})};
     else if (url === '/api/desktop/discover') data = configuration.discovery ? await configuration.discovery() : {candidates:[
       {id:'rdp-service',provider:'rdp',host:'10.0.0.2',port:3389,certificate_sha256:'a'.repeat(64)},
       {id:'vnc-service',provider:'vnc',host:'10.0.0.2',port:5900}]};
     else if (url === '/api/desktop/configure') {
-      configured=true; connection={provider:body.provider,host:body.host,port:body.port,username:body.username,password_saved:true,certificate_policy:body.certificate_policy};
-      data={ok:true,setup:{revision:'revision-2',connection,hosts:['10.0.0.2']}};
+      configured=true; connection={provider:body.provider,transport:body.transport,host:body.host,port:body.port,username:body.username,password_saved:true,certificate_policy:body.certificate_policy};
+      data={ok:true,setup:{revision:'revision-2',auto_detect:configuration.auto,connection,hosts:['10.0.0.2']}};
     }
     else if (url === '/api/desktop/close' && configuration.closeFailure)
       return {ok:false,status:configuration.closeFailure,json:async()=>({error:'desktop session not found'})};
@@ -118,14 +120,14 @@ function fixture(configuration = {}) {
       return {ok:false,status:502,json:async()=>({code:'desktop-connection-refused',error:'starting'})};
     }
     else if (url === '/api/desktop/quick-open' && configuration.quickFailure) {
-      return {ok:false,status:502,json:async()=>configuration.quickFailure};
+      return {ok:false,status:configuration.quickStatus || 502,json:async()=>configuration.quickFailure};
     }
     else if (url === '/api/desktop/quick-open' && configuration.lostOpen) {
       configuration.previous = {id:'session-'+serial, serial, actor:'web', client_id:body.client_id,
         connection_id:body.connection_id, ...configuration.lostOpen};
       throw new Error('open response lost');
     }
-    else if (url === '/api/desktop/quick-open') data = {session:{id:'session-'+serial, serial, auto_usb:body.auto_usb, login_stage:configuration.stage || 'initial'}};
+    else if (url === '/api/desktop/quick-open') data = {session:{id:'session-'+serial, serial, auto_usb:body.auto_usb,auto_detect:body.auto_detect,identified_via:configuration.via, login_stage:configuration.stage || 'initial'}};
     else if (url === '/api/desktop/open') {
       if (configuration.previous) return {ok:false,status:409,json:async()=>({error:'another client owns the desktop'})};
       if (configuration.connectionFailure && connection.certificate_policy !== 'accept') return {ok:false,status:502,json:async()=>configuration.connectionFailure};
@@ -133,7 +135,7 @@ function fixture(configuration = {}) {
     }
     return {ok: true, status: 200, json: async () => data};
   };
-  const window = {document, fetch, URL, location: new URL('http://decklab.test/'),
+  const window = {document, fetch, URL, location: new URL('http://decklab.test/'), sessionStorage:configuration.sessionStorage,
     navigator: {clipboard: {readText: async () => { reads++; return 'LOCAL'; }, writeText: async text => { writes++; copied = text; }}},
     atob: value => Buffer.from(value, 'base64').toString('binary'),
     requestAnimationFrame: fn => setImmediate(fn), cancelAnimationFrame: clearImmediate,
@@ -145,7 +147,7 @@ function fixture(configuration = {}) {
   const desktop = window.DeckLabDesktop.create({byId: $, fetch: window.DeckLabUI.fetch,
     getView: () => view, canPreview: () => false, isOwner: () => !!configuration.quick,
     canQuickConnect: () => !!(configuration.quick || configuration.maintenanceActor),
-    maintenanceActor: () => configuration.maintenanceActor || '', showSerial:configuration.showSerial,
+    maintenanceActor: () => configuration.maintenanceActor || '', showSerial:configuration.showSerial, showSSH:configuration.showSSH,
     clientId: window.DeckLabUI.clientId, copyText:text=>{copied=text;return true;}, websocketFactory: (url, protocol) => new Socket(url, protocol), libraryLoader: async () => ({Display, Keyboard}),
     stageCheckDelay: configuration.stageCheckDelay, seatRetryDelay: 10, ackTimeout: configuration.ackTimeout, settingsTimeout: configuration.settingsTimeout,
     requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: clearImmediate});
@@ -162,11 +164,411 @@ function fixture(configuration = {}) {
   }
   return {nodes, $, calls, sockets, displays, keyboards, desktop, frame, open, window, document, intervals,
     switchBoard() { view = {key: 'board-b', serial: 'SERIAL-B'}; desktop.refresh(view); },
+    replug() { view = {...view, connectionId:'other-link'}; desktop.refresh(view); },
     edit(id, value, event = 'input') { $(id).value = value; $(id).fire(event); },
     clipboard: () => ({reads, writes, copied}), fireGlobal(name) { for (const fn of listeners[name] || []) fn(); }};
 }
 (async function () {
   const attached = {key:'board-a',serial:'SERIAL-A',connectionId:'current-link'};
+  const networkRDP = {provider:'rdp',transport:'network',host:'192.0.2.21',port:3389,username:'rdp',password_saved:true};
+  const denied = {code:'desktop-authentication-failed',error:'denied'};
+  async function enter(config) {
+    const f = fixture(config);
+    f.desktop.refresh({...attached, connectionId:config.connectionId});
+    f.$('b-desktop').fire('click'); await tick(); await tick();
+    return f;
+  }
+  async function click(f, id) {
+    f.$(id).fire('click'); await tick(); await tick();
+  }
+  for (const stage of ['initial','finishing','lxqt-greeter','lxqt-initial']) {
+    const provider = stage.startsWith('lxqt-') ? 'vnc' : 'rdp';
+    const f = fixture({setup:true,auto:true,connectionId:attached.connectionId,via:'serial-ssh',stage,
+      stageCheckDelay:5,liveConnection:{provider,transport:'network'}});
+    const stream = await f.open();
+    assert.match(f.$('desktop-meta').textContent,provider === 'vnc' ? /WayVNC（串口识别，SSH 传输）/ : /RDP（串口识别，网络传输）/);
+    if (stage === 'finishing') assert.match(f.$('desktop-login-stage').textContent,/重新连接画面/);
+    await pause(20);
+    stream.close();
+    await pause(40);
+    assert.deepStrictEqual(f.calls.filter(x => x.body).map(x => x.url),['/api/desktop/quick-open'],
+      'no console input or SSH login from a handover timer');
+    f.desktop.close();
+  }
+  for (const mode of ['greeter','no-recovery','wizard-retry','wizard-busy']) {
+    const wizard = mode.startsWith('wizard-');
+    const config = {setup:true,quick:true,auto:true,recovery:mode !== 'no-recovery',connectionId:attached.connectionId,
+      saved:{provider:wizard?'rdp':'vnc',transport:'auto'},stage:wizard?'initial':'lxqt-greeter',via:'adb'};
+    const f = fixture(config);
+    const stream = await f.open();
+    const opens = () => f.calls.filter(c => c.url === '/api/desktop/quick-open').map(c => c.body);
+    config.failNextOpen = wizard;
+    if (mode === 'wizard-busy') config.previous={id:'another-session',client_id:'different-page'};
+    stream.close();
+    await pause(wizard ? 120 : 50);
+    const count = mode === 'wizard-retry' ? 3 : mode === 'no-recovery' ? 1 : 2;
+    assert.equal(opens().length,count);
+    assert.equal(opens()[0].auto_detect,true);
+    for (const m of opens().slice(1)) assert.ok(m.auto_usb && !m.auto_detect,'handover can only retry USB');
+    if (mode !== 'wizard-busy') {
+      f.$('desktop-refresh').fire('click'); await tick(); await tick();
+      assert.equal(opens().length,count+1);
+      assert.equal(opens().at(-1).auto_detect,true,'explicit reconnect retains the selected mode after USB handover');
+    }
+    f.desktop.close();
+  }
+  for (const stage of ['initial','finishing','lxqt-greeter']) {
+    const config = {setup:true,quick:true,auto:true,recovery:true,connectionId:attached.connectionId,
+      saved:networkRDP,liveConnection:{transport:'network'},stage,stageCheckDelay:5,liveStage:'login'};
+    const f = fixture(config);
+    const stream = await f.open();
+    if (stage === 'finishing') assert.match(f.$('desktop-login-stage').textContent,/重新连接画面/);
+    await pause(20);
+    config.quickFailure = {code:'desktop-network-failed',error:'network down',login_stage:'usb-unavailable'};
+    stream.close(); await pause(45);
+    const posts = () => f.calls.filter(c => c.body);
+    assert.deepEqual(posts().map(c => c.url),['/api/desktop/quick-open'],'no timer can fall back to a network password');
+    assert.match(f.$('desktop-overlay').textContent,/重新连接画面/);
+    await click(f,'desktop-refresh'); await pause(45);
+    assert.deepEqual(posts().map(c => c.url),['/api/desktop/quick-open','/api/desktop/close','/api/desktop/quick-open']);
+    assert.ok(posts().every(c => !c.body.auto_detect && !c.body.auto_usb));
+    f.desktop.close();
+  }
+  for (const outcome of ['success','unavailable','denied','lost']) {
+    const config = {setup:true,quick:true,auto:true,recovery:true,connectionId:attached.connectionId,
+      saved:{provider:'rdp',transport:'usb'},liveConnection:{transport:'usb'},stage:'initial'};
+    const f = fixture(config);
+    const stream = await f.open();
+    if (outcome === 'unavailable') {
+      config.quickStatus = 409;
+      config.quickFailure = {code:'desktop-usb-unavailable',login_stage:'login',error:'no verified USB desktop'};
+    } else if (outcome === 'denied') {
+      config.quickStatus = 403;
+      config.quickFailure = {code:'desktop-connection-failed',error:'denied'};
+    } else if (outcome === 'lost') {
+      config.onQuickOpen = () => { throw new Error('reply lost'); };
+    }
+    stream.close(); await pause(100);
+    const requests = f.calls.filter(c => c.url === '/api/desktop/quick-open');
+    assert.equal(requests.length,2,'no retry after a lost, unavailable or denied USB handover');
+    assert.ok(requests[1].body.auto_usb && !requests[1].body.auto_detect);
+    assert.equal(f.sockets.length,outcome === 'success' ? 2 : 1);
+    if (outcome === 'unavailable') assert.match(f.$('desktop-recovery').textContent,/自动识别并连接/);
+    f.desktop.close();
+  }
+  {
+    const config = {setup:true,quick:true,auto:true,recovery:true,connectionId:attached.connectionId,
+      saved:networkRDP,liveConnection:{provider:'vnc',transport:'usb'},stage:'lxqt-greeter'};
+    const f = fixture(config);
+    const stream = await f.open();
+    stream.close(); await pause(60);
+    const requests = f.calls.filter(c => c.url === '/api/desktop/quick-open');
+    assert.equal(requests.length,2);
+    assert.ok(requests[1].body.auto_usb && !requests[1].body.auto_detect,
+      'a verified USB greeter after an image change must never retry old network settings');
+    f.desktop.close();
+  }
+  for (const changed of ['revision','method','read-failed','lost-capability']) {
+    const config = {setup:true,quick:true,auto:true,recovery:true,connectionId:attached.connectionId,
+      saved:{provider:'rdp',transport:'auto'},stage:'login',via:'adb'};
+    const f = fixture(config);
+    const stream = await f.open();
+    stream.close();
+    if (changed === 'lost-capability') config.auto = false;
+    else config.revision = 'revision-2';
+    if (changed === 'method') config.saved.transport = 'usb';
+    if (changed === 'read-failed') config.readSettings = () => { throw new Error('read failed'); };
+    config.quickStatus = 409;
+    config.quickFailure = {error:'settings changed'};
+    const opens = () => f.calls.filter(c => c.url === '/api/desktop/quick-open').map(c => c.body);
+    await click(f,'desktop-refresh');
+    assert.equal(opens().length,2,'a revision conflict cannot resubmit the connection');
+    assert.equal(opens()[1].revision,'revision-1');
+    assert.match(f.$('desktop-overlay').textContent,/核对当前桌面设置/);
+    config.quickFailure = null; config.readSettings = null;
+    await click(f,'desktop-refresh');
+    assert.equal(opens().length,3);
+    if (changed === 'method' || changed === 'lost-capability') assert.ok(!opens()[2].auto_detect,'automatic mode must not override new settings');
+    else assert.equal(opens()[2].revision,'revision-2');
+    assert.equal(f.sockets.length,2);
+    f.desktop.close();
+  }
+  for (const close of ['switch','dismiss']) {
+    let signal;
+    const f = fixture({setup:true,auto:true,connectionId:attached.connectionId,
+      onQuickOpen(s) {
+        signal = s;
+        return new Promise((_, reject) => s.addEventListener('abort', () => reject(new Error('cancelled'))));
+      }});
+    f.desktop.refresh(attached); f.$('b-desktop').fire('click'); await tick(); await tick();
+    assert.ok(signal && !signal.aborted);
+    if (close === 'switch') f.switchBoard();
+    else f.desktop.close();
+    await tick();
+    assert.equal(signal.aborted,true);
+    assert.equal(f.sockets.length,0);
+    assert.equal(f.calls.length,2);
+  }
+  for (const saved of [undefined,{provider:'rdp',transport:'auto'}]) {
+    const f = fixture({setup:true,auto:true,connectionId:attached.connectionId,via:'serial-ssh',saved,stage:'login'});
+    await f.open();
+    const writes = () => f.calls.filter(x => x.body);
+    assert.deepStrictEqual(writes().map(x=>x.url),['/api/desktop/quick-open']);
+    assert.deepStrictEqual(writes()[0].body,{key:attached.key,serial:attached.serial,client_id:f.window.DeckLabUI.clientId,
+      connection_id:attached.connectionId,revision:'revision-1',auto_detect:true});
+    f.$('desktop-settings').fire('click'); await tick();
+    assert.equal(f.$('desktop-protocol').value,'auto');
+    assert.ok(f.$('desktop-host-field').hidden && f.$('desktop-password-field').hidden);
+    f.$('desktop-connection').fire('submit'); await tick(); await tick();
+    const config = writes().find(x=>x.url==='/api/desktop/configure').body;
+    assert.equal(config.transport,'auto'); assert.equal(config.connection_id,attached.connectionId);
+    assert.ok(!('password' in config) && !('host' in config));
+    assert.equal(writes().at(-1).body.revision,'revision-2');
+    f.desktop.close();
+  }
+  {
+    const f = fixture({setup:true,auto:true,connectionId:attached.connectionId,stage:'login',
+      lostOpen:{auto_detect:true,identified_via:'serial-ssh',login_stage:'login'}});
+    await f.open();
+    assert.deepStrictEqual(f.calls.map(x=>x.url.split('?')[0]),['/api/desktop/sessions','/api/desktop/quick-open','/api/desktop/sessions']);
+    f.desktop.close();
+  }
+  for (const action of ['ssh','manual','stale']) {
+    let opened=0;
+    const f = fixture({setup:true,auto:true,connectionId:attached.connectionId,showSSH:()=>opened++,
+      saved:{provider:'rdp',host:'old.example.test',username:'former',password_saved:true,transport:'network'},
+      connectionFailure:{code:'desktop-authentication-failed',error:'denied'},
+      quickFailure:{code:'desktop-ssh-required',error:'Set up SSH',serial_hosts:['192.0.2.47']}});
+    f.desktop.refresh(attached); f.$('b-desktop').fire('click'); await tick(); await tick();
+    const automatic=f.$('desktop-auto-detect');
+    automatic.fire('click'); automatic.fire('click'); await tick(); await tick();
+    const posts=f.calls.filter(x=>x.body);
+    assert.deepStrictEqual(posts.map(x=>x.url),['/api/desktop/open','/api/desktop/quick-open']);
+    assert.equal(posts[1].body.auto_detect,true);
+    assert.ok(!JSON.stringify(posts).match(/former|old\.example|password/));
+    if (action==='manual') {
+      f.$('desktop-open-network').fire('click'); await tick();
+      assert.equal(f.$('desktop-host').value,'192.0.2.47');
+      assert.equal(f.$('desktop-user').value,'');
+      assert.equal(f.$('desktop-password').value,'');
+      assert.equal(f.$('desktop-certificate-policy').value,'system');
+    } else {
+      const ssh=f.$('desktop-open-ssh');
+      if (action==='stale') f.switchBoard();
+      ssh.fire('click'); await tick();
+      assert.equal(opened,action==='ssh'?1:0);
+    }
+    f.desktop.close();
+  }
+  for (const origin of ['usb','network','saved-denied','fresh','auto']) {
+    const saved = origin === 'fresh' ? undefined : origin === 'auto' || origin === 'usb'
+      ? {provider:'rdp',transport:origin} : networkRDP;
+    const firstError = origin === 'usb' ? {code:'desktop-usb-unavailable',login_stage:'initial',error:'no USB credentials'}
+      : origin === 'network' ? {code:'desktop-network-failed',error:'unreachable'}
+      : origin === 'saved-denied' ? {...denied,saved_entry:true} : null;
+    const sshRequired = {code:'desktop-ssh-required',error:'connect SSH first'};
+    let opened = 0;
+    const config = {setup:true,quick:true,auto:true,recovery:true,connectionId:attached.connectionId,
+      saved,showSSH:()=>opened++,quickFailure:firstError || sshRequired,quickStatus:!firstError || origin === 'usb' ? 409 : 502};
+    const f = await enter(config);
+    if (firstError) {
+      assert.match(f.$('desktop-recovery').textContent,/自动识别并连接/);
+      config.quickFailure = sshRequired; config.quickStatus = 409;
+      await click(f,'desktop-auto-detect');
+    }
+    const writes = () => f.calls.filter(c => c.body);
+    const before = writes().length;
+    await click(f,'desktop-open-ssh');
+    assert.equal(opened,1);
+    assert.match(f.$('b-desktop').textContent,/继续自动识别桌面/);
+    assert.equal(writes().length,before,'visiting SSH must not itself start a desktop');
+    config.quickFailure = null;
+    f.$('b-desktop').fire('click'); await click(f,'b-desktop');
+    assert.equal(writes().length,before+1,'only the explicit return can start a new connection');
+    assert.equal(writes().at(-1).url,'/api/desktop/quick-open');
+    assert.deepEqual(writes().at(-1).body,writes()[before-1].body,'return skips the old saved endpoint');
+    assert.ok(writes().at(-1).body.auto_detect);
+    assert.ok(!writes().some(c => c.url === '/api/desktop/configure'));
+    assert.doesNotMatch(f.$('b-desktop').textContent,/继续自动识别/);
+    assert.equal(f.sockets.length,1);
+    f.desktop.close();
+  }
+  for (const change of ['revision','unsupported','replug','switch','switch-during-read','failed-read']) {
+    const config = {setup:true,quick:true,auto:true,recovery:true,connectionId:attached.connectionId,showSSH:()=>{},
+      saved:{provider:'vnc',transport:'usb'},quickStatus:409,quickFailure:{code:'desktop-usb-unavailable',login_stage:'login',error:'no USB'}};
+    const f = await enter(config);
+    config.quickFailure = {code:'desktop-ssh-unavailable',error:'check SSH'};
+    await click(f,'desktop-auto-detect');
+    await click(f,'desktop-open-ssh');
+    config.quickFailure = null;
+    if (change === 'revision' || change === 'unsupported') {
+      if (change === 'revision') config.revision = 'revision-2';
+      else config.auto = false;
+      await click(f,'b-desktop');
+      assert.match(f.$('desktop-overlay').textContent,/核对当前桌面设置/);
+      assert.equal(f.calls.filter(c => c.body).length,2,'changed settings require explicit confirmation');
+      await click(f,'desktop-refresh');
+      assert.ok(!f.calls.at(-1).body.auto_detect && !f.calls.at(-1).body.auto_usb);
+    } else if (change === 'switch-during-read') {
+      let complete;
+      config.readSettings = () => new Promise(resolve => { complete = resolve; });
+      await click(f,'b-desktop'); f.switchBoard(); complete(); await tick(); await tick();
+      assert.equal(f.calls.filter(c => c.body).length,2,'a late read cannot authorize a connection');
+    } else if (change === 'failed-read') {
+      config.readSettings = () => { throw new Error('read error'); };
+      await click(f,'b-desktop');
+      assert.equal(f.calls.filter(c => c.body).length,2);
+      assert.equal(f.$('desktop-session-actions').hidden,false);
+      config.readSettings = null;
+      await click(f,'desktop-refresh');
+      assert.equal(f.calls.filter(c => c.body).length,3);
+      assert.equal(f.calls.at(-1).body.auto_detect,true);
+    } else {
+      if (change === 'switch') f.switchBoard(); else f.replug();
+      await click(f,'b-desktop');
+      assert.ok(!f.calls.at(-1).body.auto_detect && !f.calls.at(-1).body.auto_usb);
+    }
+    assert.doesNotMatch(f.$('b-desktop').textContent,/继续自动识别/);
+    f.desktop.close();
+  }
+  for (const auto of [undefined,true]) {
+    const config = {setup:true,quick:true,auto,recovery:true,connectionId:attached.connectionId,
+      saved:{provider:'rdp',transport:'usb'},quickStatus:409,quickFailure:{login_stage:'login',error:'missing desktop'}};
+    const f = await enter(config);
+    await pause(45);
+    assert.equal(f.calls.filter(c => c.body).length,1,'unknown results require the user to retry');
+    assert.equal(f.$('desktop-recovery').hidden,true);
+    await click(f,'desktop-refresh');
+    assert.equal(f.calls.filter(c => c.body).length,2);
+    assert.ok(f.calls.filter(c => c.body).every(c => !c.body.auto_detect));
+    f.desktop.close();
+  }
+  for (const stage of ['usb-unavailable','login']) {
+    const storage = new Map();
+    const sessionStorage = {getItem:k=>storage.get(k), setItem:(k,v)=>storage.set(k,v), removeItem:k=>storage.delete(k)};
+    const config = {setup:true,quick:true,auto:true,recovery:true,connectionId:attached.connectionId,saved:networkRDP,
+      sessionStorage,quickFailure:{...denied,login_stage:stage}};
+    for (const saved of [undefined,false,true]) {
+      config.quickFailure.saved_entry = saved;
+      const f = await enter(config);
+      const posts = f.calls.filter(c => c.body);
+      assert.deepEqual(posts.map(c => c.url),['/api/desktop/quick-open']);
+      assert.equal(posts[0].body.auto_detect,undefined,'saved manual entry does not authorize UART');
+      assert.equal(storage.size,saved ? 1 : 0,'quick-open requires a positive saved-entry receipt');
+      assert.equal(f.$('desktop-recovery').hidden,!saved);
+      f.desktop.close();
+    }
+    const retry = await enter(config);
+    assert.equal(retry.calls.filter(c => c.body).length,0,'refresh cannot silently repeat a rejected quick-open');
+    assert.match(retry.$('desktop-recovery').textContent,/自动识别并连接/);
+    assert.doesNotMatch(retry.$('desktop-recovery').textContent,/通过 USB 自动连接/);
+    retry.$('desktop-auto-detect').fire('click'); await tick(); await tick();
+    assert.equal(retry.calls.filter(c => c.body).length,1);
+    assert.equal(retry.calls.find(c => c.body).body.auto_detect,true);
+    assert.match(retry.$('desktop-recovery').textContent,/自动识别的桌面入口/);
+    assert.doesNotMatch(retry.$('desktop-recovery').textContent,/重试已保存/);
+    retry.desktop.close();
+    const manual = await enter(config);
+    manual.$('desktop-retry-saved').fire('click'); await tick(); await tick();
+    assert.deepEqual(manual.calls.filter(c => c.body).map(c => c.url),['/api/desktop/open']);
+    assert.equal(storage.size,0);
+    manual.desktop.close();
+  }
+  {
+    const config = {setup:true,quick:true,auto:true,recovery:true,connectionId:attached.connectionId,
+      saved:{provider:'vnc',transport:'usb'},quickStatus:409,
+      quickFailure:{code:'desktop-usb-unavailable',login_stage:'usb-unavailable',error:'No USB'}};
+    const f = await enter(config);
+    assert.equal(f.calls.filter(c => c.body).length,1);
+    assert.ok(!f.calls.find(c => c.body).body.auto_detect,'saving USB alone never authorizes UART');
+    assert.match(f.$('desktop-recovery').textContent,/自动识别并连接/);
+    const stale = f.$('desktop-auto-detect');
+    config.quickFailure={code:'desktop-serial-unconfirmed',error:'Unconfirmed'};
+    stale.fire('click'); await tick(); await tick();
+    assert.equal(f.calls.filter(c=>c.body).at(-1).body.auto_detect,true);
+    assert.doesNotMatch(f.$('desktop-recovery').textContent,/自动识别并连接/);
+    stale.fire('click'); await tick(); await tick();
+    assert.equal(f.calls.filter(c => c.body).length,2,'a stale recovery button cannot authorize a second UART operation');
+    f.desktop.close();
+  }
+  for (const method of ['auto','usb']) {
+    for (const outcome of ['busy','lost','mismatch']) {
+      const config = {setup:true,auto:method === 'auto',recovery:true,connectionId:attached.connectionId,
+        saved:networkRDP,connectionFailure:denied};
+      const f = await enter(config);
+      const matching = method === 'auto' ? {auto_detect:true,identified_via:'serial-ssh'} : {auto_usb:true};
+      if (outcome === 'busy') {
+        config.previous = {id:'other-desktop',client_id:'other-page'};
+        config.quickStatus = 423;
+        config.quickFailure = {code:'desktop-busy',error:'busy'};
+      } else {
+        config.lostOpen = outcome === 'lost' ? matching : method === 'auto' ? {auto_usb:true} : {auto_detect:true};
+      }
+      f.$(method === 'auto' ? 'desktop-auto-detect' : 'desktop-auto-usb').fire('click'); await tick(); await tick();
+      const opens = () => f.calls.filter(c => c.url === '/api/desktop/quick-open').map(c => c.body);
+      assert.equal(opens().length,1);
+      assert.equal(f.sockets.length,outcome === 'lost' ? 1 : 0,'only recover the requested connection mode');
+      if (outcome === 'busy') {
+        let finish;
+        config.closePrevious = () => new Promise(resolve => { finish = resolve; });
+        config.quickFailure = null;
+        f.$('desktop-replace').fire('click'); f.$('desktop-replace').fire('click'); await tick();
+        f.$('desktop-refresh').fire('click'); await tick();
+        assert.equal(opens().length,1,'do not race a pending takeover');
+        finish({ok:true}); await tick(); await tick();
+        assert.equal(f.calls.filter(c=>c.url === '/api/desktop/close').length,1);
+        assert.equal(opens().length,2);
+        assert.deepStrictEqual(opens()[1],opens()[0],'replacement keeps the temporary choice');
+        assert.equal(f.sockets.length,1);
+      }
+      assert.equal(f.calls.filter(c => c.url === '/api/desktop/open').length,1);
+      assert.ok(!f.calls.some(c => c.url === '/api/desktop/configure'));
+      f.desktop.close();
+    }
+  }
+  {
+    const storage = new Map();
+    const sessionStorage = {getItem:k=>storage.get(k), setItem:(k,v)=>storage.set(k,v), removeItem:k=>storage.delete(k)};
+    const options = {setup:true, recovery:true, saved:{provider:'rdp',host:'board.example.test',username:'old-user',password_saved:true},
+      connectionId:attached.connectionId, stage:'login', sessionStorage,
+      connectionFailure:{code:'desktop-authentication-failed',error:'authentication failed'}};
+    const first = await enter(options);
+    assert.strictEqual(first.$('desktop-recovery').hidden, false);
+    assert.match(first.$('desktop-recovery').textContent,/RDP.*Linux/);
+    assert.deepStrictEqual(first.calls.filter(x => x.body).map(x => x.url), ['/api/desktop/open']);
+    assert.ok(!JSON.stringify([...storage]).match(/old-user|board\.example|password|authentication failed/));
+    first.desktop.close();
+    const retry = await enter(options);
+    assert.strictEqual(retry.calls.filter(x => x.body).length, 0, 'reload must not repeat rejected credentials');
+    assert.equal(retry.$('desktop-recovery').hidden, false);
+    const usb = retry.$('desktop-auto-usb');
+    usb.fire('click'); usb.fire('click'); await tick(); await tick();
+    const sent = retry.calls.filter(x => x.body);
+    assert.strictEqual(sent.length, 1);
+    assert.strictEqual(sent[0].url, '/api/desktop/quick-open');
+    assert.deepStrictEqual(sent[0].body, {key:attached.key, serial:attached.serial, client_id:retry.window.DeckLabUI.clientId,
+      connection_id:attached.connectionId, auto_usb:true});
+    assert.strictEqual(retry.sockets.length, 1);
+    retry.desktop.close();
+    const recovered = await enter({...options,connectionFailure:null});
+    const saved = recovered.$('desktop-retry-saved');
+    saved.fire('click'); saved.fire('click'); await tick(); await tick();
+    assert.deepStrictEqual(recovered.calls.filter(x=>x.body).map(x=>x.url), ['/api/desktop/open']);
+    assert.strictEqual(storage.size, 0);
+    recovered.desktop.close();
+    for (const change of [{recovery:false}, {saved:{provider:'rdp',transport:'usb'}}, {saved:{provider:'vnc'}}]) {
+      const other = await enter({...options,...change});
+      assert.strictEqual(other.$('desktop-recovery').hidden, true);
+      assert.strictEqual(storage.size, 0);
+      other.desktop.close();
+    }
+    (await enter(options)).desktop.close();
+    for (const change of [{revision:'revision-2'}, {connectionId:'other-link'}]) {
+      const other = await enter({...options,...change,connectionFailure:null});
+      assert.deepStrictEqual(other.calls.filter(x=>x.body).map(x=>x.url), ['/api/desktop/open']);
+      other.desktop.close();
+    }
+  }
   for (const [saved, provider, stage, label] of [['rdp','vnc','lxqt-initial','WayVNC'], ['vnc','rdp','login','RDP']]) {
     const changed = fixture({setup:true, quick:true, recovery:true, saved:{provider:saved, transport:'usb', allow_agent:true},
       connectionId:attached.connectionId, stage, liveConnection:{provider, transport:'usb'}});
@@ -692,6 +1094,22 @@ function fixture(configuration = {}) {
     finish({ok:outcome !== 'unconfirmed'}); await tick(); await tick();
     assert.equal(previous.calls.filter(call => call.url === '/api/desktop/open').length, outcome === 'closed' ? 2 : 1);
     previous.desktop.close();
+  }
+  for (const state of ['empty','original','replacement','unavailable']) {
+    const config = {connectionId:attached.connectionId,previous:{id:'original-session'},
+      closePrevious() {
+        if (state === 'empty') config.previous = null;
+        if (state === 'replacement') config.previous = {id:'replacement'};
+        if (state === 'unavailable') config.readSettings = () => { throw new Error('lost status'); };
+        throw new Error('lost close');
+      }};
+    const f = await enter(config);
+    const before = f.calls.length;
+    f.$('desktop-replace').fire('click'); await tick(); await tick();
+    assert.deepEqual(f.calls.slice(before).map(c => c.url.split('?')[0]),
+      ['/api/desktop/close','/api/desktop/sessions',...(state === 'empty'?['/api/desktop/open']:[])],
+      'a lost close requires affirmative evidence that no desktop remains');
+    f.desktop.close();
   }
   console.log('Desktop UI: native incremental stream, noVNC rendering/input, ordered drag/keys, release, clipboard, fullscreen and stale isolation passed');
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => { for (const close of cleanup) close(); });

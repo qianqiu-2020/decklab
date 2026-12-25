@@ -13,10 +13,12 @@ import {createBatchPanel, type BatchReceipt} from './batch';
 import {WiringDialog} from './view';
 import {firstDiagramBay, initialRackPlan} from './station-layout';
 import type {WatchRack} from './station-status';
+import {canOpenPort, type FirstBoards} from './first-board';
 
 
 /* A draft belongs to a single scan and controller origin. */
-export function createControlSlots(browser: Window, onSaved: () => void, serialIdentify?: SerialIdentify, watchRack?: WatchRack) {
+export function createControlSlots(browser: Window, onSaved: () => void, serialIdentify?: SerialIdentify,
+  watchRack?: WatchRack, firstBoards?: FirstBoards) {
   interface PendingDevice {key: string; connection_id: string; managed?: boolean}
   interface TaskRecord {
     id: string;
@@ -80,6 +82,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       local:localDraft(null, serial || ''), controlOnly, networkOpen:!controlOnly, stationOverview:!controlOnly && !serial && !unrecognized,
       diagnoses:new Map(), pairings:new Map()};
     if (guideStep) state.guide = {...initialRackPlan(), watchRack, showRackStatus:guideStep === 'status',
+      first:firstBoards ? {state:'loading'} : undefined,
       autoSecure:secureAutomatically, step:guideStep === 'access' ? 'access' : 'overview',
       accessStatus:'正在查询中心登记和 HTTPS…', httpsOrigin:'', pendingKey:''};
     if (fixed) unrecognized = null;
@@ -426,6 +429,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         }
         if (guide.httpsOrigin !== address) guide.secureTries = 0;
         guide.httpsOrigin = address;
+        guide.httpsBindPending = !address && info?.https_pending_listeners > 0;
         guide.secure = origins.includes(global.location.origin);
         const certificateState: Record<string, string> = {
           'address-not-assigned': '中心暂未授权签发当前 IP。请核对工位网络或联系中心管理员。',
@@ -437,7 +441,8 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         const certificateNotice = certificateState[fleet?.certificate_status];
         guide.certificateAttention = !!certificateNotice;
         const registrationError = guide.enrollmentError || fleet?.error;
-        if (guide.httpsUnavailable === 'failed') guide.accessStatus = 'HTTPS 启动失败。请在系统配置中检查监听地址、端口和证书。可以先在本机接线。';
+        if (guide.httpsBindPending) guide.accessStatus = 'HTTPS 监听地址或端口暂不可用，工位会自动重试。若 IP 已更换，请核对系统配置和中心分配的地址。';
+        else if (guide.httpsUnavailable === 'failed') guide.accessStatus = 'HTTPS 启动失败。请在系统配置中检查监听地址、端口和证书。可以先在本机接线。';
         else if (guide.httpsUnavailable === 'disabled') guide.accessStatus = 'HTTPS 已关闭。可在系统配置中启用，也可以先在本机接线。';
         else if (address) guide.accessStatus = guide.httpsStandalone ? '工位 HTTPS 已启动。' : '中心签发的证书已加载。';
         else if (registrationError) guide.accessStatus = registrationError;
@@ -494,8 +499,9 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         if (present() && !guide.enrolling && !guide.renaming && !guide.reopenStation) {
           draw();
           const retrySecure = !!guide.secureTries && guide.secureTries < secureTryLimit && canLeave(guide.httpsOrigin);
-          const waitingForCertificate = !guide.httpsOrigin && !guide.httpsUnavailable && !(guide.enrolled && guide.httpsLocalOnly);
-          if (!guide.leaving && (waitingForCertificate || guide.accessFailed || retrySecure
+          const waitingForCertificate = !guide.httpsOrigin && !guide.httpsUnavailable &&
+            (!guide.accessChecked || guide.enrolled && !guide.httpsLocalOnly);
+          if (!guide.leaving && (waitingForCertificate || guide.httpsBindPending || guide.accessFailed || retrySecure
               || Date.now() < (guide.refreshUntil ?? 0))) {
             accessTimer = global.setTimeout(refreshAccess, generation === accessGeneration ? 4000 : 0);
           }
@@ -522,6 +528,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       guide.step = step;
       // Never redirect in the middle of wiring, even if a certificate arrives late.
       if (step !== 'access') finishAccess();
+      watchFirstStep();
       draw();
       focusGuide();
       if (step === 'identify') refreshIdleGuide();
@@ -1191,6 +1198,18 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       },
       details: openTaskDetails ?? undefined,
       guideStep: showGuideStep,
+      guideOpenConsole: port => {
+        const snapshot = state.guide?.first;
+        if (!present() || !canOpenPort(state) || snapshot?.state !== 'ready' || !snapshot.ports.includes(port) ||
+            !firstBoards?.current(port)) return;
+        // Never redirect away from a terminal if a late HTTPS probe succeeds.
+        finishAccess();
+        dialog.close();
+        firstBoards.open(port.key);
+      },
+      guideRefreshConsole: () => {
+        if (present() && state.guide?.step === 'access') firstBoards?.retry();
+      },
       guideRetryHTTPS: () => {
         if (state.guide?.autoSecure && canLeave(state.guide.httpsOrigin)) void refreshAccess();
       },
@@ -1378,7 +1397,20 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       }
     };
     if (guided) document.addEventListener('visibilitychange', checkRack);
+    let stopFirst:(() => void) | undefined;
+    function watchFirstStep() {
+      stopFirst?.();
+      stopFirst = undefined;
+      const guide = state.guide;
+      if (guide?.step !== 'access' || !firstBoards) return;
+      stopFirst = firstBoards.watch(value => {
+        if (!present() || guide.step !== 'access' || JSON.stringify(guide.first) === JSON.stringify(value)) return;
+        guide.first = value;
+        draw();
+      });
+    }
     dialog.addEventListener('close', () => {
+      stopFirst?.();
       document.removeEventListener('visibilitychange', checkRack);
       finishAccess();
       batch.dispose();
@@ -1390,6 +1422,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
     });
     draw();
     dialog.showModal();
+    watchFirstStep();
     if (guided) void refreshAccess();
     refresh = () => {
       if (degraded) {
@@ -1446,6 +1479,9 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         }
         const inventory = await api<Inventory>({action:'list', serial:state.serial});
         if (!present() || generation !== sequence) return;
+        if (!inventory || ![inventory.boards, inventory.controllers, inventory.bindings, inventory.connections].every(Array.isArray)) {
+          throw new Error('工位接线信息不完整，请稍后重新打开接线指引。');
+        }
         if (fixed) {
           const port = inventory.managed_ports?.find(item => item.key === fixed.key && item.connection_id === fixed.connection_id);
           if (!port) {

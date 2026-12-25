@@ -61,28 +61,40 @@ func (p *Platform) withMCPSession(ctx context.Context, run func(*mcp.ClientSessi
 		return fail()
 	}
 	defer session.Close()
-	if run(session) != nil {
+	if err := run(session); err != nil {
+		// Only messages constructed here are safe for clients. Keep transport
+		// errors, raw MCP error data and any upstream diagnostics private.
+		if local, ok := err.(*Error); ok && tr.denied.Load() == 0 {
+			return local
+		}
 		return fail()
 	}
 	return nil
 }
 
 func (p *Platform) call(ctx context.Context, name string, args object) (any, error) {
-	var res *mcp.CallToolResult
-	e := p.withMCPSession(ctx, func(session *mcp.ClientSession) error {
+	var value any
+	err := p.withMCPSession(ctx, func(session *mcp.ClientSession) error {
 		var err error
-		res, err = session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		value, err = callInSession(ctx, session, name, args)
 		return err
 	})
-	if e != nil {
-		return nil, e
+	return value, err
+}
+
+func callInSession(ctx context.Context, session *mcp.ClientSession, name string, args object) (any, error) {
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		return nil, err
 	}
 	return toolValue(res)
 }
 
+var unexpectedToolResult = &Error{502, "TitanX MCP 未返回预期结果，请核对工具权限、参数和原记录"}
+
 func toolValue(res *mcp.CallToolResult) (any, error) {
 	if res == nil || res.IsError || len(res.Content) != 1 {
-		return nil, &Error{502, "TitanX MCP 未返回预期结果，请核对工具权限、参数和原记录"}
+		return nil, unexpectedToolResult
 	}
 	data, ok := res.Content[0].(*mcp.TextContent)
 	if !ok || !utf8.ValidString(data.Text) {
@@ -105,33 +117,40 @@ var personalCodeSource = regexp.MustCompile(`\blistPersonalDevices\b`)
 func (p *Platform) personalScriptTarget(ctx context.Context) (bool, error) {
 	var supported bool
 	err := p.withMCPSession(ctx, func(session *mcp.ClientSession) error {
-		var q mcp.ListToolsParams
-		for range 8 {
-			page, err := session.ListTools(ctx, &q)
-			if err != nil {
-				return err
-			}
-			for _, tool := range page.Tools {
-				if tool == nil || tool.Name != "submitCaseScript" {
-					continue
-				}
-				schema, _ := tool.InputSchema.(object)
-				props, _ := schema["properties"].(object)
-				device, _ := props["deviceCode"].(object)
-				supported = device["type"] == "string" && personalCodeSource.MatchString(str(device["description"]))
-				return nil
-			}
-			if page.NextCursor == "" {
-				return nil
-			}
-			if q.Cursor == page.NextCursor {
-				return invalid
-			}
-			q.Cursor = page.NextCursor
+		props, err := toolProperties(ctx, session, "submitCaseScript")
+		if err != nil {
+			return err
 		}
-		return invalid
+		device, _ := props["deviceCode"].(object)
+		supported = device["type"] == "string" && personalCodeSource.MatchString(str(device["description"]))
+		return nil
 	})
 	return supported, err
+}
+
+func toolProperties(ctx context.Context, session *mcp.ClientSession, name string) (object, error) {
+	var q mcp.ListToolsParams
+	for range 8 {
+		page, err := session.ListTools(ctx, &q)
+		if err != nil {
+			return nil, err
+		}
+		for _, tool := range page.Tools {
+			if tool != nil && tool.Name == name {
+				schema, _ := tool.InputSchema.(object)
+				props, _ := schema["properties"].(object)
+				return props, nil
+			}
+		}
+		if page.NextCursor == "" {
+			return nil, nil
+		}
+		if q.Cursor == page.NextCursor {
+			return nil, invalid
+		}
+		q.Cursor = page.NextCursor
+	}
+	return nil, invalid
 }
 
 func (p *Platform) tool(ctx context.Context, name string, args object) (object, error) {
@@ -179,11 +198,7 @@ type caseKey struct {
 	id   int64
 }
 
-func (p *Platform) listPersonalCases(ctx context.Context, page int64, name string) (object, error) {
-	data, e := p.tool(ctx, "listCases", object{"pageNo": page, "pageSize": 20, "caseName": name})
-	if e != nil {
-		return nil, e
-	}
+func (p *Platform) casePage(data object, page int64) (object, error) {
 	cases, e := objects(data["list"])
 	if e != nil || len(cases) > 20 || number(data["pageNo"]) != page || number(data["total"]) < int64(len(cases)) {
 		return nil, invalid

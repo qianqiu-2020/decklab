@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tools.build_deb import build_archive, installed_kib
+from tools.build_deb import build_archive, install_members, installed_kib
 
 
 @unittest.skipUnless(all(shutil.which(tool) for tool in ('dpkg-deb', 'ar', 'zstd')),
@@ -56,19 +56,48 @@ class DebArchiveTests(unittest.TestCase):
         (self.stage / 'etc/outside.link').symlink_to('../../outside')
         protected = self.stage / 'etc/protected'
         protected.touch(mode=0o600)
+        private = self.stage / 'private'
+        private.mkdir(mode=0o700)
         for fast in (False, True):
             with self.subTest(fast=fast):
                 self.stage.chmod(0o775)
                 (self.stage / 'etc').chmod(0o775)
                 (self.stage / 'etc/sample').chmod(0o664)
+                (self.stage / 'DEBIAN').chmod(0o700)
                 (self.stage / 'DEBIAN/postinst').chmod(0o775)
                 build_archive(self.stage, self.output, fast)
                 payload = modes('--fsys-tarfile')
                 self.assertEqual((payload['.'], payload['./etc']), (0o755, 0o755))
                 self.assertEqual((payload['./etc/sample'], payload['./etc/sample.hard']), (0o644, 0o644))
                 self.assertEqual(payload['./etc/protected'], 0o600)
-                self.assertEqual(modes('--ctrl-tarfile')['./postinst'], 0o755)
+                self.assertEqual(payload['./private'], 0o700)
+                control = modes('--ctrl-tarfile')
+                self.assertEqual((control['.'], control['./postinst']), (0o755, 0o755))
                 self.assertEqual(stat.S_IMODE(external.stat().st_mode), 0o664)
+
+    def test_control_directory_cannot_redirect_to_another_tree(self):
+        control = self.stage / 'DEBIAN'
+        outside = self.root / 'elsewhere'
+        control.rename(outside)
+        outside.chmod(0o700)
+        control.symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, 'control directory'):
+            build_archive(self.stage, self.output, True)
+        self.assertEqual(stat.S_IMODE(outside.stat().st_mode), 0o700)
+
+    def test_declared_install_permissions_do_not_follow_links(self):
+        private = self.root / 'outside'
+        private.mkdir(mode=0o700)
+        source = private / 'sample'
+        source.touch(mode=0o600)
+        (self.stage / 'redirect').symlink_to(private)
+        (self.stage / 'linked').symlink_to(source)
+        os.link(source, self.stage / 'alias')
+        for relative in ('redirect/sample', 'linked', 'alias', '../outside/sample'):
+            with self.subTest(relative=relative), self.assertRaises(ValueError):
+                install_members(self.stage, [self.stage / relative])
+        self.assertEqual(stat.S_IMODE(private.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(source.stat().st_mode), 0o600)
 
     def test_reproducible_release_and_local_archives(self):
         for fast in (False, True):

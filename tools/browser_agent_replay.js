@@ -40,6 +40,15 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
     const interrupted = {...live,run_id:'fixture-interrupted-run',title:'Interrupted visual run',state:'interrupted'};
     const interruptedSteps = [evidence[1], {...evidence[2],id:'receipt-before-interruption'},
       {step:3,tool:'call_model',phase:'tool-start',decision:'Inspect the next screen'}];
+    const music = {previous:{index:3, step:1, at:1200, replay_frame:'song-a'},
+      current:{index:5, step:2, at:10200, replay_frame:'song-b'}, same_image:false};
+    const capture = ref => ({step:ref.step,at:ref.at,tool:'capture_desktop',phase:'tool-end',ok:true,
+      replay_frame:ref.replay_frame,frame:{id:ref.replay_frame,width:320,height:200}});
+    const model = {tool:'call_model',phase:'tool-end',ok:true};
+    const musicTrace = [{step:0,tool:'capture_desktop',phase:'tool-end',ok:true,replay_frame:a.id,frame:a},
+      {...model,step:'model-1'},capture(music.previous),{...model,step:'model-2'},capture(music.current),
+      {...model,step:'model-3',music_comparison:{...music,current:{...music.current,step:99}}},
+      {...model,step:'model-4',music_comparison:{...music,previous:{...music.previous,at:1100}}}];
     const history = run => ({run_id:run.run_id,title:run.title,state:run.state,created:Date.now()/1000,
       completed:run.results.length,total:run.cases.length,verdicts:{}});
     const liveChat = () => {
@@ -49,7 +58,8 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
         board:(fixture.chatBoard || board.serial) + ':visual-runner'},
         previous:'',visual_run_state:done ? 'completed' : 'running',turns:[{
           id:'live-turn',state:done ? 'completed' : 'running',message:'正在检查桌面的用例',
-          answer:done ? '原运行已完成' : '',events:[{step:1,tool:'capture_desktop',phase:done ? 'tool-end' : 'tool-start',
+          answer:done ? '原运行已完成' : '',events:[...musicTrace,
+            {step:'model-5',tool:'call_model',music_comparison:music,phase:done ? 'tool-end' : 'tool-start',
             ok:done,id:done ? 'live-original-receipt' : undefined}],
         }]});
     };
@@ -110,6 +120,8 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
       }
       if (url.pathname !== '/api/visual-case-replay' && url.pathname !== '/api/device-agent/frame') return original(resource,init);
       fixture.frames.push({route:url.pathname,query,signal:init.signal});
+      if (query.frame_id === 'song-a' || query.frame_id === 'song-b')
+        return png(320,200,query.frame_id === 'song-a' ? '#103050' : '#204060');
       if (query.frame_id === a.id || query.frame_id === duplicate.id) return png(a.width,a.height,'#28486c');
       if (query.frame_id === b.id) {
         if (!fixture.slowSecond) return png(b.width,b.height,'#306045');
@@ -265,6 +277,24 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
     await shown('#device-agent-log','正在执行');
     await evaluate('agentReplayFixture.holdLive = true');
     await until(() => evaluate('!!agentReplayFixture.pendingLive'),'hold a live review read');
+    await shown('#device-agent-log','音乐播放对照 #3 → #5');
+    assert.equal(await inPage(() => {
+      const buttons = [...document.querySelectorAll('#device-agent-log button')].filter(button => button.textContent === '查看对照画面');
+      buttons[0]?.click();
+      return buttons.length;
+    }),1,'pairs with a mismatched source step or timestamp have no shortcut');
+    const visiblePixel = () => inPage(() => [...document.getElementById('device-agent-replay-image')
+      .getContext('2d').getImageData(0,0,1,1).data]);
+    await shown(player('position'),'2 / 3');
+    assert.deepEqual(await visiblePixel(),[16,48,80,255]);
+    await click(player('next'));
+    await shown(player('position'),'3 / 3');
+    assert.deepEqual(await visiblePixel(),[32,64,96,255]);
+    await shown(player('event-list'),'音乐播放对照 #3 → #5');
+    assert.deepEqual(await inPage(() => agentReplayFixture.frames.filter(entry => entry.query.chat_id === 'fixture-live-run' &&
+      entry.query.frame_id.startsWith('song-'))
+      .map(entry => [entry.query.turn_id, entry.query.frame_id])),[['live-turn','song-a'],['live-turn','song-b']]);
+    await close();
     await click('#device-agent-close');
     assert.equal(await evaluate('agentReplayFixture.pendingLive.signal.aborted'),true);
     await evaluate("agentReplayFixture.holdLive = false; agentReplayFixture.livePhase = 'finished'; agentReplayFixture.pendingLive.finish()");
@@ -321,7 +351,7 @@ module.exports = async function agentReplay({evaluate, rpc, until}) {
     return {originalPixels:true, exactMarkerCoordinates:true, retainedPreviousFrame:true, pendingFramesPrefetched:true,
       previousFrameCached:true,
       groupedReceipts:true, keyboardFocusPreserved:true, playbackRestartsAndStops:true, chatAndCaseScopes:true, closeCancelsReads:true,
-      staleChatReplayIgnored:true,
+      staleChatReplayIgnored:true, liveMusicFramePair:true,
       latestCaseClickWins:true, liveCaseBeforeFirstResult:true, liveReviewReopensOriginalRun:true, liveScopeMismatchRejected:true,
       interruptedCaseEvidence:true, interruptedRunStopsPolling:true};
   } finally {

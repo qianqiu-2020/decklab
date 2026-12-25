@@ -26,7 +26,7 @@ export function NewCase({choose,online}:{choose:(value:CaseStart)=>void;online:b
     type:'button',id:'case-start-'+value,onClick:()=>choose(value)},
     icon(value==='mixed'?'switch':value==='ai'?'device-desktop':'terminal'),h('span',null,h('strong',null,title),h('small',null,note)));
   return h(Fragment,null,
-    h('h3',{id:'case-start-title'},'新建 TitanX 用例'),
+    h('h3',{id:'case-start-title'},online ? '新建用例' : '新建本地用例'),
     h('p',null,'先保存到本机，调试无需接入 TitanX。验证后可提交到团队用例库。'),
     h('h4',null,'脚本执行'),
     option('board','板端','在板上运行 Shell 脚本或逐条执行命令。'),
@@ -47,7 +47,7 @@ function Catalogue({source, station, results, select,board,openPlan}: LibraryPro
   const local = source === 'local' || source === 'serial';
   const reviewing = results === 'visual';
   const assigned = station && visual && !!board?.serial;
-  return h('div', {class:'case-split', id:'case-catalogue', hidden:!!results && !reviewing},
+  return h('div', {class:source === 'team' ? 'case-split case-team-split' : 'case-split', id:'case-catalogue', hidden:!!results && !reviewing},
     h('aside', {class:'case-side', 'aria-label':'用例列表'},
       h('div',{class:'case-origin', role:'group', 'aria-label':'收录状态', hidden:reviewing},
         h('button',{id:'board-tests-team-tab',type:'button','aria-controls':'board-tests-team','aria-pressed':source === 'team',

@@ -32,6 +32,9 @@ func (f *apiFixture) readWireTimeout(t *testing.T, id, end string, timeout time.
 			return wire
 		}
 	}
+	if id == "" {
+		t.Fatalf("no complete private serial frame after %s (%d bytes)", timeout, len(wire))
+	}
 	receipt := f.call(t, "task?id="+id, nil, 200)["task"].(object)
 	t.Fatalf("no frame after %d bytes; task %v %v", len(wire), receipt["state"], receipt["error"])
 	return ""

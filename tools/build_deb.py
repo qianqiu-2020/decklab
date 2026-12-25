@@ -21,7 +21,7 @@ from tools.release_inputs import __version__
 from tools.release_inputs.fleet_defaults import write_packaged_center
 from tools.release_inputs.legacy_components import stage_legacy_components
 from tools.release_inputs.station_defaults import write_packaged_defaults
-from tools.release_inputs.updates import write_packaged_update_channel
+from tools.release_inputs.updates import EDITION_FILE, NEXUS_CA_FILE, UPDATE_CHANNEL, write_packaged_update_channel
 from tools.package_docs import publish as publish_docs
 from tools.package_flash_loaders import publish as publish_flash_loaders
 from tools.build_desktop_worker import DESKTOP_RUNTIME, MACHINES, verify as verify_desktop_worker
@@ -165,15 +165,46 @@ def browser_install_modes(stage):
             yield path, 0o755 if path.is_dir() else 0o644
 
 
+def install_members(stage, members, mode=0o644):
+    """Set permissions only for declared package members and their parents.
+
+    Named files may come from a private build cache. A producer that already
+    sets file modes can request just directory traversal by passing mode=None.
+    """
+    directories = set()
+    for member in members:
+        relative = member.relative_to(stage)
+        if not relative.parts or '..' in relative.parts:
+            raise ValueError('Invalid package member: ' + str(member))
+        for parent in reversed(relative.parents):
+            if parent in directories:
+                continue
+            directory = stage / parent
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                raise ValueError('Invalid package directory: ' + str(directory))
+            directory.chmod(0o755, follow_symlinks=False)
+            directories.add(parent)
+        info = member.lstat()
+        if not stat.S_ISREG(info.st_mode) or (mode is not None and info.st_nlink != 1):
+            raise ValueError('Invalid package file: ' + str(member))
+        if mode is not None:
+            member.chmod(mode, follow_symlinks=False)
+
+
 def build_archive(stage, output, local_fast):
     # dpkg records modes from the staging tree, including parent directories
     # created under a developer's umask. Keep stricter modes and never chmod
     # through a symlink (some targets are outside the staged package).
     stage = Path(stage)
+    control = stage / 'DEBIAN'
+    if not stat.S_ISDIR(stage.lstat().st_mode) or not stat.S_ISDIR(control.lstat().st_mode):
+        raise ValueError('Invalid Debian control directory')
+    # dpkg-deb requires at least 0755 even under a private build umask.
+    control.chmod(0o755, follow_symlinks=False)
     for path in (stage, *stage.rglob('*')):
         mode = path.lstat().st_mode
         if mode & 0o022 and (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
-            path.chmod(stat.S_IMODE(mode) & ~0o022)
+            path.chmod(stat.S_IMODE(mode) & ~0o022, follow_symlinks=False)
     env = os.environ.copy()
     env.setdefault('SOURCE_DATE_EPOCH', '0')
     # Keep every intermediate on the destination filesystem. Even dpkg's
@@ -278,7 +309,7 @@ fi
         'decklabctl': 'station-cli', 'decklab-admin': 'station-admin',
         'decklab-collector': 'station-collector ' + runtime,
         'decklab-control': web, 'decklab-web': web,
-        'decklab-access': 'station-access', 'decklab-update': 'update',
+        'decklab-access': 'station-access', 'decklab-open': 'station-open', 'decklab-update': 'update',
         'decklab-demo': 'demo',
     }.items():
         script = prefix + (agent if command == 'decklab-control' else '')
@@ -352,12 +383,12 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             destination = root / target
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / source, destination)
-            destination.chmod(mode)
+            install_members(root, [destination], mode)
         def write(target, text, mode=0o644, *, root=stage):
             destination = root / target
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_text(text)
-            destination.chmod(mode)
+            install_members(root, [destination], mode)
         edition = 'internal' if nexus_update_base else 'community'
         update_dir = stage / 'usr/lib/decklab'
         update_dir.mkdir(parents=True, exist_ok=True)
@@ -366,16 +397,26 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             visual_runner_receipt = build_visual_runner.stage(visual_runner, update_dir, 'linux-' + architecture)
         elif compile_visual_runner:
             visual_runner_receipt = build_visual_runner.build('linux-' + architecture, update_dir)
+        if visual_runner_receipt:
+            runner = update_dir / build_visual_runner.binary_name('linux-' + architecture)
+            licenses = update_dir / build_visual_runner.NOTICES
+            install_members(stage, [runner], 0o755)
+            install_members(stage, [licenses / 'source.json', licenses / build_visual_runner.LICENSE_ARCHIVE])
         worker_manifest = None
         if terminal_worker is not None:
             installed_worker = update_dir / 'terminal-worker'
-            stage_worker(terminal_worker, installed_worker, 'linux-' + architecture)
-            (installed_worker / 'decklab-terminal-worker').chmod(0o755)
+            terminal = stage_worker(terminal_worker, installed_worker, 'linux-' + architecture)
             worker_manifest = installed_worker / 'source.json'
+            install_members(stage, [installed_worker / terminal['worker']], 0o755)
+            install_members(stage, [worker_manifest, *(installed_worker / name for name in terminal['sha256']
+                                                      if name != terminal['worker'])])
         gateway_notices = stage / 'usr/share/doc/decklab/mcp-gateway'
         build_gateway('linux-' + architecture, update_dir / 'decklab-mcp-gateway', gateway_notices,
                       ubuntu=True, station_registry=PACKAGE_STATION_REGISTRY)
         gateway_inventory = json.loads((gateway_notices / 'inventory.json').read_text(encoding='utf-8'))
+        install_members(stage, [update_dir / 'decklab-mcp-gateway'], 0o755)
+        install_members(stage, [gateway_notices / 'inventory.json',
+                                *(gateway_notices / name for name in gateway_inventory['notices'])])
         write_packaged_update_channel(update_dir, nexus_update_base, nexus_update_ca)
         write_packaged_center(update_dir, fleet_center_url, fleet_center_ca)
         write_packaged_defaults(update_dir, station_defaults,
@@ -410,7 +451,8 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             for unit in TITANX_UNITS:
                 put('packaging/' + unit, 'lib/systemd/system/' + unit, root=titanx_stage)
             wants = titanx_stage / 'lib/systemd/system/decklab.service.wants'
-            wants.mkdir(exist_ok=True)
+            wants.mkdir()
+            wants.chmod(0o755)
             (wants / 'decklab-titanx.service').symlink_to('../decklab-titanx.service')
         if lz4 is not None:
             put(lz4 / 'lz4', 'usr/lib/decklab/ramboot-tools/lz4', 0o755)
@@ -426,6 +468,10 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         for path, mode in browser_install_modes(stage):
             path.chmod(mode)
         native_catalog.stage(update_dir)
+        install_members(stage, [update_dir / name for name in (*SCRIPTS, 'mcp-catalog.json', EDITION_FILE)])
+        optional = (UPDATE_CHANNEL, NEXUS_CA_FILE, 'fleet-center.json', 'station-defaults.json',
+                    'fastboot-examples.json', 'legacy-components.json')
+        install_members(stage, (update_dir / name for name in optional if os.path.lexists(update_dir / name)))
         write('usr/lib/decklab/.collector-build-id', build_id + '\n')
         write('usr/lib/decklab/.agent-build-id', runner_id + '\n')
         if visual_cases is not None:
@@ -435,19 +481,26 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                 raise ValueError('invalid graphical case catalogue')
             put(Path(visual_cases).resolve(), 'etc/decklab/visual-cases.json')
         if release_batch:
-            from tools.release_inputs.selftest import stage_batch
+            from tools.release_inputs.selftest import BATCH_FILE, stage_batch
             stage_batch(update_dir, release_batch)
+            install_members(stage, [update_dir / BATCH_FILE])
         if visual_fixtures is not None:
-            from tools.release_inputs.visual_fixtures import stage_samples
-            stage_samples(visual_fixtures, stage / 'usr/lib/decklab/visual-fixtures')
+            from tools.release_inputs.visual_fixtures import NAMES, stage_samples
+            samples = update_dir / 'visual-fixtures'
+            stage_samples(visual_fixtures, samples)
+            install_members(stage, (samples / name for name in NAMES))
         bundled_tools = bundle_platform_tools and architecture == 'amd64'
         if bundled_tools:
             stage_platform_tools('linux', stage / 'usr/lib/decklab/platform-tools')
+            install_members(stage, [update_dir / 'platform-tools/adb'], None)
         worker = desktop_stage / 'usr/lib/decklab/desktop-worker'
         stage_desktop_runtime(runtime, worker, descriptor['files'])
         if verify_desktop_worker(worker, 'linux-' + architecture) != descriptor:
             raise ValueError('Desktop worker changed during packaging')
+        install_members(desktop_stage, (worker / name for name in descriptor['files']), None)
         stage_launchers(write, version, complete, bool(flash_executor))
+        put('packaging/decklab.desktop', 'usr/share/applications/decklab.desktop')
+        put('static/decklab.svg', 'usr/share/icons/hicolor/scalable/apps/decklab.svg')
         put('rescue.sh', 'usr/libexec/decklab/rescue.sh', 0o755)
         put('packaging/decklab.service', 'lib/systemd/system/decklab.service')
         put('packaging/decklab-agent-runner.service', 'lib/systemd/system/decklab-agent-runner.service')
@@ -458,7 +511,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             put('packaging/' + unit, 'lib/systemd/system/' + unit)
         put('packaging/decklab.env', 'etc/decklab/decklab.env', 0o640)
         write('etc/sudoers.d/decklab-rescue', 'decklab ALL=(root) NOPASSWD: /usr/libexec/decklab/rescue.sh\n', 0o440)
-        publish_docs(stage / 'usr/share/doc/decklab', 'linux')
+        install_members(stage, publish_docs(stage / 'usr/share/doc/decklab', 'linux'), None)
         write('usr/lib/decklab/installation.json', json.dumps({
             'profile': ('station' if separate_desktop else 'complete') if complete else 'core',
             'version': version, 'titanx_worker': embeds_titanx,
@@ -474,7 +527,12 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             'flash_executor': '/usr/libexec/decklab/decklab-flash' if flash_executor else '',
             'ram_loaders': '/usr/lib/decklab/flash-loaders/manifest.json' if flash_loaders else ''}, indent=2) + '\n')
         if flash_loaders is not None:
-            publish_flash_loaders(flash_loaders, stage / 'usr/lib/decklab/flash-loaders')
+            # Only the validated loader publisher populates this new directory.
+            # It sets file permissions itself, including for nested board inputs.
+            loaders = update_dir / 'flash-loaders'
+            loaders.mkdir()
+            publish_flash_loaders(flash_loaders, loaders)
+            install_members(stage, (path for path in loaders.rglob('*') if stat.S_ISREG(path.lstat().st_mode)), None)
         if executor_metadata is not None:
             put('packaging/70-decklab-fastboot.rules', 'lib/udev/rules.d/70-decklab-fastboot.rules')
             target = stage / executor_metadata['installed_path'].lstrip('/')
@@ -560,6 +618,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                     f'Depends: decklab-station (= {version}), decklab-station-{edition} (= {version}), libc6 (>= 2.35), libstdc++6, libgcc-s1\n'
                     'Conflicts: decklab\nDescription: Desktop session worker for DeckLab stations\n'
                     ' Provides the RDP and VNC providers and their runtime.\n')
+                install_members(desktop_stage, [desktop_control])
                 addon = Path(package_dir) / ('decklab-desktop_%s_%s.deb' % (version, architecture))
                 build_archive(desktop_stage, addon, local_fast)
                 addon.replace(artifact.parent / addon.name)
@@ -582,6 +641,7 @@ def build_titanx_addon(stage, package_dir, output, version, architecture, local_
         f'Replaces: decklab-station (<< {version})\nConflicts: decklab\n'
         'Description: TitanX execution worker for internal DeckLab stations\n'
         ' Adds Edge and case-cli to a matching station without replacing the collector.\n')
+    install_members(stage, [control / 'control'])
     (control / 'postinst').write_text(postinst_script(manages_edge=True, addon=True))
     (control / 'postinst').chmod(0o755)
     shutil.copyfile(ROOT / 'packaging/titanx-prerm', control / 'prerm')

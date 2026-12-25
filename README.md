@@ -18,7 +18,7 @@ DeckLab is a browser workbench for OS and BSP development. Connect your boards t
 ## Start with one serial cable
 
 1. Install the [latest complete package](https://github.com/qianqiu-2020/decklab/releases/latest) on the computer connected to the board. On [Windows x64](docs/operations/install-windows.md), launch DeckLab from the Start menu. On [Ubuntu amd64](docs/operations/install-linux.md), use `sudo apt install ./decklab_<version>_amd64.deb` with the downloaded filename.
-2. Connect the serial cable, open the [local workbench](http://127.0.0.1:8898/), and set the administrator password. Open the device card to check the serial output.
+2. Open **DeckLab** on that computer (or run `decklab-open` on Ubuntu). Set the administrator password in the [local workbench](http://127.0.0.1:8898/). Connect the board’s UART or Debug port and power the board. Choose **Open serial** in **View serial logs**. You can read output before identifying the board. [First-use checklist and troubleshooting](docs/operations/first-run.en.md)
 3. Verify the board's identity and give it a memorable name. After the next reboot, open [History logs](docs/operations/log-operations.md#boot-records) to read the output or select **Compare boots** to see what changed.
 
 One workstation is enough. The installer includes the web interface and CLI. Browsers and MCP clients can connect from other machines. For a shared lab, an optional [resource center](docs/modules/fleet.md) allocates boards across workstations for a set time.

@@ -5,6 +5,7 @@ import {number, savedLocal, networkFallback, localSlotAvailable, canIdentifyLoca
 import {nextDiagram, WiringDiagram} from './wiring-diagram';
 import {layerNames} from './station-layout';
 import {RackAssembly, StationPlanner} from './station-planner';
+import {FirstBoard} from './first-board';
 import {WiringDiagnosisPanel} from './diagnosis';
 import {BatchPanel, type BatchController} from './batch';
 
@@ -279,16 +280,25 @@ function SavedWiring({state, actions}: {state: WiringState; actions: WiringActio
 }
 
 function WorkstationAccess({guide, actions}: {guide: WiringGuide; actions: WiringActions}) {
+  const heading = guide.first ? 'wiring-access-title' : 'wiring-guide-step-title';
   const canRegister = guide.selfEnrollment && !guide.enrolled;
+  const standalone = guide.accessChecked && !guide.accessFailed && !guide.enrolled && !canRegister;
+  if (standalone && !guide.httpsOrigin && !guide.httpsBindPending && guide.httpsUnavailable !== 'failed' && !guide.certificateAttention) {
+    return h('section', {className:'wiring-guide first-local', 'aria-labelledby':heading},
+      h('h2', {id:heading, tabIndex:-1}, '远程访问（可选）'),
+      h('p', null, '本机可以直接使用。需要从其他电脑访问时，在系统配置中设置 HTTPS 或登记资源中心。'));
+  }
   const registration = guide.enrolled ? '已登记' : guide.enrolling ? '登记中' : guide.accessChecked ? '未登记' : '待检查';
   const unreachable = !!guide.httpsOrigin && !!guide.secureTries && !guide.secure && !guide.leaving;
-  const certificate = guide.httpsUnavailable === 'failed' ? '启动失败' : guide.httpsUnavailable === 'disabled' ? '已关闭'
+  const certificate = guide.httpsBindPending ? '等待监听'
+    : guide.httpsUnavailable === 'failed' ? '启动失败' : guide.httpsUnavailable === 'disabled' ? '已关闭'
     : unreachable ? guide.httpsStandalone ? '待验证' : '已签发' : guide.httpsOrigin ? '可用' : !guide.enrolled ? '等待登记'
     : guide.httpsLocalOnly ? '仅限本机' : guide.certificateAttention ? '待处理' : '申请中';
-  const attention = guide.httpsUnavailable === 'failed' || unreachable || !guide.httpsOrigin && (guide.enrollmentError || guide.accessFailed || (guide.enrolled && guide.certificateAttention));
-  return h('section', {className:'wiring-guide onboarding-access', 'aria-labelledby':'wiring-guide-step-title'},
+  const attention = guide.httpsBindPending || guide.httpsUnavailable === 'failed' || unreachable || !guide.httpsOrigin && (guide.enrollmentError || guide.accessFailed || (guide.enrolled && guide.certificateAttention));
+  return h('section', {className:'wiring-guide onboarding-access', 'aria-labelledby':heading},
     h('div', {className:'onboarding-access-main'},
-      h('h2', {id:'wiring-guide-step-title', tabIndex:-1}, '中心登记与 HTTPS'),
+      h('h2', {id:heading, tabIndex:-1}, '中心登记与 HTTPS'),
+      canRegister && h('p', {className:'first-optional'}, '需要从其他电脑打开工位时再登记，也可以稍后从系统配置继续。'),
       canRegister ? h('form', {className:'onboarding-registration',
         onSubmit:(event: Event) => { event.preventDefault(); actions.guideEnroll(); }},
         h('label', {className:'ft-field'}, '工位名称',
@@ -324,10 +334,10 @@ function WorkstationAccess({guide, actions}: {guide: WiringGuide; actions: Wirin
         h('strong', null, '打开工位 HTTPS'), h('span', {'data-i18n-ignore':''}, guide.httpsOrigin)) : null),
     h('div', {className:'onboarding-access-state'},
       h('dl', null,
-        h('div', null, h('dt', null, '中心登记'), h('dd', {'data-ready':!!guide.enrolled}, registration)),
-        h('div', null, h('dt', null, guide.httpsLocalOnly && guide.enrolled ? 'HTTPS 访问' : 'HTTPS 证书'),
+        !standalone && h('div', null, h('dt', null, '中心登记'), h('dd', {'data-ready':!!guide.enrolled}, registration)),
+        h('div', null, h('dt', null, guide.httpsBindPending || guide.httpsLocalOnly && guide.enrolled ? 'HTTPS 访问' : 'HTTPS 证书'),
           h('dd', {'data-ready':!!guide.httpsOrigin && !unreachable}, certificate))),
-      guide.httpsLocalOnly && guide.enrolled ? h('p', null, guide.httpsHandoff
+      guide.httpsLocalOnly && guide.enrolled && !guide.httpsBindPending ? h('p', null, guide.httpsHandoff
         ? 'HTTPS 仅限本机访问。若需局域网访问，请在系统配置中检查监听地址。'
         : 'HTTPS 仅限本机访问。若刚设置管理员密码，请重启 DeckLab 后再打开工位域名。') : null,
       guide.accessStatus ? h('p', {role:'status', 'data-attention':!!attention}, guide.accessStatus) : null));
@@ -416,6 +426,7 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
     state.diagnosisUnavailable ? h('p', {role:'status'}, '无法读取最近的任务，已有接线诊断可能已过期。') : null,
     state.degraded ? h('p', {role:'status'}, '注册库响应慢，暂时无法写入，请等待恢复') : null,
     h('div', {className:'wiring-body', inert:state.busy},
+      guide?.step === 'access' && guide.first && h(FirstBoard, {state, actions}),
       guide?.step === 'access' && h(WorkstationAccess, {guide, actions}),
       guide && !rack && ['overview','rack','connect'].includes(guide.step) && h('p', {role:'status'}, '正在读取工位布局…'),
       guide?.step === 'overview' && rack && h(StationPlanner, {guide, locate:({layer, kind}, peer) => {
@@ -476,7 +487,9 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
         onClick:() => actions.restoreOS(verified)}, '复位回系统') : null,
       guide?.httpsOrigin && !guide.secure && guide.step !== 'access'
         ? h('a', {href:guide.httpsOrigin, target:'_blank', rel:'noopener noreferrer'}, '打开工位 HTTPS') : null,
-      guide?.step === 'access' && go('overview', canFinishAccessLater ? '先接线' : '开始接线', !canFinishAccessLater),
+      guide?.step === 'access' && h('div', {className:'first-next'},
+        guide.first && h('span', null, '多板工位或板控（可选）'),
+        go('overview', canFinishAccessLater ? '先接线' : '开始接线', !guide.first && !canFinishAccessLater)),
       guide?.step === 'overview' && h('div', {className:'wiring-overview-next'}, go('rack', '打印与装配'), go('connect', '直接放板接线', true)),
       guide?.step === 'rack' && h(Fragment, null, go('overview', '返回工位全景'), go('connect', '去放板接线', true)),
       guide?.step === 'connect' && h(Fragment, null,

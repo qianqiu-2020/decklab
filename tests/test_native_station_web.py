@@ -210,7 +210,8 @@ class NativeWebTests(unittest.TestCase):
                     data = response.read()
                     self.assertFalse(any(value.encode() in data for value in (original, replacement)))
                     if route == '/login' and status != 303:
-                        self.assertIn('忘记管理员密码'.encode(), data)
+                        self.assertIn(b'<html lang="en">', data)
+                        self.assertIn(b'Forgot the administrator password?', data)
                         self.assertIn(b'sudo -u decklab decklab-admin', data)
                         self.assertIn(b'reset-password --apply', data)
                         self.assertEqual(data.count(b'<form '), 1)

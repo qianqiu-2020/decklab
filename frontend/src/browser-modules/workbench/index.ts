@@ -89,7 +89,8 @@ import {mountWorkbenchToolbar} from './toolbar';
   // Board maintainers recover holds on their boards; owner-only controls keep boardRecoveryAuthorized.
   let maintainerRecoveryAuthorized = false;
   const canRecoverHolds = () => boardRecoveryAuthorized || maintainerRecoveryAuthorized;
-  const wiringEntry = mountWiringEntry(window, $('wiring-entry'), inspect => { void openWiringGuide(inspect ? 'status' : 'wiring'); });
+  const wiringEntry = mountWiringEntry(window, $('wiring-entry'),
+    inspect => { void openWiringGuide(inspect ? 'status' : 'wiring'); }, () => { void openWiringGuide('access'); });
   let setupOpened = false;
   const access = stationAccess(fetch, result => {
     sharing.updateAccess(result);
@@ -148,7 +149,7 @@ import {mountWorkbenchToolbar} from './toolbar';
         window.history.replaceState(window.history.state, '', entryURL);
       }
       // Only the guide right after first-run setup moves itself to HTTPS. Elsewhere other drafts may be open.
-      void openWiringGuide(setup === 'wiring' ? 'wiring' : 'access', setup === 'workstation');
+      void openWiringGuide('access', setup === 'workstation');
     }
   });
   const packageUpdate = packageUpdateModule.create(access.refresh, id => diagnostics.task(null, id));
@@ -233,10 +234,10 @@ import {mountWorkbenchToolbar} from './toolbar';
     openArchive: function (ctx, file, label) { if (isCurrent(ctx)) archiveTabs.open(ctx, file, label); }
   });
   const deviceDirectory: Directory = deviceDirectoryModule.create({
-    byId: $, fetch: fetch, age: ago, devicesChanged(boards, serverTime) {
+    byId: $, fetch: fetch, age: ago, devicesChanged(boards, serverTime, warnings) {
       if (deviceDirectory.degraded()) flashing.invalidateUSB();
       controlSlots.setDegraded(deviceDirectory.degraded());
-      wiringEntry.devices(boards, deviceDirectory.degraded(), serverTime);
+      wiringEntry.devices(boards, deviceDirectory.degraded(), serverTime, warnings);
       serialIdentify.refresh();
       batchInput.refresh();
       ssh.check();
@@ -457,7 +458,9 @@ import {mountWorkbenchToolbar} from './toolbar';
     boardControl.invalidate();
     if (!deviceDirectory.degraded()) flashing.refreshWiring();
     wiringEntry.reload();
-  }, serialIdentify, wiringEntry.watch);
+  }, serialIdentify, wiringEntry.watch, {
+    watch:wiringEntry.watchFirst, current:wiringEntry.current, open:key => select(key), retry:() => void pollDevices()
+  });
   const boardControl = boardControlModule.create({
     byId: $, fetch: fetch, getView: function () { return terminalView.current; },
     portName: function (key) { return deviceDirectory.find(key)?.dev; },
@@ -474,7 +477,9 @@ import {mountWorkbenchToolbar} from './toolbar';
     maintenanceActor:function () { return maintenanceActor; },
     canPreview:function () { return desktopPreviewAuthorized; },
     clientId:UI.clientId,copyText:copyText,stageSerialCommand:stageSerialCommand,
-    showSerial:selectSetupSerial, prepareSetup:function () { ssh.close(); selectSetupSerial(); },
+    showSerial:selectSetupSerial,
+    showSSH:function () { selectSetupSerial(); void ssh.open(terminalView.current); },
+    prepareSetup:function () { ssh.close(); selectSetupSerial(); },
     getView:function () { return terminalView.current; }});
   const terminalClipboard = terminalViewModule.mountClipboard({
     byId:$, current:function () { return terminalView.current; },

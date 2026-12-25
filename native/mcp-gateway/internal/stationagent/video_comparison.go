@@ -12,25 +12,31 @@ import (
 	"maps"
 )
 
+const (
+	VideoComparison = "video_comparison"
+	MusicComparison = "music_comparison"
+	musicPlaying    = "target-and-pause-in-both"
+)
+
 // One reviewed playback step, not the entire login or desktop run. Images
 // stay in the normal replay store, under the original size and count limits.
-type videoComparison struct {
+type playbackComparison struct {
 	desktopIdentity
-	run, turn string
-	shown     Object
+	kind, run, turn string
+	shown           Object
 }
 
-func (d *DesktopTurn) BindVideoComparison(parent *DesktopTurn, boot, run, turn string) error {
+func (d *DesktopTurn) BindPlaybackComparison(kind string, parent *DesktopTurn, boot, run, turn string) error {
 	scope, ok := d.comparisonIdentity(parent, boot)
-	if !ok || CheckID(run, turn) != nil {
-		return fail(409, "无法核对视频步骤、桌面会话和启动")
+	if !ok || d.pinyin != nil || kind != MusicComparison && kind != VideoComparison || CheckID(run, turn) != nil {
+		return fail(409, "无法核对播放步骤、桌面会话和启动")
 	}
-	d.video = &videoComparison{desktopIdentity: scope, run: run, turn: turn}
+	d.playback = &playbackComparison{desktopIdentity: scope, kind: kind, run: run, turn: turn}
 	return nil
 }
 
-func (d *DesktopTurn) videoCurrent() bool {
-	v := d.video
+func (d *DesktopTurn) playbackCurrent() bool {
+	v := d.playback
 	return v != nil && !d.InputUnconfirmed && d.SessionID == v.session && d.Serial == v.serial &&
 		d.Connection["boot_id"] == v.boot && d.Connection["provider"] == "rdp" &&
 		str(d.frame["id"]) != "" && obj(d.Screenshot["frame"])["id"] == d.frame["id"]
@@ -39,10 +45,10 @@ func (d *DesktopTurn) videoCurrent() bool {
 // Read exactly the two most recent tool results. Model calls between
 // captures are expected. No input, failed observation or missing archive
 // can be skipped, even if an older pair looked suitable.
-func (t *Turn) videoImages(ctx context.Context) (string, Object) {
+func (t *Turn) playbackImages(ctx context.Context) (string, Object) {
 	d := t.Desktop
-	v := d.video
-	if v == nil || t.Chats == nil || t.TurnID != v.turn || !d.videoCurrent() || t.frame != d.frame["id"] ||
+	v := d.playback
+	if v == nil || t.Chats == nil || t.TurnID != v.turn || !d.playbackCurrent() || t.frame != d.frame["id"] ||
 		t.image == "" || t.image != d.Screenshot["png_base64"] || len(t.events) < 3 ||
 		visualVerdict("PASS", t.events, d.Mode) != "PASS" {
 		return "", nil
@@ -105,31 +111,39 @@ func (t *Turn) videoImages(ctx context.Context) (string, Object) {
 	return previous, pair
 }
 
-// The model supplies only the two visible timer readings, never IDs,
+// The model supplies only visible timer readings and player state, never IDs,
 // timestamps, session information or the choice of replay frames.
-func (d *DesktopTurn) videoReport(report Object) {
-	if !d.videoCurrent() || d.video.shown == nil {
+func (d *DesktopTurn) playbackReport(report Object) {
+	if !d.playbackCurrent() || d.playback.shown == nil {
 		return
 	}
-	evidence := maps.Clone(d.video.shown)
+	evidence := maps.Clone(d.playback.shown)
 	evidence["reported"] = true
+	if d.playback.kind == MusicComparison && report["player"] != nil {
+		evidence["player"] = report["player"]
+	}
 	for _, k := range []string{"previous_ms", "current_ms"} {
 		if n, ok := integer(report[k]); ok {
 			evidence[k] = n
 		}
 	}
-	d.video.shown = evidence
+	d.playback.shown = evidence
 }
 
-func (d *DesktopTurn) VideoEvidence() (Object, bool) {
-	if !d.videoCurrent() {
+func (d *DesktopTurn) PlaybackEvidence(kind string) (Object, bool) {
+	if !d.playbackCurrent() || d.playback.kind != kind {
 		return nil, false
 	}
-	ev := d.video.shown
+	ev := d.playback.shown
 	if obj(ev["current"])["replay_frame"] != d.frame["id"] {
 		return nil, false
 	}
 	a, ok := integer(ev["previous_ms"])
 	b, read := integer(ev["current_ms"])
+	// GNOME Music displays elapsed m:ss in the bottom player. Changes in
+	// the progress bar, total duration or a search result alone do not count.
+	if kind == MusicComparison && (ev["player"] != musicPlaying || a%1000 != 0 || b%1000 != 0) {
+		return ev, false
+	}
 	return ev, ev["reported"] == true && ev["same_image"] == false && ok && read && a >= 0 && b > a
 }

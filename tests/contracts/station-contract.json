@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "0fb1680c84422054522c1ac691e67f013ce54e4d83da5ed09a5eeb0af1a58c35",
+ "catalog_sha256": "30a437dd3ce61c1e2128932249a2692d95f4d18891a347337240039f0de8fe15",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -5488,6 +5488,11 @@
         "plans"
        ],
        "default": "cases"
+      },
+      "project": {
+       "type": "string",
+       "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$",
+       "description": "Enabled project code returned by view=cases. Omit for automatic selection or for legacy servers."
       },
       "plan_id": {
        "type": "string",

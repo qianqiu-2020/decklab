@@ -7,6 +7,7 @@ import {createTerminalLayout} from './layout';
 import type {Fit, Geometry, Mode, Options, Payload, SizeRequest, TerminalOptions, View, Xterm} from './model';
 import {startTerminalOutput} from './output-stream';
 import {splitBoot} from './serial-boot';
+import {grubFrame, grubHistory, hasGrubTitle} from './serial-grub';
 import {bindTerminalScrolling} from './scroll';
 import {createSessionClient} from './session-client';
 import {install as installTerminalPolicy} from './terminal-policy';
@@ -176,6 +177,14 @@ function create(options: Options) {
     ctx.term.onResize?.(function () { options.scheduleCommandNav(ctx); });
     ctx.removeScrolling = bindTerminalScrolling(host, ctx, isCurrent);
     if (sid === 'serial') {
+      ctx.term.parser.registerCsiHandler({final: 'J'}, function (params) {
+        if (params[0] === 2 && isCurrent(ctx) && !ctx.screenManaged && ctx.serialMode === 'firmware') {
+          // GRUB can clear twice. Preserve the last menu across blank screens.
+          const frame = grubFrame(ctx.term);
+          if (frame) ctx.bootScan.grubMenu = frame;
+        }
+        return false;
+      });
       ctx.term.parser.registerCsiHandler({final: 't'}, function (params) {
         const [request, rows, cols] = params;
         if (!isCurrent(ctx) || request !== 8 || params.length !== 3 || typeof rows !== 'number' || typeof cols !== 'number') return false;
@@ -585,7 +594,9 @@ function create(options: Options) {
       let rows = ctx.serialRows || 24, first = -1;
       for (const match of raw.matchAll(pattern)) {
         if (match[1] === undefined) {
-          if (!ctx.serialCols) rows = 24;
+          // Don't shrink a live GRUB grid before its erase handler can read
+          // the bottom rows, or discard positions earlier in this packet.
+          if (!ctx.serialCols && first < 0 && !hasGrubTitle(ctx.term)) rows = 24;
           ctx.term.clearSelection();
         } else {
           const row = Number(match[1] || 1);
@@ -649,6 +660,7 @@ function create(options: Options) {
         if (start > ctx.lastRenderedOff) {
           ctx.lastCaptureGap = {from:ctx.lastRenderedOff, to:start, at:Date.now() / 1000};
           ctx.bootScan.prefix = '';
+          ctx.bootScan.grubMenu = undefined;
           resetProgress(ctx);
         } else if (start < ctx.lastRenderedOff) {
           raw = raw.slice(ctx.lastRenderedOff - start);
@@ -674,14 +686,21 @@ function create(options: Options) {
       // byte, even when a single poll contains firmware and kernel together.
       const alternate = ctx.term.buffer.active.type === 'alternate';
       const clearMenu = part.start === 'advance' && (ctx.serialMode === 'firmware' || alternate);
+      const history = clearMenu && part.kernel && ctx.serialMode === 'firmware' ? grubHistory(ctx, part.shown) : '';
       // Clear the current menu before shrinking the grid, or xterm can move
       // highlighted firmware cells into the loader's scrollback on resize.
       const clear = clearMenu ? (alternate ? '\x18\x1b[?1049l' : '') + restore + '\x1b[2J\x1b[H' : '';
       write(clear, () => {
         if (!isCurrent(ctx) || epoch !== ctx.renderEpoch) return;
+        if (part.start) ctx.bootScan.grubMenu = undefined;
         const prefix = part.start ? startStage(part.start === 'reset', part.kernel, part.shown, clearMenu) : '';
         const bytes = ctx.progress ? ctx.progress.rewrite(part.raw) : part.raw;
-        writeStage(prefix + bytes);
+        if (!history) { writeStage(prefix + bytes); return; }
+        // The rendered cells are Unicode, even when the next UART chunk is
+        // binary. Scroll them above the new grid before drawing the kernel.
+        ctx.term.write(history + '\n'.repeat(ctx.term.rows - 1) + '\x1b[H', () => {
+          if (isCurrent(ctx) && epoch === ctx.renderEpoch) writeStage(prefix + bytes);
+        });
       });
     }
     nextStage();

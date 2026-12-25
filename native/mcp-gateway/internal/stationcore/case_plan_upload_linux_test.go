@@ -147,6 +147,9 @@ func (cfg *planSimulation) connect(t *testing.T, f *apiFixture) *stationapi.Sess
 			return
 		case "tools/list":
 			reply = object{"tools": []object{}}
+			if cfg.mode == "catalogue" {
+				reply = object{"tools": []object{{"name": "listCases", "inputSchema": object{"type": "object", "properties": object{"project": object{"type": "string"}}, "required": []string{"project"}}}}}
+			}
 		case "tools/call":
 			a := req.Params.Arguments
 			var value any
@@ -165,7 +168,7 @@ func (cfg *planSimulation) connect(t *testing.T, f *apiFixture) *stationapi.Sess
 					value = []object{row}
 				case "listProjects":
 					value = []object{{"code": project, "name": project}}
-					if mode == "project" {
+					if mode == "project" || mode == "catalogue" {
 						value = []object{{"code": "K3", "name": "K3"}, {"code": "K1", "name": "K1"}}
 					}
 				case "getCase":

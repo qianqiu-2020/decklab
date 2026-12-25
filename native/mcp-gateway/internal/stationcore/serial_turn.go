@@ -313,7 +313,7 @@ func (c console) sendTurns(command, nonce string, before func() error) (int64, e
 	}
 	payload := stationshell.TurnPayload(command, nonce)
 	seconds := turnReadbackSeconds(len(payload), c.a.settings.Baud)
-	at, err := c.typeSetup(stationshell.TurnReceiver(nonce, len(payload), seconds+4), c.a.newline)
+	at, err := c.typeSetup(stationshell.TurnReceiver(nonce, len(payload), seconds+4), c.frameEnding())
 	if err != nil {
 		return 0, err
 	}

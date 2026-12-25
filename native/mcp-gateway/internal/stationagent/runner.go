@@ -52,6 +52,10 @@ func (b *caseBridge) model(ctx context.Context, req Object) (Object, error) {
 	// A missing verdict gets at most one report-only request, within the
 	// original budget. Never replay the free-form answer or queue new input.
 	if len(calls) == 0 {
+		// A rejected batch is never a request for a replacement action.
+		if response == nil {
+			return stop, nil
+		}
 		if t.frame == "" || t.image == "" || t.Desktop.InputUnconfirmed || t.requests >= t.limit {
 			return stop, nil
 		}
@@ -68,10 +72,6 @@ func (b *caseBridge) model(ctx context.Context, req Object) (Object, error) {
 		}
 	}
 	if len(calls) > 1 {
-		if t.Desktop.video != nil {
-			t.visualStop = "视频步骤每轮只允许一次操作或单独提交判定，本批请求均未执行。"
-			return stop, nil
-		}
 		for _, call := range calls {
 			if obj(call["function"])["name"] == "report_test_result" {
 				t.visualStop = "模型同时请求提交判定和其他操作，本批请求均未执行。"

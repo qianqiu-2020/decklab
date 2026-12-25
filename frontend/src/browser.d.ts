@@ -26,6 +26,13 @@ interface TerminalTextCell {
   getChars(): string;
   isFgDefault(): boolean;
   isBgDefault(): boolean;
+  isBold(): number;
+  isInverse(): number;
+  isInvisible(): number;
+  isFgRGB(): boolean;
+  isBgRGB(): boolean;
+  getFgColor(): number;
+  getBgColor(): number;
 }
 
 interface TerminalTextLine {

@@ -17,7 +17,7 @@ function positiveID(id:unknown) {
 
 interface Context {
   dialog:HTMLDialogElement; host:HTMLElement; allowed():boolean; boardScope?():string|undefined;
-  changed(name:string,code:string):void;
+  changed(name:string,code:string,projects:string[]):void;
   request<T>(url:string, payload?:object):Promise<T>;
   copyText?(value:string, silent?:boolean, parent?:HTMLElement):unknown;
 }
@@ -58,8 +58,8 @@ export function createTeamAuthor({dialog,host,allowed,boardScope,request,changed
       ? '关闭后提交仍可能生效。请保留请求编号 ' + a.submission?.request_id + ' 并查询原回执。关闭页面？'
       : '尚未提交的内容只保存在当前页面，确定离开？')) return;
     reset();
-    if (allowed() && a.snapshot && (a.submission?.state === 'accepted' || a.verification?.merge_status === 'merged'))
-      changed(a.snapshot.case.name,a.code);
+    if (allowed() && a.snapshot?.case.case_code === a.code && (a.submission?.state === 'accepted' || a.verification?.merge_status === 'merged'))
+      changed(a.snapshot.case.name,a.code,a.snapshot.case.projects);
     previous?.focus();
   }
   dialog.addEventListener('cancel', event => {
@@ -412,9 +412,17 @@ export function createTeamAuthor({dialog,host,allowed,boardScope,request,changed
       find:() => {
         if (!a.code.trim() || a.busy) return;
         a.code = a.code.trim();
-        a.tab = 'review';
-        a.submission = undefined;
-        void work('正在读取用例…',refresh,true);
+        void work('正在读取用例…',async () => {
+          a.tab = 'review';
+          a.submission = undefined;
+          try { await refresh(); }
+          catch (error) {
+            // A mistyped code must remain editable. Keep the sign-in flow
+            // for an expired session and a verified definition if options fail.
+            if (!a.snapshot && (error as {status?:number})?.status !== 401) a.tab = 'lookup';
+            throw error;
+          }
+        },true);
       },
       reload:() => work('正在更新…',refresh),
       receipt:() => work('正在核对原请求…',receipt),

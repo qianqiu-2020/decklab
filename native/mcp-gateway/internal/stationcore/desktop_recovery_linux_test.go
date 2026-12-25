@@ -33,6 +33,9 @@ func (c *desktopRecoveryChannel) Run(_ context.Context, command string, in io.Re
 		return 1, err
 	}
 	c.count.Add(1)
+	if c.stage == "restricted" {
+		return 0, json.NewEncoder(out).Encode(object{"desktop_access_limited": "gnome-grdctl", "uid": "2000", "system": "debian"})
+	}
 	result := object{"stage": c.stage, "headless": true}
 	if bytes.Contains(script, []byte("python3 -I - --stage-only")) {
 		c.diagnoses.Add(1)
@@ -191,11 +194,24 @@ func TestDesktopRecoveryUSBGuards(t *testing.T) {
 }
 
 func TestDesktopRecoveryUnverifiedGNOME(t *testing.T) {
-	f, c, base := desktopRecoveryFixture(t, "login", "vnc", 0, true)
-	c.missingPin = true
-	rejected := f.call(t, "desktop/open", base, 409)
-	if rejected["login_stage"] != "login" || rejected["code"] == "desktop-protocol-mismatch" || c.workers.Load() != 0 {
-		t.Fatal("missing GNOME certificate was treated as a protocol choice")
+	for _, stage := range []string{"login", "initial"} {
+		t.Run(stage, func(t *testing.T) {
+			f, c, base := desktopRecoveryFixture(t, stage, "vnc", 0, true)
+			c.missingPin = true
+			for i, route := range []string{"desktop/open", "desktop/quick-open"} {
+				rejected := f.call(t, route, base, 409)
+				if rejected["login_stage"] != stage || rejected["code"] != "desktop-usb-unavailable" ||
+					c.count.Load() != int32(i+1) || c.workers.Load() != 0 {
+					t.Fatal("unverified USB desktop did not stop at the recovery choice")
+				}
+				f.expect(t, "")
+			}
+			rejected := f.call(t, "desktop/quick-open", autoDesktopRequest(t, f, base), 409)
+			if rejected["code"] != "desktop-auto-unavailable" || c.count.Load() != 3 || c.workers.Load() != 0 {
+				t.Fatal("unverified USB entry triggered a second transport or login")
+			}
+			f.expect(t, "")
+		})
 	}
 }
 

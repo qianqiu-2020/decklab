@@ -48,8 +48,8 @@ func (s *Server) publicOrigin() string {
 }
 func (s *Server) managedOrigins() []string {
 	if s.cfg.Fleet != nil {
-		if active, _ := s.cfg.Fleet.Active(); active != nil {
-			return active.Origins
+		if origins := s.cfg.Fleet.ListenerOrigins(); origins != nil {
+			return origins
 		}
 	}
 	return s.cfg.ManagedOrigins
@@ -64,9 +64,7 @@ func (s *Server) navigationOrigins() []string {
 	}
 	if policy != nil && policy.center {
 		if s.cfg.Fleet != nil {
-			if active, _ := s.cfg.Fleet.Active(); active != nil {
-				return active.Origins
-			}
+			return s.cfg.Fleet.ListenerOrigins()
 		}
 		return nil
 	}
@@ -198,6 +196,9 @@ func (s *Server) listenerTLS(ctx context.Context, base string, addresses []strin
 	policy.local = local
 	stop := func() {}
 	if s.cfg.Fleet != nil {
+		if policy.center {
+			s.cfg.Fleet.SetHTTPSListeners(nil)
+		}
 		stop = s.cfg.Fleet.Manage(ctx, port, mode)
 		if policy.center {
 			// Also invoked for TLS session resumption, which can otherwise
@@ -266,6 +267,10 @@ func (s *Server) activateSetupHTTPS() {
 // the same authenticated handler before the primary listener starts. Failure
 // is reported via healthz and must leave the local management page usable.
 func (s *Server) StartHTTPS(ctx context.Context, base, bind string, env map[string]string) func() {
+	return s.startHTTPS(ctx, base, bind, env, 15*time.Second)
+}
+
+func (s *Server) startHTTPS(ctx context.Context, base, bind string, env map[string]string, retry time.Duration) func() {
 	if s.cfg.Fleet != nil {
 		s.cfg.Fleet.SetTLSMode(env["HTTPS_CERT_MODE"], env["HTTPS_CERT"])
 	}
@@ -292,34 +297,17 @@ func (s *Server) StartHTTPS(ctx context.Context, base, bind string, env map[stri
 	if err != nil {
 		return noop
 	}
-	network := slices.ContainsFunc(addresses, func(addr string) bool { return !net.ParseIP(addr).IsLoopback() })
-	policy := &webTLS{dedicated: dedicated != "", localOnly: !network, loopback: loopbackHTTPSOrigins(addresses, port)}
-	status["phase"] = "bind"
-	var listeners []net.Listener
-	closeAll := func() {
-		for _, l := range listeners {
-			l.Close()
-		}
-	}
-	for _, address := range addresses {
-		l, e := net.Listen("tcp", net.JoinHostPort(address, strconv.Itoa(port)))
-		if e != nil {
-			closeAll()
-			return noop
-		}
-		listeners = append(listeners, l)
-	}
+	policy := webTLS{dedicated: dedicated != ""}
 	status["phase"] = "certificate"
-	config, stop, err := s.listenerTLS(ctx, base, addresses, port, env, policy)
+	config, stop, err := s.listenerTLS(ctx, base, addresses, port, env, &policy)
 	if err != nil {
-		closeAll()
 		return noop
 	}
-	s.https = policy
-	s.cfg.HTTPS = object{"state": "active", "port": port, "certificate": "provided"}
-	if policy.local != nil {
-		s.cfg.HTTPS["certificate"] = "decklab-local"
-	}
+
+	// A center-managed station may start before DHCP. Do not tie renewals
+	// to bind success or widen the configured list to a wildcard address.
+	managed := policy.center && s.cfg.Fleet != nil
+	ctx, cancel := context.WithCancel(ctx)
 	srv := &http.Server{Handler: s, TLSConfig: config, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 65536, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context {
 		if policy.dedicated {
 			return context.WithValue(ctx, dedicatedTLS{}, true)
@@ -327,15 +315,84 @@ func (s *Server) StartHTTPS(ctx context.Context, base, bind string, env map[stri
 		return ctx
 	}}
 	var workers sync.WaitGroup
-	for _, l := range listeners {
-		workers.Add(1)
-		// ServeTLS configures ALPN and keeps the certificate selection callback.
-		go func() { defer workers.Done(); _ = srv.ServeTLS(l, "", "") }()
+	var bound []string
+	pending := slices.Clone(addresses)
+	bindPending := func() {
+		var opened []net.Listener
+		var failed []string
+		for _, address := range pending {
+			l, err := net.Listen("tcp", net.JoinHostPort(address, strconv.Itoa(port)))
+			if err != nil {
+				if !managed {
+					for _, listener := range opened {
+						listener.Close()
+					}
+					status["phase"] = "bind"
+					return
+				}
+				failed = append(failed, address)
+				continue
+			}
+			opened = append(opened, l)
+			bound = append(bound, address)
+		}
+		pending = failed
+		if managed && len(opened) != 0 {
+			s.cfg.Fleet.SetHTTPSListeners(bound)
+		}
+		// Replace, never mutate, snapshots that HTTP handlers may still read.
+		next := policy
+		next.localOnly = !slices.ContainsFunc(bound, func(addr string) bool { return !net.ParseIP(addr).IsLoopback() })
+		next.loopback = loopbackHTTPSOrigins(bound, port)
+		info := object{"state": "active", "port": port, "certificate": "provided"}
+		if next.local != nil {
+			info["certificate"] = "decklab-local"
+		}
+		if len(pending) != 0 {
+			info["phase"], info["pending_listeners"] = "bind", len(pending)
+			if len(bound) == 0 {
+				info["state"] = "failed"
+			}
+		}
+		s.https, s.cfg.HTTPS = &next, info
+		for _, l := range opened {
+			workers.Add(1)
+			// ServeTLS configures ALPN and keeps the certificate selection callback.
+			go func() { defer workers.Done(); _ = srv.ServeTLS(l, "", "") }()
+		}
+	}
+	// Before the primary HTTP listener starts, or under the setup lock.
+	bindPending()
+	var retries sync.WaitGroup
+	if managed && len(pending) != 0 {
+		retries.Add(1)
+		go func() {
+			defer retries.Done()
+			ticker := time.NewTicker(retry)
+			defer ticker.Stop()
+			for len(pending) != 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					s.httpsMu.Lock()
+					if ctx.Err() == nil {
+						bindPending()
+					}
+					s.httpsMu.Unlock()
+				}
+			}
+		}()
 	}
 	return func() {
+		cancel()
+		retries.Wait()
 		stop()
-		wait, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
+		if managed {
+			s.cfg.Fleet.SetHTTPSListeners(nil)
+		}
+		wait, done := context.WithTimeout(context.Background(), 5*time.Second)
+		defer done()
 		if srv.Shutdown(wait) != nil {
 			srv.Close()
 		}

@@ -186,6 +186,7 @@ function fixture() {
     const entry = {...base,...item,id:item.case_id,code,target:'board',automated:true,runnable:true,
       projects:f.oneProject ? projects.slice(1) : projects,project:f.oneProject ? 'test' : ''};
     if (params.view === 'detail') {
+      if ('project' in params) throw new Error('list filter leaked into detail');
       const detail = {...base,mapped:true,case:{...entry,...f.host}};
       if (f.batch) {
         if (params.key) {
@@ -227,7 +228,10 @@ function fixture() {
       f.logQuery = params;
       return reply({plan_id:params.plan_id,job_id:'run-1',cases:[],running:false,logs:['demo log ' + params.serial]});
     }
-    if (params.view !== 'authoring') return reply({...base,cases:[entry],total:1,page:1,page_size:20});
+    if (params.view !== 'authoring') {
+      f.list = params;
+      return reply({...base,projects,project:params.project || 'test',cases:[entry],total:1,page:1,page_size:20});
+    }
     f.reads.push(params);
     if (f.expireRead === params.action) {
       return Response.json({error:'authentication required',code:'unauthorized'},{status:401});
@@ -599,8 +603,18 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await ready(`!!q(${board})`,'demo station');
   await evaluate(`q(${board}).click(); q('#b-board-tests').click()`);
   await ready("q('#team-new')?.checkVisibility() && !!q('#board-tests-team-list button')",'default team tab');
+  assert.equal(await evaluate("q('#board-tests-team-project-filter').value"),'test');
   await snap('home');
   assert.equal(await evaluate("!!q('#team-ai-access')"), false, 'authoring uses the existing station grant');
+  await evaluate("q('#team-lookup').click();fill('#team-author [name=case_code]','WRONG');press('打开用例')");
+  await ready("q('.ta-bottom [role=alert]')?.textContent.includes('编号或版本不匹配') && !q('#team-author fieldset').disabled",
+    'a mismatched case code stays editable');
+  assert.equal(await evaluate("q('#team-author [name=case_code]').value"),'WRONG');
+  await evaluate("fill('#team-author [name=case_code]',authorFixture.code);press('打开用例')");
+  await ready("!!q('[name=review_name]') && !q('#team-author fieldset').disabled",'correct the code without leaving lookup');
+  await evaluate("press('← 返回用例库')");
+  assert.deepEqual(await evaluate("[q('#board-tests-team-project-filter').value,authorFixture.writes.length]"),
+    ['test',0],'read-only code lookup does not change the catalogue filter');
   await evaluate("q('#team-new').click()");
   await snap('choose');
   await evaluate("q('#case-start-team').click()");
@@ -766,6 +780,8 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await evaluate("press('查看团队用例')");
   await ready("!!q('#board-tests-team-list button')",'updated list');
   await ready("!!q('.team-run-actions select')",'project selection');
+  assert.deepEqual(await evaluate("[authorFixture.list.project,q('#board-tests-team-project-filter').value,q('.team-run-actions select').value]"),
+    ['dev','dev',''],'the newly created case is visible without selecting its execution project');
   await evaluate(`authorFixture.draft={...authorFixture.item,name:'变更中的版本'};
     q('#board-tests-team-publish').click()`);
   await ready("!!q('.ta-grid main details') && !!q('[name=review_name]')",'new draft over an approved version');
@@ -773,7 +789,8 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   assert.equal(await evaluate("q('.ta-grid main details').textContent.includes('检查终端输出')"),true);
   await evaluate("press('← 返回用例库');delete authorFixture.draft;q('#team-lookup').click()");
   assert.equal(await evaluate("q('#team-author [name=request_id]').value"),after.writes[2].request_id);
-  await evaluate("press('查询回执')");
+  await evaluate("q('#team-author [name=request_id]').focus()");
+  for (const type of ['keyDown','keyUp']) await rpc('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',windowsVirtualKeyCode:13});
   await ready("q('.ta-result')?.textContent.includes(authorFixture.uuid) && !q('#team-author fieldset').disabled",
     'recovered original verification ID');
   assert.equal(await evaluate("q('#team-author [name=script]').value"),'','receipt must not restore submitted source');

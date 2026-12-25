@@ -29,5 +29,6 @@ export function serialWarning(board: {serial_conflict?: SerialConflict; alive?: 
       break;
     default: return;
   }
-  return {label:translate(label), detail:[holder, translate(message)].filter(Boolean).join(' · ')};
+  const description = translate(message);
+  return {label:translate(label), holder, description, detail:[holder, description].filter(Boolean).join(' · ')};
 }

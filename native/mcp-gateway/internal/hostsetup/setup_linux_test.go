@@ -160,7 +160,8 @@ func TestWelcome(t *testing.T) {
 	}{
 		{"::", "", "http://[2001:db8::1]:8898/", true},
 		{"127.0.0.1", "", "http://127.0.0.1:8898/", true},
-		{"::1", "", "http://[::1]:8898/", false},
+		{"::1", "", "http://[::1]:8898/", true},
+		{"192.0.2.4", "", "http://192.0.2.4:8898/", false},
 		{"::", "https://Example.test", "https://example.test/", false},
 	} {
 		c := webConfig{tc.bind, 8898, tc.public, "private-value"}

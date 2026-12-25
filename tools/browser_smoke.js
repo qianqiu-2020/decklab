@@ -37,6 +37,9 @@ const fastSource = process.argv.includes('--fast-source-only') ? require('./brow
 const eeprom = process.argv.includes('--flash-eeprom-only') ? require('./browser_flash_eeprom').fixture() : null;
 const fileTransfer = process.argv.includes('--file-transfer-only') ? require('./browser_file_transfer').fixture() : null;
 const caseEditor = process.argv.includes('--board-case-editor-only') ? require('./browser_board_case_editor').fixture() : null;
+const agentReplayOnly = process.argv.includes('--agent-replay-only');
+const visualHistoryOnly = process.argv.includes('--visual-history-only');
+const teamCasesOnly = process.argv.includes('--team-cases-only');
 const commandHistory = process.argv.includes('--command-history-only') ? require('./browser_command_history').fixture() : null;
 const clipboardWrites = process.argv.includes('--terminal-clipboard-only') ? [] : null;
 const historyFixture = process.argv.includes('--activity-history-only') ? require('./browser_activity_history') : null;
@@ -72,6 +75,8 @@ const fixtures = [
   info: ['milkv2', 'milkv'].includes(d.key) ? { serial: d.serial, reported_serial: '0123456789ABCDEF',
     serial_source: d.key === 'milkv' ? 'boot-marker' : 'soc-sysfs', identity_status: 'provisional' } : {} }));
 if (commandHistory) commandHistory.attach(fixtures[0]);
+// Use the same simulated case owner and board as the native demo replay tests.
+if (agentReplayOnly) Object.assign(fixtures[0], {key:'demo-k3',serial:'DEMO-002',label:'Pico-ITX',connection_id:'test-demo-k3'});
 if (serialIdentify) Object.assign(fixtures[1], {key:'pending-com', label:'Bench A', serial:'', by_path:'COM17', management_mode:'board',
   state:'pending', alive:true, dev:'COM17', connection_id:'com-17', attachment_label:'Bench A'});
 const log = '<script>globalThis.injected = true</script>\n'
@@ -349,7 +354,7 @@ const server = http.createServer((req, res) => {
   }
   if (u.pathname === '/api/access') return json({ share_enabled: false, agent_share_enabled: true, lan_hosts: ['127.0.0.1'],
     mcp_enabled: true, mcp_url: '/mcp', mcp_error: '',
-    ...(caseEditor ? {case_library_admin:true,case_library_owner:true} : {}),
+    ...(caseEditor || visualHistoryOnly || agentReplayOnly || teamCasesOnly ? {case_library_admin:true,case_library_owner:true} : {}),
     ...(archivePreviewOwner || eeprom || serialIdentify ? {board_recovery_authorized:true} : {}) });
   if (u.pathname === '/api/agent-grants') return json({grants: []});
   if (u.pathname === '/api/probe-settings') return sendProbeSettings(() => ({
@@ -448,7 +453,7 @@ let chrome, ws;
     console.log('Flash recovery browser checks passed for original task binding, evidence entry and single release.');
     return;
   }
-  if (process.argv.includes('--agent-replay-only')) {
+  if (agentReplayOnly) {
     const until = async (test, label) => {
       for (let step = 0; step < 100; step++) {
         if (await test()) return;
@@ -545,7 +550,6 @@ let chrome, ws;
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
     return;
   }
-  const teamCasesOnly = process.argv.includes('--team-cases-only');
   if (teamCasesOnly || process.argv.includes('--local-case-launch-only')) {
     const {key, serial, connection_id:connection} = fixtures[0];
     const until = async (test, label) => {
@@ -576,7 +580,6 @@ let chrome, ws;
     return;
   }
   const visualEditorOnly = process.argv.includes('--visual-editor-only');
-  const visualHistoryOnly = process.argv.includes('--visual-history-only');
   if (visualEditorOnly || visualHistoryOnly || process.argv.includes('--visual-launch-only')) {
     const until = async (test, label) => {
       for (let step = 0; step < 100; step++) {
@@ -1212,6 +1215,42 @@ let chrome, ws;
   await evaluate('testTerm.scrollToBottom()');
   assert.equal(await evaluate('testTerm.buffer.active.viewportY'),await evaluate('testTerm.buffer.active.baseY'));
   assert.deepEqual(posts,[], 'replaying boot output and scrolling must be passive');
+  // Legacy raw UART. GRUB paints the selection and timer in place, then
+  // clears twice before Linux. Keep just the final frame above the viewport.
+  const grub = '\x00sys: 0x1234\r\nOpenSBI\r\n\x1b[2J\x1b[50;1HUEFI prompt'
+    + '\x1b[2J\x1b[02;20HGNU GRUB  version 2.12\x1b[05;02H|\x1b[1;37;44m*Debian GNU/Linux'
+    + '\x1b[0;36;44m\x1b[06;02H| Advanced options\x1b[07;02H| UEFI Firmware Settings'
+    + '\x1b[0m\x1b[48;01HBoot in 1s\x1b[48;01HBoot in 0s';
+  serialLiveChunks.push(grub + '\x1b[2', 'J\x1b[01;01H\x1b[2JLoading Linux ...\r\nLoading initial ramdisk ...\r\n[    0.',
+    '000000] Booting Linux on hartid 0\r\n');
+  const kernelLine = '[    0.000000] Booting Linux on hartid 0';
+  for (let n=0;n<60 && !await evaluate(logicalRows + '.includes(' + JSON.stringify(kernelLine) + ')');n++) await delay(50);
+  const grubRows = await evaluate(logicalRows);
+  assert.deepEqual(grubRows.map(row => row.trim()).filter(Boolean), [
+    'sys: 0x1234', 'OpenSBI', 'GNU GRUB  version 2.12', '|*Debian GNU/Linux', '| Advanced options',
+    '| UEFI Firmware Settings', 'Boot in 0s', 'Loading Linux ...', 'Loading initial ramdisk ...', kernelLine
+  ]);
+  assert.equal(await evaluate(visibleRows + '[0]'),kernelLine);
+  assert.equal(await evaluate(bootTop + '.getCell(0).getBgColorMode()'),0);
+  await evaluate('testTerm.scrollToTop()');
+  assert.equal(await evaluate('testTerm.buffer.active.viewportY'),0);
+  const selected = grubRows.findIndex(row => row.includes('*Debian'));
+  assert.equal(selected - grubRows.findIndex(row => row.includes('GNU GRUB')),3);
+  // The heading can wrap on a narrow viewport. Inspect the physical cell
+  // containing the selection rather than indexing it by logical line.
+  const highlight = await evaluate(`(() => {
+    const buf = testTerm.buffer.active;
+    for (let i=0; i<buf.baseY; i++) {
+      const line = buf.getLine(i);
+      if (line.translateToString(true).includes('*Debian')) {
+        const cell = line.getCell(2);
+        return [cell.getChars(), cell.getBgColor(), !!cell.isBold()];
+      }
+    }
+  })()`);
+  assert.deepEqual(highlight, ['*',4,true]);
+  await evaluate('testTerm.scrollToBottom()');
+  assert.deepEqual(posts,[], 'GRUB history must not send input');
   // The records pane holds the terminal's pre-open dimensions, including
   // across our synthetic mobile-to-desktop switch. Start the large viewport
   // replay at the size a full-width desktop user actually has.

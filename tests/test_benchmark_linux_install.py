@@ -199,7 +199,9 @@ class PackageEditionTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
         self.root = self.directory / 'root'
-        (self.root / 'DEBIAN').mkdir(parents=True)
+        control = self.root / 'DEBIAN'
+        control.mkdir(parents=True)
+        control.chmod(0o755)  # dpkg-deb also checks this on temporary test packages.
         self.resources = self.root / 'usr/lib/decklab'
         self.resources.mkdir(parents=True)
 

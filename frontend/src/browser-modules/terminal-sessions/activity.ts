@@ -27,7 +27,7 @@ function errorMessage(error: unknown) { return error instanceof Error ? error.me
 const activityStates = new Map([['active','已连接'], ['closed','已关闭'], ['completed','已完成'],
   ['interrupted','已中断'], ['unknown','结果未知']]);
 const actionNames = new Map([
-  ['desktop-adb','远程桌面 · ADB'], ['desktop-connection','远程桌面 · 连接决策'],
+  ['desktop-adb','远程桌面 · ADB'], ['desktop-serial','远程桌面 · 串口识别'], ['desktop-connection','远程桌面 · 连接决策'],
   ['desktop-clipboard-read','远程桌面 · 读取剪贴板'],
   ['identified','识别完成'], ['identify','识别请求'], ['identity-promoted','身份升级'],
   ['identity-corrected','身份更正'], ['identity-confirmed','身份确认'], ['identity-conflict-resolved','解除身份冲突'],

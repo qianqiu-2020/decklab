@@ -226,7 +226,7 @@ func (s *Server) setupHTTPS(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setCookie(w, r, s.cookieName(r, "admin"), x.token, seconds)
 	if challenge := s.setupSessions.challenge(x, fields.Get("ticket")); challenge != "" {
-		firstLoginPage(w, x.sealed, challenge)
+		s.firstLoginPage(w, r, x.sealed, challenge)
 		return
 	}
 	// Establish a top-level HTTPS document first. A cross-site HTTP redirect

@@ -78,18 +78,29 @@ func (identity desktopIdentity) guard(user string) string {
 	return "set -eu; user=" + stationshell.Quote(user) + "; sid=" + stationshell.Quote(identity.session) + "; uid=$(id -u \"$user\"); test \"$(cat /proc/sys/kernel/random/boot_id)\" = " + stationshell.Quote(identity.boot) + `; test "$uid" -ge 1000; test "$(loginctl show-session "$sid" -p Name --value)" = "$user"; test "$(loginctl show-session "$sid" -p Active --value)" = yes; test "$(loginctl show-session "$sid" -p LockedHint --value)" = no; `
 }
 
-const mediaInspect = `set -eu; home=$(realpath -- "$HOME"); dir=$(realpath -m -- "$(xdg-user-dir MUSIC)/DeckLabReleaseSelftest"); case "$dir" in "$home"/*) ;; *) exit 1 ;; esac; printf "%s\n" "$dir"; for name in %NAMES%; do f="$dir/$name"; if [ -L "$f" ]; then printf "%s occupied\n" "$name"; elif [ -f "$f" ] && [ -r "$f" ] && [ -s "$f" ]; then hash=$(sha256sum < "$f"); printf "%s %s\n" "$name" "${hash%% *}"; elif [ -e "$f" ]; then printf "%s occupied\n" "$name"; fi; done; `
-const mediaIndex = `if command -v localsearch >/dev/null && [ -r "$dir/release-tone.ogg" ]; then for i in %TRIES%; do if timeout 2 localsearch info "$dir/release-tone.ogg" 2>/dev/null | grep -q "nie:title: DeckLab Tone 42$"; then printf "indexed\n"; break; fi; sleep 1; done; fi`
+const mediaDirectoryProbe = `set -eu; home=$(realpath -- "$HOME"); dir=$(realpath -m -- "$(xdg-user-dir MUSIC)/DeckLabReleaseSelftest"); case "$dir" in "$home"/*) ;; *) exit 1 ;; esac; printf "%s\n" "$dir"; `
+const mediaInspect = `for name in %NAMES%; do f="$dir/$name"; if [ -L "$f" ]; then printf "%s occupied\n" "$name"; elif [ -f "$f" ] && [ -r "$f" ] && [ -s "$f" ]; then hash=$(sha256sum < "$f"); printf "%s %s\n" "$name" "${hash%% *}"; elif [ -e "$f" ]; then printf "%s occupied\n" "$name"; fi; done; `
+const mediaIndex = `f="$dir/release-tone.ogg"; if command -v localsearch >/dev/null && [ ! -L "$f" ] && [ -f "$f" ] && [ -r "$f" ]; then for delay in %DELAYS%; do if info=$(timeout 2 localsearch info "$f" 2>/dev/null) && printf "%s\n" "$info" | grep -q "nie:title: DeckLab Tone 42$"; then printf "indexed\n"; break; fi; [ "$delay" -eq 0 ] || sleep "$delay"; done; fi; `
+
+func mediaInspection(names []string, wait bool) string {
+	script := mediaDirectoryProbe
+	if slices.Contains(names, "release-tone.ogg") {
+		delays := "0"
+		if wait {
+			// A fresh import may still be queued at seven seconds. Spread the
+			// same eight read-only checks across 16 s. Even eight timeouts
+			// cost at most 32 s including sleeps, within the 40 s command.
+			delays = "1 1 2 2 3 3 4 0"
+		}
+		script += strings.Replace(mediaIndex, "%DELAYS%", delays, 1)
+	}
+	// Verify the files after waiting so an earlier digest cannot satisfy a
+	// later index observation if the file disappeared or changed.
+	return script + strings.Replace(mediaInspect, "%NAMES%", strings.Join(names, " "), 1)
+}
 
 func (f *fixtureBoard) inspect(ctx context.Context, user string, identity desktopIdentity, names []string, wait bool) (string, map[string]string, bool, error) {
-	script := strings.Replace(mediaInspect, "%NAMES%", strings.Join(names, " "), 1)
-	if slices.Contains(names, "release-tone.ogg") {
-		tries := "1"
-		if wait {
-			tries = "1 2 3 4 5 6 7 8"
-		}
-		script += strings.Replace(mediaIndex, "%TRIES%", tries, 1)
-	}
+	script := mediaInspection(names, wait)
 	command := identity.guard(user) + `runuser -u "$user" -- env LC_ALL=C.UTF-8 XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" sh -c ` + stationshell.Quote(script)
 	stdout, e := f.command(ctx, command, "verify-media-files")
 	if e != nil {
@@ -266,10 +277,16 @@ func (s *Service) prepare(ctx context.Context, board *fixtureBoard, user string,
 			return nil, nil, e
 		}
 	}
-	if len(missing) > 0 || files["release-tone.ogg"] != nil && !indexed {
-		directory, existing, indexed, e = board.inspect(ctx, user, identity, names, true)
+	const tone = "release-tone.ogg"
+	wait := missing[tone] != nil || files[tone] != nil && existing[tone] == expected[tone] && !indexed
+	if len(missing) > 0 || wait {
+		original := directory
+		directory, existing, indexed, e = board.inspect(ctx, user, identity, names, wait)
 		if e != nil {
 			return nil, nil, e
+		}
+		if directory != original {
+			return nil, nil, problem(409, "媒体目录已变化，请核对专用账号与原文件")
 		}
 	}
 	board.record["directory"], board.record["observed_sha256"], board.record["music_indexed"] = directory, existing, indexed
@@ -277,7 +294,7 @@ func (s *Service) prepare(ctx context.Context, board *fixtureBoard, user string,
 		switch {
 		case existing[name] != value:
 			issues[name] = "同名媒体文件已存在或摘要不匹配，请核对原文件"
-		case name == "release-tone.ogg" && !indexed:
+		case name == tone && !indexed:
 			issues[name] = "GNOME 音乐尚未索引测试音轨"
 		default:
 			paths[name] = directory + "/" + name

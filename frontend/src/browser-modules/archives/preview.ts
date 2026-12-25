@@ -1,4 +1,5 @@
 import {ArchivePageView, type ArchiveBlock, type ArchiveCursor, type ArchiveLine, type ArchiveRange} from './preview-view';
+import {grubPreview} from './grub';
 import {errorMessage, revealRow, type ArchiveContext, type LogAnchor, type PreviewOptions} from './model';
 import {inviteLogReader, type LogRole} from '../sharing/collaboration';
 
@@ -27,6 +28,8 @@ interface PreviewState {
   searchQuery: string;
   blocks: ArchiveBlock[];
   selected: {line: ArchiveLine} | null;
+  hasGrub?: boolean;
+  rawGrub?: boolean;
   shareUrl: string;
   invite?: Promise<string>;
   position: number;
@@ -88,6 +91,16 @@ export function mountPreview(options: PreviewOptions) {
       h('button', {id:'archive-live-follow', type:'button', hidden:!view?.canFollow,
         onClick:() => { if (view?.canFollow) followArchive(view, !view.following); }},
       view?.canFollow && !view.following ? '继续跟随' : '暂停跟随'),
+      view?.hasGrub && h('button', {id:'archive-grub-source', type:'button', onClick:() => {
+        if (view !== lineView) return;
+        const anchor = view.following ? null : firstVisibleLine(view)?.element;
+        const top = anchor?.getBoundingClientRect().top;
+        view.rawGrub = !view.rawGrub;
+        paintPreviewPages();
+        paintPreviewTools();
+        if (view.following) preview.scrollTop = preview.scrollHeight;
+        else if (anchor && top !== undefined) preview.scrollTop += anchor.getBoundingClientRect().top - top;
+      }}, view.rawGrub ? '整理 GRUB' : 'GRUB 原文'),
       view && defaultRole && h('select', {id:'archive-share-role', 'aria-label':'日志链接的工位权限',
         value:shareRole || '', title:'持链接者获得所选工位权限，可在「协作与授权」中撤销。',
         onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => {
@@ -135,7 +148,7 @@ export function mountPreview(options: PreviewOptions) {
       h('button', {id:'archive-earlier', type:'button', hidden:!blocks[0]?.previous,
         onClick:() => readPage('earlier')}, '更早日志'),
       h('div', {id:'archive-pages'}, blocks.map(block =>
-        h(ArchivePageView, {key:block.id, block, lines:block.lines, query:view?.searchQuery || '', choose,
+        h(ArchivePageView, {key:block.id, block, lines:block.lines, query:view?.searchQuery || '', rawGrub:view?.rawGrub, choose,
           selected:current && block.lines.includes(current) ? current : undefined}))),
       h('button', {id:'archive-later', type:'button', hidden:!blocks[blocks.length - 1]?.next,
         onClick:() => readPage('later')}, '后续日志')), preview);
@@ -189,6 +202,19 @@ export function mountPreview(options: PreviewOptions) {
       view.loading = false;
     }
   }
+  function firstVisibleLine(view: PreviewState) {
+    if (!preview.getBoundingClientRect) return;
+    const top = preview.getBoundingClientRect().top;
+    const page = view.blocks.find(block => (block.element?.getBoundingClientRect().bottom ?? -Infinity) > top);
+    if (!page?.range || !page.lines.length) return;
+    let low = 0, high = page.lines.length - 1;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if ((page.lines[mid].element?.getBoundingClientRect().bottom ?? -Infinity) <= top) low = mid + 1;
+      else high = mid;
+    }
+    return page.lines[low];
+  }
   function updatePosition(view: PreviewState) {
     if (!view.size || view.seekStep != null || !view.blocks.length) return;
     var first = view.blocks[0], last = view.blocks[view.blocks.length - 1];
@@ -196,18 +222,8 @@ export function mountPreview(options: PreviewOptions) {
     if (!last.next && (view.atEnd || preview.scrollTop > 0)
         && preview.scrollHeight - preview.clientHeight - preview.scrollTop <= 2) {
       offset = view.size;
-    } else if (preview.getBoundingClientRect) {
-      var top = preview.getBoundingClientRect().top;
-      var page = view.blocks.find(function (block) { return (block.element?.getBoundingClientRect().bottom ?? -Infinity) > top; });
-      if (page?.range && page.lines.length) {
-        var low = 0, high = page.lines.length - 1;
-        while (low < high) {
-          var mid = Math.floor((low + high) / 2);
-          if ((page.lines[mid].element?.getBoundingClientRect().bottom ?? -Infinity) <= top) low = mid + 1;
-          else high = mid;
-        }
-        offset = page.lines[low].archiveOff;
-      }
+    } else {
+      offset = firstVisibleLine(view)?.archiveOff ?? offset;
     }
     view.position = Math.round(positionSteps * Math.min(offset, view.size) / view.size);
     paintPreviewPosition();
@@ -294,7 +310,8 @@ export function mountPreview(options: PreviewOptions) {
       const rendered: ArchiveLine[] = data.lines.map(item => {
         const file = item.file || data.file;
         if (!file) throw new Error('日志行缺少源文件');
-        return {file, off:item.off, text:item.text || ' ',
+        const text = item.text || ' ';
+        return {file, off:item.off, text, grub:grubPreview(file, text),
           archiveOff:item.archive_off ?? (data.range?.start || 0) + item.off - firstOff};
       });
       const page: ArchiveBlock = {id:++pageId, lines:rendered, previous:data.previous, next:data.next, range:data.range};
@@ -319,6 +336,11 @@ export function mountPreview(options: PreviewOptions) {
       const discarded = view.blocks.length > 5
         ? (direction === 'earlier' ? view.blocks.pop() : view.blocks.shift()) : undefined;
       const discardedHeight = discarded?.element?.offsetHeight || 0;
+      const hasGrub = view.blocks.some(block => block.lines.some(line => !!line.grub));
+      if (hasGrub !== !!view.hasGrub) {
+        view.hasGrub = hasGrub;
+        paintPreviewTools();
+      }
       const anchor = view.anchor;
       const focused = direction === 'initial' && anchor
         ? rendered.find(item => item.off === anchor.off && item.file === anchor.file) : undefined;

@@ -4,7 +4,7 @@ import {time, addTo, translate, known, sideError, type Report, type Section} fro
 interface WebHealth {
   version?: string;
   listeners?: {http_port?: number; https?: {state?: string; port?: number; certificate?: string; phase?: string;
-    certificate_status?: string; certificate_expires?: number}};
+    certificate_status?: string; certificate_expires?: number; pending_listeners?: number}};
 }
 interface CollectorHealth {
   version?: string;
@@ -51,6 +51,7 @@ export async function load(
     ['HTTP 监听端口', listeners.http_port],
     ['内置 HTTPS', known({disabled:'未启用', active:'监听中', failed:'启动失败'}, https.state)],
     ['HTTPS 端口', https.port || null],
+    ['等待重试的 HTTPS 地址数', https.pending_listeners || null],
     ['证书来源', known({'decklab-local':'DeckLab 本地证书', provided:'指定的证书',
       'center-issued':'由已注册的中心签发'}, https.certificate)],
     ['中心证书状态', known({active:'已启用', checking:'正在检查中心',

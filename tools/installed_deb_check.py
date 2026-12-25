@@ -67,6 +67,17 @@ def main():
     station_url = 'http://127.0.0.1:18898'
     owner_password = 'installed package fixture password'
 
+    def check_launcher(expected, *args):
+        # A desktop user outside the service group knows neither the port
+        # nor the station credentials. Without a GUI the launcher prints
+        # exactly the URL that it would hand to the browser.
+        user = pwd.getpwnam('nobody')
+        output = subprocess.check_output(
+            ['/usr/bin/decklab-open', *args], text=True, timeout=20,
+            user=user.pw_uid, group=user.pw_gid, extra_groups=[],
+            env={'PATH': '/usr/bin:/bin', 'HOME': '/tmp', 'LANG': 'C'})
+        assert output == expected, 'unexpected local browser target'
+
     def station_request(path, timeout=3, authenticated=True, **options):
         headers = options.pop('headers', {})
         if authenticated:
@@ -84,6 +95,7 @@ def main():
                 time.sleep(.1)
         else:
             raise AssertionError('Installed first-run page did not start')
+        check_launcher(station_url + '/setup\n')
         try:
             station_request('/api/devices', authenticated=False)
         except HTTPError as error:
@@ -103,6 +115,9 @@ def main():
             assert error.code == 401
         else:
             raise AssertionError('Loopback received administrator access without signing in')
+        check_launcher(station_url + '/\n')
+        check_launcher('', '--setup-only')
+        print('PASS: unprivileged launcher found the actual port and skipped setup after sign-in', flush=True)
         print('PASS: first installed launch requires setup; local browser access requires authentication afterward', flush=True)
 
     def start(program, *args, env=None):
@@ -245,7 +260,13 @@ def main():
             collector = start('/usr/bin/decklab-collector')
             agent_socket = str(socket_dir / 'agent.sock')
             agent = start('/usr/bin/decklab-control', '--serve-agent', agent_socket)
-            control = start('/usr/bin/decklab-web', '--agent-socket', agent_socket)
+            # Mirror RuntimeDirectory and its mode from decklab.service.
+            browser_dir = Path('/run/decklab-web')
+            browser_dir.mkdir(exist_ok=True)
+            os.chown(browser_dir, account.pw_uid, account.pw_gid)
+            browser_dir.chmod(0o755)
+            control = start('/usr/bin/decklab-web', '--agent-socket', agent_socket,
+                            env=dict(environment, RUNTIME_DIRECTORY=str(browser_dir)))
             setup_admin()
             ready()
             assert Path(agent_socket).is_socket() and agent.poll() is None
@@ -266,6 +287,7 @@ def main():
                 # This fixture starts the new collector without systemd.
                 restart_marker.unlink(missing_ok=True)
             stop(control, clean=True)
+            assert not (browser_dir / 'listener').exists(), 'stopped Web left a browser target behind'
             subprocess.run(['dpkg', '--force-confold', '-i', str(incoming)], check=True)
             assert not restart_marker.exists(), 'unchanged collector code requested a restart'
             assert_preserved()

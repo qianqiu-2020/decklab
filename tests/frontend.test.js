@@ -175,6 +175,7 @@ function harness(options = {}) {
       'archive-earlier':'d-archive','archive-pages':'d-archive','archive-later':'d-archive',
       'archive-position-seek':'archive-position','archive-position-value':'archive-position',
       'archive-live-follow':'archive-preview-tools','archive-copy-line':'archive-preview-tools',
+      'archive-grub-source':'archive-preview-tools',
       'archive-share-role':'archive-preview-tools',
       'archive-copy-fallback':'archive-preview-link',
     };
@@ -330,7 +331,7 @@ function harness(options = {}) {
     navigator: options.clipboard ? {clipboard: options.clipboard} : undefined,
     localStorage: options.storage ? {getItem:key=>options.storage.get(key) ?? null,
       setItem:(key,value)=>options.storage.set(key,String(value))} : undefined,
-    console, location: { origin:'http://example.test', hash: options.hash || '', reload: options.reload, ...options.location },
+    history:options.history, console, location: { origin:'http://example.test', hash: options.hash || '', reload: options.reload, ...options.location },
     atob: value => Buffer.from(value, 'base64').toString('binary'),
     btoa: value => Buffer.from(value, 'binary').toString('base64'),
     setTimeout: (fn, delay) => { const id = ++nextTimer; timers.set(id, { fn, delay }); return id; },
@@ -924,7 +925,7 @@ test('wiring a single board permits one explicit UART only and a batch starts wi
   const list = () => h.take('/api/control-slots', req => req.body.action === 'list');
   list().resolve(inventory);
   await drain();
-  nodes('button', h.get('wiring-entry'))[0].click();
+  h.findId(h.get('wiring-entry'), 'b-wiring-guide').click();
   list().resolve(inventory);
   await drain();
   const guide = h.document.body.children.at(-1);
@@ -4171,6 +4172,56 @@ test('fully loaded boot keeps cross-day links and navigates without another API 
   assert.equal(h.requests.filter(r=>r.url.startsWith('/api/boot-log')).length, 1);
 });
 
+test('GRUB archive preview untangles redraws and keeps the original line links and search text', async () => {
+  const file = 'serial-20260921.log';
+  const h = harness({hash:'#device=SN-B&log='+file+'&at=700&boot=boot-abc',execCommand:()=>false});
+  h.take('/api/access').resolve({public_origin:'https://station.example.test'});
+  h.take('/api/devices').resolve({devices:[{key:'B',label:'B',serial:'SN-B',alive:true}]});
+  await drain();
+  const at = '2026-09-21 12:34:56  ';
+  const edge = '-'.repeat(76);
+  const hint = 'Use the ^ and v keys to select which entry is highlighted.';
+  const border = '/' + edge + '\\' + '|'.repeat(74) + '\\' + edge + '/     ';
+  const entries = '*Debian GNU/Linux'.padEnd(77) + 'Advanced options for Debian GNU/Linux'.padEnd(77) + 'UEFI Firmware Settings';
+  const tick = 'The highlighted entry will be executed automatically in ';
+  const countdown = [2,1,0].map(n => tick + n + 's.').join('     ');
+  const boot = "Booting " + String.fromCharCode(96) + "Debian GNU/Linux'";
+  const other = ' Linux'.padEnd(77) + '*Advanced options for Linux'.padEnd(77) + 'UEFI Firmware Settings';
+  const rows = ['GNU GRUB  version 2.12', border + hint, entries, countdown + '     ' + boot,
+    'Loading Linux ...', '*unrelated           note', tick + '3s.    ERROR    ' + tick + '1s.',
+    other, tick + '0s.      ' + boot, tick + '3s.   ' + tick + '5s.'];
+  h.take('/api/boot-log').resolve({file, complete:true, range:{start:0,end:5000,size:5000},
+    lines:rows.map((text, i) => ({file,off:100 + i * 600,text:at + text}))});
+  await drain();
+  const lines = h.get('archive-pages').children[0].children;
+  assert.equal(lines.length, rows.length);
+  assert.equal(lines[1].textContent, at + hint);
+  assert.equal(lines[1].getAttribute('aria-current'),'true');
+  assert.match(lines[2].textContent, /\*Debian GNU\/Linux\n\s+Advanced options for Debian GNU\/Linux\n\s+UEFI Firmware Settings/);
+  assert.equal(lines[3].textContent.split(tick).length, 2);
+  assert.ok(lines[3].textContent.includes('2s') && lines[3].textContent.includes('0s') && lines[3].textContent.endsWith(boot));
+  assert.equal(lines[4].textContent, at + rows[4]);
+  assert.equal(lines[5].textContent, at + rows[5]);
+  assert.equal(lines[6].textContent, at + rows[6]);
+  assert.equal(lines[7].textContent, at + ' Linux\n*Advanced options for Linux\n UEFI Firmware Settings');
+  assert.equal(lines[8].textContent, at + tick + '0s.\n' + boot);
+  assert.equal(lines[9].textContent, at + rows[9]);
+  lines[2].click();
+  assert.match(h.get('archive-copy-fallback').value, /log=serial-20260921\.log&at=1300&boot=boot-abc/);
+  h.get('archive-grub-source').click();
+  assert.equal(lines[1].textContent, at + rows[1]);
+  assert.equal(lines[2].textContent, at + entries);
+  assert.equal(lines[3].textContent, at + rows[3]);
+  h.get('archive-grub-source').click();
+  assert.equal(lines[1].textContent, at + hint);
+  h.get('terminal-search').value = 'in 1s.';
+  h.get('terminal-search').emit('input');
+  h.get('terminal-search-next').click();
+  assert.equal(lines[3].getAttribute('aria-current'),'true');
+  assert.equal(lines[3].textContent, at + rows[3]);
+  assert.equal(h.requests.filter(r=>r.url.startsWith('/api/boot-log')).length, 1);
+});
+
 test('archived input navigation pages older commands and opens their original line', async () => {
   const h = await setup(); h.select('A');
   h.get('b-command-nav').click();
@@ -6298,6 +6349,50 @@ test('cancel in a command session targets only the in-flight command', async () 
   actions.find(b=>b.textContent==='取消当前命令').click();
   assert.equal(h.take('/api/task-cancel').body.id,child);
   assert.equal(h.requests.filter(r => r.url === '/api/input-release').length,0);
+});
+
+test('TitanX list binds its project to the current board, ignores superseded replies and refreshes without a stale project', async () => {
+  const h = harness({boardTests:true});
+  h.take('/api/access').resolve({case_library_admin:true});
+  h.take('/api/devices').resolve({devices:['A','B'].map(key=>({key,label:key,serial:'SN-'+key,connection_id:'uart-'+key,alive:true}))});
+  await drain(); h.select('A');
+  h.get('b-board-tests').click(); await drain();
+  h.take('/api/board-test-cases').resolve({cases:[]});
+  h.take('/api/tasks',r=>r.url.includes('history=cases')).resolve({tasks:[]});
+  await drain();
+  const node = suffix => h.get('board-tests-team-'+suffix);
+  const read = () => h.take('/api/team-test-cases');
+  const params = req => Object.fromEntries(new URL(req.url,'https://example.test').searchParams);
+  const page = project => ({configured:true,personal:true,page:1,page_size:20,total:1,project,
+    projects:[{code:'K1',name:'工程样机'},{code:'K3',name:'K3'}],cases:[{id:1,code:'CASE',name:project+' 用例'}]});
+  const choose = project => {
+    node('project-filter').value = project;
+    node('project-filter').emit('change');
+    return read();
+  };
+  node('tab').click(); await drain();
+  const first = read();
+  assert.deepEqual(params(first),{key:'A',serial:'SN-A',connection_id:'uart-A',view:'cases',page:'1',name:''});
+  first.resolve(page('K3')); await drain();
+  const old = choose('K1');
+  const current = choose('K3');
+  assert.equal(params(old).project,'K1');
+  assert.equal(params(current).project,'K3');
+  assert.equal(old.options.signal.aborted,true);
+  current.resolve(page('K3')); await drain();
+  old.resolve(page('K1')); await drain();
+  assert.match(node('list').textContent,/K3 用例/);
+  choose('K1').resolve(page('K3')); await drain();
+  assert.match(node('status').textContent,/所选项目不符/);
+  assert.equal(node('list').textContent,'');
+  node('retry').click(); await drain();
+  const refreshed = read();
+  assert.deepEqual(params(refreshed),params(first));
+  h.select('B'); await drain();
+  refreshed.resolve(page('K3')); await drain();
+  assert.equal(node('list').textContent,'');
+  assert.match(node('status').textContent,/板卡连接已变化/);
+  assert.equal(h.requests.some(r=>r.url.startsWith('/api/task-start')),false);
 });
 
 test('legacy TitanX retest receipts keep the original plan and failed round without requesting a new run', async () => {
@@ -10575,6 +10670,174 @@ test('batch panel only calls routes that exist in the station contract snapshot'
 });
 
 const httpStation = assigned => ({origin:'http://127.0.0.1:8898', protocol:'http:', assign:url => assigned.push(url)});
+
+async function firstBoardGuide({devices = [], launch = '', assigned = [], history} = {}) {
+  const search = launch && '?setup=' + launch;
+  const h = harness({location:{...httpStation(assigned), search, href:'http://127.0.0.1:8898/' + search}, history});
+  const poll = async (rows, status=200, degraded=false) => {
+    h.intervals.find(item => item.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices:rows, registry_degraded:degraded}, status);
+    await drain();
+  };
+  h.take('/api/devices').resolve({devices});
+  await drain();
+  assert.ok(!h.findId(h.get('wiring-entry'), 'b-first-board'));
+  h.take('/api/access').resolve({board_recovery_authorized:true});
+  await drain();
+  if (!launch) h.findId(h.get('wiring-entry'), 'b-first-board').click();
+  await drain();
+  const dialog = h.document.body.children.at(-1);
+  const children = el => [el, ...(el.children || []).flatMap(children)];
+  const buttons = text => children(dialog).filter(node => node.tagName === 'button' && node.textContent === text);
+  const consoles = () => buttons('打开串口');
+  const access = h.take('/api/access');
+  const fleet = h.take('/api/fleet-node');
+  return {h, dialog, poll, buttons, consoles, access, fleet};
+}
+
+test('quick start watches actual UARTs without waiting for a rack or issuing board input', async () => {
+  const {h, dialog, poll, buttons, consoles, access, fleet} = await firstBoardGuide();
+  assert.match(dialog.textContent, /先看串口日志.*未检测到日志串口/);
+  assert.match(dialog.textContent, /还没接板.*decklab-demo --port 0.*\\decklab\.exe demo --port 0.*demo-k[13]/);
+  assert.equal(consoles().length, 0);
+  access.resolve({https_center_managed:false, setup_https_state:'disabled'});
+  fleet.resolve({self_enrollment:false, enrolled:false});
+  await drain();
+  assert.match(dialog.textContent, /远程访问（可选）.*本机可以直接使用/);
+  assert.doesNotMatch(dialog.textContent, /等待登记|正在申请/);
+  assert.ok(!h.timer(4000), 'standalone setup should not poll for a certificate forever');
+  const uart = {key:'port',dev:'COM9',alive:true,state:'pending',connection_id:'uart-1',last_rx:1,capture_started:12,
+    label:'old-alias',recent_output:[{text:'sample-output'}]};
+  const board = {key:'board',dev:'/dev/ttyUSB1',alive:true,serial:'example-board',label:'Demo',connection_id:'uart-2',capture_started:9,last_rx:15};
+  await poll([uart, board, {...uart, key:'controller', dev:'COM2', controller:{provider:'example'}},
+    {key:'old',dev:'COM4',alive:false,last_dev:'COM4'}, {key:'net',alive:true,label:'No-UART'}]);
+  assert.equal(consoles().length, 2);
+  assert.match(dialog.textContent, /COM9新接入待识别等待串口输出.*ttyUSB1新接入.*example-board.*已收到串口输出/);
+  assert.doesNotMatch(dialog.textContent, /COM2|COM4|No-UART|sample-output|old-alias/);
+  const stale = consoles()[0];
+  await poll([{...uart,connection_id:'uart-3',serial:'replacement',state:'online',label:'Replacement'}]);
+  stale.click();
+  await drain();
+  assert.equal(dialog.open, true);
+  assert.equal(h.terminals.length, 0);
+  await poll([{...uart,alive:false,serial_conflict:{kind:'access_denied'}},{...board,capture_paused:true}]);
+  assert.match(dialog.textContent, /串口访问被拒绝.*采集已暂停/);
+  assert.equal(consoles().length, 0);
+  await poll([board]);
+  const expired = consoles()[0];
+  const timeout = [...h.timers].find(([,t]) => t.delay > 8000 && t.delay <= 9000);
+  h.fire(timeout[0]);
+  assert.match(dialog.textContent,/设备列表已过期/);
+  expired.click();
+  assert.equal(dialog.open, true);
+  buttons('刷新设备列表')[0].click();
+  h.take('/api/devices').resolve({devices:[board]});
+  await drain();
+  assert.equal(consoles().length, 1);
+  await poll([],503);
+  assert.equal(consoles().length, 0);
+  await poll([board],200,true);
+  assert.equal(consoles().length, 0);
+  await poll([board]);
+  assert.doesNotMatch(dialog.textContent, /新接入/, 'reconnecting must reset the baseline');
+  await poll([{...board,connection_id:'new-id'}, uart]);
+  assert.match(dialog.textContent, /只看新接入的串口.*ttyUSB1Demo.*COM9新接入/);
+  assert.doesNotMatch(dialog.textContent, /decklab-demo|demo-k[13]/);
+  await poll([board]);
+  assert.doesNotMatch(dialog.textContent, /新接入/);
+  assert.equal(h.sends().length, 0);
+  consoles()[0].click();
+  await drain();
+  assert.equal(dialog.open, false);
+  assert.ok(h.take('/api/session').url.includes('key=board'));
+  assert.equal(h.sends().length, 0);
+  assert.ok(h.requests.every(r => r.url !== '/api/control-slots' || r.body?.action === 'list'));
+  dialog.emit('close');
+  assert.ok(![...h.timers].some(([,t]) => t.delay > 8000 && t.delay <= 9000));
+});
+
+test('an incomplete controller list does not hide a UART or expose an internal exception', async () => {
+  const {h, dialog, consoles} = await firstBoardGuide({devices:[
+    {key:'uart',dev:'COM5',connection_id:'v1',alive:true}]});
+  h.take('/api/control-slots', req => 'serial' in req.body).resolve({
+    controllers:[], boards:[], bindings:[], serial_controllers:[], serial_bindings:[]});
+  await drain();
+  assert.match(dialog.textContent, /工位接线信息不完整/);
+  assert.doesNotMatch(dialog.textContent, /undefined|TypeError|Cannot read/);
+  assert.equal(consoles().length, 1);
+  consoles()[0].click();
+  await drain();
+  assert.ok(h.take('/api/session').url.includes('key=uart'));
+});
+
+test('losing owner access removes the first-board list and revokes its callbacks', async () => {
+  const {h, dialog, consoles} = await firstBoardGuide({devices:[
+    {key:'uart',dev:'COM7',connection_id:'v1',alive:true,management_mode:'port',port_alias:'Debug'}]});
+  assert.match(dialog.textContent, /COM7Debug接口模式/);
+  const old = consoles()[0];
+  h.document.visibilityState = 'visible';
+  h.intervals.find(item => item.delay === 20000).fn();
+  h.take('/api/access').resolve({board_recovery_authorized:false});
+  await drain();
+  assert.doesNotMatch(dialog.textContent, /COM7/);
+  assert.equal(h.get('wiring-entry').textContent, '');
+  old.click();
+  assert.equal(h.terminals.length, 0);
+});
+
+test('a post-HTTPS landing and local setup both show the first UART, a late probe cannot redirect a terminal', async () => {
+  for (const launch of ['workstation','wiring']) {
+    const assigned = [], rewrites = [];
+    const {h, dialog, consoles, access, fleet} = await firstBoardGuide({launch, assigned,
+      history:{replaceState:(_, __, url) => rewrites.push(url.search)},
+      devices:[{key:'uart',dev:'COM6',connection_id:'v1',alive:true}]});
+    assert.match(dialog.textContent,/先看串口日志.*COM6/);
+    const origin = 'https://workbench.example.test:8443';
+    access.resolve({managed_https_origins:[origin]});
+    fleet.resolve({enrolled:true, certificate_status:'active',name:'workbench'});
+    await drain();
+    const probe = launch === 'workstation' ? h.take(origin + '/healthz') : undefined;
+    consoles()[0].click();
+    probe?.resolve({ok:true});
+    await drain();
+    assert.equal(dialog.open, false);
+    assert.deepEqual(rewrites, ['']);
+    assert.deepEqual(assigned, []);
+    assert.ok(h.take('/api/session').url.includes('key=uart'));
+  }
+});
+
+test('setup waits for the HTTPS listener independently of center renewal and then rechecks the origin', async () => {
+  for (const state of ['failed', 'active']) {
+    const assigned = [];
+    const h = harness({wiring:true, location:httpStation(assigned)});
+    const origin = 'https://station.example.test:8443';
+    const refresh = pending => {
+      h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({
+        setup_https_state:pending ? state : 'active', https_local_only:pending,
+        https_pending_listeners:pending ? 1 : undefined, managed_https_origins:pending ? [] : [origin],
+      }));
+      h.take('/api/fleet-node').resolve({enrolled:true, certificate_status:'active', name:'station'});
+    };
+    void h.wiring.openGuide(undefined, 'access', true);
+    refresh(true);
+    h.take('/api/control-slots').resolve({revision:'revision-0', connections:[], controllers:[], bindings:[], boards:[],
+      serial_bindings:[], serial_controllers:[], pending_uarts:[]});
+    await drain();
+    const dialog = h.document.body.children.at(-1);
+    assert.match(dialog.textContent, /等待监听.*监听地址或端口暂不可用.*自动重试/);
+    assert.doesNotMatch(dialog.textContent, /启动失败|请重启|正在申请 HTTPS/);
+    assert.equal(h.requests.some(item => item.url.startsWith(origin)), false);
+    h.fire(h.timer(4000)[0]);
+    refresh(false);
+    await drain();
+    const probe = h.take(origin + '/healthz');
+    assert.equal(probe.options.credentials, 'omit');
+    probe.resolve({ok:true});
+    await drain();
+    assert.deepEqual(assigned, [origin + '/?setup=wiring']);
+  }
+});
 
 test('the initialization guide stays local when a retained certificate has no LAN listener', async () => {
   const assigned = [];

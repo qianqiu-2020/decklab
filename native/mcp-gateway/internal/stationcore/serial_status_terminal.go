@@ -21,11 +21,47 @@ import (
 // that a remote stty command succeeded.
 type serialDisplay struct {
 	tail                                        []byte
+	submission                                  serialSubmission
 	cols, rows                                  int
 	history                                     []serialGeometry
 	attempted, environmentPending, inputPending bool
 	actor, client                               string
 }
+
+// Only remember the terminating key, never the submitted text. An echo or
+// a cursor movement over an old prompt is not a reply to an Enter key.
+// This evidence is local to the attachment and is not a probe preference.
+type serialSubmission struct {
+	key       byte
+	lineBreak bool
+	atPrompt  bool
+	ending    string
+}
+
+func (s *serialSubmission) begin(data string, owner bool) {
+	s.key, s.lineBreak, s.atPrompt = 0, false, false
+	if !owner || len(data) == 0 || strings.ContainsAny(data[:len(data)-1], "\r\n\x03") {
+		return
+	}
+	switch last := data[len(data)-1]; last {
+	case '\r', '\n', '\x03':
+		s.key = last
+	}
+}
+
+func (s *serialSubmission) observe(data []byte, ready bool) {
+	if s.key == 0 {
+		return
+	}
+	s.lineBreak = s.lineBreak || bytes.IndexByte(data, '\n') >= 0
+	if s.lineBreak && ready {
+		if s.key != '\x03' {
+			s.ending = string(s.key)
+		}
+		s.key, s.atPrompt = 0, true
+	}
+}
+
 type serialGeometry struct {
 	off        int64
 	cols, rows int
@@ -84,6 +120,7 @@ func (d *serialDisplay) observe(data []byte, end int64, capacity int) {
 		} else {
 			d.rows, d.cols, d.actor, d.client = 0, 0, "", ""
 			d.environmentPending, d.attempted = false, false
+			d.submission = serialSubmission{}
 		}
 		d.history = append(d.history, serialGeometry{end - int64(len(joined)-m[1]), d.cols, d.rows})
 	}
@@ -93,6 +130,9 @@ func (d *serialDisplay) observe(data []byte, end int64, capacity int) {
 	d.tail = append(joined[:0], joined[max(0, len(joined)-256):]...)
 	if d.inputPending && promptTail(d.tail) {
 		d.inputPending = false
+	}
+	if d.submission.key != 0 {
+		d.submission.observe(data, d.ready())
 	}
 }
 func (a *attachment) presentSerial(out object, t terminalRead, start int64) {
@@ -238,7 +278,21 @@ func (s *Station) resizeSerial(r request, v view) (object, error) {
 	}
 	// Complete the hidden exchange on the one reader's fresh prompt. In
 	// particular a matching geometry marker cannot release queued keys early.
-	_, _ = c.wait(start, 3*time.Second, promptTail)
+	reply, err := c.wait(start, 3*time.Second, promptTail)
+	// Reuse the owner's already verified stty exchange, without sending
+	// an extra Enter. Do not teach background jobs an unprobed newline
+	// or discard unfinished input tracked for another terminal.
+	if err == nil && !environment && a.newline == "" && r.owner && r.actor == "web" && r.share == "" && r.member == nil {
+		marker := []byte(fmt.Sprintf("\x1b[8;%d;%dt", rows, cols))
+		if _, tail, found := bytes.Cut(reply, marker); found && promptTail(tail) {
+			a.dispatch.Lock()
+			if a.private == capture && d.attempted && d.cols == int(cols) && d.rows == int(rows) &&
+				d.ready() && capture.w.cursor() == start+int64(len(reply)) {
+				d.submission.ending = ending
+			}
+			a.dispatch.Unlock()
+		}
+	}
 	return object{"pending": true, "error": ""}, nil
 }
 func (a *attachment) finishSetup(capture *internalCapture) {

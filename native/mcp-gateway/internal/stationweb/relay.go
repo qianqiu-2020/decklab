@@ -62,6 +62,11 @@ func (c *invocation) deadline(r *http.Request) (context.Context, context.CancelF
 		return context.WithCancel(r.Context())
 	}
 	d := 30 * time.Second
+	if c.post && c.owner && c.name == "desktop/quick-open" && c.payload["auto_detect"] == true {
+		// A single foreground request may check ADB, identify the serial
+		// Linux session, verify SSH and then wait for the first frame.
+		d = 90 * time.Second
+	}
 	if c.post && c.name == "team-test-cases" {
 		// Includes authoring preflight and the platform's scheduler.
 		d = 120 * time.Second

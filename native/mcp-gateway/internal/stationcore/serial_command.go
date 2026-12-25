@@ -57,6 +57,7 @@ type console struct {
 	observe     func([]byte, string)
 	capture     *window
 	idleAt      *int64
+	idleEnding  string
 	ctx         context.Context
 	a           *attachment
 	guard       func(context.Context) error
@@ -280,6 +281,13 @@ func (c console) ensure() error {
 	return nil
 }
 
+func (c console) frameEnding() string {
+	if c.idleAt != nil && c.idleEnding != "" {
+		return c.idleEnding
+	}
+	return c.a.newline
+}
+
 func (c console) sendFrame(command, nonce string, transfer bool, before func() error) (int64, error) {
 	if c.turns {
 		return c.sendTurns(command, nonce, before)
@@ -298,7 +306,7 @@ func (c console) sendFrame(command, nonce string, transfer bool, before func() e
 		}
 		command = stationshell.RunProbe + c.a.newline
 	} else {
-		command = stationshell.Frame(command, nonce, c.a.newline, transfer)
+		command = stationshell.Frame(command, nonce, c.frameEnding(), transfer)
 	}
 	// Charge the command to this task only after verification. Its reply
 	// window excludes the echoed data and the shell's delivery check.
@@ -312,7 +320,7 @@ func (c console) sendFrame(command, nonce string, transfer bool, before func() e
 }
 
 func (c console) run(command string, timeout time.Duration, transfer bool, before, after func() error) (string, error) {
-	if c.a.newline == "" {
+	if c.frameEnding() == "" {
 		return "", problem(409, "no confirmed console line ending")
 	}
 	nonce := randomID()

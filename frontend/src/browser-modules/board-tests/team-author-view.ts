@@ -209,11 +209,14 @@ function Review({a,actions}:Panel) {
 
 function Lookup({a,actions}:Panel) {
   return h('div',{class:'ta-lookup'},
-    h('label',null,'用例编号',h('input',{value:a.code,name:'case_code',maxLength:100,placeholder:'输入完整编号',
+    h('label',null,'用例编号',h('input',{value:a.code,name:'case_code',maxLength:100,required:true,pattern:'.*\\S.*',placeholder:'输入完整编号',
       onInput:e => { a.code = e.currentTarget.value; }})),
     h('button',{class:'pri',type:'submit'},'打开用例'),
     h('label',null,'提交请求编号',h('input',{value:a.lookup,name:'request_id',maxLength:32,placeholder:'32 位请求编号',
-      onInput:e => { a.lookup = e.currentTarget.value; }})),
+      onInput:e => { a.lookup = e.currentTarget.value; },
+      onKeyDown:e => {
+        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); actions.receipt(); }
+      }})),
     h('button',{type:'button',onClick:actions.receipt},'查询回执'),
     h('p',{class:'ta-hint'},'可用编号打开 AI 创建的用例。提交中断时，先查回执。浏览器只记住本标签页最近一次请求编号。'));
 }

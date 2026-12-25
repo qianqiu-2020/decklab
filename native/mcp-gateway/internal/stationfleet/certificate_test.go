@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -100,5 +101,24 @@ func TestFleetManagedCertificateLifecycle(t *testing.T) {
 	m.refresh(t.Context())
 	if c, status := n.Active(); c != nil || status != "address-not-assigned" || n.PublicOrigin() != "" {
 		t.Fatal("revoked certificate still active")
+	}
+}
+
+func TestManagedListenerOrigins(t *testing.T) {
+	names := []string{"desk.example.test", "192.0.2.4", "192.0.2.5"}
+	addresses, err := origins(names, 8443)
+	checked(t, err)
+	c := &Certificate{certificateRecord: certificateRecord{Names: names}, Origins: addresses}
+	for _, tc := range []struct{ bound, want []string }{
+		{nil, nil},
+		{[]string{"127.0.0.1"}, nil},
+		{[]string{"192.0.2.6"}, nil},
+		{[]string{"127.0.0.1", "192.0.2.5"}, addresses[2:]},
+		{[]string{"192.0.2.4", "192.0.2.5"}, addresses},
+		{[]string{"0.0.0.0"}, addresses},
+	} {
+		if got := listeningOrigins(c, tc.bound); !slices.Equal(got, tc.want) {
+			t.Errorf("bound %v: got %v, want %v", tc.bound, got, tc.want)
+		}
 	}
 }

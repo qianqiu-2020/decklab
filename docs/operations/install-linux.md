@@ -4,17 +4,26 @@
 
 ## 安装并打开网页
 
-从[最新版发布页](https://github.com/qianqiu-2020/decklab/releases/latest)顶部下载 Ubuntu amd64 完整安装包，将下方的 `VERSION` 设为下载文件中的版本号，在控制机安装。内部工位从组织渠道获取同平台完整包。远程桌面、设备助手和图形用例随包安装。外置板控驱动可在「系统配置 → 插件市场」安装。
+1. 在控制机上从[最新版发布页](https://github.com/qianqiu-2020/decklab/releases/latest)下载 Ubuntu amd64 完整安装包。内部工位从组织渠道获取同平台完整包。
+2. 在下载目录打开终端，输入 `sudo apt install ./decklab_` 后按 Tab 补全文件名。若有多个版本，请选中刚下载的 `_amd64.deb`，按回车安装。也可以先把 `VERSION` 设为下载文件中的版本号，再运行下面的命令。
 
-```sh
-sudo apt install "./decklab_${VERSION}_amd64.deb"
-systemctl status decklab decklab-collector decklab-agent-runner
-sudo decklab-access
-```
+   ```sh
+   sudo apt install "./decklab_${VERSION}_amd64.deb"
+   ```
 
-默认监听局域网和本机。首次安装后在控制机打开 `http://127.0.0.1:8898/`，按照页面提示设置管理员密码。设置完成后，本机和其他电脑都从工位地址使用同一个密码登录。需要从分享页面切到管理操作时，打开「协作与授权 → 管理员登录」。
+3. 首次通过本机桌面终端交互安装、尚未设置管理员密码时，安装器会尝试用当前用户的浏览器打开设置页。如果网页没有打开，或以后想重新进入，按 Super 键搜索 **DeckLab**，也可以在普通用户终端运行 `decklab-open`。升级和无人值守安装不会自动打开网页。
+4. **请在控制机上设置管理员密码**。默认地址为 `http://127.0.0.1:8898/setup`。在其他电脑上，`127.0.0.1` 指向那台电脑自己。完成设置后，按[快速开始](first-run.md)接入开发板，打开串口查看输出。
 
-在「协作与授权」里为同事创建具名邀请，并分别配置角色、期限与发放 Agent 授权的权限。升级会继续使用已保存的访问密码。
+| 遇到的情况 | 下一步 |
+| --- | --- |
+| 端口改过，或找不到入口 | 运行 `decklab-open`。它读取正在运行的工位的本机地址，无需 sudo，也不会创建分享链接。没有图形桌面时只打印地址。 |
+| 网页打不开，或命令找不到本机地址 | 运行 `systemctl status decklab decklab-collector decklab-agent-runner --no-pager`。刚安装时等服务启动后再试。仅监听某个局域网 IP 时，请先让管理员启用本机回环监听。 |
+| 已经设置过密码 | 从应用菜单进入工位首页。升级会沿用原密码，忘记密码时可按[重置步骤](#忘记管理员密码)恢复。 |
+| 希望同事访问 | 在「协作与授权」里创建具名邀请，按需分配角色、期限及发放 Agent 授权的权限。请保管好管理员密码。 |
+
+默认监听局域网和本机。完成设置后，管理员可从工位地址登录，在分享页面可用「协作与授权 → 管理员登录」切换身份。`sudo decklab-access` 可能生成临时授权链接，请勿把输出贴到公开日志。
+
+远程桌面、设备助手和图形用例随完整包安装。外置板控驱动可在「系统配置 → 插件市场」安装。
 
 完整包推荐安装 `pigz`，用于在控制机上加速[内存启动](../modules/ram-boot.md)的根分区压缩。离线安装或跳过推荐依赖时，缺少 `pigz` 也能用 `gzip` 完成准备。以后安装 `pigz`，下次准备时会自动启用。
 
@@ -55,6 +64,7 @@ sudo systemctl start decklab.service
 | 位置 | 用途 |
 | --- | --- |
 | `decklab.service` | 工位的网页、HTTP API 和 MCP 入口 |
+| `/run/decklab-web/listener` | 网页服务运行时为本机应用菜单提供的回环地址与端口，不含凭据 |
 | `decklab-collector.service` | 同机的串口采集、终端会话和板卡任务 |
 | `decklab-agent-runner.service` | 在后台运行 Agent 对话和图形用例 |
 | `/etc/decklab/decklab.env` | systemd 加载的主机启动配置 |
@@ -103,7 +113,7 @@ sudo systemctl start decklab.service
 
 ### 核对与回退
 
-升级后检查服务状态和 `sudo decklab-access` 返回的地址。登录后核对版本、已知板卡、新串口输出和一份历史归档。服务启动失败时，查看 `journalctl -u decklab -u decklab-collector -u decklab-agent-runner -b`，确认端口占用、数据目录权限和配置。
+升级后检查服务状态，从应用菜单或运行 `decklab-open` 打开工位。登录后核对版本、已知板卡、新串口输出和一份历史归档。服务启动失败时，查看 `journalctl -u decklab -u decklab-collector -u decklab-agent-runner -b`，确认端口占用、数据目录权限和配置。
 
 需要回退时，先确认原版支持当前数据库，保留升级后的现场副本。完整包用户可将 `VERSION` 设为已核验的原版本，在空闲窗口用原渠道安装包执行以下操作，确认 APT 给出的包变更后再继续。
 

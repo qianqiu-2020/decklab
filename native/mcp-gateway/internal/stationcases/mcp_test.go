@@ -66,6 +66,10 @@ func personalFixtureCatalog(t *testing.T, run func(string, object) any, list fun
 				result = list(req.Params.Cursor)
 			}
 			w.Header().Set("Content-Type", "application/json")
+			if result == nil {
+				_ = json.NewEncoder(w).Encode(object{"jsonrpc": "2.0", "id": req.ID, "error": object{"code": -32601, "message": "Method not found"}})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(object{"jsonrpc": "2.0", "id": req.ID, "result": result})
 		case "tools/call":
 			value := run(req.Params.Name, req.Params.Arguments)

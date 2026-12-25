@@ -280,8 +280,12 @@ jobs:
         run: node tools/browser_smoke.js
       - name: Live desktop canvas and input isolation in Chromium
         run: node tests/desktop-browser.test.js --input-only
+      - name: Automatic desktop detection and connection recovery
+        run: node tests/desktop-browser.test.js --auto-detect-only
       - name: Shell case editor in the owner fixture
         run: node tools/browser_smoke.js --board-case-editor-only
+      - name: Team catalogue selection and mobile navigation
+        run: node tools/browser_smoke.js --team-cases-only
       - name: Preview archived logs and edit aliases with owner permissions
         run: node tools/browser_smoke.js --archive-preview-only
       - name: File transfer input, scoped receipts and cancellation
@@ -361,7 +365,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/browser-station
       - name: Web configuration in an isolated hardware-free host
-        run: node tools/settings_smoke.js
+        run: |
+          node tools/settings_smoke.js --first-run
+          node tools/settings_smoke.js
       - name: Workstation registration, exclusive lease and task recovery after a center restart
         run: python tools/test_fleet_station.py
       - name: Register the simulated station in Chromium

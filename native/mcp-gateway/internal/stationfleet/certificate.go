@@ -79,11 +79,66 @@ func (n *Node) PublicOrigin() string {
 			return n.publicOrigin
 		}
 	}
+	return PreferredOrigin(n.ListenerOrigins(), "")
+}
+
+// SetHTTPSListeners publishes only sockets the Web server actually opened.
+// Certificate refresh continues when the host has no usable LAN address.
+func (n *Node) SetHTTPSListeners(addresses []string) {
+	n.mu.Lock()
+	n.httpsListeners = append([]string{}, addresses...)
+	n.mu.Unlock()
+	n.notify(false)
+}
+
+// ListenerOrigins keeps a renewed certificate available for TLS without
+// directing setup, clients or center maintenance to a missing listener.
+func (n *Node) ListenerOrigins() []string {
 	c, _ := n.Active()
 	if c == nil {
-		return ""
+		return nil
 	}
-	return PreferredOrigin(c.Origins, "")
+	n.mu.Lock()
+	addresses := n.httpsListeners
+	n.mu.Unlock()
+	if addresses == nil {
+		return c.Origins
+	}
+	return listeningOrigins(c, addresses)
+}
+
+func listeningOrigins(c *Certificate, addresses []string) []string {
+	network := false
+	for _, address := range addresses {
+		ip, err := netip.ParseAddr(address)
+		if err != nil || ip.IsLoopback() {
+			continue
+		}
+		if ip.IsUnspecified() {
+			return c.Origins
+		}
+		network = true
+	}
+	if !network {
+		return nil
+	}
+	// With only part of the assignment bound we cannot assume which IP a
+	// domain will resolve to. Still offer the working, certified IPs.
+	var ips []string
+	missing := false
+	for i, name := range c.Names {
+		if ip, err := netip.ParseAddr(name); err == nil {
+			if !slices.Contains(addresses, ip.Unmap().String()) {
+				missing = true
+				continue
+			}
+			ips = append(ips, c.Origins[i])
+		}
+	}
+	if missing {
+		return ips
+	}
+	return c.Origins
 }
 
 // PreferredOrigin selects the first DNS name among verified certificate origins.

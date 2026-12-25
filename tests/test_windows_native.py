@@ -19,6 +19,18 @@ class WindowsInstallerDefaults(unittest.TestCase):
         source = (native.ROOT / 'packaging/decklab-windows.iss').read_text(encoding='utf-8-sig').casefold()
         cls.sections = dict(re.findall(r'(?ms)^\s*\[(\w+)\](.*?)(?=^\s*\[|\Z)', source))
 
+    def test_first_install_guidance_follows_the_installer_language(self):
+        messages = dict(re.findall(r'(?m)^([a-z]+\.\w+)=(.+)$', self.sections['custommessages']))
+        for field in ('createshortcut', 'flashdrivertask', 'launchprotectedlan'):
+            section = 'run' if field == 'launchprotectedlan' else 'tasks'
+            self.assertIn('{cm:' + field + '}', self.sections[section])
+            for lang in ('english', 'chinesesimplified'):
+                self.assertTrue(messages[lang + '.' + field])
+        self.assertIn('serial logs', messages['english.flashdrivertask'])
+        self.assertIn('串口日志', messages['chinesesimplified.flashdrivertask'])
+        self.assertIn('browser', messages['english.launchprotectedlan'])
+        self.assertIn('浏览器', messages['chinesesimplified.launchprotectedlan'])
+
     def test_per_user_install_and_existing_directories(self):
         setup = dict(re.findall(r'(?m)^\s*(\w+)\s*=\s*(.*?)\s*$', self.sections['setup']))
         self.assertEqual(setup['privilegesrequired'], 'lowest')

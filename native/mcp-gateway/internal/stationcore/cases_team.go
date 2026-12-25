@@ -82,6 +82,10 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 	if e != nil || !v.live() || q.Get("connection_id") != v.connection() {
 		return nil, problem(409, "当前板卡连接已变化")
 	}
+	var model string
+	if v.b != nil {
+		model = text(v.b.info, "model")
+	}
 	if !r.managesCases() || view != "cases" {
 		if v.serial() == "" {
 			return nil, problem(409, "请选择已登记板卡")
@@ -143,7 +147,7 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 				}
 			}
 		} else {
-			out, e = p.Browse(r.ctx, q)
+			out, e = p.BrowseForBoard(r.ctx, q, model)
 			if e != nil {
 				return nil, e
 			}
@@ -183,7 +187,11 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 		out["mapped"] = m != nil
 		return out, nil
 	}
-	return p.Browse(r.ctx, q)
+	out, e := p.BrowseForBoard(r.ctx, q, model)
+	if !s.current(v) {
+		return nil, problem(409, "当前板卡连接已变化")
+	}
+	return out, e
 }
 
 type teamCase struct {

@@ -39,7 +39,7 @@ type DesktopTurn struct {
 	pinyin                    *pinyinStep
 	setup                     *setupComparison
 	volume                    *volumeComparison
-	video                     *videoComparison
+	playback                  *playbackComparison
 	captureAfter              time.Time
 }
 
@@ -49,7 +49,7 @@ func (d *DesktopTurn) comparisonIdentity(parent *DesktopTurn, boot string) (desk
 	if parent == nil || !parent.reserved || parent.initialSetup || parent.openUnconfirmed || parent.InputUnconfirmed ||
 		d.SessionID == "" || parent.SessionID != d.SessionID || d.Serial == "" || parent.Serial != d.Serial ||
 		boot == "" || parent.Connection["boot_id"] != boot || parent.Connection["provider"] != "rdp" ||
-		d.Mode != "interact" || !d.IncludeScreenshot || d.CompareFirstInput || d.setup != nil || d.volume != nil || d.video != nil || d.InputUnconfirmed ||
+		d.Mode != "interact" || !d.IncludeScreenshot || d.CompareFirstInput || d.setup != nil || d.volume != nil || d.playback != nil || d.InputUnconfirmed ||
 		d.frame != nil || d.Screenshot != nil || len(d.IntermediateScreenshots) != 0 || len(d.Events) != 0 {
 		return desktopIdentity{}, false
 	}
@@ -190,10 +190,10 @@ func (d *DesktopTurn) Capture(ctx context.Context) (Object, error) {
 			}
 		}
 	}
-	if d.video != nil && !d.video.matches(s) {
-		return nil, fail(409, "视频步骤的桌面会话或启动已变化")
+	if d.playback != nil && !d.playback.matches(s) {
+		return nil, fail(409, "播放步骤的桌面会话或启动已变化")
 	}
-	if d.setup != nil || d.volume != nil || d.video != nil {
+	if d.setup != nil || d.volume != nil || d.playback != nil {
 		if d.setup != nil && !d.setup.matches(s) {
 			return nil, fail(409, "首次设置的桌面身份或启动已变化")
 		}
@@ -289,8 +289,14 @@ func (d *DesktopTurn) Input(ctx context.Context, name string, args Object) (Obje
 	var next pinyinProgress
 	if d.pinyin != nil {
 		var ok bool
-		if next, ok = d.pinyin.next(op); !ok || !d.pinyinEvidence() {
-			return nil, fail(409, "本步拼音操作与按键顺序或原图回执不符，未执行")
+		if !d.pinyinEvidence() {
+			return nil, fail(409, "拼音专项原会话、画面或输入回执不完整，已停止本步。")
+		}
+		if !d.pinyin.editorAllows(name, args, op) {
+			return nil, fail(409, "此操作与当前画面的编辑器位置或可用按键不符，已停止本步。")
+		}
+		if next, ok = d.pinyin.next(op); !ok {
+			return nil, fail(409, "拼音专项操作顺序不符，已停止本步。搜索字母须逐键发送，组合键仅用于指定快捷键。")
 		}
 	}
 	if v := d.volume; v != nil && (v.drags >= 2 || v.drags == 1 && action != "drag") {

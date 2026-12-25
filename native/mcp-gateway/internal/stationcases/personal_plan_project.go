@@ -33,6 +33,10 @@ func (p *Platform) personalPlanProjects(ctx context.Context) ([]object, error) {
 	if err != nil {
 		return nil, err
 	}
+	return enabledProjects(raw)
+}
+
+func enabledProjects(raw any) ([]object, error) {
 	rows, err := objects(raw)
 	if err != nil {
 		return nil, err

@@ -1,5 +1,6 @@
 """Share the active Bianbu Wayland seat through an existing USB shell."""
 import configparser
+import errno
 import json
 import os
 from pathlib import Path
@@ -31,28 +32,65 @@ wait_for_display
 """
 
 
-def property_value(kind, identity, *properties):
+def property_value(kind, identity, *properties, strict=False):
     queried.append('show-' + kind)
     result = subprocess.check_output(
         ['loginctl', 'show-' + kind, identity, *['--property=' + key for key in properties]],
         text=True, timeout=4)
-    return dict(line.split('=', 1) for line in result.splitlines() if '=' in line)
+    lines = result.splitlines()
+    values = dict(line.split('=', 1) for line in lines if '=' in line)
+    if strict and (len(lines) != len(values) or set(values) != set(properties)):
+        raise ValueError('unconfirmed seat properties')
+    return values
 
 
-def lxqt_seat():
-    seat = property_value('seat', 'seat0', 'ActiveSession').get('ActiveSession')
-    if not seat:
+class SeatAccessLimited(Exception):
+    """A verified local Wayland seat cannot be read as this user."""
+
+
+def lxqt_seat(check_access=False):
+    strict = check_access and os.geteuid() != 0
+    seat = property_value('seat', 'seat0', 'ActiveSession', strict=strict).get('ActiveSession')
+    if not seat or (strict and (not seat.isascii() or not seat.isalnum())):
         return None
-    values = property_value('session', seat, 'Active', 'Remote', 'Type', 'Class', 'User', 'Name', 'Scope')
+    values = property_value('session', seat, 'Active', 'Remote', 'Type', 'Class', 'User', 'Name', 'Scope', strict=strict)
     if (values.get('Active') != 'yes' or values.get('Remote') != 'no'
             or values.get('Type') != 'wayland' or values.get('Class') not in ('greeter', 'user', 'user-early')):
         return None
     uid = int(values['User'])
     directory = Path('/run/user') / str(uid)
-    if directory.stat().st_uid != uid or not stat.S_ISDIR(directory.lstat().st_mode):
+    metadata = directory.lstat()
+    if metadata.st_uid != uid or not stat.S_ISDIR(metadata.st_mode):
         return None
-    displays = [entry for entry in directory.glob('wayland-*') if entry.name[8:].isdigit()
-                and stat.S_ISSOCK(entry.lstat().st_mode) and entry.lstat().st_uid == uid]
+    other_user = check_access and os.geteuid() not in (0, uid)
+    if other_user and (sys.platform != 'linux' or os.getuid() != os.geteuid() or uid <= 0
+                       or str(uid) != values['User']
+                       or not values.get('Name') or values.get('Scope') != f'session-{seat}.scope'):
+        return None
+    # glob can silently turn a directory permission failure into an empty
+    # list. Distinguish it only for a confirmed seat owned by another user.
+    def same_owner():
+        current = directory.lstat()
+        return current.st_uid == uid and os.path.samestat(metadata, current)
+
+    try:
+        entries = directory.iterdir() if other_user else directory.glob('wayland-*')
+        displays = []
+        for entry in entries:
+            if entry.name.startswith('wayland-') and entry.name[8:].isdigit():
+                info = entry.lstat()
+                if stat.S_ISSOCK(info.st_mode) and info.st_uid == uid:
+                    displays.append(entry)
+    except PermissionError as error:
+        if other_user and error.errno in (errno.EACCES, errno.EPERM) and same_owner():
+            raise SeatAccessLimited(uid) from None
+        raise
+    if other_user:
+        # Even a visible socket cannot be served under a different UID.
+        # Do not connect to any of the sockets to resolve ambiguities.
+        if len(displays) == 1 and same_owner():
+            raise SeatAccessLimited(uid)
+        return None
     if len(displays) > 1:
         displays = [entry for entry in displays if display_in_scope(entry, values.get('Scope'))]
     if len(displays) != 1:
@@ -290,12 +328,17 @@ def desktop_not_installed():
     return set(status.splitlines()) == {'LoadState=not-found', 'ActiveState=inactive'}
 
 
-def report_lxqt():
+def report_lxqt(transport=''):
     stage = 'lxqt-unavailable'
     headless = False
+    check_access = transport in ('adb', 'ssh')
     try:
+        if check_access:
+            release = Path('/etc/os-release').read_text().splitlines()
+            if [s for s in release if s.startswith('ID=')] != ['ID=bianbu']:
+                raise ValueError('system changed')
         wayvnc = Path('/usr/bin/wayvnc').is_file()
-        seat = lxqt_seat() if wayvnc else None
+        seat = lxqt_seat(check_access) if wayvnc else None
         if seat:
             stage = 'lxqt-greeter' if seat[2] == 'greeter' else 'lxqt-desktop'
             if seat[2] != 'greeter' and seat[3] == 'initer':
@@ -306,6 +349,13 @@ def report_lxqt():
                     stage = 'lxqt-finishing'
         elif not wayvnc and desktop_not_installed():
             stage = 'lxqt-not-installed'
+    except SeatAccessLimited as error:
+        report = {'desktop_access_limited': 'lxqt-seat', 'system': 'bianbu',
+                  'uid': str(os.geteuid()), 'seat_uid': str(error.args[0])}
+        if transport == 'ssh':
+            report['transport'] = 'ssh'
+        print(json.dumps(report))
+        return
     except (OSError, ValueError, KeyError, configparser.Error, subprocess.SubprocessError):
         pass
     print(json.dumps({'stage': stage, 'queries': queried, 'headless': headless}))

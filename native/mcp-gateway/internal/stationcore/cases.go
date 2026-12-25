@@ -216,6 +216,9 @@ func (s *Station) cases(r request) (int, object, error) {
 	if r.connection != "" && !portList || !r.managesCases() && (!caseAgent.MatchString(r.actor) || r.path == "board-test-cases" && !r.boardMaintainer() && !portList) {
 		return 403, nil, problem(403, "用例库需要主访问身份或已登记板卡的授权")
 	}
+	if r.path == "team-test-cases" && (r.data != nil && r.q.Has("project") || !stationcases.ValidCatalogueFilter(r.q)) {
+		return 400, nil, problem(400, "请在用例列表中指定一个有效的 TitanX 项目标识")
+	}
 	if r.path == "team-test-cases" && (r.data != nil || r.q.Get("view") == "authoring") {
 		if !r.managesCases() && !r.caseAuthor && r.caseDebug == nil {
 			return 403, nil, problem(403, "创建和发布团队用例需要工位主用户或板卡维护权限")

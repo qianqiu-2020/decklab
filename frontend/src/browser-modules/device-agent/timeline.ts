@@ -1,4 +1,4 @@
-import {stepFrame, toolLabel, TraceRows, type ReplayFrame, type ReplayStep, type ReplayTurn} from './turn-trace';
+import {hasPlaybackPair, stepFrame, toolLabel, TraceRows, type PlaybackComparison, type ReplayFrame, type ReplayStep, type ReplayTurn} from './turn-trace';
 
 export type AgentSource = 'web' | 'diagnostics' | 'visual';
 export interface ChatTurn extends ReplayTurn {
@@ -44,7 +44,20 @@ function TurnTrace({turn, actions}: {turn: ChatTurn; actions: TurnActions}) {
   const frames: Frames = new Map(Object.entries(turn.recorded_frames || {}));
   for (const event of steps.values()) if (event.replay_frame && event.frame) frames.set(event.replay_frame, event.frame);
   const events = [...steps.values()];
+  // The index includes model calls. The step belongs to the original tool
+  // invocation. Both must still refer to this capture in the current turn.
+  function matchesCapture(ref: PlaybackComparison['current']) {
+    const capture = events[ref.index - 1];
+    return capture?.tool === 'capture_desktop' && capture.ok === true && capture.phase === 'tool-end' &&
+      capture.step === ref.step && capture.at === ref.at && stepFrame(capture) === ref.replay_frame &&
+      frames.get(ref.replay_frame)?.id === ref.replay_frame;
+  }
   function action(event: ReplayStep) {
+    const pair = event.music_comparison || event.video_comparison;
+    if (event.tool === 'call_model' && pair && hasPlaybackPair(pair) && pair.previous.at < pair.current.at &&
+      matchesCapture(pair.previous) && matchesCapture(pair.current)) return {
+      label:'查看对照画面', open:() => actions.openReplay(turn, steps, frames, events[pair.previous.index - 1]),
+    };
     if (frames.has(stepFrame(event))) return {
       label:'看此步画面', description:'看此步画面 · ' + toolLabel(event.tool),
       open:() => actions.openReplay(turn, steps, frames, event),

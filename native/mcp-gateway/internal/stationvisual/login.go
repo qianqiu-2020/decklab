@@ -26,11 +26,38 @@ test -x /usr/bin/gnome-shell
 cat /proc/sys/kernel/random/boot_id
 getent passwd %s | cut -d: -f3
 busctl --system --json=short call org.freedesktop.Accounts /org/freedesktop/Accounts org.freedesktop.Accounts ListCachedUsers
-sessions=$(loginctl list-sessions --no-legend --no-pager)
-printf '%%s\n' "$sessions" | awk 'NF {print $1}' | while IFS= read -r session; do
- loginctl show-session "$session" -p Id -p Name -p User -p Remote -p Class -p Type -p Active -p LockedHint || %s
- printf '\n'
+`
+
+// GNOME can retire its remote greeter after listing it but before show-session.
+// Buffer the entire observation. Re-read only if the membership changed, in
+// the original read-only task. A stable failure is not an empty desktop.
+const loginSessions = `set -f
+session_ids() {
+ rows=$(loginctl list-sessions --no-legend --no-pager) || return 1
+ printf '%s\n' "$rows" | awk 'NF {print $1}'
+}
+session_states() {
+ for session in $1; do
+  case "$session" in -*|*[!a-zA-Z0-9_-]*) return 1;; esac
+  state=$(loginctl show-session "$session" -p Id -p Name -p User -p Remote -p Class -p Type -p Active -p LockedHint 2>/dev/null) || return 1
+  printf '%s\n' "$state" | grep -Fxq "Id=$session" || return 1
+  printf '%s\n\n' "$state"
+ done
+}
+before=$(session_ids)
+for attempt in 1 2 3; do
+ complete=yes
+ snapshot=$(session_states "$before") || complete=no
+ after=$(session_ids)
+ if test "$before" = "$after"; then
+  test "$complete" = yes || { echo "Incomplete login session snapshot" >&2; exit 1; }
+  printf '%s\n' "$snapshot"
+  exit 0
+ fi
+ before=$after
 done
+echo "Login sessions kept changing" >&2
+exit 1
 `
 const gnomeReady = `systemctl --user is-active --quiet graphical-session.target || exit 0; busctl --user --timeout=2s call org.gnome.SessionManager /org/gnome/SessionManager org.gnome.SessionManager IsSessionRunning 2>/dev/null || true`
 const gdmLog = "journalctl -b --no-pager -q -o json _COMM=gdm-session-wor"
@@ -90,11 +117,7 @@ func parseState(text string) (string, string, sessions, error) {
 }
 
 func (l *loginRun) state() (sessions, error) {
-	onMissing := "continue"
-	if l.origin != nil {
-		onMissing = "exit 1"
-	}
-	output, e := l.backend.command(l.ctx, fmt.Sprintf(loginState, stationshell.Quote(l.user), onMissing), "gnome-session-state")
+	output, e := l.backend.command(l.ctx, fmt.Sprintf(loginState, stationshell.Quote(l.user))+loginSessions, "gnome-session-state")
 	if e != nil {
 		return nil, e
 	}

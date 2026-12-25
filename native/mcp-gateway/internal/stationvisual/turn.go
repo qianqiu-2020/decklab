@@ -278,10 +278,21 @@ func acknowledged(c Object, events []Object) bool {
 	return true
 }
 
+func playbackKind(c Object) string {
+	if c[stationagent.MusicComparison] == true {
+		return stationagent.MusicComparison
+	}
+	if c[stationagent.VideoComparison] == true {
+		return stationagent.VideoComparison
+	}
+	return ""
+}
+
 func (r *registration) judge(c, result Object, d *stationagent.DesktopTurn, ready bool) error {
-	if !ready && c["video_comparison"] == true {
+	playback := playbackKind(c)
+	if !ready && playback != "" {
 		if result["verdict"] != "INCONCLUSIVE" {
-			result["verdict"], result["answer"] = "INCONCLUSIVE", "视频操作或同一桌面会话未确认"
+			result["verdict"], result["answer"] = "INCONCLUSIVE", "播放操作或同一桌面会话未确认"
 		}
 	} else if !ready && c["volume_comparison"] == true {
 		if result["verdict"] == "PASS" {
@@ -301,14 +312,18 @@ func (r *registration) judge(c, result Object, d *stationagent.DesktopTurn, read
 			result["verdict"], result["answer"] = "INCONCLUSIVE", "缺少同一滑块的两次拖动和精确恢复证据，请核对原图"
 		}
 	}
-	delete(result, "video_comparison")
-	if c["video_comparison"] == true {
-		ev, advanced := d.VideoEvidence()
+	delete(result, stationagent.VideoComparison)
+	delete(result, stationagent.MusicComparison)
+	if playback != "" {
+		ev, advanced := d.PlaybackEvidence(playback)
 		if ready && ev != nil {
-			result["video_comparison"] = ev
+			result[playback] = ev
 		}
 		if result["verdict"] == "PASS" && !advanced || result["verdict"] == "FAIL" && ev["reported"] != true {
 			result["verdict"], result["answer"] = "INCONCLUSIVE", "缺少同一步的相邻回放画面或有效的视频计时读数"
+			if playback == stationagent.MusicComparison {
+				result["answer"] = "未能从同一步的两张相邻原图确认测试歌曲、暂停按钮和递增的播放时间"
+			}
 		}
 	}
 	delete(result, "setup_comparison")
@@ -384,16 +399,21 @@ func (r *execution) runCase(ctx context.Context, b *Backend, store *stationagent
 			return nil, problem(409, "无法核对音量用例的登录会话")
 		}
 		e = d.BindVolumeComparison(r.login.desktop, r.login.boot)
-	} else if c["video_comparison"] == true {
+	} else if playback := playbackKind(c); playback != "" {
 		d.CompareFirstInput = false
-		parent, boot := r.teamDesktop, str(obj(r.record, "media"), "boot_id")
+		media := obj(r.record, "media")
+		parent, boot := r.teamDesktop, str(media, "boot_id")
 		if r.login != nil {
 			parent = r.login.desktop
-			if boot != r.login.boot || obj(r.record, "media")["session"] != r.login.session {
+			if boot != r.login.boot || media["session"] != r.login.session {
 				parent = nil
 			}
 		}
-		e = d.BindVideoComparison(parent, boot, str(r.record, "run_id"), turn)
+		if playback == stationagent.MusicComparison && (media["state"] != "prepared" || media["music_indexed"] != true || str(media, "session") == "") {
+			e = problem(409, "未确认专用桌面的测试音轨与音乐索引")
+		} else {
+			e = d.BindPlaybackComparison(playback, parent, boot, str(r.record, "run_id"), turn)
+		}
 	} else if kind := str(c, "setup_comparison"); kind != "" {
 		e = d.BindSetupComparison(r.teamDesktop, kind)
 	} else if session == "" {
@@ -422,7 +442,7 @@ func (r *execution) runCase(ctx context.Context, b *Backend, store *stationagent
 		result["desktop_connection"] = d.Connection
 	}
 	ready := (session != "" || result["desktop_cleanup_confirmed"] == true) && !d.InputUnconfirmed
-	if c["pinyin_step"] != nil || c["volume_comparison"] == true || c["video_comparison"] == true {
+	if c["pinyin_step"] != nil || c["volume_comparison"] == true || playbackKind(c) != "" {
 		ready = ready && e == nil
 		if ready && r.login != nil {
 			if check := r.login.current("no"); check != nil {

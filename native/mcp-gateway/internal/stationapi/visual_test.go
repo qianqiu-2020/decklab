@@ -189,6 +189,14 @@ func TestVisualNativeMCPVolumeFrames(t *testing.T) {
 }
 
 func TestVisualNativeMCPVideoFrames(t *testing.T) {
+	testVisualPlaybackFrames(t, "video_comparison")
+}
+
+func TestVisualNativeMCPMusicFrames(t *testing.T) {
+	testVisualPlaybackFrames(t, "music_comparison")
+}
+
+func testVisualPlaybackFrames(t *testing.T, kind string) {
 	const step = "TX-1-1"
 	run := strings.Repeat("a", 32)
 	var reads atomic.Int32
@@ -199,7 +207,7 @@ func TestVisualNativeMCPVideoFrames(t *testing.T) {
 		}
 		n := reads.Add(1)
 		if n == 1 && r.URL.Path == "/api/visual-case-run" {
-			json.NewEncoder(w).Encode(Object{"results": []Object{{"id": step, "video_comparison": Object{
+			json.NewEncoder(w).Encode(Object{"results": []Object{{"id": step, kind: Object{
 				"previous": Object{"replay_frame": "frame-a"}, "current": Object{"replay_frame": "frame-b"},
 			}}}})
 			return
@@ -216,7 +224,7 @@ func TestVisualNativeMCPVideoFrames(t *testing.T) {
 	}
 	result := record["results"].([]any)[0].(Object)
 	for _, k := range []string{"previous", "current"} {
-		id := result["video_comparison"].(Object)[k].(Object)["replay_frame"]
+		id := result[kind].(Object)[k].(Object)["replay_frame"]
 		image, e := s.Visual(t.Context(), "get_visual_case_replay", Object{"run_id": run, "case_id": result["id"], "frame_id": id})
 		if e != nil || image["frame"].(Object)["id"] != id {
 			t.Fatal(e)

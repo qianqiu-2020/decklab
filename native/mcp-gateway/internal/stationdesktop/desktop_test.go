@@ -243,3 +243,40 @@ func TestDesktopAgentPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestDesktopAutomaticConnection(t *testing.T) {
+	var discovery Discovery
+	req := Object{"provider": "rdp", "transport": "auto"}
+	c, err := discovery.Configure("BOARD", "link", nil, Object{"allow_agent": false, "secret_url": "obsolete"}, req)
+	if err != nil || !Eligible(c, nil) || Validate(Object{"boards": Object{"BOARD": c}}) != nil || Fields(c)["transport"] != "auto" || AgentAllowed(c) || c["secret_url"] != nil {
+		t.Fatal("automatic connection not saved safely", err)
+	}
+	for _, field := range []string{"host", "port", "password", "certificate_sha256", "reuse_password", "candidate_id"} {
+		req[field] = "inapplicable"
+		if _, err = discovery.Configure("BOARD", "link", nil, nil, req); err == nil {
+			t.Fatal("accepted", field)
+		}
+		delete(req, field)
+	}
+	board := stationadb.Device{Serial: "BOARD", BootID: "12345678-0000-0000-0000-000000000001"}
+	pin := strings.Repeat("b", 64)
+	ch := &desktopChannel{reply: `{"stage":"login","username":"rdp","password":"synthetic-value","pin":"` + pin + `","port":3389}`}
+	for _, bad := range []stationadb.Device{{Serial: "BOARD"}, {BootID: board.BootID}, {Serial: "BOARD", BootID: "wrong"}} {
+		if _, _, e := LoginOverSSH(t.Context(), ch, bad, "192.0.2.10", false); e == nil {
+			t.Fatal("accepted missing serial or boot proof")
+		}
+	}
+	if _, _, e := LoginOverSSH(t.Context(), ch, board, "", false); e == nil || ch.script != "" {
+		t.Fatal("attempted SSH login without a proven address")
+	}
+	cfg, stage, err := LoginOverSSH(t.Context(), ch, board, "192.0.2.10", false)
+	if err != nil || stage != "login" || cfg["provider"] != "rdp" || cfg["certificate_sha256"] != pin || Fields(cfg)["host"] != "192.0.2.10" ||
+		cfg["transport"] != nil || cfg["usb_rdp_endpoint"] != nil || !strings.Contains(ch.script, board.BootID) || !strings.Contains(ch.script, board.Serial) ||
+		strings.Contains(ch.script, "synthetic-value") || strings.Contains(ch.script, "python3 -I - --usb-rdp") {
+		t.Fatal("unverified SSH desktop")
+	}
+	ch.reply = `{"stage":"lxqt-desktop"}`
+	if cfg, _, err := LoginOverSSH(t.Context(), ch, board, "192.0.2.10", false); err != nil || cfg["provider"] != "vnc" || cfg["usb_vnc_argv"] != nil || cfg["secret_url"] != nil || cfg["transport"] != nil {
+		t.Fatal("expected a private SSH stream without a USB or network VNC endpoint")
+	}
+}

@@ -191,6 +191,7 @@ export interface LocalPairing extends Pairing {
 }
 
 export interface WiringGuide {
+  first?: import('./first-board').FirstSnapshot;
   rackStorage?: RackStorage;
   step: 'access' | 'overview' | 'rack' | 'connect' | 'identify';
   multiple?: boolean;
@@ -225,6 +226,7 @@ export interface WiringGuide {
   refreshUntil?: number;
   certificateAttention?: boolean;
   httpsLocalOnly?: boolean;
+  httpsBindPending?: boolean;
   enrollmentError?: string;
   /** Move to the HTTPS origin once this browser reaches it: only the first-run guide, until wiring starts. */
   autoSecure?: boolean;
@@ -307,6 +309,8 @@ export interface WiringActions {
   editNetwork: (binding: Binding) => void;
   details?: (id: string) => void;
   guideStep: (step: WiringGuide['step']) => void;
+  guideOpenConsole: (port: import('./first-board').FirstPort) => void;
+  guideRefreshConsole: () => void;
   guideRetryHTTPS: () => void;
   guideMultiple: (multiple: boolean) => void;
   guidePhoto: (photo: NonNullable<WiringGuide['photo']>) => void;

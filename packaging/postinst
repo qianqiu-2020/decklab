@@ -221,8 +221,17 @@ case "$1" in
       # @TITANX_REFRESH@
     fi
     setup_user=
-    if [ -z "${2:-}" ] && [ -d /run/systemd/system ]; then
-      setup_user=${SUDO_USER:-}
+    # Only a first interactive install from a local graphical desktop may
+    # offer to open setup. The app menu is available on all installations.
+    if [ -z "${2:-}" ] && [ -d /run/systemd/system ] && [ -t 0 ] && [ -t 1 ] &&
+        [ "${DEBIAN_FRONTEND:-}" != noninteractive ] &&
+        [ -z "${SSH_CONNECTION:-}${SSH_TTY:-}${SSH_CLIENT:-}" ] &&
+        [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+      # apt can provide a pseudo-terminal even when confirmation was skipped.
+      case " ${SUDO_COMMAND:-} " in
+        *" -y"*|*" -q"*|*" --yes "*|*" --assume-yes"*|*" --quiet"*|*" --silent "*) ;;
+        *) setup_user=${SUDO_USER:-} ;;
+      esac
     fi
     DECKLAB_SETUP_DESKTOP_USER="$setup_user" /usr/lib/decklab/decklab-mcp-gateway station-welcome || echo "decklab: could not determine access addresses" >&2
     ;;

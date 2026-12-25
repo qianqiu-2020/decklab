@@ -4,6 +4,7 @@ type Stage = 'rom' | 'spl' | 'uboot' | 'linux';
 export interface BootScan {
   stage?: Stage;
   prefix: string | null;
+  grubMenu?: string;
 }
 export interface BootPart {
   raw: string;

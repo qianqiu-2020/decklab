@@ -30,19 +30,30 @@ var (
 )
 
 func (c webConfig) host() string {
-	if c.wildcard() || c.bind == "localhost" {
-		return "127.0.0.1"
+	if host := browserHost(c.bind); host != "" {
+		return host
 	}
 	return c.bind
 }
 func (c webConfig) wildcard() bool  { return c.bind == "0.0.0.0" || c.bind == "::" }
 func (c webConfig) address() string { return fmt.Sprintf("http://%s:%d", urlHost(c.host()), c.port) }
 
-// The local listener is the only credential recipient. A redirect must not
-// turn the share API into a request to a remote host.
-func (c webConfig) query(ctx context.Context, method, path string, v any) (int, error) {
-	client := http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, DisableCompression: true},
+func (c webConfig) setupURL() (string, error) {
+	if browserHost(c.bind) == "" {
+		return "", errors.New(browserText("请先启用本机回环监听，再打开 DeckLab 设置管理员密码。",
+			"Enable the local loopback listener before setting an administrator password."))
+	}
+	return c.address() + "/", nil
+}
+
+// Neither the desktop launcher nor the share API should use a proxy or
+// follow redirects. The launcher never supplies any credentials.
+func localClient() *http.Client {
+	return &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, DisableCompression: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func (c webConfig) query(ctx context.Context, method, path string, v any) (int, error) {
 	req, e := http.NewRequestWithContext(ctx, method, c.address()+path, nil)
 	if e != nil {
 		return 0, errConfig
@@ -50,7 +61,7 @@ func (c webConfig) query(ctx context.Context, method, path string, v any) (int, 
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
-	response, e := client.Do(req)
+	response, e := localClient().Do(req)
 	if e != nil {
 		return 0, errUnavailable
 	}
@@ -83,7 +94,11 @@ func (c webConfig) links(ctx context.Context, wait time.Duration) (links, error)
 	for {
 		status, e := c.query(ctx, "GET", "/api/access", &access)
 		if status == 428 && c.token == "" {
-			return links{URLs: []string{c.address() + "/"}, BrowserOnly: true, Setup: true}, nil
+			local, err := c.setupURL()
+			if err != nil {
+				return links{}, err
+			}
+			return links{URLs: []string{local}, BrowserOnly: true, Setup: true}, nil
 		}
 		if e == nil {
 			break

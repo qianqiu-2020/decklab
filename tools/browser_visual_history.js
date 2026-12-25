@@ -1,7 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 
-module.exports = async function visualHistory({evaluate, rpc, until, boardKey, serial, connection}) {
+module.exports = async function visualHistory({evaluate, rpc, until, boardKey, serial, connection, saveScreenshot}) {
   await rpc('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
     const fetch = window.fetch.bind(window);
     const now = Math.floor(Date.now() / 1000);
@@ -16,6 +16,8 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
     const frame = {id:'archive-frame', width:800, height:240};
     const restore = {requested:{x:272,y:112,end_x:525,end_y:112},actual:{x:272,y:112,end_x:534,end_y:112}};
     const pair = {previous:{index:7,replay_frame:'play-1'},current:{index:9,replay_frame:'play-2'}};
+    const music = {previous:{index:2, step:0, at:1000, replay_frame:'song-1'},
+      current:{index:4, step:1, at:10000, replay_frame:'song-2'}, same_image:false};
     let liveID;
     const observed = () => ({run_id:liveID, state:fixture.complete ? 'completed' : 'running',
       stage:'desktop', cases:[screen], current_case:fixture.complete ? undefined : screen.id,
@@ -34,6 +36,13 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
           Object.assign(canvas,{width:frame.width,height:frame.height});
           canvas.getContext('2d').fillRect(0,0,frame.width,frame.height);
           return new Promise(resolve => canvas.toBlob(blob => resolve(new Response(blob,{headers:{'Content-Type':'image/png'}}))));
+        }
+        if (query.run_id === 'archive-one' && query.case_id === 'TX-4951-1') {
+          const model = {tool:'call_model',phase:'tool-end',ok:true};
+          const capture = ref => ({...ref,tool:'capture_desktop',phase:'tool-end',ok:true,frame:{...frame,id:ref.replay_frame}});
+          const first = capture(music.previous), second = capture(music.current);
+          return Promise.resolve(Response.json({run_state:'completed', frames:{'song-1':first.frame,'song-2':second.frame},
+            steps:[model, first, model, second, {...model,music_comparison:music}]}));
         }
         if (query.run_id === 'archive-two') {
           return Promise.resolve(Response.json({run_state:'completed', frames:{[frame.id]:frame},steps:[
@@ -89,6 +98,18 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
       if (id === 'archive-one' && !fixture.archiveAttempted) {
         fixture.archiveAttempted = true;
         return Promise.resolve(Response.json({error:'模拟读取失败'},{status:503}));
+      }
+      if (fixture.music && id === 'archive-one') {
+        const mode = fixture.music;
+        const report = {...music,reported:true,previous_ms:0,current_ms:9000,player:'target-and-pause-in-both'};
+        const scenarios = {playing:report, same:{...report,current_ms:0,same_image:true},
+          unclear:{...report,player:'unclear',current_ms:undefined}, other:{...report,player:'other',current_ms:65000},
+          fractional:{...report,current_ms:5999},
+          incomplete:{...report,current:undefined}, pending:{...report,reported:false}, legacy:undefined};
+        const item = {...screen,id:'TX-4951-1',title:mode==='playing'?'播放测试音轨':'音乐播放 · '+mode,
+          assertion:'GNOME 音乐播放指定曲目，已播放时长增加。'};
+        return Promise.resolve(Response.json({run_id:id,state:'completed',cases:[item],results:[{
+          id:item.id,verdict:mode==='playing'?'PASS':'INCONCLUSIVE',turn_id:'song-turn',music_comparison:scenarios[mode]}]}));
       }
       if (fixture.pinyin && id === 'archive-one') {
         const mode = fixture.pinyin;
@@ -295,10 +316,50 @@ module.exports = async function visualHistory({evaluate, rpc, until, boardKey, s
     const count = await evaluate(`visualNode('results').textContent.split('拼音输入已确认').length-1`);
     assert.equal(count,mode==='legacy'?0:mode==='missing'?9:10);
   }
+  const selectMusic = async mode => {
+    await evaluate(`visualHistoryFixture.music='${mode}';visualNode('history-list').querySelector('button').click()`);
+    const title = mode==='playing'?'播放测试音轨':'音乐播放 · '+mode;
+    await until(() => evaluate(`visualNode('results').textContent.includes('${title}')`),mode+' music archive');
+    return evaluate(`visualNode('results').textContent`);
+  };
+  assert.match(await selectMusic('playing'),/音乐播放对照.*原图 #2 · 0:00 → 原图 #4 · 0:09.*两张图均显示指定曲名和暂停按钮/);
+  assert.deepEqual(await evaluate(`[...visualNode('results').querySelectorAll('a')].map(a =>
+    [new URL(a.href).pathname,Object.fromEntries(new URL(a.href).searchParams)])`),
+    ['song-1','song-2'].map(frame_id => ['/api/visual-case-replay',{run_id:'archive-one',case_id:'TX-4951-1',frame_id,format:'png'}]));
+  await evaluate(`visualNode('results').querySelector('details').open = true`);
+  for (const [width,height] of [[390,844],[1366,768]]) {
+    await rpc('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<500});
+    await evaluate(`visualNode('results').querySelector('a').scrollIntoView({block:'center'}); new Promise(requestAnimationFrame)`);
+    assert.equal(await evaluate(`[...visualNode('results').querySelectorAll('a')].every(a =>
+      a.checkVisibility() && a.getBoundingClientRect().height >= 28 &&
+      a.getBoundingClientRect().right <= innerWidth && a.getBoundingClientRect().left >= 0)`),true);
+    if (saveScreenshot) await saveScreenshot('visual-music-' + width + '.png');
+  }
+  await evaluate(`DeckLabI18n.setLocale('en')`);
+  await until(() => evaluate(`visualNode('results').textContent.includes('Music playback comparison') &&
+    visualNode('results').textContent.includes('Original #2') &&
+    visualNode('results').textContent.includes('Both frames show the expected track title and the pause button')`),'music receipt translation');
+  await evaluate(`DeckLabI18n.setLocale('zh-CN'); visualNode('results').querySelector('button').click()`);
+  await until(() => evaluate(`document.getElementById('device-agent-replay-position').textContent === '1 / 2'`), 'first music image');
+  await evaluate(`document.getElementById('device-agent-replay-next').click()`);
+  await until(() => evaluate(`document.getElementById('device-agent-replay-event-list').textContent.includes('音乐播放对照 #2 → #4')`),
+    'original music pair in the archived model request');
+  assert.deepEqual(await evaluate(`visualHistoryFixture.frames.filter(row => row.case_id === 'TX-4951-1').map(row => row.frame_id)`),
+    ['song-1','song-2']);
+  await evaluate(`document.querySelector('#device-agent-replay button[type="submit"]').click()`);
+  assert.match(await selectMusic('same'),/无结论.*0:00 → 原图 #4 · 0:00 · 两张截图相同/);
+  assert.match(await selectMusic('other'),/无结论.*1:05.*曲名或播放状态不符/);
+  assert.match(await selectMusic('unclear'),/无结论.*无计时读数.*无法确认曲名或播放状态/);
+  assert.match(await selectMusic('fractional'),/无结论.*0:00 → 原图 #4 · 无计时读数/);
+  assert.match(await selectMusic('pending'),/无结论.*无计时读数 → 原图 #4 · 无计时读数.*未收到播放状态报告/);
+  assert.match(await selectMusic('incomplete'),/无结论.*对照截图记录不完整/);
+  assert.equal(await evaluate(`visualNode('results').querySelectorAll('a').length`),0);
+  assert.doesNotMatch(await selectMusic('legacy'),/音乐播放对照|暂停按钮/);
   assert.equal(await evaluate(`visualHistoryFixture.starts.length`),1);
   const queriedSerials = await evaluate(`[...new Set(visualHistoryFixture.history.map(item=>item.serial))]`);
   assert.deepEqual(queriedSerials,[serial]);
-  return {video_frame_links:true, volume_input_replay:true, archive_scoped_by_board:true, original_screenshots:true, archive_keeps_live_polling:true,
+  return {video_frame_links:true, music_frame_links:true, music_report_states:true, volume_input_replay:true,
+    archive_scoped_by_board:true, original_screenshots:true, archive_keeps_live_polling:true,
     blocked_duplicate_while_browsing:true, stale_history_pages_ignored:true, page_deduplication:true, history_read_retry:true,
     return_to_latest:true, keyboard_source_navigation:true, stale_run_progress_rejected:true,
     resume_with_catalogue_offline:true, stale_replay_rejected:true, replay_request_deduplication:true,

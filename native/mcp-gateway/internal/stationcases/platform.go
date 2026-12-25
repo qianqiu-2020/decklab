@@ -122,6 +122,23 @@ func positive(s string, limit int) int64 {
 	return n
 }
 func (p *Platform) Browse(ctx context.Context, q url.Values) (object, error) {
+	return p.BrowseForBoard(ctx, q, "")
+}
+
+// ValidCatalogueFilter is also checked before dispatch to other team views.
+func ValidCatalogueFilter(q url.Values) bool {
+	if !q.Has("project") {
+		return true
+	}
+	return len(q["project"]) == 1 && ValidProjectCode(q.Get("project")) &&
+		len(q["view"]) <= 1 && (q.Get("view") == "" || q.Get("view") == "cases")
+}
+
+// The board model is a hint for a new search, never an execution override.
+func (p *Platform) BrowseForBoard(ctx context.Context, q url.Values, model string) (object, error) {
+	if !ValidCatalogueFilter(q) {
+		return nil, &Error{400, "请在用例列表中指定一个有效的 TitanX 项目标识"}
+	}
 	switch q.Get("view") {
 	case "", "cases":
 		page := int64(1)
@@ -132,7 +149,7 @@ func (p *Platform) Browse(ctx context.Context, q url.Values) (object, error) {
 		if page < 1 || utf8.RuneCountInString(name) > 200 {
 			return nil, &Error{400, "用例查询参数无效"}
 		}
-		return p.listPersonalCases(ctx, page, name)
+		return p.listPersonalCases(ctx, page, name, q.Get("project"), BoardChip(model))
 	case "detail":
 		id := positive(q.Get("id"), 18)
 		if id == 0 {

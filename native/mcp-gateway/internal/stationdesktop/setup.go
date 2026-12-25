@@ -255,7 +255,7 @@ func (d *Discovery) Configure(serial, connection string, known []string, old, m 
 		return nil, errors.New("未知的桌面连接设置")
 	}
 	p := str(m, "provider")
-	if !one(p, "vnc", "rdp") || has(m, "transport") && !one(str(m, "transport"), "network", "usb") {
+	if !one(p, "vnc", "rdp") || has(m, "transport") && !one(str(m, "transport"), "network", "usb", "auto") {
 		return nil, invalidConfig
 	}
 	for _, k := range []string{"reuse_password", "trust_certificate", "allow_agent"} {
@@ -273,13 +273,13 @@ func (d *Discovery) Configure(serial, connection string, known []string, old, m 
 			c[k] = old[k]
 		}
 	}
-	if m["transport"] == "usb" {
+	if Automatic(m) {
 		for _, k := range []string{"host", "port", "username", "password", "reuse_password", "candidate_id", "certificate_sha256", "trust_certificate", "certificate_policy"} {
 			if has(m, k) {
-				return nil, errors.New("USB 桌面自动读取板端入口，无需网络地址和凭据")
+				return nil, errors.New("自动识别桌面无需填写网络地址和凭据")
 			}
 		}
-		c["transport"], c["display_kind"] = "usb", "unknown"
+		c["transport"], c["display_kind"] = m["transport"], "unknown"
 		if p == "vnc" {
 			c["display_kind"] = "physical"
 		}

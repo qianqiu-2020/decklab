@@ -1,4 +1,5 @@
 """Read Debian GNOME desktop login facts over the verified private USB channel."""
+import errno
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import select
 import signal
 import ssl
+import stat
 import subprocess
 import sys
 
@@ -146,14 +148,37 @@ def run(*args):
         queried.append('accounts')
     elif args[0] == 'loginctl':
         queried.append(args[1])
-    elif args[0] == 'grdctl':
+    elif args[0] in ('grdctl', '/usr/bin/grdctl'):
         queried.append('grdctl')
     return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL, timeout=4,
                                    env=dict(os.environ, LC_ALL='C', SYSTEMD_COLORS='0'))
 
 
-def inspect(stage_only=False):
-    if 'ID=debian' not in Path('/etc/os-release').read_text().splitlines():
+def grd_access_limited(account):
+    # GNOME's --system query may launch pkexec to change users. Never try
+    # that on behalf of an unprivileged automatic connection. Require an
+    # actual traversal denial on a directory owned by the system service.
+    directory = Path(account.pw_dir)
+    if (account.pw_uid <= 0 or not directory.is_absolute()
+            or directory.name != 'gnome-remote-desktop'):
+        return False
+    for name in ('.local', 'share', 'gnome-remote-desktop'):
+        metadata = directory.lstat()
+        if metadata.st_uid != account.pw_uid or not stat.S_ISDIR(metadata.st_mode):
+            return False
+        try:
+            (directory / name).lstat()
+        except PermissionError as error:
+            current = directory.lstat()
+            return (error.errno in (errno.EACCES, errno.EPERM)
+                    and current.st_uid == account.pw_uid and os.path.samestat(metadata, current))
+        directory = directory / name
+    return False
+
+
+def inspect(stage_only=False, check_access=False):
+    release = Path('/etc/os-release').read_text().splitlines()
+    if 'ID=debian' not in release or (check_access and [s for s in release if s.startswith('ID=')] != ['ID=debian']):
         return {}
     if not Path('/usr/bin/grdctl').is_file():
         return {}
@@ -163,9 +188,17 @@ def inspect(stage_only=False):
                    'org.freedesktop.Accounts', 'HasNoUsers').strip()
     seat = run('loginctl', 'show-seat', 'seat0', '-p', 'ActiveSession', '--value').strip()
     props = {}
+    limited_user = check_access and os.geteuid() != 0
     if seat:
-        props = dict(line.split('=', 1) for line in run('loginctl', 'show-session', seat, '-p', 'Name',
-                     '-p', 'Active', '-p', 'Class', '-p', 'Type').splitlines() if '=' in line)
+        if limited_user and not re.fullmatch(r'[a-zA-Z0-9]+', seat):
+            return {}
+        lines = run('loginctl', 'show-session', seat, '-p', 'Name',
+                    '-p', 'Active', '-p', 'Class', '-p', 'Type').splitlines()
+        props = dict(line.split('=', 1) for line in lines if '=' in line)
+        if limited_user and (len(lines) != 4 or not props.get('Name') or props.get('Active') != 'yes'
+                             or props.get('Type') not in ('wayland', 'x11')
+                             or props.get('Class') not in ('greeter', 'user', 'user-early')):
+            return {}
     wizard = (props.get('Name') == 'gnome-initial-setup' and props.get('Class') == 'greeter'
               and props.get('Active') == 'yes' and props.get('Type') in ('wayland', 'x11'))
     if no_users not in ('b true', 'b false'):
@@ -176,8 +209,23 @@ def inspect(stage_only=False):
     if stage_only or stage == 'no-user':
         return result
     try:
+        if limited_user:
+            uid = os.geteuid()
+            if sys.platform != 'linux' or os.getuid() != uid:
+                return result
+            account = pwd.getpwnam('gnome-remote-desktop')
+            if uid != account.pw_uid:
+                if grd_access_limited(account):
+                    return {'desktop_access_limited': 'gnome-grdctl', 'system': 'debian', 'uid': str(uid)}
+                return result
+            # As the service user grdctl selects the system service itself.
+            # Do not ask it to start another process via --system.
+            if pwd.getpwuid(uid).pw_name != 'gnome-remote-desktop':
+                return result
+            status = run('/usr/bin/grdctl', 'status', '--show-credentials')
+        else:
+            status = run('/usr/bin/grdctl' if check_access else 'grdctl', '--system', 'status', '--show-credentials')
         # Only the RDP section may supply these fields; VNC has its own password.
-        status = run('grdctl', '--system', 'status', '--show-credentials')
         section = status.split('RDP:\n', 1)[1].split('\nVNC:', 1)[0]
         fields = dict(line.strip().split(': ', 1) for line in section.splitlines() if ': ' in line)
         if wizard:
@@ -202,8 +250,9 @@ if __name__ == '__main__':
         if os.geteuid() == 0:
             monitor_handover(json.loads(sys.argv[2]))
         sys.exit()
+    ssh = sys.argv[1:] == ['--ssh-inspect']
     try:
-        report = inspect('--stage-only' in sys.argv[1:])
+        report = inspect('--stage-only' in sys.argv[1:], ssh or sys.argv[1:] == ['--usb-rdp', '--check-access'])
     except (OSError, ValueError, subprocess.SubprocessError):
         report = {}
     if '--usb-rdp' in sys.argv and report.get('stage') == 'login' and report.get('pin') and os.geteuid() == 0:
@@ -212,4 +261,8 @@ if __name__ == '__main__':
                 report['usb_handover_baseline'] = remote_sessions()
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             pass
-    print(json.dumps(dict(report, queries=queried)))
+    if 'desktop_access_limited' not in report:
+        report['queries'] = queried
+    elif ssh:
+        report['transport'] = 'ssh'
+    print(json.dumps(report))

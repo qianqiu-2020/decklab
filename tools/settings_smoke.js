@@ -11,7 +11,10 @@ const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-settings-ui-'))
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let station, chrome, ws;
 (async () => {
-  station = await startStationFixture('stationweb', 'TestSettingsBrowser', {DECKLAB_SETTINGS_BROWSER:'1'});
+  const first = process.argv.includes('--first-run');
+  station = first
+    ? await startStationFixture('stationweb', 'TestFirstRunBrowser', {DECKLAB_FIRST_RUN_BROWSER:'1'})
+    : await startStationFixture('stationweb', 'TestSettingsBrowser', {DECKLAB_SETTINGS_BROWSER:'1'});
   const {address, base} = station.ready;
   assert.match(address, /^http:\/\/127\.0\.0\.1:\d+$/);
   const readSaved = () => JSON.parse(fs.readFileSync(path.join(base, 'web-settings.json')));
@@ -40,6 +43,7 @@ let station, chrome, ws;
   const wait = async expression => {for (let n = 0; n < 100; n++) {if (await evaluate(expression)) return; await delay(50);} throw new Error('UI condition timed out: ' + expression + ' status=' + await evaluate('document.querySelector(".settings-dialog .settings-status")?.textContent'));};
   console.log('Settings browser: connected');
   await rpc('Runtime.enable'); await rpc('Page.enable');
+  if (first) return require('./browser_first_run')({address, rpc, evaluate, wait, errors});
   await rpc('Emulation.setDeviceMetricsOverride',{width:1360,height:1000,deviceScaleFactor:1,mobile:false});
   await wait('!!document.querySelector("#workbench-actions #b-settings")');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');

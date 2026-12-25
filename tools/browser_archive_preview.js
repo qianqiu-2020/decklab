@@ -79,6 +79,11 @@ module.exports = async function archivePreview({evaluate, rpc, until, boardKey, 
       const originalPage = paged(0,'original page',80);
       originalPage.lines[2].text = 'a+b? <tag> alpha';
       originalPage.lines[6].text = 'A+B? alpha';
+      const stamp = '2026-09-20 09:28:00  ';
+      const timer = 'The highlighted entry will be executed automatically in ';
+      originalPage.lines[8].text = stamp + 'GNU GRUB  version 2.12';
+      originalPage.lines[9].text = stamp + '*Linux'.padEnd(77) + 'UEFI Firmware Settings';
+      originalPage.lines[10].text = stamp + [2,1,0].map(n => timer + n + 's.').join('     ') + '   Booting Linux';
       return Promise.resolve(Response.json({...originalPage,next:{file:historicalFile,off:8000}}));
     };
   }, currentFile, historicalFile);
@@ -153,6 +158,23 @@ module.exports = async function archivePreview({evaluate, rpc, until, boardKey, 
     assert.deepEqual(await search(''), {hits:[], row:'A+B? alpha', focused:true, requestCount});
     assert.equal(await evaluate("archivePreviewFixture.searchRow === document.querySelectorAll('#archive-pages .archive-line')[2]"
       + " && !document.querySelector('#archive-pages tag')"), true);
+    const menu = () => evaluate("Array.from(document.querySelectorAll('#archive-pages .archive-grub'), n => n.textContent)");
+    assert.deepEqual(await menu(), ['*Linux\n UEFI Firmware Settings',
+      'The highlighted entry will be executed automatically in 2s → 0s.\nBooting Linux']);
+    const hidden = await search('in 1s.');
+    assert.deepEqual(hidden.hits, ['in 1s.']);
+    assert.equal(hidden.requestCount, requestCount);
+    await search('');
+    const anchorTop = () => evaluate("document.querySelectorAll('#archive-pages .archive-line')[16].getBoundingClientRect().top");
+    await evaluate("document.querySelectorAll('#archive-pages .archive-line')[16].scrollIntoView({block:'start'})");
+    const top = await anchorTop();
+    await click('#archive-grub-source');
+    assert.deepEqual(await menu(), []);
+    assert.ok(Math.abs(await anchorTop() - top) < 2);
+    await click('#archive-grub-source');
+    assert.equal((await menu()).length, 2);
+    assert.ok(Math.abs(await anchorTop() - top) < 2);
+    assert.equal(await evaluate("archivePreviewFixture.requests.length"), requestCount);
     await click('#archive-later');
     await until(() => evaluate('!!archivePreviewFixture.later'), 'old later page still pending');
     await evaluate("archivePreviewFixture.thumb = document.querySelector('#archive-position-seek');");
@@ -241,7 +263,7 @@ module.exports = async function archivePreview({evaluate, rpc, until, boardKey, 
 
     return {streamAppendsWithoutReplacingRows:true, followPauseResume:true, shareOriginalByteOffset:true,
       residentSeekWithoutRequest:true, pagedSeekWhileDragging:true, stalePageDiscarded:true, readOnly:true,
-      previewSearchUpdatesLiteralHighlights:true,
+      previewSearchUpdatesLiteralHighlights:true, grubHistoryTogglePreservesPosition:true,
       aliasKeyboardAndFailureRetry:true, duplicateAliasRequestBlocked:true, crossBoardAliasIsolation:true,
       aliasesUseOriginalArchiveIdentity:true};
   } finally {

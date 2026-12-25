@@ -70,6 +70,39 @@ func TestDiscoveryOrderAndScope(t *testing.T) {
 		t.Fatal("Windows selection", e, seen)
 	}
 }
+func TestDiscoveryGuardPort(t *testing.T) {
+	var seen []string
+	c := sampleClient("a device usb:2-2 transport_id:7\n", &seen)
+	q := Search{Serial: "TEST", Registered: "2-2", GuardPort: true}
+	if _, err := c.Find(t.Context(), q); !errors.Is(err, ErrChanged) {
+		t.Fatal("different board on registered cable treated as absent", err)
+	}
+	q.Registered, q.Remembered = "2-5", "2-2"
+	if _, err := c.Find(t.Context(), q); !errors.Is(err, ErrChanged) {
+		t.Fatal("conflict on last verified cable", err)
+	}
+	q.Remembered = ""
+	if _, err := c.Find(t.Context(), q); !errors.Is(err, ErrOffline) {
+		t.Fatal("unrelated board blocked a separate channel", err)
+	}
+	c = sampleClient(twoPorts, &seen)
+	q.Registered = "2-2"
+	if d, err := c.Find(t.Context(), q); err != nil || d.Port != "2-3" || d.Serial != q.Serial {
+		t.Fatal("verified move was lost", d, err)
+	}
+	c.Windows = true
+	q.Registered = ""
+	d, err := c.Find(t.Context(), q)
+	if err != nil || !strings.HasPrefix(d.Port, "win-") {
+		t.Fatal("expected verified logical transport", d, err)
+	}
+	q.Registered = d.Port
+	c.ExtraUSB = func(context.Context) ([]string, error) { return []string{"7"}, nil }
+	if _, err := c.Find(t.Context(), q); !errors.Is(err, ErrOffline) {
+		t.Fatal("shared logical port treated as physical cable", err)
+	}
+}
+
 func TestDiscoveryUnknownIsNotOffline(t *testing.T) {
 	for _, kind := range []string{"duplicate", "timeout", "late change", "multiple", "auto recovery", "no instance", "unknown boot"} {
 		t.Run(kind, func(t *testing.T) {

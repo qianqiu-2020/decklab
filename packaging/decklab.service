@@ -8,6 +8,8 @@ Wants=decklab-agent-runner.service
 Type=simple
 User=decklab
 Group=decklab
+RuntimeDirectory=decklab-web
+RuntimeDirectoryMode=0755
 EnvironmentFile=/etc/decklab/decklab.env
 Environment=HOME=/data/decklab-data
 WorkingDirectory=/usr/lib/decklab
