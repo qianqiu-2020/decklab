@@ -1,4 +1,35 @@
-import type {Translate} from './model';
+import type {Board, Translate} from './model';
+
+export interface ReconnectedPort {
+  port_candidate?: {reconnected?: boolean};
+  state?: string; serial?: string; alive?: boolean; bytes?: number;
+  registry_degraded?: boolean; controller?: unknown; management_mode?: string;
+  serial_conflict?: SerialConflict; serial_health?: {no_rx_since?: number};
+  probe_mode?: string; capture_paused?: boolean; busy?: boolean;
+  identity_error?: string; input_owner?: unknown;
+}
+
+// Only the collector can distinguish a replacement from a cold start or an idle line.
+export function reconnection(board: ReconnectedPort | null | undefined) {
+  if (board?.port_candidate?.reconnected !== true || board.state !== 'pending' || board.serial || !board.alive
+      || board.controller || board.management_mode === 'port' || board.registry_degraded || board.capture_paused
+      || board.serial_conflict || board.serial_health?.no_rx_since || board.identity_error
+      || board.busy || board.input_owner || board.probe_mode !== 'linux') return;
+  if (board.bytes === 0) return '串口已重新接入，尚未收到数据';
+  if (board.bytes && board.bytes > 0) return '串口已重新接入，已收到数据';
+}
+
+export function shortGap(ms?: number): ms is number {
+  return typeof ms === 'number' && Number.isInteger(ms) && ms > 0 && ms <= 2000;
+}
+
+// A collector-supplied name for display only. Never promote the board or
+// derive the previous occupant from the current port name or browser clock.
+export function previousBoard(board: Board) {
+  const hint = board.port_candidate;
+  if (board.connection_id && hint?.serial && hint.label && shortGap(hint.reconnect_ms)
+      && board.serial_health?.status !== 'error' && reconnection(board)) return hint;
+}
 
 export interface SerialConflict {
   kind: 'reader' | 'lock' | 'busy' | 'access_denied';

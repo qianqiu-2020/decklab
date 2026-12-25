@@ -92,10 +92,14 @@ async function until(check, description) {
   const launched = await launchBrowser(profile);
   chrome = launched.chrome;
   const port = launched.port;
-  const tab = await (await fetch('http://127.0.0.1:' + port + '/json/new?' + encodeURIComponent(timingArg >= 0 ? 'about:blank' : address),
-                                {method: 'PUT'})).json();
-  ws = new WebSocket(tab.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  const openTab = async url => {
+    const tab = await (await fetch('http://127.0.0.1:' + port + '/json/new?' + encodeURIComponent(url),
+                                  {method:'PUT'})).json();
+    const socket = new WebSocket(tab.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+    return socket;
+  };
+  ws = await openTab(timingArg >= 0 ? 'about:blank' : address);
   let id = 0;
   const pending = new Map();
   const events = new Map();
@@ -256,7 +260,8 @@ async function until(check, description) {
   const scopedTeamCases = process.argv.includes('--scoped-team-cases-only');
   const teamCasesOnly = scopedTeamCases || process.argv.includes('--team-cases-only');
   const teamAuthorOnly = process.argv.includes('--team-author-only');
-  const casePlanOnly = process.argv.includes('--case-plan-only');
+  const initialOnly = process.argv.includes('--initial-user-only');
+  const casePlanOnly = initialOnly || process.argv.includes('--case-plan-only');
   const caseRecordsOnly = process.argv.includes('--case-records-only');
   if (casePlanOnly || caseRecordsOnly || teamCasesOnly || teamAuthorOnly || process.argv.includes('--local-case-launch-only')) {
     const {devices} = await (await fetch(address + 'api/devices')).json();
@@ -265,7 +270,18 @@ async function until(check, description) {
       : caseRecordsOnly ? require('./browser_case_records')
       : teamAuthorOnly ? require('./browser_team_author')
       : teamCasesOnly ? require('./browser_team_cases') : require('./browser_local_case_launch');
+    const reopen = async () => {
+      const onmessage = ws.onmessage;
+      await rpc('Page.close');
+      ws.close();
+      ws = await openTab(address);
+      ws.onmessage = onmessage;
+      await rpc('Runtime.enable');
+      await rpc('Page.enable');
+      await until(() => evaluate('document.querySelectorAll(".dev").length === 3'), 'new tab');
+    };
     const result = await test({evaluate, rpc, until, boardKey:key, serial, connection, scoped:scopedTeamCases,
+      initialUser:initialOnly ? {reopen,board:{key,serial,connection_id:connection}} : undefined,
       saveScreenshot:optionPath('--screenshots-dir') ? saveScreenshot : undefined});
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({browser:(await rpc('Browser.getVersion')).product, ...result}));
@@ -386,7 +402,8 @@ async function until(check, description) {
     return;
   }
   if (process.argv.includes('--device-directory-only')) {
-    await require('./browser_device_directory')({evaluate, rpc, until});
+    await require('./browser_device_directory')({evaluate, rpc, until,
+      saveScreenshot:optionPath('--screenshots-dir') ? saveScreenshot : undefined});
     assert.deepEqual(errors, []);
     return;
   }

@@ -33,7 +33,8 @@ function fixture() {
     }
     if(u.pathname==='/api/log') {
       const query=Object.fromEntries(u.searchParams);previews.push(query);
-      const off=Number(query.off)||0, capture=query.archive_connection==='fixture-previous-two' ? 'past-two' : name;
+      const off=Number(query.off)||0, capture=query.archive_connection==='fixture-previous-two' ? 'past-two'
+        : query.archive_connection==='fixture-attach-one' ? 'one' : name;
       json({file,current:false,lines:[{file,off,text:command(capture+' history '+off/128)}],range:{start:off,size:4096}});
       return true;
     }
@@ -60,6 +61,13 @@ async function run({evaluate,rpc,out,mock,posts}) {
   const grid='#grid > .dev[data-key="'+key+'"]', history='#d-command-history .command-history-item', chip='#d-commands .command-chip';
   const click = selector=>evaluate(q(selector)+'.click()');
   const text = selector=>evaluate(q(selector)+'?.textContent');
+  const clearDraft = ()=>evaluate(`{const input=${q('#d-in')};input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));}`);
+  async function checkLineLink(connection, off) {
+    await click('#archive-copy-line');
+    const hash = await evaluate('new URL(window.copiedLine).hash');
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(hash.slice(1))), {device:key, log:file, at:String(off), connection});
+    return hash;
+  }
   const paint=()=>evaluate('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))');
   async function wait(fn,description) {
     for(let n=0;n<140;n++) {
@@ -74,6 +82,8 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await evaluate(`(() => {
     const original = window.fetch;
     window.historyReplies = [];
+    Object.defineProperty(navigator.clipboard, 'writeText', {configurable:true,
+      value:async url => { window.copiedLine = url; }});
     window.fetch = async (...args) => {
       const res = await original(...args);
       if(new URL(res.url).pathname !== '/api/commands') return res;
@@ -100,6 +110,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await matches('#archive-pages .archive-line[aria-current="true"]',command('one history 30'));
   assert.deepEqual([mock.previews[0].key,mock.previews[0].serial,mock.previews[0].file,mock.previews[0].off],
     [key,'',file,'3840']);
+  const originalLink = await checkLineLink('fixture-attach-one',3840);
   await tool('b-commands');
   await matches(chip+' code',command('one'));
   await click(chip);
@@ -112,7 +123,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await evaluate('oldCommandChip.click()');
   assert.deepEqual(await evaluate('['+q('#d-in')+'.value,document.activeElement==='+q('#d-in')+']'),[command('one'),true]);
   await frame('same-board-serial');
-  await evaluate(q('#d-in')+'.value=""');
+  await clearDraft();
   await tool('b-command-nav');
   await matches(history+' code',command('one history 0'));
   await evaluate('window.oldHistoryRow='+q(history));
@@ -146,7 +157,8 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await frame('replacement-board');
   // Selecting another historical capture changes command scope immediately.
   // Keep the catalog response pending while checking both the old chip and a new request.
-  await evaluate('window.previousCaptureChip='+q(chip)+';'+q('#d-in')+'.value=""');
+  await evaluate('window.previousCaptureChip='+q(chip));
+  await clearDraft();
   await click('#b-records');
   await click('#record-tab-logs');
   await wait(()=>evaluate(q('#archive-connections select')+'?.options.length===2'),'second capture available');
@@ -164,8 +176,13 @@ async function run({evaluate,rpc,out,mock,posts}) {
   const archived=mock.previews.at(-1);
   assert.deepEqual([archived.key,archived.serial,archived.file,archived.off,archived.archive_connection],
     [key,'',file,'0','fixture-previous-two']);
+  await checkLineLink('fixture-previous-two',0);
   assert.equal(mock.previews.length,2);
   await frame('selected-capture-archive');
+  await evaluate('location.hash='+JSON.stringify(originalLink));
+  await matches('#archive-pages .archive-line[aria-current="true"]',command('one history 30'));
+  assert.equal(mock.previews.at(-1).archive_connection,'fixture-attach-one');
+  await checkLineLink('fixture-attach-one',3840);
   assert.ok(mock.queries.filter(query=>query.key===key).every(query=>query.serial===''));
   assert.deepEqual(posts.filter(route=>route==='/api/session-send'),[]);
   const receipt={browser:(await rpc('Browser.getVersion')).product,queries:mock.queries,previews:mock.previews,

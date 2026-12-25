@@ -15,12 +15,13 @@ import (
 // Backend is scoped by the authenticated Web service to one actor, serial and
 // attachment. Lease secrets stay in memory and never enter a run checkpoint.
 type Backend struct {
-	Actor   string
-	Check   func(context.Context) error
-	Request func(context.Context, string, Object, bool) (Object, error)
-	Revoke  func(context.Context) error
-	proof   Object
-	usb     *usbDesktop
+	Actor      string
+	Check      func(context.Context) error
+	Request    func(context.Context, string, Object, bool) (Object, error)
+	Revoke     func(context.Context) error
+	proof      Object
+	usb        *usbDesktop
+	initialRun string
 }
 
 // The login and subsequent business turns share one authenticated session.
@@ -75,6 +76,9 @@ func (b *Backend) desktop(ctx context.Context, path string, params Object, post 
 			return nil, problem(409, "当前桌面阶段不支持指定 USB")
 		}
 		params["auto_usb"] = true
+		if b.initialRun != "" {
+			params["initial_run_id"] = b.initialRun
+		}
 	}
 	result, err := b.request(ctx, path, params, post)
 	if err != nil {

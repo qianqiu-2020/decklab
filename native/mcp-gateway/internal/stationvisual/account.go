@@ -60,6 +60,15 @@ func (s *Service) Account(serial string, owner bool, change Object) (Object, err
 		if !owner {
 			return nil, problem(403, "只有主访问凭证可以设置专用登录账号")
 		}
+		for id, sn := range s.active {
+			if sn != serial {
+				continue
+			}
+			run, err := s.readLocked(id, "web", serial)
+			if err != nil || run["stage"] == "initial-user" || has(run, "initial_user_run_id") {
+				return nil, problem(409, "正在创建或验证首个用户，请等本次运行结束后再修改专用账号")
+			}
+		}
 		if has(change, "expected_revision") && change["expected_revision"] != rev {
 			return nil, &Error{409, "专用测试账号已变化，请重新打开读取", "visual-login-account-changed"}
 		}

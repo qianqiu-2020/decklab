@@ -1,4 +1,5 @@
 import {isPinyin, pinyinLabel} from './pinyin';
+import {confirmedInitial,initialText, type InitialState, type InitialRun} from './initial-user';
 import type {VisualInputPolicy} from './visual-input';
 import type {VisualDefinition} from './team-catalogue';
 import {Steps} from './case-components';
@@ -19,6 +20,9 @@ function resultCounts(run: VisualRun) {
 }
 
 interface TeamReceipt {
+  initial_user?: InitialState;
+  initial_user_run_id?: string;
+  initial_user_desktop_exit?: {state:string; empty_confirmed:boolean};
   desktop_transport?: 'usb';
   desktop_connection?: import('./case-plan-model').DesktopConnection;
   case_id?: string | null;
@@ -70,6 +74,12 @@ function pinyinEvidence(run: VisualRun) {
 }
 
 export function progress(run: VisualRun, running: boolean) {
+  if (run.stage === 'initial-user') {
+    const {board,boot_id}=run;
+    return board?.key && board.connection_id && boot_id && confirmedInitial(run,
+      {key:board.key,serial:board.serial,connection_id:board.connection_id},run.run_id,boot_id)
+      ? '首用户已创建，已核实桌面退出' : initialText(run.initial_user, running);
+  }
   if (run.team_case) {
     const summary = teamSummary(run, running, teamCompleted(run), run.team_case.steps.length);
     const evidence = !running ? pinyinEvidence(run) : undefined;
@@ -115,6 +125,9 @@ export interface VisualRun extends TeamReceipt {
   title?: string;
   state: string;
   board?: {serial: string; key?: string; connection_id?: string};
+  boot_id?: string;
+  lease?: InitialRun['lease'];
+  released_lease?: InitialRun['released_lease'];
   cases: VisualCase[];
   results: VisualResult[];
   stage?: string;
@@ -155,6 +168,7 @@ export function syncHistory(rows: VisualHistory[], run?: VisualRun) {
   row.state = run.state;
   row.completed = run.results.length;
   row.verdicts = resultCounts(run);
+  if (run.stage==='initial-user') row.initial_user=run.initial_user;
   if (run.team_case) {
     row.team_completed = teamCompleted(run);
     row.team_total = run.team_case.steps.length;
@@ -334,6 +348,8 @@ export function History({open, busy, rows, next, status, focusedId, liveId, task
           onClick:() => select(run.run_id)}, run.title),
         h('p', {title:run.visual_sha256, 'data-state':run.state}, [historyDate.format(run.created * 1000), taskStates[run.state], appDescription(run),
           run.pinyin_input_confirmed !== undefined && pinyinLabel(run.pinyin_input_confirmed),
+          run.initial_user ? (run.state==='completed' && run.initial_user.login_ready ? '首用户已就绪' :
+            run.initial_user.account_confirmed ? '账号已保存，请核对收尾' : run.initial_user.submission_started ? '已开始提交' : '尚未提交') :
           run.visual_sha256 && run.team_total !== undefined && run.team_completed !== undefined
             ? teamSummary(run, run.state === 'running' || run.state === 'queued', run.team_completed, run.team_total)
             : [run.completed + ' / ' + run.total, ...verdictSummary(run.verdicts)].join(' · ')].filter(Boolean).join(' · '))))),

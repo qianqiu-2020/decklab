@@ -2,7 +2,7 @@
 // Use the normal workbench and terminal entry points with the simulated inventory.
 const assert = require('node:assert/strict');
 
-module.exports = async function deviceDirectory({evaluate, rpc, until}) {
+module.exports = async function deviceDirectory({evaluate, rpc, until, saveScreenshot}) {
   const grid = '#grid > .dev';
   const row = key => `${grid}[data-key="${key}"]`;
   const order = () => evaluate(`Array.from(document.querySelectorAll('${grid}'), card => card.dataset.key)`);
@@ -148,13 +148,16 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
       ];
       const pending = {key:'fixture-pending', hostname:'fixture-pending', state:'pending', alive:true,
         by_path:'${pendingPath}', dev:'/dev/fixture-serial', connection_id:'fixture-pending-1',
-        port_candidate:{label:'Earlier board A', serial:'FIXTURE-SERIAL-001', observed_at:time,
+        probe_mode:'linux', port_candidate:{label:'Earlier board A', serial:'FIXTURE-SERIAL-001', observed_at:time, reconnected:true,
           others:[{label:'Earlier board B', serial:'FIXTURE-SERIAL-002', observed_at:archived}]}};
       const duplicate = {key:'fixture-ambiguous', label:'fixture duplicate', state:'online', alive:true};
       fixture.snapshot = 0;
       window.fetch = async (input, options) => {
         const raw = await originalFetch(input, options);
-        if (new URL(typeof input === 'string' ? input : input.url, location.origin).pathname !== '/api/devices') return raw;
+        const pathname = new URL(typeof input === 'string' ? input : input.url, location.origin).pathname;
+        if (fixture.owner && pathname === '/api/access')
+          return Response.json({...await raw.json(), board_recovery_authorized:true});
+        if (pathname !== '/api/devices') return raw;
         const data = await raw.json();
         const old = data.devices.find(device => device.key === 'demo-k1');
         delete old.recent_output;
@@ -170,7 +173,12 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
           ? [retained, previous, {text:'new live fixture line', at:time}]
           : [{text:'--- 以下为历史串口日志 ---', at:archived}, {text:'old archived fixture line', at:archived, archived:true},
             retained, {text:'--- 历史结束 ---', at:time-1}, previous];
-        data.devices.push(pending, {...duplicate, serial:'FIXTURE-A'}, {...duplicate, serial:'FIXTURE-B'});
+        if (fixture.short) {
+          pending.port_candidate.reconnect_ms = 402;
+          data.devices.push({key:'previous-board', label:pending.port_candidate.label, serial:pending.port_candidate.serial,
+            last_path:pending.by_path, state:'offline', alive:false});
+        }
+        data.devices.push({...pending, bytes:fixture.snapshot}, {...duplicate, serial:'FIXTURE-A'}, {...duplicate, serial:'FIXTURE-B'});
         return Response.json(data);
       };
     })()`);
@@ -180,13 +188,15 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
       return [card.dataset.orderId, card.title.split('\\n')[0], card.querySelector('.pending-name').textContent];
     })()`);
     assert.deepEqual(pendingInfo, ['port:' + pendingPath, pendingPath, '待识别 · fixture-pending']);
-    const checkPendingLayout = async () => {
+    const reconnectHint = () => evaluate(`document.querySelector('${row('fixture-pending')} .meta').textContent`);
+    assert.match(await reconnectHint(), /重新接入，尚未收到数据/);
+    const checkPendingLayout = async (brief = false) => {
       const {frame, boxes} = await evaluate(`(() => {
         const card = document.querySelector('${row('fixture-pending')}');
         const boxes = Array.from(card.querySelectorAll('.meta > *'), item => item.getBoundingClientRect().toJSON());
         return {frame:card.getBoundingClientRect().toJSON(), boxes};
       })()`);
-      assert.equal(boxes.length, 5, 'serial, USB path, both previous boards and the hint');
+      assert.equal(boxes.length, brief ? 2 : 5, 'a short reconnect should only need the port and one notice');
       for (const [i, box] of boxes.entries()) {
         assert.ok(box.width && box.height && box.left >= frame.left && box.right <= frame.right &&
           box.top >= frame.top && box.bottom <= frame.bottom, `connection detail ${i} must fit inside the card`);
@@ -268,6 +278,7 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
     const retainedSelection = [true, true, true, 16, true, 0, 'retain this text'];
     await until(() => evaluate(`document.querySelector('${row('demo-k3')} .device-activity').textContent.includes('new live fixture line')`),
       'next device poll with a rotating live log');
+    assert.match(await reconnectHint(), /重新接入，已收到数据/);
     assert.deepEqual(await selection(), retainedSelection);
     assert.deepEqual((await logPreview('demo-k3')).map(({text, date}) => [text, date]), [
       ['retain this text across polling', iso(time-2)], ['previous line', iso(time-1)], ['new live fixture line', iso(time)],
@@ -350,6 +361,34 @@ module.exports = async function deviceDirectory({evaluate, rpc, until}) {
       !document.querySelector('.device-drag-preview')`), 'mobile touch cancellation');
     assert.deepEqual(await order(), restored);
     assert.equal(await selected(), undefined);
+    await evaluate('directoryFixture.short = true');
+    await until(async () => (await reconnectHint()).includes('402 ms'), 'short reconnect duration');
+    assert.deepEqual(await order(), restored, 'do not duplicate a plain history row');
+    const briefCard = row('fixture-pending');
+    await evaluate(`document.querySelector('${briefCard}').scrollIntoView({block:'center'})`);
+    assert.equal(await evaluate(`document.querySelector('${briefCard} .nm').textContent`), 'Earlier board A');
+    assert.match(await evaluate(`document.querySelector('${briefCard}').textContent`), /板号待核.*串口已重连.*402 ms/);
+    assert.doesNotMatch(await reconnectHint(), /Earlier board B/);
+    await checkPendingLayout(true);
+    if (saveScreenshot) await saveScreenshot('short-reconnect-mobile.png');
+    await click('.overview [data-filter="pending"]');
+    await search('earlier board a');
+    assert.deepEqual(await order(), ['fixture-pending']);
+    await click('#device-clear-filters');
+    await rpc('Emulation.setDeviceMetricsOverride', desktop);
+    await paint();
+    await checkPendingLayout(true);
+    if (saveScreenshot) await saveScreenshot('short-reconnect.png');
+    await click(briefCard + ' .meta button');
+    await until(() => evaluate("document.querySelector('#d-key').textContent === 'SN FIXTURE-SERIAL-001'"),
+      'previous board history has its own identity');
+    assert.equal(await evaluate("!!document.getElementById('b-view-reconnect')"), false, 'demo viewer has no recovery controls');
+    await evaluate("directoryFixture.owner = true; document.dispatchEvent(new Event('visibilitychange'))");
+    await until(() => evaluate("!!document.getElementById('b-view-reconnect')"), 'return to the new terminal from history');
+    assert.match(await evaluate("document.getElementById('terminal-serial-conflict').textContent"), /402 ms.*板号待核/);
+    await click('#b-view-reconnect');
+    await until(() => evaluate("document.getElementById('d-key').textContent === 'fixture-pending' && !!document.getElementById('b-reidentify')"),
+      'a new view for the pending connection');
   } finally {
     await rpc('Emulation.setTouchEmulationEnabled', {enabled:false});
     await rpc('Emulation.setDeviceMetricsOverride', desktop);

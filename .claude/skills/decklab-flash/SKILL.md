@@ -11,6 +11,8 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 
 若 `list_devices` 或 `read_terminal` 返回 `serial_conflict`，串口可能无法打开或丢失输出。先协调关闭其他串口程序，检查权限并核对新连接。不能仅凭缺少回显重发命令、复位或重刷。
 
+串口重连后，即使 `port_candidate.reconnect_ms` 在 2 秒以内，也要重新核对板号和当前连接。原板名称只帮助查历史。
+
 ## 只需复位或进入下载模式
 
 日志串口未识别时，主用户可在明确获准后按实际接线操作。先核实原板和槽位没有在途操作或占用，读取 `list_control_slots`，要求 `serial_slot_control=true`。用 `control_serial_slot` 传入当前 `revision`、串口控制器的 `controller_key` 和 `controller_connection_id`、整数 `slot`、`expected_serial` 和新 `request_id`。已绑定时核对 `serial_bindings` 唯一且 `controller_current=true`，沿用该条原板号。仅未绑定时板号填空字符串。固定接口另传该接口的 `port_connections`。接线有歧义就停止。
@@ -36,6 +38,8 @@ K3 从 BootROM 启动临时加载器时默认优先尝试 USB 3.0。若单独使
 如需保留嵌入式控制器（EC）固件，刷机步骤必须明确给布尔值 `skip_ec=true`。省略或传 `false` 时由镜像和板型决定。两包刷机使用 `artifact_id` 和 `firmware_artifact_id`，不要另传 `firmware_table`。核对预检 `steps`、实际预览、任务 `result.report` 的目标盘、EC 策略和校验范围。双包分别检查 `component_results.nor` 和 `component_results.system`。范围或回执不一致时停止并查询原操作。
 
 ## 普通整包
+
+需要查看镜像内的说明或校验清单时，使用 `list_image_workspace` 返回的版本和相对路径调用 `read_image_workspace_text`。没有扩展名的文件也可读取，限 1 MiB 以内的 UTF-8 文本。
 
 仅获准查盘时到此停止。需要写入时，K3 用当前清单中的目标盘 ID。K1 查看 `result.storage_inventory.inventory_scope`。
 

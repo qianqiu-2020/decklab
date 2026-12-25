@@ -150,6 +150,15 @@ K1 跨项目登录、桌面、拼音和 K3 拼音均须在子运行中核对 `le
 
 统计轮次前还可从上述设备视图读取 `team_round_status_only`。仅当其为布尔真时可对 `get_team_test_round` 分页使用 `status_only=true`。逐轮核对页级或行级的 `job_id` 和 `task_case_id`，缺失或冲突时保留为未确认。精简页不包含完整命令证据，仍须按原编号核实需要的退出码和日志。
 
+### 复用首次设置创建的用户
+
+先看[网页操作与恢复](case-plans.md#创建首个用户后继续测试)。从 `list_visual_cases` 读取 `initial_user_supported`。这个标记只说明版本支持，所有人还需从 `get_visual_login_account` 确认 `can_start_initial_user=true`。登录授权不包含建号。请勿在工具参数、计划或对话中传入口令。
+
+- 完整向导检查通过后，用同一板卡的 `device`、`connection_id` 和这次的 `initial_setup_boot_id` 查询原账号接口。若返回非空 `initial_setup_run_id`，直接用 `get_visual_case_run` 查原号。
+- 只有工位所有人明确选择创建后，才能单独调用 `start_visual_case_run`。传 `device`、`connection_id`、`stage="initial-user"`、`desktop_transport="usb"`、本次 `boot_id`、目录 `revision`、`login_account_revision` 和预先保存的 32 位小写十六进制 `run_id`。不传用例、凭据或预约。提交后只按原号查询。响应丢失、结果未知或向导还未退出时均不得换号重试。
+- 确认 `state="completed"`、`initial_user.login_ready=true` 和原预约已经归还。所有人或已获本板登录授权的用例维护者可以用 `get_visual_login_account` 的 `initial_user_run_id` 再核对原账号和启动。一个后续计划只选一块板，在每个连续的 USB 登录或桌面图形步骤顶层带上同一个 `initial_user_run_id`。预检逐条核对回显。核版步骤不带这个字段。
+- 由父任务中的每个图形运行号读回子运行，逐条核对 `plan_task_id`、`plan_step` 和 `initial_user_run_id`。首项没有 `previous_run_id`，其余指向组内前一项。组末只在最后一个子运行核对 `initial_user_desktop_exit`。仅当 `empty_confirmed=true` 且状态为 `logged_out` 或 `already_empty` 才表示此刻已核空。用户创建、登录、业务结论和退出分别记账。
+
 ### 用同一份计划运行多次自测
 
 在用例库的「测试计划 → 计划 JSON」复制步骤，或按[计划格式和示例](case-plans.md)提供 `plan`。
@@ -707,7 +716,7 @@ SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用�
 | `download_controller_image` | 无需选择板卡，按 URL 下载到网页镜像商店共用的缓存，可指定 SHA-256 |
 | `list_controller_image_sources` / `import_controller_image` | 浏览控制机目录并导入镜像。镜像包直接从原路径读取，请保留原文件。内存启动传 `archive_only=true` 跳过刷机预解压。按原请求编号查询导入任务 |
 | `list_image_workspace` | 读取已导入的目录或已准备的镜像中的文件、大小和当前目录版本 |
-| `read_image_workspace_text` | 按目录版本读取一个 UTF-8 文件，使用列表返回的相对路径 |
+| `read_image_workspace_text` | 按目录版本和列表返回的相对路径读取 UTF-8 文本，支持无后缀文件，上限 1 MiB |
 | `edit_image_workspace` | 按目录版本保存文本、替换文件或创建副本。后台任务生成新的镜像编号 |
 | `stage_image_workspace_file` | 为替换文件创建上传条目，复用 `append_artifact` 和 `seal_artifact` 上传并封存。全设备维护者必须指定原镜像的 `artifact_id` |
 
@@ -755,6 +764,7 @@ SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用�
 记录解析到的 `key`、`serial` 和 `connection_id`；任务类工具原有的 `task.targets` 不变，可互相核对。
 `management_mode=port` 表示工位按接口管理。`serial` 留空是预期行为，无需尝试读号。先查 `list_devices`，
 例如用 `device="port:DUT6"` 读取当前终端，再用相同选择器和刚取得的 `connection_id` 调用 `send_input`。
+主访问客户端也可通过 `send_device_agent_message` 委托内置设备助手发送串口命令。确认 `get_device_agent_runtime` 返回 `port_commands=true`，传当前接口的 `device`、`connection_id` 和 `allow_board_commands=true`。例如请求「读取 U-Boot 版本」时加上 `share_serial=true`，让助手核对输出。接口模式只允许发送单行串口输入，回执中的 `written` 包含追加的回车，不提供退出码。响应丢失时用原会话和请求编号查询 `read_device_agent_turn`。
 Windows 只有 COM 名时，默认 `port_addressable=false`。管理员明确启用接口模式后才可按别名选择该 COM 口。
 未识别连接的写操作必须带上刚读取的 `connection_id`；连接变化后旧请求会失败，不能凭相同 USB 端口继续写入。
 设备范围授权按正式序列号固定；当前连接授权按连接代次固定，不会扩展到替换开发板。

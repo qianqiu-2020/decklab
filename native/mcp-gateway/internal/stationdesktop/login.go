@@ -20,8 +20,13 @@ import (
 // These scripts run only on the selected target board, through the verified
 // ADB or SSH channel. The workstation neither launches nor installs Python.
 //
+//go:embed desktop_gnome_setup.py
+var setupFacts string
+
 //go:embed desktop_gnome_target.py
-var gnome string
+var gnomeTarget string
+
+var gnome = setupFacts + "\n" + gnomeTarget
 
 //go:embed desktop_lxqt_target.py
 var lxqt string

@@ -1,3 +1,4 @@
+require('./initial-user.test.js');
 require('./serial-progress.test.js');
 require('./board-control.test.js');
 require('./station-plan.test.js');
@@ -155,6 +156,7 @@ function harness(options = {}) {
       if (control) return control;
     }
     const workspaceControlHosts = {'b-device-pane':'device-pane-toggle', 'device-pane-icon':'device-pane-toggle',
+      'b-reidentify':'terminal-serial-conflict', 'b-view-reconnect':'terminal-serial-conflict',
       'b-home':'device-directory-home', 'b-close':'device-directory-close',
       'b-records':'terminal-primary-tools', 'b-boot-compare':'terminal-primary-tools', 'b-tasks':'terminal-primary-tools',
       'b-file-transfer':'terminal-transfer-action', 'b-home-flash-menu':'directory-flash-actions',
@@ -2534,6 +2536,142 @@ test('external serial conflicts follow the selected attachment, including Window
   assert.doesNotMatch(await refresh({...next, alive:true, connection_id:'three'}), /占用|访问被拒绝/);
 });
 
+test('a reconnected serial port offers identification for the new attachment only', async () => {
+  const h = harness();
+  const prior = {serial:'OLD', label:'Earlier board', observed_at:100, others:[]};
+  const port = {key:'unbound', serial:'', dev:'/dev/ttyUSB2', state:'pending', alive:true, probe_mode:'linux',
+    connection_id:'fresh', bytes:0, port_candidate:{...prior, reconnected:true}};
+  h.take('/api/devices').resolve({devices:[port]});
+  await drain();
+  h.select(port.key);
+  const banner = () => h.get('terminal-serial-conflict').textContent;
+  const card = () => h.get('grid').children[0].textContent;
+  const refresh = async next => {
+    h.intervals.find(interval => interval.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices:[next]});
+    await drain();
+  };
+  assert.match(card(), /重新接入.*尚未收到数据/);
+  assert.doesNotMatch(banner(), /识别设备/);
+  h.take('/api/access').resolve({board_recovery_authorized:true});
+  await drain();
+  await refresh(port);
+  assert.match(banner(), /尚未收到数据.*识别设备/);
+  await refresh({...port, bytes:36});
+  assert.doesNotMatch(card(), /尚未收到数据/);
+  assert.match(banner(), /已收到数据/);
+  await refresh({...port, serial_conflict:{kind:'reader'}});
+  assert.doesNotMatch(banner(), /识别设备/);
+  assert.match(banner(), /占用冲突/);
+  for (const change of [{port_candidate:prior}, {port_candidate:undefined}, {busy:true}, {probe_mode:'manual'},
+    {registry_degraded:true}, {capture_paused:true}, {management_mode:'port'}, {serial:'OTHER',state:'online'}]) {
+    await refresh({...port,...change});
+    assert.doesNotMatch(banner(), /识别设备/);
+  }
+  await refresh(port);
+  assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 0);
+  const button = h.get('b-reidentify');
+  button.click();
+  const start = h.take('/api/task-start');
+  assert.equal(start.body.kind, 'identify');
+  assert.equal(start.body.connection_id, 'fresh');
+  assert.ok(!JSON.stringify(start.body).includes('OLD'));
+  await refresh({...port,connection_id:'replacement'});
+  assert.equal(banner(), '', 'do not follow the same key to its replacement');
+  button.click();
+  assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 1);
+});
+
+test('a brief reconnect keeps a single searchable name without reusing the old connection', async () => {
+  const h = harness();
+  const old = {serial:'BOARD-1', key:'old', label:'Lab board', state:'offline', alive:false, last_path:'slot'};
+  const hint = {serial:old.serial, label:old.label, observed_at:10, reconnected:true, reconnect_ms:402,
+    others:[{label:'Unrelated board', serial:'OTHER', observed_at:5}]};
+  const port = {key:'pending', state:'pending', by_path:'slot', dev:'/dev/ttyUSB2', serial:'', alive:true,
+    bytes:0, connection_id:'new', probe_mode:'linux', port_candidate:hint};
+  const grid = h.get('grid');
+  const refresh = async (device, archived = old) => {
+    h.intervals.find(interval => interval.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices:[archived, device]});
+    await drain();
+  };
+  h.take('/api/access').resolve({board_recovery_authorized:true});
+  h.take('/api/devices').resolve({devices:[old, port]});
+  await drain();
+  assert.deepEqual(grid.children.map(item => item.dataset.key), ['pending']);
+  const card = () => grid.children.find(item => item.dataset.key === 'pending').textContent;
+  assert.match(card(), /Lab board.*板号待核.*ttyUSB2.*串口已重连.*402 ms/);
+  assert.doesNotMatch(card(), /Unrelated board|上次是|USB 临时身份/);
+  assert.equal((card().match(/串口已重连/g) || []).length, 1);
+  await refresh({...port, bytes:60});
+  assert.match(card(), /Lab board.*402 ms/);
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  const archive = children(grid).find(item => item.tagName === 'button' && item.textContent.includes('原板记录'));
+  assert.ok(archive);
+  archive.click();
+  assert.equal(h.get('d-name').textContent, 'Lab board');
+  assert.match(h.get('terminal-serial-conflict').textContent, /402 ms.*板号待核.*查看新连接/);
+  assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 0);
+  await refresh(port, {...old, management:{reachable:true}});
+  assert.equal(grid.children.length, 2, 'keep independent management available');
+  for (const duration of [0, -1, 2001, '400', null, 2.5]) {
+    await refresh({...port, port_candidate:{...hint, reconnect_ms:duration}});
+    assert.match(card(), /待识别.*USB 临时身份/);
+    assert.doesNotMatch(card(), /板号待核/);
+  }
+  await refresh({...port, serial_conflict:{kind:'reader'}});
+  assert.doesNotMatch(card(), /板号待核|402 ms/);
+  await refresh({...port, port_candidate:{...hint, reconnect_ms:2000}});
+  assert.match(card(), /板号待核.*2000 ms/);
+  await refresh({...port, state:'online', label:'Another board', serial:'OTHER'});
+  assert.doesNotMatch(card(), /Lab board|板号待核|串口已重连/);
+});
+
+test('an open terminal stays on its own board until the owner chooses the current replacement', async () => {
+  const h = harness();
+  const board = {serial:'BOARD-1', key:'old', label:'Lab board', state:'online', alive:true,
+    dev:'/dev/ttyUSB1', by_path:'slot', connection_id:'before'};
+  const offline = {serial:board.serial, key:board.key, label:board.label, state:'offline', alive:false, last_path:'slot'};
+  const port = {key:'pending', serial:'', dev:'/dev/ttyUSB2', by_path:'slot', state:'pending', alive:true,
+    bytes:0, connection_id:'replacement', probe_mode:'linux', port_candidate:{
+      serial:board.serial, label:board.label, observed_at:10, reconnected:true, reconnect_ms:407, others:[]}};
+  h.take('/api/access').resolve({board_recovery_authorized:true});
+  h.take('/api/devices').resolve({devices:[board]});
+  await drain();
+  h.select(board.key);
+  const update = async devices => {
+    h.intervals.find(interval => interval.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices});
+    await drain();
+  };
+  await update([offline]);
+  const banner = () => h.get('terminal-serial-conflict').textContent;
+  assert.equal(banner(), '');
+  await update([offline, port]);
+  assert.equal(h.get('grid').children.length, 1);
+  assert.equal(h.get('d-key').textContent, 'SN BOARD-1');
+  assert.match(banner(), /串口已重连.*407 ms.*板号待核.*查看新连接/);
+  const stale = h.get('b-view-reconnect');
+  await update([offline, {...port, busy:true}]);
+  assert.equal(banner(), '');
+  stale.click();
+  assert.equal(h.get('d-key').textContent, 'SN BOARD-1');
+  await update([offline, {...port, connection_id:'newer'}]);
+  assert.match(banner(), /查看新连接/);
+  h.get('b-view-reconnect').click();
+  assert.equal(h.get('d-key').textContent, 'pending');
+  assert.match(banner(), /识别设备/);
+  // The pending key is stable across USB resets. Its connection ID is not.
+  await update([offline, {...port, connection_id:'third'}]);
+  assert.match(banner(), /查看新连接/);
+  assert.doesNotMatch(banner(), /识别设备/);
+  h.get('b-view-reconnect').click();
+  assert.match(banner(), /识别设备/);
+  await update([offline, {...port, connection_id:'fourth', by_path:'unrelated'}]);
+  assert.equal(banner(), '');
+  assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 0);
+});
+
 test('switching pending and confirmed devices never reuses identity details', async () => {
   const h = harness();
   h.take('/api/devices').resolve({ devices: [
@@ -3951,6 +4089,33 @@ test('daily logs are downloadable and detected boot epochs open in terminal tabs
   assert.equal(h.terminals.at(-1).parsed, 'one boot');
 });
 
+test('port log links keep the original capture across reload, reconnect and re-copy', async () => {
+  const file = 'serial-20260921.log';
+  for (const boot of ['', 'boot-abc']) {
+    const suffix = boot ? '&boot=' + boot : '';
+    const position = '#device=port&log=' + file + '&at=57';
+    let hash = position + suffix; // Legacy links still open the current capture.
+    for (const live of ['first', 'first', 'replacement']) {
+      const h = harness({hash, execCommand:()=>false});
+      h.take('/api/access').resolve({public_origin:'https://station.example.test'});
+      h.take('/api/devices').resolve({devices:[{key:'port', serial:'', connection_id:live, alive:true}]});
+      await drain();
+      const request = h.take(boot ? '/api/boot-log' : '/api/log');
+      const query = new URL(request.url, 'https://example.test').searchParams;
+      assert.equal(query.get('archive_connection'), live === 'first' ? null : 'first');
+      assert.equal(query.get('connection_id'), live === 'first' ? 'first' : null);
+      assert.equal(query.get('off'), '57');
+      assert.equal(query.get('id'), boot || null);
+      request.resolve({file, lines:[{file,off:57,text:'original row'}]});
+      await drain();
+      h.get('archive-pages').children[0].children[0].click();
+      hash = new URL(h.get('archive-copy-fallback').value).hash;
+      assert.equal(hash, position + '&connection=first' + suffix);
+      assert.equal(h.sends().length, 0);
+    }
+  }
+});
+
 test('a log link opens the intended board archive before secondary requests or live I/O', async () => {
   const file = 'serial-20260921.log';
   const copyAttempts = [];
@@ -3960,7 +4125,7 @@ test('a log link opens the intended board archive before secondary requests or l
   h.take('/api/access').resolve({public_origin:'https://station.example.test'});
   h.take('/api/devices').resolve({devices:[
     {key:'A',label:'A',serial:'SN-A',alive:true},
-    {key:'B',label:'B',serial:'SN-B',alive:true},
+    {key:'B',label:'B',serial:'SN-B',connection_id:'live-B',alive:true},
   ]});
   await drain();
   const request = h.take('/api/log');
@@ -7136,6 +7301,23 @@ test('device menu keeps its mounted controls and diagnoses only the selected boa
   const capture = h.take('/api/activity', request => request.url.includes('capture=1'));
   assert.match(capture.url, /key=B/);
   assert.equal(h.requests.filter(request => request.url.includes('/api/activity?capture=1&')).length,1);
+});
+
+test('capture diagnostics collapse only an explicitly linked interruption', async () => {
+  const h = await associationFixture();
+  h.get('b-device-diagnostics').click();
+  h.take('/api/activity', r => r.url.includes('capture=1')).resolve({capture_events:[
+    {event:'serial-capture-started', at:105.4, connection_id:'current', reconnect_ms:400, disconnected_at:105},
+    {event:'serial-reader-disconnected', at:105, connection_id:'previous'},
+    {event:'serial-capture-started', at:104, connection_id:'previous'},
+    {event:'serial-reader-disconnected', at:103.9, connection_id:'earlier'}]});
+  for (const r of h.requests.filter(r => r.url.startsWith('/api/sessions') && !r.taken)) r.resolve({sessions:[]});
+  await drain();
+  const log = h.get('diagnostics-body').textContent;
+  assert.match(log, /串口已重连.*400 ms/);
+  assert.equal((log.match(/串口读取中断/g) || []).length, 1);
+  assert.equal((log.match(/开始采集/g) || []).length, 1);
+  assert.match(log, /earlier/);
 });
 
 test('device diagnostics read the selected connection and discard late responses after switching', async () => {

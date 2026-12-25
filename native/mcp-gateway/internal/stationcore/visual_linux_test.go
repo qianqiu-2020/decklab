@@ -59,6 +59,10 @@ func reservedDesktopCaller(t *testing.T, f *apiFixture, actor string) func(strin
 }
 
 func visualDesktopCaller(t *testing.T, f *apiFixture, actor string, maintainer bool) func(string, object, int) object {
+	return reservedRunCaller(t, f, actor, maintainer, "")
+}
+
+func reservedRunCaller(t *testing.T, f *apiFixture, actor string, maintainer bool, run string) func(string, object, int) object {
 	t.Helper()
 	return func(action string, data object, status int) object {
 		raw, _ := json.Marshal(data)
@@ -69,6 +73,9 @@ func visualDesktopCaller(t *testing.T, f *apiFixture, actor string, maintainer b
 		req.Header.Set("X-DeckLab-Actor", actor)
 		req.Header.Set("X-DeckLab-Grant-Generation", "0")
 		req.Header.Set("X-DeckLab-Connection", f.a.id)
+		if run != "" {
+			req.Header.Set("X-DeckLab-Initial-User", run)
+		}
 		if maintainer {
 			req.Header.Set("X-DeckLab-Desktop-Maintainer", "1")
 		}

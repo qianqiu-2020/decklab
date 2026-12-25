@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "c3fca39b354c4fad69858707be9ed85d64fbb3788f9be4ca7e8d1559d904fcfd",
+ "catalog_sha256": "e5654987e20544591587a82690fcef8bd77fbf30abdf6d76a235a092485bdd70",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -45,6 +45,7 @@
   "/api/desktop/quick-open",
   "/api/desktop/reserved-close",
   "/api/desktop/reserved-frame",
+  "/api/desktop/reserved-initial-user",
   "/api/desktop/reserved-input",
   "/api/desktop/reserved-open",
   "/api/desktop/sessions",
@@ -4583,6 +4584,18 @@
       "connection_id": {
        "type": "string",
        "title": "Connection Id"
+      },
+      "initial_setup_boot_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+       "description": "Find a previously recorded setup request on this board and boot, including pending or unconfirmed writes.",
+       "title": "Setup boot ID"
+      },
+      "initial_user_run_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$",
+       "description": "Recheck a completed initial-user run before reuse.",
+       "title": "Initial user run ID"
       }
      },
      "additionalProperties": false,
@@ -8334,6 +8347,12 @@
              "size",
              "boot_id"
             ]
+           },
+           "initial_user_run_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "Only for a continuous group of visual login or login-desktop steps, including team variants. Reuse the verified original user with desktop_transport=usb on the same board and boot.",
+            "title": "Initial user run ID"
            }
           },
           "required": [
@@ -10392,7 +10411,8 @@
         "team-setup",
         "team-login",
         "login-desktop",
-        "team-login-desktop"
+        "team-login-desktop",
+        "initial-user"
        ],
        "title": "Stage"
       },
@@ -10401,13 +10421,13 @@
        "enum": [
         "usb"
        ],
-       "description": "Only login-desktop, team-setup, team-login and team-login-desktop. Require verified USB RDP for this run without network fallback or changing saved settings. Omit to use the usual route.",
+       "description": "Required for initial-user. Optional for login-desktop, team-setup, team-login and team-login-desktop. Use only verified USB RDP, without network fallback or changing saved settings.",
        "title": "Desktop Transport"
       },
       "login_account_revision": {
        "type": "string",
        "pattern": "^[a-f0-9]{64}$",
-       "title": "Current login account revision for single sign-in runs"
+       "title": "Current account revision for initial-user or a single sign-in run"
       },
       "visual_sha256": {
        "type": "string",
@@ -10456,6 +10476,12 @@
        ],
        "title": "Execution Lease",
        "default": null
+      },
+      "boot_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+       "description": "Only for initial-user. Use the verified current boot ID of the target board.",
+       "title": "Setup boot ID"
       }
      },
      "additionalProperties": false,

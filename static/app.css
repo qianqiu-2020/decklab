@@ -2949,6 +2949,15 @@ dialog :is(button,input,textarea,select){max-width:100%}
 #case-plan-editor input.plan-name:is(:hover,:focus){border-color:var(--accent-line)}
 #case-plan-editor .case-meta{margin:0;gap:8px}
 .plan-policy,.plan-step-config{padding:14px 16px;margin:14px 0;border:1px solid var(--line);border-radius:8px;background:var(--ground);font-size:13px}
+.initial-user{min-width:0;overflow-wrap:anywhere;line-height:1.55}
+.initial-user .case-title{flex-wrap:wrap;gap:4px 12px}
+.initial-user small,.initial-user details{color:var(--ink-2)}
+.initial-user details{margin-top:8px}
+.initial-user summary{cursor:pointer}
+.initial-user .board-tests-actions{flex-wrap:wrap}
+.initial-user .board-tests-actions button{min-height:38px;padding:8px 14px}
+.initial-user .board-tests-actions button:not(.pri){background:var(--surface);border-color:var(--line-strong);color:var(--ink)}
+.initial-user .board-tests-actions button:not(.pri):enabled:hover{background:var(--surface-2);border-color:var(--accent)}
 .plan-policy{display:flex;align-items:center;gap:14px}
 .plan-policy .icon{flex:none;color:var(--accent)}
 .plan-fields{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));margin:12px 0}

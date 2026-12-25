@@ -67,7 +67,7 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
       if (url.pathname === '/api/device-agent' && options?.method === 'POST') {
         const payload = JSON.parse(options.body), turn = {id:payload.request_id, started:Date.now(), state:'running',
           message:payload.message, answer:'**流式回复**', events:[{step:'run',phase:'tool-start',tool:'call_model'}]};
-        const chat = {id:payload.chat_id, board:fixture.board.serial, target:fixture.board.label, source:'web'};
+        const chat = {id:payload.chat_id, board:fixture.board.serial || fixture.board.key+'@'+payload.connection_id, target:fixture.board.label, source:'web'};
         fixture.posts.push(payload); fixture.chats[payload.chat_id] = {chat, turns:[turn], previous:''};
         if (payload.allow_case_tools) {
           turn.allow_case_tools = true;
@@ -83,13 +83,14 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
         return new Promise(resolve => fixture.finish.push(() => {
           turn.state = 'completed'; turn.answer = '**回复结束**';
           turn.events = [{step:'run',phase:'tool-end', tool:'run_board_command', ok:true,
-            sid:'adb123', channel:'adb', connection_id:payload.connection_id, exit_code:0, duration_ms:25}];
+            connection_id:payload.connection_id, duration_ms:25, ...(fixture.board.management_mode === 'port'
+              ? {channel:'serial', outcome:'acknowledged', written:8} : {sid:'adb123', channel:'adb', exit_code:0})}];
           resolve(Response.json({chat_id:payload.chat_id}));
         }));
       }
       if (url.pathname === '/api/device-agent') {
         const legacy = sessionStorage.getItem('composer-legacy') === '1';
-        return Promise.resolve(Response.json({available:true, configured:true, board_commands:!legacy, terminal_observe:!legacy, ...(!legacy && {case_tools:true})}));
+        return Promise.resolve(Response.json({available:true, configured:true, board_commands:!legacy, terminal_observe:!legacy, ...(!legacy && {case_tools:true, port_commands:true})}));
       }
       if (url.pathname === '/api/device-agent/chats') {
         const id = url.searchParams.get('chat_id');
@@ -200,6 +201,34 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
   await until(() => evaluate('composerFixture.decisions.length === 4'), 'stale approval declined');
   assert.equal(await evaluate('composerFixture.decisions.at(-1).decline_case'),true);
 
+  const changePort = async (id, mode) => {
+    await evaluate(`Object.assign(composerFixture.board, {serial:'', connection_id:'${id}', management_mode:'${mode}'})`);
+    await until(() => evaluate(`composerFixture.reportedConnection === '${id}'`), 'updated port attachment');
+    await evaluate('DeckLabDeviceAgent.selectionChanged()');
+  };
+  await changePort('pending', 'board');
+  await click('#device-agent-new');
+  assert.deepEqual(await context(), [[false,true],[true,false],[true,'none'],[true,false]]);
+  await changePort('port-first', 'port');
+  await click('#device-agent-new');
+  assert.deepEqual(await context(), [[false,true],[false,false],[true,'none'],[true,false]]);
+  await click(input('commands'));
+  await draft('读取版本');
+  await changePort('port-next', 'port');
+  assert.deepEqual(await context(), [[false,false],[false,false],[true,'none'],[true,false]]);
+  await click('#device-agent-new');
+  await evaluate(`document.querySelector('${detail}').open = true`);
+  await click(input('commands'));
+  await draft('读取版本');
+  const portPost = await evaluate('composerFixture.posts.length');
+  if (saveScreenshot) await saveScreenshot('agent-port.png');
+  await click(send);
+  await until(() => evaluate(`composerFixture.posts.length === ${portPost + 1}`), 'port request sent');
+  assert.deepEqual(await payload(portPost), ['port-next','读取版本',true,true,'none',false,false,true]);
+  await evaluate('composerFixture.finish.at(-1)()');
+  await until(() => evaluate(`document.querySelector('${log}').textContent.includes('串口已写入')`), 'serial write receipt');
+  assert.equal(await evaluate(`document.querySelector('${input('commands')}').checked`), false);
+
   await evaluate("sessionStorage.setItem('composer-legacy','1')");
   await rpc('Page.reload');
   await until(() => evaluate('document.querySelector("#b-device-agent")?.hidden === false'), 'legacy assistant is available');
@@ -217,6 +246,9 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
   await until(() => evaluate('composerFixture.posts.length === 1'), 'legacy request dispatched');
   assert.deepEqual(await payload(0), ['original-connection','旧执行器图形用例',true,false,'none',true,false,true]);
   await evaluate('composerFixture.finish[0]()');
-  return {case_assistant_review:true, same_step_retry:true, ime_and_keyboard:true, explicit_tool_permissions:true, stale_connection_grants_cleared:true,
+  await changePort('legacy-port', 'port');
+  await click('#device-agent-new');
+  assert.deepEqual(await context(), [[false,true],[true,false],[true,'none'],[true,false]]);
+  return {port_commands:true, case_assistant_review:true, same_step_retry:true, ime_and_keyboard:true, explicit_tool_permissions:true, stale_connection_grants_cleared:true,
     streamed_turn_and_trace:true, shared_terminal_review:true, legacy_executor:true, graphical_archive_read_only:true};
 };

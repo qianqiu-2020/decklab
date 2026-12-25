@@ -110,3 +110,44 @@ esac
 		})
 	}
 }
+
+// A desktop portal job can outlive a successful login. Only the observed
+// session state, logout inhibitors and a starting settings client matter.
+func TestLogoutReady(t *testing.T) {
+	const mock = `
+systemctl() {
+  case "$2" in
+    is-active) test "$RUNNING" = yes;;
+    list-jobs) echo "$JOBS";;
+    *) exit 41;;
+  esac
+}
+busctl() {
+  test "$1" = --user && test "$2" = --auto-start=no || exit 42
+  case "$*" in
+    *NameHasOwner*) echo "b $OWNER";;
+    *EnableAnimations*) test "$RESPONDS" = yes && echo "b false";;
+    *IsInhibited*) echo "b $INHIBITED";;
+    *IsSessionRunning*) echo "b true";;
+    *) exit 43;;
+  esac
+}
+`
+	for _, tc := range []struct{ name, jobs, running, owner, responds, inhibited, want string }{
+		{"starting portals", "7 xdg-desktop-portal.service start running\n8 xdg-desktop-portal-gnome.service start waiting", "yes", "true", "yes", "false", "b true"},
+		{"inhibited while starting", "2 xdg-desktop-portal.service start running", "yes", "true", "yes", "true", "inhibited"},
+		{"starting settings", "6 org.gnome.SettingsDaemon.XSettings.service start running", "yes", "false", "no", "false", ""},
+		{"no response", "", "yes", "true", "no", "false", ""},
+		{"absent", "", "yes", "false", "no", "false", "b true"},
+		{"not running", "", "no", "true", "yes", "false", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", mock+logoutReady)
+			cmd.Env = []string{"PATH=/nonexistent", "JOBS=" + tc.jobs, "RUNNING=" + tc.running, "OWNER=" + tc.owner, "RESPONDS=" + tc.responds, "INHIBITED=" + tc.inhibited}
+			out, err := cmd.CombinedOutput()
+			if err != nil || strings.TrimSpace(string(out)) != tc.want {
+				t.Fatalf("ready=%q error=%v, want %q", out, err, tc.want)
+			}
+		})
+	}
+}

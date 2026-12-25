@@ -308,3 +308,155 @@ func TestVisualNativeMCPSavePreflight(t *testing.T) {
 		t.Fatal("non-owner can save structured cases", err)
 	}
 }
+
+func TestInitialUserNativeSubmission(t *testing.T) {
+	const boot = "00000000-1111-2222-3333-444444444444"
+	rid, rev := strings.Repeat("a", 32), strings.Repeat("b", 64)
+	args := Object{"device": serial, "connection_id": generation, "run_id": rid, "revision": rev, "boot_id": boot, "login_account_revision": rev, "stage": "initial-user", "desktop_transport": "usb"}
+	for _, tc := range []string{"lost", "reboot", "connection", "rejected", "lease", "extra", "without-usb", "legacy", "missing-boot"} {
+		t.Run(tc, func(t *testing.T) {
+			var posts, gets atomic.Int32
+			s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+				enc := json.NewEncoder(w)
+				if r.URL.Path == "/api/devices" {
+					enc.Encode(Object{"devices": []Object{{"key": "demo", "alive": true, "serial": serial, "connection_id": generation}}})
+					return
+				}
+				if r.URL.Path != visualRunPath {
+					t.Error("unexpected API", r.URL.Path)
+					w.WriteHeader(400)
+					return
+				}
+				if r.Method == "POST" {
+					var d Object
+					if json.NewDecoder(r.Body).Decode(&d) != nil || len(d) != 10 || d["key"] != "demo" || d["serial"] != serial || d["actor"] != "web" {
+						t.Error("wrong initial request")
+					}
+					for k, v := range args {
+						if k != "device" && d[k] != v {
+							t.Error("missing field", k)
+						}
+					}
+					posts.Add(1)
+					if tc == "rejected" {
+						w.WriteHeader(403)
+						enc.Encode(Object{"error": "not allowed"})
+						return
+					}
+					w.WriteHeader(503)
+					return
+				}
+				gets.Add(1)
+				if r.Method != "GET" || r.URL.Query().Get("run_id") != rid {
+					t.Error("wrong recovery")
+				}
+				b := Object{"key": "demo", "serial": serial, "connection_id": generation}
+				receipt := Object{"board": b, "run_id": rid, "revision": rev, "stage": "initial-user", "desktop_transport": "usb", "boot_id": boot, "state": "running"}
+				if tc == "reboot" {
+					receipt["boot_id"] = "00000000-1111-2222-3333-555555555555"
+				}
+				if tc == "connection" {
+					b["connection_id"] = "changed"
+				}
+				enc.Encode(receipt)
+			})
+			s.actor = "web"
+			input := maps.Clone(args)
+			wantPosts, wantGets := int32(0), int32(0)
+			switch tc {
+			case "lost", "reboot", "connection":
+				wantPosts, wantGets = 1, 1
+			case "rejected":
+				wantPosts = 1
+			case "lease":
+				input["execution_lease"] = Object{"id": "reserved", "generation": 1, "token": strings.Repeat("x", 32)}
+			case "extra":
+				input["case_id"] = "GUI-25"
+			case "without-usb":
+				delete(input, "desktop_transport")
+			case "legacy":
+				s.actor = "decklab-mcp"
+				s.CaseMaintainer = true
+			case "missing-boot":
+				delete(input, "boot_id")
+			}
+			result, e := s.Visual(t.Context(), "start_visual_case_run", input)
+			if (e == nil) != (tc == "lost") || e == nil && result["run_id"] != rid || posts.Load() != wantPosts || gets.Load() != wantGets {
+				t.Fatalf("submission err=%v posts=%d reads=%d", e, posts.Load(), gets.Load())
+			}
+		})
+	}
+}
+
+func TestInitialAccountLookupRequiresExplicitEcho(t *testing.T) {
+	const boot = "01234567-89ab-cdef-0123-456789abcdef"
+	id := strings.Repeat("a", 32)
+	for _, tc := range []string{"reuse", "recover", "old", "wrong-run", "wrong-boot", "empty", "missing", "no-login", "both", "bad", "null", "ordinary"} {
+		t.Run(tc, func(t *testing.T) {
+			var gets atomic.Int32
+			s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+				enc := json.NewEncoder(w)
+				if r.URL.Path == "/api/devices" {
+					enc.Encode(Object{"devices": []Object{{"key": "demo", "alive": true, "serial": serial, "connection_id": generation}}})
+					return
+				}
+				if r.Method != "GET" || r.URL.Path != visualAccountPath {
+					t.Error("unexpected account operation")
+					w.WriteHeader(400)
+					return
+				}
+				gets.Add(1)
+				q := r.URL.Query()
+				out := Object{"can_start_login": true}
+				switch {
+				case q.Get("initial_setup_boot_id") == boot && !q.Has("initial_user_run_id"):
+					out["initial_setup_boot_id"], out["initial_setup_run_id"] = boot, id
+				case q.Get("initial_user_run_id") == id && !q.Has("initial_setup_boot_id"):
+					out["initial_user_boot_id"], out["initial_user_run_id"] = boot, id
+				default:
+					t.Error("missing selector")
+				}
+				switch tc {
+				case "old":
+					out = Object{"can_start_login": true}
+				case "wrong-run":
+					out["initial_user_run_id"] = strings.Repeat("c", 32)
+				case "wrong-boot":
+					out["initial_setup_boot_id"] = "00000000-1111-2222-3333-555555555555"
+				case "empty":
+					out["initial_setup_run_id"] = ""
+				case "missing":
+					delete(out, "initial_setup_run_id")
+				case "no-login":
+					out["can_start_login"] = false
+				}
+				enc.Encode(out)
+			})
+			s.actor = "decklab-mcp"
+			s.CaseMaintainer = true
+			args := Object{"device": serial, "connection_id": generation, "initial_user_run_id": id}
+			expect := int32(1)
+			switch tc {
+			case "recover", "wrong-boot", "empty", "missing":
+				delete(args, "initial_user_run_id")
+				args["initial_setup_boot_id"] = boot
+			case "both":
+				args["initial_setup_boot_id"] = boot
+				expect = 0
+			case "ordinary":
+				s.CaseMaintainer = false
+				expect = 0
+			case "bad":
+				args["initial_user_run_id"] = ""
+				expect = 0
+			case "null":
+				args["initial_user_run_id"] = nil
+				expect = 0
+			}
+			_, e := s.Visual(t.Context(), "get_visual_login_account", args)
+			if (e == nil) != (tc == "reuse" || tc == "recover" || tc == "empty") || gets.Load() != expect {
+				t.Fatal("account selector", e, gets.Load())
+			}
+		})
+	}
+}

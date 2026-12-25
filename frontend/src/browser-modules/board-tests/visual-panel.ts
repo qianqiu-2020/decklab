@@ -1,3 +1,4 @@
+import {confirmedInitial,selectInitial} from './initial-user';
 import {Route} from './execution-route';
 import {cleanupText,desktopEvidence,usbDesktopStage} from './case-plan-model';
 import type {BoardCaption} from './library-view';
@@ -37,7 +38,7 @@ export interface ReplayAgent {
 const {h, render:mount, Fragment, createRef} = window.preact;
 
 type VisualCase = visualRuns.VisualCase;
-interface VisualCatalog {desktop_usb_supported?: boolean; pinyin_input_supported?: boolean; cases: VisualCase[]; revision: string; can_edit?: boolean}
+interface VisualCatalog {initial_user_supported?:boolean; desktop_usb_supported?: boolean; pinyin_input_supported?: boolean; cases: VisualCase[]; revision: string; can_edit?: boolean}
 const maxVisualPairs = 16;
 interface EditorPair {key: number; command: string; expected: string}
 type VisualEditorAction = 'draft' | 'save';
@@ -73,6 +74,8 @@ interface VisualObservation {
   reading?: AbortController;
   timer?: number;
   data?: VisualRun;
+  pickingUser?:boolean;
+  userStatus?:string;
   liveTrace?: {caseId: string; steps: ReplayStep[]};
   problem?: string;
 }
@@ -237,6 +240,40 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       (team ? !scopedVisual() && visualCaseId === 'TX-' + team.id : visualCaseId ? item : cases.some(entry => !entry.custom)) &&
       (!usesLogin() || login.ready()));
   }
+  function initialSelection(observation:VisualObservation) {
+    const run=observation.data, boot=run?.boot_id;
+    const board={key:selected.key,serial:selected.serial,connection_id:selected.connectionId || ''};
+    if (!run || run.stage!=='initial-user' || !boot || run.state!=='completed') return null;
+    if (!confirmedInitial(run,board,observation.id,boot)) {
+      return h('p',{class:'log-note'},'请核对原板、连接和归还结果。此记录目前不能用于后续计划。');
+    }
+    if (visualCatalog?.initial_user_supported!==true) return null;
+    const recover=async()=>{
+      if (observation.pickingUser) return;
+      const active=visualReplayScope(run.run_id);
+      const valid=()=>{
+        const v=getView();
+        return active() && visualFocus===observation && v?.connectionId===board.connection_id && v?.key===board.key;
+      };
+      observation.pickingUser=true;
+      observation.userStatus='正在核对原运行和本板专用账号…';
+      renderVisualControls();
+      let ok=false;
+      try {ok=await selectInitial(requestJSON,board,run.run_id,boot,valid);}
+      catch { /* No implicit downgrade to a different user. */ }
+      observation.pickingUser=false;
+      observation.userStatus='';
+      if (valid()) {
+        observation.userStatus=ok ? '已选用此用户。请在本板的测试计划中生成登录、桌面或拼音检查。' :
+          '未能沿用。请核对账号、连接和浏览器会话存储。';
+        renderVisualControls();
+      }
+    };
+    return h('div',{class:'board-tests-actions'},
+      h('button',{type:'button',class:'pri',disabled:observation.pickingUser||visualRunBusy(),
+        onClick:()=>void recover()},'沿用此用户'),
+      h('span',{role:'status'},observation.userStatus||'仅供本板后续计划使用，执行时会再次核对启动和身份。'));
+  }
   function renderVisualControls() {
     const cases = visualSelection();
     const item = cases.find(entry => entry.id === visualCaseId);
@@ -362,11 +399,18 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       h('p', {id:'board-tests-visual-status', role:'status', title:run?.visual_sha256},
         previous && !reviewing ? previous.problem || (previous.data ? '本板另有图形用例在运行，请查看运行记录。' : '正在核对本板上次运行的状态…')
           : hideArchive ? '' : visualStatus),
+      run?.stage==='initial-user' && visualFocus && initialSelection(visualFocus),
       managementAction && h('a', {href:'/manage'}, managementAction),
       h('div', {class:'case-receipt-actions', hidden:hideArchive},
       h('button', {type:'button', id:'board-tests-visual-archive', hidden:!visualArchive || scopedVisual(), onClick:openVisualArchive},
         visualArchive?.live ? '查看实时步骤' : '查看会话归档'),
-      visualCopyId && h('code', {id:'board-tests-visual-run-id', 'data-i18n-ignore':''}, visualCopyId),
+      visualCopyId && (run?.stage==='initial-user' || run?.initial_user_run_id
+        ? h('details',null,h('summary',null,'核对运行编号'),
+            h('p',null,'运行 ',h('code',{id:'board-tests-visual-run-id','data-i18n-ignore':''},visualCopyId)),
+            run.plan_task_id && h('p',null,'计划 ',h('code',null,run.plan_task_id)),
+            run.initial_user_run_id && h('p',null,'建号 ',h('code',null,run.initial_user_run_id)),
+            run.desktop_connection?.boot_id && h('p',null,'启动 ',h('code',null,run.desktop_connection.boot_id)))
+        : h('code', {id:'board-tests-visual-run-id', 'data-i18n-ignore':''}, visualCopyId)),
       h('button', {type:'button', id:'board-tests-visual-copy-run', value:visualCopyId,
         hidden:!visualCopyId, onClick:copyVisualRun}, visualCopyLabel))), loginHost);
   }
@@ -656,10 +700,14 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       }
       visualStatus = visualFocus.problem || (run ? [states[run.state], stage,
         visualRuns.appDescription(run),
-        desktopEvidence(run.desktop_transport,run.desktop_connection),
-        run.plan_task_id && '计划 '+run.plan_task_id+' · 第 '+run.plan_step+' 步',
+        desktopEvidence(run.desktop_transport,run.desktop_connection,run.stage!=='initial-user' && !run.initial_user_run_id),
+        run.plan_task_id && (run.initial_user_run_id ? '计划第 ' : '计划 '+run.plan_task_id+' · 第 ')+run.plan_step+' 步',
         run.login?.desktop_handoff && (run.login.resumed ? '已恢复专用会话 ' : '专用会话 ')+run.login.desktop_handoff.session,
         run.plan_task_id && cleanupText(run),
+        run.initial_user_run_id && '沿用本次首用户',
+        run.initial_user_desktop_exit && (run.initial_user_desktop_exit.empty_confirmed &&
+          ['logged_out','already_empty'].includes(run.initial_user_desktop_exit.state) ?
+          '已核实组末无用户桌面' : '组末桌面退出未确认，请核对原会话'),
         running && run.media?.state === 'preparing' ? '正在准备媒体样例' : '',
         visualRuns.progress(run, running),
         !run.plan_task_id && run.desktop_cleanup_confirmed === false ? '请核对桌面会话是否已关闭' : '',

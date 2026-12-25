@@ -1108,6 +1108,8 @@ class NativeWebTests(unittest.TestCase):
             (src / 'fastboot.yaml').write_text("version: 1.0\nsupport: [k3]\nactions:\n - multi_flash:\n     relate_partition: ['partition_{size1}.json']\n")
             (src / 'rootfs.ext4').write_bytes(b'filesystem fixture')
             (src / 'note.txt').write_text('version 1')
+            (src / 'README').write_text('镜像说明\n', encoding='utf-8')
+            (src / 'blob').write_bytes(b'data\0block')
             for name, offset in [(default, '1M'), (alternative, '2M')]:
                 (src / name).write_text(json.dumps(dict(format='gpt', partitions=[
                     dict(name='rootfs', offset=offset, size='-', image='rootfs.ext4')])))
@@ -1148,6 +1150,14 @@ class NativeWebTests(unittest.TestCase):
             args = dict(artifact_id=file, revision=listing['revision'])
             original = (src / default).read_text()
             self.assertEqual(rpc('read_image_workspace_text', **args, path=default)['text'], original)
+            self.assertEqual(rpc('read_image_workspace_text', **args, path='README')['text'], '镜像说明\n')
+            with self.assertRaisesRegex(AssertionError, 'UTF-8'):
+                rpc('read_image_workspace_text', **args, path='blob')
+            read = dict(id=file, revision=args['revision'], action='read')
+            self.assertEqual(request('/api/image-workspace', dict(**read, path='README'))['text'], '镜像说明\n')
+            with self.assertRaises(HTTPError) as blocked:
+                request('/api/image-workspace', dict(**read, path='blob'))
+            self.assertEqual(blocked.exception.code, 415)
             changed = rpc('select_image_partition_table', **args, source_artifact_id=file,
                           table=alternative, destination=default, request_id=secrets.token_hex(12))
             fork = wait(changed['task'])

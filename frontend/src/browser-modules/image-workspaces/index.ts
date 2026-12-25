@@ -1,7 +1,7 @@
 // Edited bytes become a new image revision for review.
 import type {FlashImageArtifact as ImageArtifact} from '../flashing/evidence/image-inputs';
 import type {FlashImagePreparationJob as ImagePreparationJob} from '../flashing/evidence/image-preparation';
-import {createClient} from '../tasks/client';
+import {createClient, taskError} from '../tasks/client';
 import {DirectoryBrowser, type Directory as HostDirectory} from './controller-sources';
 import {DocumentView, type FileEntry, type Preview} from './document-view';
 import {editImage, importImage, isDefinitiveFailure} from './workspace-requests';
@@ -189,14 +189,23 @@ function create(options: WorkspaceOptions) {
     const current = () => seq === generation && selected === readRevision && dialog.open;
     member = file.name;
     textInput.value = '';
-    const ext = (file.name.split('.').pop() || '').toLowerCase(), textual = textFormats.includes(ext);
-    filePreview = {file, mode:textual ? 'loading' : 'binary'};
-    reading = textual; controls();
-    if (!textual) return;
+    const name = file.name.slice(file.name.lastIndexOf('/') + 1);
+    const dot = name.lastIndexOf('.');
+    const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+    const mode = ext && !textFormats.includes(ext) ? 'binary' : file.size > 1024 * 1024 ? 'large' : 'loading';
+    if (filePreview?.mode === 'failed') feedback = '';
+    filePreview = {file, mode};
+    reading = mode === 'loading'; controls();
+    if (!reading) return;
     try {
       const result = await client.request<{text: string}>(endpoint,
         {action:'read', id:artifact.id, path:file.name, revision});
       if (!current()) return;
+      // Older collectors may return UTF-8 containing binary control bytes.
+      if (typeof result.text !== 'string' || /[\x00-\x08\x0b\x0e-\x1f\x7f]/.test(result.text)) {
+        filePreview = {file, mode:'binary'};
+        return;
+      }
       textInput.value = result.text;
       const native = await editor();
       if (!current()) return;
@@ -210,7 +219,10 @@ function create(options: WorkspaceOptions) {
       controls();
       native?.resize();
     } catch (error) {
-      if (current()) { filePreview = {file, mode:'failed'}; status(message(error)); }
+      if (!current()) return;
+      const code = taskError(error).status;
+      if (code === 415 || code === 413) filePreview = {file, mode:code === 415 ? 'binary' : 'large'};
+      else { filePreview = {file, mode:'failed'}; feedback = message(error); }
     } finally {
       if (current()) { reading = false; controls(); }
     }

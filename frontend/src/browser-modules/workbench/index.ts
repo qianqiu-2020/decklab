@@ -540,6 +540,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const boardHeading = boardActions.bind({
     current: function () { return terminalView.current; }, isCurrent: isCurrent,
     managePorts: () => boardRecoveryAuthorized, renamePort: deviceDirectory.renamePort,
+    identify: () => identity.identifyCurrent(), replacement:deviceDirectory.replacement,
     setPortMode:deviceMenu.setPortMode,
     board: deviceDirectory.find, adopt: adoptKey, select: select, refreshDevices: pollDevices
   });

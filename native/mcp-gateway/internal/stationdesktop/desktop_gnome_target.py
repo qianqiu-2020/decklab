@@ -41,6 +41,32 @@ def remote_sessions():
     return result
 
 
+def handover_pending(session):
+    # GDM can publish a display even when the RDP dispatcher has no
+    # connection for it. Its helper asks only once and can remain alive
+    # after rejection. Wait for this session's object without activating GRD.
+    root = '/org/gnome/RemoteDesktop/Rdp/Handovers'
+    routes, = bus_value('--auto-start=no', '--timeout=1s', 'call', 'org.gnome.RemoteDesktop',
+                        root, 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects')
+    entry = routes.get(root + '/session' + session) if isinstance(routes, dict) else None
+    return isinstance(entry, dict) and 'org.gnome.RemoteDesktop.Rdp.Handover' in entry
+
+
+def handover_ready(address, user):
+    # logind can already see a session whose compositor cannot yet
+    # serve screen casts. The monitor retries on its next observation.
+    # Check for an existing handover last, including GSD's own daemon.
+    for name in ('org.gnome.Mutter.RemoteDesktop', 'org.gnome.Mutter.ScreenCast',
+                 'org.gnome.Shell', HANDOVER):
+        reply = subprocess.run(['/usr/bin/busctl', '--address=' + address, 'call', 'org.freedesktop.DBus',
+            '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'NameHasOwner', 's', name],
+            user=user.pw_uid, group=user.pw_gid, extra_groups=[], stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, timeout=2)
+        if reply.returncode or reply.stdout.strip() != ('b false' if name == HANDOVER else 'b true'):
+            return False
+    return True
+
+
 def start_handover(session):
     props = dict(line.split('=', 1) for line in run('/usr/bin/loginctl', 'show-session', session,
         '-p', 'Remote', '-p', 'Type', '-p', 'Service', '-p', 'User', '-p', 'Scope').splitlines() if '=' in line)
@@ -79,11 +105,7 @@ def start_handover(session):
         if not address.startswith(('unix:path=', 'unix:abstract=')):
             continue
         user = pwd.getpwuid(uid)
-        owner = subprocess.run(['/usr/bin/busctl', '--address=' + address, 'call', 'org.freedesktop.DBus',
-            '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'NameHasOwner', 's', HANDOVER],
-            user=uid, group=user.pw_gid, extra_groups=[], stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, text=True, timeout=2)
-        if owner.returncode or owner.stdout.strip() != 'b false':
+        if not handover_ready(address, user):
             continue
 
         def enter_session():
@@ -131,7 +153,7 @@ def monitor_handover(baseline):
                     continue
                 selected = candidates[0]
                 session = selected[2]
-                if session not in processes and network_offline():
+                if session not in processes and network_offline() and handover_pending(session):
                     process = start_handover(session)
                     if process is not None:
                         processes[session] = process
@@ -203,6 +225,8 @@ def inspect(stage_only=False, check_access=False):
               and props.get('Active') == 'yes' and props.get('Type') in ('wayland', 'x11'))
     if no_users not in ('b true', 'b false'):
         return {}
+    if wizard and no_users == 'b false' and completed_setup(seat):
+        wizard = False
     stage = ('initial' if no_users == 'b true' else 'finishing') if wizard else (
         'no-user' if no_users == 'b true' else 'login')
     result = {'stage': stage}

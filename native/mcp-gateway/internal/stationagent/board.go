@@ -22,6 +22,7 @@ type Board struct {
 	Check                                func(context.Context) error
 	Request                              func(context.Context, string, Object, bool) (Object, error)
 	Visual                               func(context.Context, string, Object) (Object, error)
+	portUnconfirmed                      bool
 	borrowed                             map[string]any
 	order                                []string
 }

@@ -34,6 +34,7 @@ export interface ReplayStep {
   channel?: string;
   attempts?: {channel: string}[];
   exit_code?: number;
+  written?: number;
   sid?: string;
   connection_id?: string;
   terminal_access?: string;
@@ -82,6 +83,7 @@ export function toolLabel(name: string) { return labels[name] || name; }
 export function stepOutcome(event: ReplayStep, turn: ReplayTurn) {
   if (event.phase === 'tool-start') return turn.state === 'running' ? '正在执行' : '结果待核对';
   if (event.outcome === 'unknown' || event.state==='unknown') return '回执待核对';
+  if (event.ok && event.channel === 'serial' && event.outcome === 'acknowledged' && event.written) return '已发送';
   if (event.ok && event.preview) return '已预检';
   if (event.ok && (event.pending || event.state==='pending')) return '等待结果';
   if (event.ok && event.state==='accepted') return '已受理';
@@ -150,6 +152,10 @@ export function stepFacts(event: ReplayStep) {
   const channel = (name: string) => channels[name];
   if (event.attempts && event.attempts.length > 1) facts.push(event.attempts.map(attempt => channel(attempt.channel)).join(' → '));
   else if (event.channel) facts.push(channel(event.channel));
+  if (event.channel === 'serial' && event.outcome === 'acknowledged' && event.written) {
+    const label = '串口已写入，执行结果需核对输出';
+    facts.push((window.DeckLabI18n?.translate(label) || label) + ' (' + event.written + ' B)');
+  }
   if (Number.isInteger(event.exit_code)) facts.push('退出码 ' + event.exit_code);
   if (event.sid) facts.push('终端会话 ' + event.sid);
   if (event.terminal_access === 'observe') facts.push('旁观终端');

@@ -15,13 +15,17 @@ import (
 // Review contains public display information only. The version of a private
 // desktop login is bound to the review without being stored in a task.
 type PlanReview struct {
-	Items         []Object
-	groups        map[int]MixedStep
-	wiring, login string
+	Items                      []Object
+	groups                     map[int]MixedStep
+	wiring, login, initialBoot string
 }
 
 func (p PlanReview) Fingerprint(plan CasePlan, a Attachment) string {
-	data, _ := json.Marshal([]any{plan.Review(a), p.Items, p.wiring, p.login})
+	parts := []any{plan.Review(a), p.Items, p.wiring, p.login}
+	if p.initialBoot != "" {
+		parts = append(parts, p.initialBoot)
+	}
+	data, _ := json.Marshal(parts)
 	hash := sha256.Sum256(data)
 	return hex.EncodeToString(hash[:])
 }
@@ -186,6 +190,9 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 	var visual, account Object
 	var releaseDevice string
 	selection := stationcases.StepPlan(plan)
+	if err := selection.ValidateInitialUser(); err != nil {
+		return r, err
+	}
 	if err := selection.ValidateBatches(); err != nil {
 		return r, err
 	}
@@ -241,7 +248,18 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 				err = fmt.Errorf("工位缺少可用的媒体样例 %s，请先核对安装", str(profile, "fixture"))
 			}
 			if err == nil && step.LoginRequired() && r.login == "" {
-				account, err = s.Visual(ctx, "get_visual_login_account", Object{"device": a.Key, "connection_id": a.Connection})
+				if step.InitialUserRunID != "" {
+					if visual["initial_user_supported"] != true || visual["session_handoff_supported"] != true || !s.managesCases() {
+						return r, errors.New("当前工位不支持绑定建号运行，请升级后重试")
+					}
+					account, err = s.visualAccount(ctx, a, Object{"initial_user_run_id": step.InitialUserRunID})
+					if err != nil {
+						return r, errors.New("请核对本次首次建号的板卡、连接与专用登录账号")
+					}
+					r.initialBoot = str(account, "initial_user_boot_id")
+				} else {
+					account, err = s.Visual(ctx, "get_visual_login_account", Object{"device": a.Key, "connection_id": a.Connection})
+				}
 				r.login = str(account, "revision")
 				if err != nil || !revisionHash.MatchString(r.login) {
 					err = errors.New("请先核对该板卡的桌面登录账号")
@@ -339,6 +357,9 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 			summary["target"] = "board"
 		case "visual":
 			summary["target"], summary["stage"] = "desktop", step.Stage
+			if step.Stage == "team-setup" && str(profile, "id") != "" {
+				summary["setup_profile"] = profile["id"]
+			}
 			if strings.HasPrefix(step.Stage, "team-") && stationcases.VisualNeedsBinding(stationcases.BoardChip(model), row) {
 				id, e := shared.member(a, step, row)
 				if e != nil {
@@ -361,6 +382,9 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 			}
 			if step.DesktopTransport != "" {
 				summary["desktop_transport"] = step.DesktopTransport
+			}
+			if step.InitialUserRunID != "" {
+				summary["initial_user_run_id"] = step.InitialUserRunID
 			}
 		}
 		if step.Kind == "shell" || len(step.Systems) > 0 {

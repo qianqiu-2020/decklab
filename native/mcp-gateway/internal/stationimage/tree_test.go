@@ -12,6 +12,40 @@ import (
 	"testing"
 )
 
+func TestReadExtensionlessText(t *testing.T) {
+	dir := t.TempDir()
+	for _, test := range []struct {
+		name, content string
+		want          error
+	}{
+		{"README", "\ufeff说明\r\n\tA\fB", nil},
+		{"LICENSE", strings.Repeat("x", 1<<20), nil},
+		{"empty", "", nil},
+		{"oversize", strings.Repeat("x", 1<<20+1), ErrCapacity},
+		{"payload", strings.Repeat("a", 1<<19) + "\x00", ErrNotText},
+		{"encoding", "bad\xff", ErrNotText},
+		{"binary", "\x7fELF", ErrNotText},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, test.name), []byte(test.content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			tree, err := ScanTree(t.Context(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item, err := tree.Select(test.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := tree.ReadText(item)
+			if !errors.Is(err, test.want) || err == nil && got != test.content || err != nil && got != "" {
+				t.Fatalf("ReadText got %d bytes and %v, want %v", len(got), err, test.want)
+			}
+		})
+	}
+}
+
 func TestTreeSealAndReplacement(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()

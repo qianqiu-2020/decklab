@@ -61,6 +61,11 @@ func (s *Station) reservedRoute(r request, route string) (int, object, error) {
 		return 404, nil, problem(404, "此设备未向 AI 开放桌面")
 	}
 	if route == "reserved-open" {
+		if _, hasID := r.data["initial_run_id"]; (hasID || r.initialRun != "") &&
+			(r.initialRun != text(r.data, "initial_run_id") || !initialID.MatchString(r.initialRun) || !r.desktopMaintainer ||
+				r.data["initial_setup"] != true || r.data["auto_usb"] != true) {
+			return 403, nil, problem(403, "缺少首次设置的专用确认")
+		}
 		initial, ok := r.data["initial_setup"].(bool)
 		if _, set := r.data["initial_setup"]; set && !ok || initial && r.data["system_login"] == true {
 			return 400, nil, problem(400, "首次设置和系统登录模式无效")
@@ -70,6 +75,12 @@ func (s *Station) reservedRoute(r request, route string) (int, object, error) {
 	}
 	if d == nil || d.id != sid || !d.controls(r) || d.connection != v.connection() {
 		return 404, nil, problem(404, "desktop session not found")
+	}
+	if route == "reserved-initial-user" {
+		return d.initialStep(r, v)
+	}
+	if d.initialUser != nil {
+		return 403, nil, problem(403, "首次建号会话不支持普通输入或取图")
 	}
 	switch route {
 	case "reserved-frame":

@@ -17,7 +17,8 @@ import (
 )
 
 var titles = map[string]string{
-	"setup": "首次设置图形自测", "login": "登录与锁屏自测", "desktop": "桌面图形自测",
+	"initial-user": "创建首个用户",
+	"setup":        "首次设置图形自测", "login": "登录与锁屏自测", "desktop": "桌面图形自测",
 	"post-setup": "登录与桌面图形自测", "login-desktop": "登录后运行",
 	"team-setup": "首次设置团队用例", "team-login": "登录与锁屏团队用例",
 	"team-desktop": "本地运行团队用例", "team-login-desktop": "登录后本地运行团队用例",
@@ -38,7 +39,7 @@ func (s *Service) begin(payload Object, principal string, board Object, fromAgen
 }
 
 func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loadTeam LoadTeam) (*registration, Object, error) {
-	for _, key := range []string{"plan_task_id", "plan_step", "previous_run_id", "session_handoff", "session_handoff_confirmed", "handoff_uid"} {
+	for _, key := range []string{"plan_task_id", "plan_step", "previous_run_id", "session_handoff", "session_handoff_confirmed", "handoff_uid", "initial_user_run_id", "initial_uid", "initial_user", "initial_user_desktop_exit"} {
 		if has(payload, key) {
 			return nil, nil, problem(400, "仅计划执行器可指定会话交接")
 		}
@@ -46,6 +47,15 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	principal, fromAgent := caller.Principal, caller.FromAgent
 	manager := !fromAgent && (principal == "web" || caller.CaseMaintainer)
 	id, stage, selection := str(payload, "run_id"), str(payload, "stage"), payload["case_id"]
+	initial := stage == "initial-user"
+	if initial && (principal != "web" || fromAgent || caller.Setup != nil || caller.Sequence != nil) {
+		return nil, nil, problem(403, "只有工位所有人可以独立确认创建首个用户")
+	}
+	if initial && (!stationcases.InitialUserRequest(payload, false) || payload["connection_id"] != board["connection_id"] ||
+		has(payload, "key") && payload["key"] != board["key"] || has(payload, "serial") && payload["serial"] != board["serial"]) ||
+		!initial && has(payload, "boot_id") || caller.Sequence != nil && caller.Sequence.InitialUserRunID != "" && payload["desktop_transport"] != "usb" {
+		return nil, nil, problem(400, "请核对板卡、启动编号与专用账号，只使用 USB 首次设置")
+	}
 	if !runPattern.MatchString(id) {
 		return nil, nil, problem(400, "无效的会话或消息编号")
 	}
@@ -71,12 +81,12 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 		return nil, nil, problem(400, "仅团队首次设置、专用登录和登录后桌面可指定 USB 桌面")
 	}
 	accountRevision := str(payload, "login_account_revision")
-	bindAccount := single || stage == "team-login"
+	bindAccount := initial || single || stage == "team-login"
 	if bindAccount {
 		if !manager {
 			return nil, nil, problem(403, "仅工位主用户或板卡维护者可以选择登录后运行单项桌面用例")
 		}
-		if !casePattern.MatchString(str(payload, "case_id")) || !digestPattern.MatchString(accountRevision) {
+		if !initial && !casePattern.MatchString(str(payload, "case_id")) || !digestPattern.MatchString(accountRevision) {
 			return nil, nil, problem(400, "请选择一项桌面用例并核对本板的专用登录账号")
 		}
 	} else if has(payload, "login_account_revision") {
@@ -147,7 +157,7 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	}
 	if err == nil {
 		if !samePlanLink(previous, caller) || previous["principal"] != principal || !maps.Equal(obj(previous, "board"), target) ||
-			previous["stage"] != stage || previous["case_id"] != selection || previous["revision"] != payload["revision"] ||
+			previous["stage"] != stage || initial && previous["boot_id"] != payload["boot_id"] || previous["case_id"] != selection || previous["revision"] != payload["revision"] ||
 			has(payload, "case_code") && obj(previous, "team_case")["code"] != payload["case_code"] ||
 			previous["visual_sha256"] != payload["visual_sha256"] || previous["preferred_browser"] != payload["preferred_browser"] ||
 			previous["preferred_app"] != payload["preferred_app"] || previous["desktop_transport"] != payload["desktop_transport"] ||
@@ -213,14 +223,14 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 			needsMedia = needsMedia || str(step, "fixture") != ""
 		}
 	}
-	if !combined && !team && !stages[stage] || combined && (!stages["login"] || !stages["desktop"]) || catalogue["revision"] != payload["revision"] {
+	if !initial && !combined && !team && !stages[stage] || combined && (!stages["login"] || !stages["desktop"]) || catalogue["revision"] != payload["revision"] {
 		return nil, nil, problem(409, "图形用例已变更，请重新读取目录")
 	}
 	if single && len(cases) != 1+max(1, len(business)) {
 		return nil, nil, problem(409, "目录须包含唯一的正常登录步骤和所选桌面用例")
 	}
 	var account Object
-	if stages["login"] {
+	if stages["login"] || initial {
 		rank := func(c Object) int {
 			if c["session"] == "login" {
 				return slices.Index(loginActions, str(c, "login_action"))
@@ -263,6 +273,15 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 			return nil, nil, err
 		}
 	}
+	if initial {
+		prior, err := s.initialRunLocked(str(target, "serial"), str(payload, "boot_id"))
+		if err != nil {
+			return nil, nil, err
+		}
+		if prior != "" {
+			return nil, nil, problem(409, "本次启动已有建号记录，请查询原运行")
+		}
+	}
 	if len(s.active) >= 2 {
 		return nil, nil, problem(429, "已有图形测试运行中，请稍后再试")
 	}
@@ -285,6 +304,11 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	if has(payload, "desktop_transport") {
 		record["desktop_transport"] = payload["desktop_transport"]
 	}
+	if initial {
+		record["boot_id"] = payload["boot_id"]
+		record["initial_user"] = Object{"state": "not_started", "boot_id": payload["boot_id"], "login_ready": false,
+			"account_revision_confirmed": true, "account_confirmed": false, "administrator_confirmed": false, "wizard_closed": false, "session_state": "unknown", "submission_started": false}
+	}
 	if link := caller.Setup; link != nil {
 		record["plan_task_id"], record["plan_step"] = link.Plan, link.Step
 		record["chip"], record["project"], record["device_code"], record["release_check"] = "K1", "K3", link.Device, link.Profile
@@ -294,6 +318,12 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	}
 	if link := caller.Sequence; link != nil {
 		record["plan_task_id"], record["plan_step"] = link.Plan, link.Step
+		if link.InitialUserRunID != "" {
+			record["initial_user_run_id"] = link.InitialUserRunID
+			if link.Handoff == "" {
+				record["initial_user_desktop_exit"] = Object{"state": "unconfirmed", "empty_confirmed": false}
+			}
+		}
 		if b := link.Release; b != nil {
 			record["chip"], record["project"], record["device_code"], record["release_check"] = "K1", "K3", b.Device, b.Profile
 			if b.Boot != "" {
@@ -343,6 +373,14 @@ func (r *registration) finish() error {
 	r.record["state"] = "completed"
 	if r.record["error"] != nil || r.record["lease_released"] == false || r.record["lease_reusable"] == false {
 		r.record["state"] = "failed"
+	}
+	if r.record["stage"] == "initial-user" {
+		ready := initialUserComplete(r.record)
+		obj(r.record, "initial_user")["login_ready"] = ready
+		if !ready && r.record["state"] == "completed" {
+			r.record["state"] = "failed"
+			r.record["error"] = "未确认首次设置、桌面退出或预约归还，请核对原运行"
+		}
 	}
 	return saveJSON(filepath.Join(r.service.runs, id, "run.json"), r.record)
 }

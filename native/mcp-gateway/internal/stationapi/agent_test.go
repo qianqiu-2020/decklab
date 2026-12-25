@@ -112,3 +112,31 @@ func TestAgentMCPLostModelSaveAndTurnReceipt(t *testing.T) {
 		t.Fatal("unknown turn replay", e)
 	}
 }
+
+func TestAgentMCPPortCommandSelection(t *testing.T) {
+	chat, id := RandomID(16), RandomID(16)
+	posts := 0
+	api := InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/devices" {
+			json.NewEncoder(w).Encode(Object{"devices": []Object{{"key": "uart", "management_mode": "port", "serial": "", "connection_id": "current", "alive": true}}})
+			return
+		}
+		var d Object
+		if r.URL.Path != "/api/device-agent" || json.NewDecoder(r.Body).Decode(&d) != nil || d["key"] != "uart" || d["connection_id"] != "current" || d["allow_board_commands"] != true || d["share_serial"] != false || d["desktop"] != "none" || d["share_terminal"] != false {
+			t.Error("wrong port scope", d)
+		}
+		posts++
+		json.NewEncoder(w).Encode(Object{"chat_id": chat, "turn_id": id})
+	}))
+	session := api.Session("Bearer "+RandomID(16), "web", "")
+	args := Object{"message": "check firmware", "chat_id": chat, "request_id": id, "device": "uart", "allow_board_commands": true}
+	for _, conn := range []string{"", "old", "current"} {
+		args["connection_id"] = conn
+		if _, err := session.Agent(t.Context(), "send_device_agent_message", args); (err == nil) != (conn == "current") {
+			t.Fatal(conn, err)
+		}
+	}
+	if posts != 1 {
+		t.Fatal(posts)
+	}
+}

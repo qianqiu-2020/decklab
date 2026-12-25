@@ -61,7 +61,7 @@ class ContractSnapshotTest(unittest.TestCase):
         self.assertFalse(schema['additionalProperties'])
         fields = schema['properties']
         self.assertEqual(set(fields['stage']['enum']), {
-            'setup', 'desktop', 'login', 'post-setup', 'login-desktop',
+            'setup', 'desktop', 'login', 'post-setup', 'login-desktop', 'initial-user',
             'team-setup', 'team-desktop', 'team-login', 'team-login-desktop',
         })
         self.assertEqual(fields['login_account_revision']['pattern'], '^[a-f0-9]{64}$')
@@ -70,6 +70,23 @@ class ContractSnapshotTest(unittest.TestCase):
         self.assertNotIn('team_case', fields)
         for name in ('preferred_app', 'visual_sha256', 'login_account_revision'):
             self.assertNotIn(name, schema['required'])
+
+    def test_first_user_creation_is_separate_from_plan_login(self):
+        tools = {t['name']: t['inputSchema'] for t in tool_catalog()['tools']}
+        start = tools['start_visual_case_run']
+        account = tools['get_visual_login_account']
+        step = tools['run_test_plan']['properties']['plan']['properties']['steps']['items']
+        boot = '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+        self.assertEqual(start['properties']['boot_id']['pattern'], boot)
+        self.assertEqual(account['properties']['initial_setup_boot_id']['pattern'], boot)
+        self.assertNotIn('initial_user_run_id', start['properties'])
+        self.assertNotIn('initial-user', step['properties']['stage']['enum'])
+        for schema in (step, account):
+            self.assertEqual(schema['properties']['initial_user_run_id']['pattern'], '^[0-9a-f]{32}$')
+        for schema in (start, step, account):
+            self.assertFalse(schema['additionalProperties'])
+            self.assertFalse({'boot_id', 'initial_user_run_id', 'initial_setup_boot_id'} & set(schema['required']))
+            self.assertFalse({'username', 'password', 'secret'} & schema['properties'].keys())
 
     def assert_case_managers(self, catalog, names):
         self.assertTrue(names.isdisjoint(catalog['ownerTools']))

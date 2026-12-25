@@ -619,7 +619,7 @@ func (r *planRun) visual(step CaseStep) error {
 		args["login_account_revision"] = r.review.login
 	}
 	ctx := r.ctx
-	link := stationcases.LoginSequence{Plan: r.id, Step: r.done + 1, Previous: r.previousVisual, Handoff: str(r.row, "session_handoff")}
+	link := stationcases.LoginSequence{InitialUserRunID: step.InitialUserRunID, Plan: r.id, Step: r.done + 1, Previous: r.previousVisual, Handoff: str(r.row, "session_handoff")}
 	profile := str(r.row, "release_check")
 	shared, setup := profile != "", profile != "" && step.Stage == "team-setup"
 	boot := ""
@@ -657,7 +657,7 @@ func (r *planRun) visual(step CaseStep) error {
 			return errLoginSelection
 		}
 	}
-	linked := link.Release != nil || link.Handoff != "" || link.Previous != ""
+	linked := link.InitialUserRunID != "" || link.Release != nil || link.Handoff != "" || link.Previous != ""
 	if linked {
 		if !stationcases.LoginStage(step.Stage) || !receiptID.MatchString(r.id) {
 			return errors.New("桌面交接与当前计划不符")
@@ -683,6 +683,9 @@ func (r *planRun) visual(step CaseStep) error {
 				str(data, "previous_run_id") != link.Previous || str(data, "session_handoff") != link.Handoff {
 				return r.unknown(a)
 			}
+		}
+		if str(data, "initial_user_run_id") != link.InitialUserRunID || has(data, "initial_user_run_id") != (link.InitialUserRunID != "") {
+			return r.unknown(a)
 		}
 		target := obj(data, "board")
 		if data["run_id"] != a["run_id"] || target["serial"] != r.board.Serial || target["connection_id"] != r.board.Connection ||
@@ -765,6 +768,16 @@ func (r *planRun) visual(step CaseStep) error {
 		}
 		if loginResult["verdict"] != "PASS" || checkResult["verdict"] != "PASS" {
 			return errors.New("登录或桌面断言未通过，已停止后续步骤")
+		}
+	}
+	if link.InitialUserRunID != "" {
+		if r.review.initialBoot == "" || obj(data, "login")["boot_id"] != r.review.initialBoot || obj(data, "desktop_connection")["boot_id"] != r.review.initialBoot ||
+			!stationcases.MatchingVisualRelease(r.board.Serial, obj(data, "lease"), obj(data, "released_lease")) {
+			return r.unknown(a)
+		}
+		exit := obj(data, "initial_user_desktop_exit")
+		if link.Handoff == "" && !stationcases.VerifiedInitialExit(exit) || link.Handoff != "" && has(data, "initial_user_desktop_exit") {
+			return r.unknown(a)
 		}
 	}
 	if link.Handoff != "" && data["session_handoff_confirmed"] != true {
@@ -852,7 +865,7 @@ func (r *planRun) appendStep(i int, step CaseStep) {
 	if device := str(r.review.Items[i], "device_code"); device != "" {
 		r.row["device_code"] = device
 	}
-	for _, key := range []string{"team_batch", "batch_index", "total_rounds", "temporary_role", "temporary_upload", "temporary_command_sha256", "mixed_id", "mixed_revision", "mixed_name", "mixed_step", "project", "release_check", "chip", "required_medium", "required_system", "required_desktop", "script_channels", "script_sha256", "visual_sha256", "execution_mode", "stage", "desktop_transport", "session_handoff", "fixture", "image", "firmware", "verify", "skip_ec", "target_storage", "revision", "wiring_revision"} {
+	for _, key := range []string{"team_batch", "batch_index", "total_rounds", "temporary_role", "temporary_upload", "temporary_command_sha256", "mixed_id", "mixed_revision", "mixed_name", "mixed_step", "project", "release_check", "chip", "required_medium", "required_system", "required_desktop", "script_channels", "script_sha256", "visual_sha256", "execution_mode", "stage", "setup_profile", "desktop_transport", "initial_user_run_id", "session_handoff", "fixture", "image", "firmware", "verify", "skip_ec", "target_storage", "revision", "wiring_revision"} {
 		if v := r.review.Items[i][key]; v != nil {
 			r.row[key] = v
 		}

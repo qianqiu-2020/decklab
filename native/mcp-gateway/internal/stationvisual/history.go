@@ -61,6 +61,7 @@ func publicRun(m Object) Object {
 	delete(m, "case_turns")
 	delete(m, "account_binding")
 	delete(m, "handoff_uid")
+	delete(m, "initial_uid")
 	return m
 }
 
@@ -111,7 +112,7 @@ func (s *Service) History(serial, before string) (Object, error) {
 			row["preferred_app"] = app
 		}
 		cases, results := rows(m["cases"]), rows(m["results"])
-		for _, k := range []string{"desktop_transport", "desktop_connection", "chip", "project", "device_code", "release_check", "previous_boot_id", "plan_task_id", "plan_step", "previous_run_id", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released"} {
+		for _, k := range []string{"initial_user", "initial_user_run_id", "initial_user_desktop_exit", "desktop_transport", "desktop_connection", "chip", "project", "device_code", "release_check", "previous_boot_id", "plan_task_id", "plan_step", "previous_run_id", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released"} {
 			if m[k] != nil {
 				row[k] = m[k]
 			}

@@ -122,6 +122,7 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 			data["desktop_usb_supported"] = true
 			data["session_handoff_supported"] = true
 			data["local_login_sequence_supported"] = true
+			data["initial_user_supported"] = stationvisual.InitialUserSupported
 		}
 	case "visual-case-definition":
 		if !manager {
@@ -147,17 +148,52 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 		if err != nil {
 			return nil, nil, 409, err
 		}
+		_, lookup := d["initial_user_run_id"]
+		_, recoverInitial := d["initial_setup_boot_id"]
+		requestedBoot := str(d, "initial_setup_boot_id")
+		if recoverInitial && (lookup || write || !manager || !stationvisual.InitialUserSupported) {
+			return nil, nil, 403, visualError(403, "无权核对本板建号请求")
+		}
+		initialID := str(d, "initial_user_run_id")
+		if lookup && (write || !manager || initialID == "") {
+			return nil, nil, 400, visualError(400, "请使用原建号运行编号核对登录条件")
+		}
 		if !write {
 			d = nil
 		}
 		data, e = service.Account(str(board, "serial"), manager, d)
 		if e == nil && !write && manager {
 			data["can_start_login"] = data["password_saved"] == true && (actor == "web" || data["allow_mcp"] == true)
+			data["can_start_initial_user"] = stationvisual.InitialUserSupported && p.owner && data["password_saved"] == true
+			if recoverInitial {
+				prior, err := service.InitialRun(str(board, "serial"), requestedBoot)
+				if err != nil {
+					return nil, nil, 409, err
+				}
+				data["initial_setup_boot_id"] = requestedBoot
+				data["initial_setup_run_id"] = prior
+				if prior != "" {
+					data["can_start_initial_user"] = false
+				}
+			}
+			if lookup {
+				if !stationvisual.InitialUserSupported || data["can_start_login"] != true {
+					return nil, nil, 403, visualError(403, "未授权使用本板的专用账号登录")
+				}
+				boot, err := service.InitialUserBoot(board, initialID, str(data, "revision"))
+				if err != nil {
+					return nil, nil, 409, err
+				}
+				data["initial_user_run_id"], data["initial_user_boot_id"] = initialID, boot
+			}
 		}
 	case "visual-case-screenshot":
 		pixels, e = service.Screenshot(str(d, "run_id"), str(d, "case_id"), reader, readSerial, str(d, "before"))
 	case "visual-case-run":
 		if write {
+			if d["stage"] == "initial-user" && (!p.owner || !stationvisual.InitialUserSupported) {
+				return nil, nil, 403, visualError(403, "需支持首次建号的工位和所有人单次确认")
+			}
 			board, err := s.visualBoard(ctx, p, d)
 			if err != nil {
 				return nil, nil, 409, err

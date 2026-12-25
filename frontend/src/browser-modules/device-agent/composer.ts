@@ -5,7 +5,7 @@ export interface TurnPermissions {
   serial: boolean; terminal: boolean; commands: boolean; desktop: DesktopPermission; cases: boolean; caseTools: boolean;
 }
 export interface ComposerAccess {
-  version: number; target: string | null; desktop: boolean; terminal: boolean; commands: boolean; caseTools: boolean;
+  version: number; target: string | null; port: boolean; desktop: boolean; terminal: boolean; commands: boolean; caseTools: boolean;
 }
 interface ComposerProps {
   access: ComposerAccess; unavailable: boolean; disabled: boolean; note: string;
@@ -15,7 +15,7 @@ interface ComposerProps {
 interface ComposerState {text: string; access: ComposerAccess; permissions: TurnPermissions}
 
 function defaultPermissions({target, desktop, terminal, commands}: ComposerAccess): TurnPermissions {
-  return {serial:Boolean(target), terminal, commands, desktop:desktop ? 'interact' : 'none', cases:commands, caseTools:false};
+  return {serial:Boolean(target), terminal, commands:desktop && commands, desktop:desktop ? 'interact' : 'none', cases:desktop && commands, caseTools:false};
 }
 
 export class Composer extends Component<ComposerProps & import('preact').ClassAttributes<Composer>, ComposerState> {
@@ -29,7 +29,7 @@ export class Composer extends Component<ComposerProps & import('preact').ClassAt
       Pick<ComposerState, 'access' | 'permissions'> | null {
     const previous = state.access;
     if (access.version === previous.version && access.target === previous.target
-        && access.desktop === previous.desktop && access.terminal === previous.terminal
+        && access.port === previous.port && access.desktop === previous.desktop && access.terminal === previous.terminal
         && access.commands === previous.commands && access.caseTools === previous.caseTools) return null;
     // A typed draft survives a refresh. Its earlier approval belongs to the
     // observed attachment and must not be replaced with defaults for a new one.
@@ -75,9 +75,10 @@ export class Composer extends Component<ComposerProps & import('preact').ClassAt
         '可读取用例目录和测试状态。保存、试跑和提交 TitanX 前逐项确认。'),
       h('details', {id:'device-agent-permissions', hidden:permissions.caseTools, className:'device-agent-permissions', ref:this.details},
         h('summary', null, '本轮权限'),
-        h('label', {className:'device-agent-share', title:'命令输出会发送给模型'},
+        h('label', {className:'device-agent-share', title:access.port ? '向当前接口发送单行命令并追加回车，不核对板号' : '命令输出会发送给模型'},
           h('input', {id:'device-agent-commands', type:'checkbox', checked:permissions.commands, disabled:!access.commands,
-            onChange:(event) => this.setPermission({commands:event.currentTarget.checked})}), '允许本轮在当前板卡运行命令'),
+            onChange:(event) => this.setPermission({commands:event.currentTarget.checked})}),
+          access.port ? '允许本轮向当前接口发送串口命令' : '允许本轮在当前板卡运行命令'),
         h('p', {id:'device-agent-command-upgrade', className:'log-note', hidden:!access.desktop || access.commands},
           '执行服务升级后可用板端命令'),
         h('label', {className:'device-agent-share'},

@@ -97,7 +97,7 @@ func (w *execution) cleanup() {
 		w.record["lease_released"] = false
 	case b != nil:
 		if b.proof != nil {
-			strict := w.isPinyin() || stationcases.K1LoginRule(str(w.record, "release_check")).Suite != ""
+			strict := w.record["stage"] == "initial-user" || has(w.record, "initial_user_run_id") || w.isPinyin() || stationcases.K1LoginRule(str(w.record, "release_check")).Suite != ""
 			receipt, ok := b.release(ctx, str(w.board, "serial"), strict)
 			w.record["lease_released"] = ok
 			if strict && ok {
@@ -201,9 +201,12 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		}
 		w.record["agent_runtime"] = Object{"model": model.Name, "engine": stationagent.Engine}
 	}
-	w.store, err = stationagent.OpenChats(ctx, w.service.base)
-	if err != nil {
-		return err
+	initial := w.record["stage"] == "initial-user"
+	if !initial {
+		w.store, err = stationagent.OpenChats(ctx, w.service.base)
+		if err != nil {
+			return err
+		}
 	}
 	b, err := bind(ctx)
 	w.backend = b
@@ -212,6 +215,11 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 	}
 	if w.record["desktop_transport"] == "usb" {
 		b.usb = &usbDesktop{serial: str(w.board, "serial"), connection: str(w.board, "connection_id"), boot: str(w.record, "previous_boot_id")}
+		if initial {
+			b.usb.boot = str(w.record, "boot_id")
+		} else if has(w.record, "initial_user_run_id") && w.origin != nil {
+			b.usb.boot = w.origin.boot
+		}
 	}
 	action := "claim"
 	if w.external != nil {
@@ -225,6 +233,9 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 	}
 	w.safe = true
 	w.record["lease"] = publicProof(b.proof)
+	if initial {
+		return w.createInitialUser(ctx)
+	}
 	requiresDebian := obj(w.record, "team_case")["required_system"] == "debian"
 	if !w.teamSequence() {
 		for _, c := range cases {
@@ -266,6 +277,7 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		l := &loginRun{ctx: ctx, user: str(w.account, "username"), password: str(w.account, "password"), backend: f, chats: w.store, desktop: b.newDesktop(str(w.board, "serial"), "interact", "", false, nil)}
 		l.singleDesktop = w.record["stage"] == "login-desktop" || w.record["stage"] == "team-login-desktop"
 		l.origin = w.origin
+		l.initialUser = has(w.record, "initial_user_run_id")
 		w.login = l
 		for _, c := range cases {
 			if c["session"] == "login" {

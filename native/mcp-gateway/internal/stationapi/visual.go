@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationcases"
 )
 
@@ -25,6 +26,29 @@ func VisualTool(name string) bool {
 }
 
 var visualRevision = regexp.MustCompile("^[a-f0-9]{64}$")
+var visualRunID = regexp.MustCompile("^[a-f0-9]{32}$")
+
+// Recovery and reuse are distinct read-only operations. An older server
+// ignoring either selector must not be mistaken for a negative lookup.
+func (s *Session) visualAccount(ctx context.Context, a Attachment, q Object) (Object, error) {
+	setup, reuse := has(q, "initial_setup_boot_id"), has(q, "initial_user_run_id")
+	if !setup && !reuse {
+		return s.Get(ctx, a, visualAccountPath, nil)
+	}
+	if !s.managesCases() || setup == reuse || setup && !stationadb.ValidBoot(str(q, "initial_setup_boot_id")) || reuse && !visualRunID.MatchString(str(q, "initial_user_run_id")) {
+		return nil, errors.New("Board maintenance access and exactly one original setup boot ID or initial-user run ID are required")
+	}
+	data, err := s.Get(ctx, a, visualAccountPath, q)
+	if err != nil {
+		return nil, err
+	}
+	prior, ok := data["initial_setup_run_id"].(string)
+	if setup && (data["initial_setup_boot_id"] != q["initial_setup_boot_id"] || !ok || prior != "" && !visualRunID.MatchString(prior)) ||
+		reuse && (data["initial_user_run_id"] != q["initial_user_run_id"] || !stationadb.ValidBoot(str(data, "initial_user_boot_id")) || data["can_start_login"] != true) {
+		return nil, errors.New("The station could not verify the original initial-user request")
+	}
+	return data, nil
+}
 
 // The public tool schema has a flat object root for MCP clients. Require
 // one complete form here, and pass both through when supplied so the Web
@@ -69,7 +93,7 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		return nil, errors.New("unknown visual case tool")
 	}
 	if has(args, "desktop_transport") && (name != "start_visual_case_run" || args["desktop_transport"] != "usb" || !stationcases.USBDesktopStage(str(args, "stage"))) {
-		return nil, errors.New("Use desktop_transport=usb only with login-desktop, team-setup, team-login or team-login-desktop")
+		return nil, errors.New("Use desktop_transport=usb only with initial-user, login-desktop, team-setup, team-login or team-login-desktop")
 	}
 	switch name {
 	case "draft_visual_case", "save_visual_case", "save_visual_login_account", "set_visual_login_access", "remove_visual_login_account":
@@ -135,7 +159,10 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		return s.Post(ctx, a, "/api/device-agent/check", nil)
 	}
 	if name == "get_visual_login_account" {
-		return s.Get(ctx, a, visualAccountPath, nil)
+		if (has(args, "initial_setup_boot_id") && args["initial_setup_boot_id"] == nil) || (has(args, "initial_user_run_id") && args["initial_user_run_id"] == nil) {
+			return nil, errors.New("A setup selector must not be null")
+		}
+		return s.visualAccount(ctx, a, fields("initial_setup_boot_id", "initial_user_run_id"))
 	}
 	if name != "run_board_visual_test" && name != "start_visual_case_run" {
 		d := fields("username", "allow_mcp")
@@ -159,14 +186,21 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		return result, err
 	}
 	if name == "start_visual_case_run" {
-		for _, key := range []string{"plan_task_id", "plan_step", "previous_run_id", "session_handoff", "session_handoff_confirmed", "handoff_uid"} {
+		for _, key := range []string{"plan_task_id", "plan_step", "previous_run_id", "session_handoff", "session_handoff_confirmed", "handoff_uid", "initial_user_run_id", "initial_user_desktop_exit", "initial_user"} {
 			if has(args, key) {
 				return nil, errors.New("Session handoff is derived only by the plan runner")
 			}
 		}
 		stage := str(args, "stage")
+		initial := stage == "initial-user"
+		if initial && s.actor != "web" {
+			return nil, errOwner
+		}
+		if initial && !stationcases.InitialUserRequest(args, true) || !initial && has(args, "boot_id") {
+			return nil, errors.New("For initial-user, confirm the current boot, account revision and USB setup without extra parameters")
+		}
 		team := stage == "team-desktop" || stage == "team-setup" || stage == "team-login" || stage == "team-login-desktop"
-		bindAccount := stage == "team-login" || stage == "team-login-desktop" || stage == "login-desktop"
+		bindAccount := initial || stage == "team-login" || stage == "team-login-desktop" || stage == "login-desktop"
 		if (team || bindAccount || args["preferred_app"] != nil || args["visual_sha256"] != nil) && !s.managesCases() {
 			return nil, errOwner
 		}
@@ -180,8 +214,8 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		} else if args["visual_sha256"] != nil {
 			return nil, errors.New("Only team stages accept visual_sha256")
 		}
-		if bindAccount && (!visualRevision.MatchString(str(args, "login_account_revision")) || str(args, "case_id") == "") || !bindAccount && args["login_account_revision"] != nil {
-			return nil, errors.New("For login-desktop, team-login or team-login-desktop, supply case_id and login_account_revision from get_visual_login_account")
+		if bindAccount && (!visualRevision.MatchString(str(args, "login_account_revision")) || !initial && str(args, "case_id") == "") || !bindAccount && args["login_account_revision"] != nil {
+			return nil, errors.New("For initial-user and sign-in runs supply login_account_revision from get_visual_login_account. A selected sign-in case also needs case_id")
 		}
 		desktop := stage == "desktop" || stage == "team-desktop" || stage == "login-desktop" || stage == "team-login-desktop"
 		if args["preferred_app"] != nil && (!desktop || str(args, "case_id") == "" || strings.TrimSpace(str(args, "preferred_app")) == "") {
@@ -210,9 +244,16 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		return result, err
 	}
 	d := fields("run_id", "revision", "stage", "camera_test_card", "preferred_app", "visual_sha256", "case_code", "login_account_revision", "desktop_transport")
-	d["case_id"] = args["case_id"]
-	if d["camera_test_card"] == nil {
-		d["camera_test_card"] = false
+	if d["stage"] == "initial-user" {
+		if client.proof != nil {
+			return nil, errors.New("The owner must start initial-user without an existing lease")
+		}
+		d["boot_id"] = args["boot_id"]
+	} else {
+		d["case_id"] = args["case_id"]
+		if d["camera_test_card"] == nil {
+			d["camera_test_card"] = false
+		}
 	}
 	var lease Object
 	if client.proof != nil {

@@ -23,6 +23,7 @@ var ErrDirectory = errors.New("目录不存在或包含符号链接")
 var ErrMember = errors.New("镜像文件不存在或已变化")
 var ErrChanged = errors.New("目录已变化，请刷新文件列表后重试")
 var ErrCapacity = errors.New("镜像目录文件过多或超过展开容量限制")
+var ErrNotText = errors.New("文件不是可预览的 UTF-8 文本")
 
 type Member struct {
 	Name       string `json:"name"`
@@ -218,12 +219,21 @@ func (t *Tree) ReadText(m Member) (string, error) {
 	}
 	defer f.Close()
 	b, e := io.ReadAll(io.LimitReader(f, m.Size+1))
-	if e != nil || int64(len(b)) != m.Size || !utf8.Valid(b) {
+	if e != nil || int64(len(b)) != m.Size {
 		return "", ErrMember
 	}
 	after, e := f.Stat()
 	if e != nil || !m.Matches(after) {
 		return "", ErrChanged
+	}
+	// Binary members can be valid UTF-8 (for example, zero-filled payloads).
+	if !utf8.Valid(b) {
+		return "", ErrNotText
+	}
+	for _, c := range b {
+		if c == 0x7f || c < ' ' && c != '\t' && c != '\n' && c != '\f' && c != '\r' {
+			return "", ErrNotText
+		}
 	}
 	return string(b), nil
 }

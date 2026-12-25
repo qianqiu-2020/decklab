@@ -313,7 +313,7 @@
     },
     {
       "name": "send_device_agent_message",
-      "description": "Send a message to the station's built-in device assistant, in the same history as the Web panel. Supply a fresh 32-character lowercase hexadecimal request ID and reuse the chat ID for the same board or use a new one. Explicit switches allow serial output, desktop observation or control, starting graphical cases, board commands, and shared terminal viewing. Use read_device_agent_turn with the original IDs for live text, tool steps or recovery after a lost response.",
+      "description": "Send a message to the station's built-in device assistant, in the same history as the Web panel. Supply a fresh 32-character lowercase hexadecimal request ID and reuse the chat ID for the same board or use a new one. Explicit switches allow serial output, desktop observation or control, starting graphical cases, board commands, and shared terminal viewing. With port_commands support and management_mode=port, supply the current connection_id and allow_board_commands=true for single-line serial input only. Use share_serial to verify output. A write receipt has no exit status. Use read_device_agent_turn with the original IDs for live text, tool steps or recovery after a lost response.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -676,7 +676,7 @@
     },
     {
       "name": "list_visual_cases",
-      "description": "Find registered GUI cases and their exact catalogue revision. For K1 MUSE-Pi-Pro reuse of K3 project definitions, check the separate debian_release_k1_setup, debian_release_k1_login, debian_release_k1_desktop and debian_release_k1_pinyin flags here and in the personal devices view. Only explicit true permits checking that group via run_test_plan. On K1 and K3, require pinyin_input_supported=true here before selecting the reviewed TX-4931.",
+      "description": "Find registered GUI cases and their exact catalogue revision. For K1 MUSE-Pi-Pro reuse of K3 project definitions, check the separate debian_release_k1_setup, debian_release_k1_login, debian_release_k1_desktop and debian_release_k1_pinyin flags here and in the personal devices view. Only explicit true permits checking that group via run_test_plan. On K1 and K3, require pinyin_input_supported=true here before selecting the reviewed TX-4931. Only initial_user_supported=true advertises owner-confirmed setup and reuse of a verified first user. Check the separate account permissions for the selected board.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -697,7 +697,7 @@
     },
     {
       "name": "start_visual_case_run",
-      "description": "Start a registered graphical case or stage. Supply the current attachment, local catalogue revision and a fresh 32-character lowercase hex run_id. Use desktop with a case_id for one case, post-setup without a case_id for login and desktop together. Owners and all-device or single-board maintainers can run one reviewed TitanX case with DeckLab locally on an already signed-in desktop with team-desktop, case_id TX-<id> and visual_sha256 from get_team_test_case. No remote plan is created. Match a migrated DeckLab GUI profile in the prerequisite to list_visual_cases: use team-setup for setup or team-login for a matching protected login action. To sign in before one desktop case use login-desktop (local) or team-login-desktop (team). For these sign-in stages require the saved account to allow MCP and pass login_account_revision from get_visual_login_account. Owners and maintainers may name a preferred_app for a selected desktop case if unspecified in the definition. Poll get_visual_case_run with the same ID after a lost receipt. A device grant can reuse its execution lease for one selected desktop case. Set camera_test_card only after confirming a connected camera aimed solely at the test card. For the same definition through TitanX use run_team_test_case instead. Do not switch engines if a receipt is lost. Optional desktop_transport=usb requires verified USB on supported team stages or local login-desktop. Check desktop_connection for observed transport and boot ID. Approved K1 reuse of K3 project definitions requires a reviewed run_test_plan sequence. It cannot start here. For the reviewed TX-4931, require pinyin_input_supported=true from list_visual_cases.",
+      "description": "Start a registered graphical case or stage. Supply the current attachment, local catalogue revision and a fresh 32-character lowercase hex run_id. Use desktop with a case_id for one case, post-setup without a case_id for login and desktop together. Owners and all-device or single-board maintainers can run one reviewed TitanX case with DeckLab locally on an already signed-in desktop with team-desktop, case_id TX-<id> and visual_sha256 from get_team_test_case. No remote plan is created. Match a migrated DeckLab GUI profile in the prerequisite to list_visual_cases: use team-setup for setup or team-login for a matching protected login action. To sign in before one desktop case use login-desktop (local) or team-login-desktop (team). For these sign-in stages require the saved account to allow MCP and pass login_account_revision from get_visual_login_account. Owners and maintainers may name a preferred_app for a selected desktop case if unspecified in the definition. Poll get_visual_case_run with the same ID after a lost receipt. A device grant can reuse its execution lease for one selected desktop case. Set camera_test_card only after confirming a connected camera aimed solely at the test card. For the same definition through TitanX use run_team_test_case instead. Do not switch engines if a receipt is lost. Optional desktop_transport=usb requires verified USB on supported team stages or local login-desktop. Check desktop_connection for observed transport and boot ID. Approved K1 reuse of K3 project definitions requires a reviewed run_test_plan sequence. It cannot start here. For the reviewed TX-4931, require pinyin_input_supported=true from list_visual_cases. Only the workstation owner may explicitly select initial-user to create the first administrator through the GNOME wizard on a fresh system. Require initial_user_supported and can_start_initial_user, a saved account, its login_account_revision, the current boot_id from the four setup checks, and desktop_transport=usb. Omit case selection, leases and credentials. If submission or cleanup is uncertain, read the original run_id and stop.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -734,7 +734,8 @@
               "team-setup",
               "team-login",
               "login-desktop",
-              "team-login-desktop"
+              "team-login-desktop",
+              "initial-user"
             ],
             "title": "Stage"
           },
@@ -743,13 +744,13 @@
             "enum": [
               "usb"
             ],
-            "description": "Only login-desktop, team-setup, team-login and team-login-desktop. Require verified USB RDP for this run without network fallback or changing saved settings. Omit to use the usual route.",
+            "description": "Required for initial-user. Optional for login-desktop, team-setup, team-login and team-login-desktop. Use only verified USB RDP, without network fallback or changing saved settings.",
             "title": "Desktop Transport"
           },
           "login_account_revision": {
             "type": "string",
             "pattern": "^[a-f0-9]{64}$",
-            "title": "Current login account revision for single sign-in runs"
+            "title": "Current account revision for initial-user or a single sign-in run"
           },
           "visual_sha256": {
             "type": "string",
@@ -798,6 +799,12 @@
             ],
             "title": "Execution Lease",
             "default": null
+          },
+          "boot_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "description": "Only for initial-user. Use the verified current boot ID of the target board.",
+            "title": "Setup boot ID"
           }
         },
         "additionalProperties": false,
@@ -1100,7 +1107,7 @@
     },
     {
       "name": "get_visual_login_account",
-      "description": "Check whether the graphical test account is ready and allowed for remote login cases. Owners and all-device or single-board maintainers can also read the account name and revision. Passwords are never returned.",
+      "description": "Check whether the graphical test account is ready and allowed for remote login cases. Owners and all-device or single-board maintainers can also read the account name and revision. Passwords are never returned. Only the owner may create a first user after explicit selection. Check can_start_initial_user independently of login permission. To find a previous request use initial_setup_boot_id. To check a completed first-user binding use initial_user_run_id instead. Both lookups are read-only and require board maintenance access.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -1117,6 +1124,18 @@
           "connection_id": {
             "type": "string",
             "title": "Connection Id"
+          },
+          "initial_setup_boot_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "description": "Find a previously recorded setup request on this board and boot, including pending or unconfirmed writes.",
+            "title": "Setup boot ID"
+          },
+          "initial_user_run_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$",
+            "description": "Recheck a completed initial-user run before reuse.",
+            "title": "Initial user run ID"
           }
         },
         "additionalProperties": false,
@@ -4459,7 +4478,7 @@
     },
     {
       "name": "run_test_plan",
-      "description": "Preview saved cases, OS checks and optional full flashes without writes. Start with the identical plan, per-board review and unique request_id. For multiple boards use targets. Identical previews share top-level steps. A missing reply never authorizes reissue. Follow the parent with get_task(compact=true, until=\"terminal\", wait_seconds=45). Use compact=false for steps and child IDs. Cancellation stops subsequent tests. A reviewed temporary_upload cleanup may still run once after confirmed preparation and stop. Check its separate report row and lease_released. dispatch_check and directory_retries track pre-dispatch checks of the original board and grant (up to two extra reads, no command replay). Only confirmed unissued transport failures may switch routes. For supported visual steps set desktop_transport=usb to require USB. Check report[].desktop_connection for the actual session. Adjacent team-login, team-login-desktop and login-desktop steps require no existing user desktop at the start. Review session_handoff (verify-empty, lock or logout) and check session_handoff_confirmed, desktop_cleanup_confirmed and lease_released. For one board, action=template and template.id=debian-release read pinned references and coverage. This does not run, approve or flash. Check the candidate, required tools and per-step project before preview. chip identifies the physical board. Only approved shared Debian checks may use K3 on K1. For K1 setup using K3, require debian_release_k1_setup=true, a mapped MUSE-Pi-Pro, desktop_transport=usb and explicit checks [GUI-01] (observe only) or [GUI-01,GUI-02,GUI-03,GUI-17] (includes input). Keep chip=K1. The same board, project and USB requirements apply to login, desktop and Pinyin. Require the matching debian_release_k1_login, debian_release_k1_desktop or debian_release_k1_pinyin flag in both the personal devices view and list_visual_cases. Select one whole group in order. For login use checks [GUI-27,GUI-25,GUI-26,GUI-28]. For desktop use [GUI-05,GUI-06,GUI-08,GUI-09,GUI-10,GUI-11,GUI-16,GUI-13,GUI-15,GUI-18,GUI-19,GUI-20,GUI-21,GUI-12]. For Pinyin on either chip require pinyin_input_supported=true from list_visual_cases. Use suite=check, then append only the reviewed TX-4931 as one USB team-login-desktop step. Repeat any candidate verification unchanged after it. Use the dedicated account. For shared K1 steps check chip, release_check, project, device_code and session_handoff in the preview. Compare preview chip and required_medium with report[].environment on the original task. Input kind=mixed expands saved script and AI steps. To share one TitanX plan per group, check plan_team_batch, preview explicit plan.team_batches, and retain those positions when starting. Read the shared child with compact=false and use each member's task_case_id for rounds. Never resubmit an uncertain batch.",
+      "description": "Preview saved cases, OS checks and optional full flashes without writes. Start with the identical plan, per-board review and unique request_id. For multiple boards use targets. Identical previews share top-level steps. A missing reply never authorizes reissue. Follow the parent with get_task(compact=true, until=\"terminal\", wait_seconds=45). Use compact=false for steps and child IDs. Cancellation stops subsequent tests. A reviewed temporary_upload cleanup may still run once after confirmed preparation and stop. Check its separate report row and lease_released. dispatch_check and directory_retries track pre-dispatch checks of the original board and grant (up to two extra reads, no command replay). Only confirmed unissued transport failures may switch routes. For supported visual steps set desktop_transport=usb to require USB. Check report[].desktop_connection for the actual session. Adjacent team-login, team-login-desktop and login-desktop steps require no existing user desktop at the start. Review session_handoff (verify-empty, lock or logout) and check session_handoff_confirmed, desktop_cleanup_confirmed and lease_released. For one board, action=template and template.id=debian-release read pinned references and coverage. This does not run, approve or flash. Check the candidate, required tools and per-step project before preview. chip identifies the physical board. Only approved shared Debian checks may use K3 on K1. For K1 setup using K3, require debian_release_k1_setup=true, a mapped MUSE-Pi-Pro, desktop_transport=usb and explicit checks [GUI-01] (observe only) or [GUI-01,GUI-02,GUI-03,GUI-17] (includes input). Keep chip=K1. The same board, project and USB requirements apply to login, desktop and Pinyin. Require the matching debian_release_k1_login, debian_release_k1_desktop or debian_release_k1_pinyin flag in both the personal devices view and list_visual_cases. Select one whole group in order. For login use checks [GUI-27,GUI-25,GUI-26,GUI-28]. For desktop use [GUI-05,GUI-06,GUI-08,GUI-09,GUI-10,GUI-11,GUI-16,GUI-13,GUI-15,GUI-18,GUI-19,GUI-20,GUI-21,GUI-12]. For Pinyin on either chip require pinyin_input_supported=true from list_visual_cases. Use suite=check, then append only the reviewed TX-4931 as one USB team-login-desktop step. Repeat any candidate verification unchanged after it. Use the dedicated account. For shared K1 steps check chip, release_check, project, device_code and session_handoff in the preview. Compare preview chip and required_medium with report[].environment on the original task. Input kind=mixed expands saved script and AI steps. To share one TitanX plan per group, check plan_team_batch, preview explicit plan.team_batches, and retain those positions when starting. Read the shared child with compact=false and use each member's task_case_id for rounds. Never resubmit an uncertain batch. To reuse an owner-created first user, preview one continuous USB login or signed-in desktop group for one board. Supply the same initial_user_run_id on every visual step and verify that each preview step echoes it. Check the final child initial_user_desktop_exit separately. Never create a user as a plan step.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -4712,6 +4731,12 @@
                         "size",
                         "boot_id"
                       ]
+                    },
+                    "initial_user_run_id": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{32}$",
+                      "description": "Only for a continuous group of visual login or login-desktop steps, including team variants. Reuse the verified original user with desktop_transport=usb on the same board and boot.",
+                      "title": "Initial user run ID"
                     }
                   },
                   "required": [
@@ -9668,7 +9693,7 @@
     },
     {
       "name": "read_image_workspace_text",
-      "description": "Read a UTF-8 file up to 1 MiB from the selected image revision. Use the relative path and revision returned by list_image_workspace.",
+      "description": "Read up to 1 MiB of UTF-8 text, including files without an extension. Use the relative path and revision returned by list_image_workspace. Files with binary control bytes cannot be previewed.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,

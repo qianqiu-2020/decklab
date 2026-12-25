@@ -1,8 +1,8 @@
 /* Device controls are shared with discovery and translation. */
-import {serialWarning, type SerialConflict} from '../device-directory/serial-conflict';
+import {reconnection, serialWarning, type ReconnectedPort, type SerialConflict} from '../device-directory/serial-conflict';
 
-interface View {key: string; serial?: string; connectionId?: string}
-interface Board {
+interface View {key: string; serial?: string; connectionId?: string; byPath?: string}
+interface Board extends ReconnectedPort {
   registry_degraded?: boolean;
   serial_conflict?: SerialConflict;
   serial_health?: {no_rx_since?: number};
@@ -10,7 +10,11 @@ interface Board {
   key: string; serial?: string; connection_id?: string; label?: string; dev?: string; attachment_label?: string; alive?: boolean;
 }
 type Action = 'label' | 'switch-mode' | 'rescue';
-interface Heading extends View {missing: boolean; degraded?: boolean; label: string; port: string; alive: boolean; silent: boolean; conflict?: SerialConflict}
+interface Replacement {key: string; connection: string; ms: number}
+interface Heading extends View {
+  missing: boolean; degraded?: boolean; label: string; port: string; alive: boolean; silent: boolean;
+  conflict?: SerialConflict; reconnect?: string; replacement?: Replacement;
+}
 
 function noSerialData(view: View, board?: Board) {
   return !!(board?.alive && board.connection_id === view.connectionId && board.serial_health?.no_rx_since);
@@ -18,11 +22,13 @@ function noSerialData(view: View, board?: Board) {
 
 interface Options {
   managePorts(): boolean;
+  identify(): void;
   setPortMode(enabled: boolean): void;
   renamePort(path: string, connection: string, alias: string): Promise<void>;
   current(): View | null;
   isCurrent(view: View): boolean;
   board(key: string): Board | undefined;
+  replacement(view: View): Replacement | undefined;
   adopt(view: View, key: string, serial?: string, connectionId?: string): void;
   select(key: string): void;
   refreshDevices(): void | Promise<void>;
@@ -149,8 +155,26 @@ function bind(options: Options) {
   const reconnectHost = byId('terminal-board-reconnect');
   const pending = new Set<string>();
   let heading: Heading | null = null;
-  const matchesHeading = (view: View) => heading?.key === view.key && heading.serial === view.serial
+  const matchesHeading = (view: View) => heading?.key === view.key && (heading.serial || '') === (view.serial || '')
     && heading.connectionId === view.connectionId;
+
+  function identifyAgain(shown: Heading) {
+    const view = options.current();
+    if (shown !== heading || !view || !matchesHeading(view) || !options.isCurrent(view)
+        || !view.connectionId || !options.managePorts() || shown.degraded || shown.missing) return;
+    const live = options.board(view.key);
+    if (live?.connection_id === view.connectionId && reconnection(live)) options.identify();
+  }
+
+  // Never attach the old terminal to another reader. Navigation starts a
+  // new view only if the user still sees the same pair of rows.
+  function viewReplacement(shown: Heading, target: Replacement) {
+    const view = options.current();
+    if (shown !== heading || !view || !matchesHeading(view) || !options.isCurrent(view)
+        || !options.managePorts() || shown.degraded || shown.missing) return;
+    const current = options.replacement(view);
+    if (current?.key === target.key && current.connection === target.connection) options.select(current.key);
+  }
 
   function paint() {
     const board = heading;
@@ -160,9 +184,18 @@ function bind(options: Options) {
       && !current.controller && current.connection_id && current.connection_id === board?.connectionId);
     options.setPortMode(managed);
     const warning = board && serialWarning({serial_conflict:board.conflict, alive:board.alive}, translate);
+    const target = board?.replacement;
     render(warning ? h(Fragment, null,
       h('strong', null, warning.label), ' · ', warning.detail,
-      h('button', {type:'button', onClick:() => options.refreshDevices()}, translate('刷新状态'))) : null, conflictHost);
+      h('button', {type:'button', onClick:() => options.refreshDevices()}, translate('刷新状态')))
+      : board && target && !board.degraded && options.managePorts() ? h(Fragment, null,
+        translate('串口已重连'), ' · ', target.ms, ' ms · ', translate('板号待核'),
+        h('button', {id:'b-view-reconnect', type:'button', onClick:() => viewReplacement(board, target)}, translate('查看新连接')))
+      : board?.reconnect && !board.degraded && options.managePorts() ? h(Fragment, null,
+        translate(board.reconnect), ' · ', translate('确认接线后，重新读取板号。'),
+        h('button', {id:'b-reidentify', type:'button', onClick:() => identifyAgain(board),
+          title:translate('点击「识别设备」后，工位通过串口登录，读取设备身份和系统信息。')}, translate('识别设备')))
+      : null, conflictHost);
     const busy = (action: Action) => !board || !!board.missing || !!board.degraded || pending.has(actionKey(action, board));
     render(h(Fragment, null,
       h('button', {id:'d-name', className:'nm', type:'button', title:'点击修改设备名称',
@@ -189,6 +222,8 @@ function bind(options: Options) {
     const {key, serial, connectionId} = view;
     heading = {key, serial, connectionId, missing:!board, degraded:board?.registry_degraded,
       conflict:connectionId && connectionId === board?.connection_id ? board.serial_conflict : undefined,
+      reconnect:connectionId && connectionId === board?.connection_id && options.managePorts() ? reconnection(board) : undefined,
+      replacement:options.managePorts() ? options.replacement(view) : undefined,
       label:board?.label || key, port:board?.dev || '', alive:!!board?.alive, silent:noSerialData(view, board)};
     paint();
   }
@@ -196,13 +231,18 @@ function bind(options: Options) {
   function updateBoard(view: View, board: Board | undefined, degraded = !!board?.registry_degraded) {
     if (!heading || !matchesHeading(view) || !options.isCurrent(view)) return;
     const missing = !board;
-    const matches = board && board.key === view.key && board.serial === view.serial && board.connection_id === view.connectionId;
+    const matches = board && board.key === view.key && (board.serial || '') === (view.serial || '') && board.connection_id === view.connectionId;
     const label = matches ? board.label || board.key : heading.label, alive = matches ? !!board.alive : heading.alive;
     const silent = !!matches && noSerialData(view, board);
     const conflict = matches ? board.serial_conflict : undefined;
+    const reconnect = matches && view.connectionId && options.managePorts() ? reconnection(board) : undefined;
+    const replacement = board && options.managePorts() ? options.replacement(view) : undefined;
     if (heading.label === label && heading.alive === alive && heading.degraded === degraded && heading.missing === missing
-      && heading.silent === silent && JSON.stringify(heading.conflict) === JSON.stringify(conflict)) return;
+      && heading.replacement?.connection === replacement?.connection && heading.replacement?.key === replacement?.key
+      && heading.silent === silent && heading.reconnect === reconnect && JSON.stringify(heading.conflict) === JSON.stringify(conflict)) return;
     heading.conflict = conflict;
+    heading.reconnect = reconnect;
+    heading.replacement = replacement;
     heading.silent = silent;
     heading.missing = missing;
     heading.degraded = degraded;

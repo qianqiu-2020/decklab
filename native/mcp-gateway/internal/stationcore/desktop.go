@@ -56,6 +56,7 @@ type desktopSession struct {
 	serialLink                            *desktopSerialLink
 	config                                object
 	stage, usbBoot                        string
+	initialUser                           *initialDesktop
 	worker                                *stationdesktop.Worker
 	streamDone                            chan struct{}
 	owner                                 object
@@ -698,6 +699,9 @@ func (d *desktopSession) quickConfig(r request, v view, saved object, stageOnly,
 	d.log("desktop-adb", "USB ADB · "+adb.Port+" · 登录阶段 "+stage)
 	if !stageOnly && c != nil && c["transport"] == "usb" && r.reservedDesktop() {
 		d.usbBoot = adb.BootID
+		if r.initialRun != "" && stage == "initial" {
+			d.initialUser.device = adb
+		}
 	}
 	return c, stage, nil
 }
@@ -775,6 +779,9 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	if r.reservedDesktop() {
 		d.id = text(r.data, "sid")
 		d.systemLogin = system
+		if r.initialRun != "" {
+			d.initialUser = &initialDesktop{run: r.initialRun}
+		}
 	}
 	d.mu.Lock()
 	if v.a != nil {
@@ -856,6 +863,14 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 					c[k] = value
 				}
 			}
+		}
+		if d.initialUser != nil {
+			if c == nil || stage != "initial" || d.initialUser.device.BootID == "" {
+				return nil, problem(409, "未找到可用的首次设置桌面")
+			}
+			// Constrain the disposable virtual monitor only. Do not edit
+			// the board's display settings or the saved desktop profile.
+			c["width"], c["height"], c["scale"] = 1280, 800, 1
 		}
 		d.stage = stage
 		if initial && stage != "usb-unavailable" && (c == nil || stage != "initial") {
@@ -979,6 +994,15 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	go func() {
 		select {
 		case <-worker.Done():
+			// Initial Setup normally ends the remote connection during
+			// handover. Retain only the pinned USB observation until the
+			// reserved close. Explicit close and shutdown still cancel.
+			if d.initialUser != nil && d.initialUser.submitting.Load() {
+				select {
+				case <-d.ctx.Done():
+				case <-time.After(75 * time.Second):
+				}
+			}
 		case <-d.ctx.Done():
 		}
 		d.close()
@@ -1017,6 +1041,9 @@ func (d *desktopSession) shot(ctx context.Context) (object, stationdesktop.Mode,
 func (d *desktopSession) capture(r request, v view) (object, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.initialUser != nil {
+		return nil, problem(409, "首次建号期间不提供远程画面")
+	}
 	if e := d.check(r, v); e != nil {
 		return nil, e
 	}
@@ -1047,7 +1074,7 @@ func (s *Station) previewDesktop(r request, v view) (object, error) {
 		return object{"state": "busy"}, nil
 	}
 	defer d.mu.Unlock()
-	if d.closed || d.worker == nil {
+	if d.closed || d.worker == nil || d.initialUser != nil {
 		return object{"state": "waiting"}, nil
 	}
 	if e := d.check(r, v); e != nil {

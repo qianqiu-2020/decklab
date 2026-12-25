@@ -89,3 +89,57 @@ func TestChannelSingleDispatch(t *testing.T) {
 		})
 	}
 }
+
+type pendingDialogue struct {
+	started chan struct{}
+	stopped chan struct{}
+}
+
+func (d *pendingDialogue) Read([]byte) (int, error) {
+	close(d.started)
+	<-d.stopped
+	return 0, io.EOF
+}
+func (d *pendingDialogue) StopInput() { close(d.stopped) }
+
+func TestChannelEndsWaitingDialogue(t *testing.T) {
+	for _, outcome := range []string{"disconnect", "exit", "invalid"} {
+		t.Run(outcome, func(t *testing.T) {
+			client, server := net.Pipe()
+			defer server.Close()
+			ch := &adbChannel{conn: client, id: "7"}
+			pending := &pendingDialogue{make(chan struct{}), make(chan struct{})}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := ch.Run(ctx, "test", pending, io.Discard, io.Discard)
+				done <- err
+			}()
+			if err := expectCommandService(server, "shell,v2,raw:test"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-pending.started:
+			case <-ctx.Done():
+				t.Fatal("no stdin reader")
+			}
+			switch outcome {
+			case "disconnect":
+				server.Close()
+			case "invalid":
+				_ = (frame{channel: stdoutChannel + 100, data: []byte("invalid")}).write(server)
+			case "exit":
+				_ = (frame{channel: exitChannel, data: []byte{0}}).write(server)
+			}
+			select {
+			case err := <-done:
+				if (err == nil) != (outcome == "exit") {
+					t.Fatal(outcome, err)
+				}
+			case <-ctx.Done():
+				t.Fatal("reader blocked on disconnected shell")
+			}
+		})
+	}
+}

@@ -23,7 +23,7 @@ func sameLink(run Object, link *stationcases.LoginSequence) bool {
 	if link == nil {
 		return !has(run, "plan_task_id")
 	}
-	return run["plan_task_id"] == link.Plan && integer(run["plan_step"]) == link.Step &&
+	return str(run, "initial_user_run_id") == link.InitialUserRunID && run["plan_task_id"] == link.Plan && integer(run["plan_step"]) == link.Step &&
 		str(run, "previous_run_id") == link.Previous && str(run, "session_handoff") == link.Handoff
 }
 
@@ -55,16 +55,24 @@ func (s *Service) loginOrigin(caller Caller, target Object, stage, revision, act
 		}
 	}
 	if caller.FromAgent || !stationcases.LoginStage(stage) || !planID.MatchString(q.Plan) || q.Step < 1 || q.Step > 32 ||
-		q.Release == nil && q.Handoff == "" && q.Previous == "" || q.Handoff != "" && (q.Step == 32 ||
+		q.Release == nil && q.Handoff == "" && q.Previous == "" && q.InitialUserRunID == "" || q.Handoff != "" && (q.Step == 32 ||
 		q.Handoff != stationcases.LoginHandoff(action, "team-login") && q.Handoff != stationcases.LoginHandoff(action, "team-login-desktop")) {
 		return nil, invalid
 	}
+	first := &loginOrigin{}
+	if q.InitialUserRunID != "" {
+		var err error
+		first, err = s.initialOriginLocked(target, q.InitialUserRunID, revision)
+		if err != nil || q.Release != nil && q.Release.Boot != "" && q.Release.Boot != first.boot {
+			return nil, invalid
+		}
+	}
 	if q.Previous == "" {
-		return &loginOrigin{}, nil
+		return first, nil
 	}
 	prev, e := s.readLocked(q.Previous, caller.Principal, str(target, "serial"))
 	if e != nil || q.Step < 2 || prev["principal"] != caller.Principal || !maps.Equal(obj(prev, "board"), target) ||
-		prev["plan_task_id"] != q.Plan || integer(prev["plan_step"]) != q.Step-1 || !stationcases.LoginStage(str(prev, "stage")) ||
+		str(prev, "initial_user_run_id") != q.InitialUserRunID || prev["plan_task_id"] != q.Plan || integer(prev["plan_step"]) != q.Step-1 || !stationcases.LoginStage(str(prev, "stage")) ||
 		prev["account_binding"] != digest([]byte(q.Previous+revision)) || prev["state"] != "completed" ||
 		!passedLoginStep(prev) || prev["error"] != nil || prev["session_handoff_confirmed"] != true ||
 		prev["desktop_cleanup_confirmed"] != true || prev["lease_released"] != true {
@@ -83,6 +91,10 @@ func (s *Service) loginOrigin(caller Caller, target Object, stage, revision, act
 	}
 	login := obj(prev, "login")
 	o := &loginOrigin{boot: str(login, "boot_id"), uid: str(prev, "handoff_uid")}
+	if q.InitialUserRunID != "" && (o.boot != first.boot || o.uid != first.uid || prev["desktop_transport"] != "usb" ||
+		!stationcases.MatchingVisualRelease(str(target, "serial"), obj(prev, "lease"), obj(prev, "released_lease"))) {
+		return nil, invalid
+	}
 	if !bootPattern.MatchString(o.boot) || o.uid == "" || login["executor"] != "GNOME" || login["desktop_cleanup_confirmed"] != true {
 		return nil, invalid
 	}
@@ -136,6 +148,48 @@ func (l *loginRun) checkOrigin(boot, uid string, states sessions) error {
 	return nil
 }
 
+// GNOME can report a running session before XSettings can respond to
+// QueryEndSession. Probe its existing user bus without activating a service.
+// The animation preference and unrelated pending portal jobs do not tell
+// us whether logout is inhibited. Ask the session manager directly.
+const logoutReady = `set -eu
+systemctl --user is-active --quiet graphical-session.target || exit 0
+jobs=$(systemctl --user list-jobs --no-legend --no-pager)
+case "$jobs" in *org.gnome.SettingsDaemon.XSettings.service*) exit 0;; esac
+bus() { busctl --user --auto-start=no --timeout=2s "$@"; }
+xs=org.gnome.SettingsDaemon.XSettings
+owner=$(bus call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s "$xs")
+case "$owner" in
+ "b true") bus get-property "$xs" /org/gtk/Settings org.gtk.Settings EnableAnimations >/dev/null 2>&1 || exit 0;;
+ "b false") ;;
+ *) exit 1;;
+esac
+session() { bus call org.gnome.SessionManager /org/gnome/SessionManager org.gnome.SessionManager "$@"; }
+case "$(session IsInhibited u 1)" in
+ "b false") session IsSessionRunning;;
+ "b true") echo inhibited;;
+ *) exit 1;;
+esac`
+
+func (l *loginRun) waitLogoutReady() error {
+	return l.wait(15, "GNOME 桌面尚未就绪，未发起注销，请核对原会话", func() (bool, error) {
+		v, err := l.userShell("sh -c "+stationshell.Quote(logoutReady), "gnome-handoff-ready")
+		if err != nil {
+			return false, err
+		}
+		switch strings.TrimSpace(v) {
+		case "b true":
+			return true, nil
+		case "", "b false":
+			return false, nil
+		case "inhibited":
+			return false, problem(409, "有应用正在阻止注销，请在原桌面核对")
+		default:
+			return false, problem(409, "无法确认 GNOME 桌面状态，未发起注销")
+		}
+	})
+}
+
 // Issue one bounded command through the existing lease and task journal.
 // Check identity again inside that command. Never force logout or address
 // a whole user, seat or machine.
@@ -152,6 +206,14 @@ func (l *loginRun) transition(action string) error {
 	}
 	if e := l.current("no"); e != nil {
 		return e
+	}
+	if action == "logout" && l.initialUser {
+		if err := l.waitLogoutReady(); err != nil {
+			return err
+		}
+		if err := l.current("no"); err != nil {
+			return err
+		}
 	}
 	guard := l.guard(l.user) + "test \"$uid\" = " + stationshell.Quote(l.uid) + `
 test "$(loginctl show-session "$sid" -p User --value)" = "$uid"
@@ -178,6 +240,14 @@ runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDR
 	if _, err := l.backend.command(l.ctx, guard+cmd, "gnome-handoff-"+action); err != nil {
 		return err
 	}
+	// A USB handover helper can remain in the retiring GNOME session
+	// while this RDP connection is open. Release only our connection after
+	// the logout command, keeping the lease for the independent checks.
+	if action == "logout" && l.initialUser {
+		if err := l.close(); err != nil {
+			return err
+		}
+	}
 	err := l.wait(30, "未确认原会话已锁定或退出", func() (bool, error) {
 		if action == "lock" {
 			id, e := l.active("yes")
@@ -195,6 +265,9 @@ runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDR
 func (w *execution) handoff() error {
 	action := str(w.record, "session_handoff")
 	if action == "" {
+		if has(w.record, "initial_user_run_id") {
+			return w.finishInitialGroup()
+		}
 		return nil
 	}
 	l := w.login

@@ -3,9 +3,14 @@
 package stationvisual
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"maps"
 	"net/http"
 	"strconv"
@@ -17,15 +22,31 @@ import (
 	"decklab/mcp-gateway/internal/stationcases"
 )
 
-const sequenceBoot = "00000000-0000-0000-0000-000000000000"
+const sequenceBoot = setupBoot
 
 // Keep the board's login state across independent worker lifetimes. Closing
 // the RDP connection must not implicitly lock or destroy a login session.
 type testDesktop struct {
 	*simulation
-	desktop, fault string
-	locks, logouts int
-	reject         bool
+	desktop, fault                string
+	dialog                        bool
+	focusChecks                   int
+	action                        byte
+	generation                    int
+	locks, logouts                int
+	readiness                     int
+	pendingExit, closing          bool
+	closeCalls, checkedAfterClose int
+	reject                        bool
+}
+
+func (b *testDesktop) acceptLogout() {
+	if strings.HasPrefix(b.fault, "initial-close-") {
+		b.pendingExit = true
+		return
+	}
+	b.generation++
+	b.desktop = ""
 }
 
 func (b *testDesktop) bind(ctx context.Context) (*Backend, error) {
@@ -42,6 +63,19 @@ func (b *testDesktop) request(ctx context.Context, path string, data Object, pos
 		data = maps.Clone(data)
 		data["text"] = b.secret
 	}
+	if path == "/api/desktop/reserved-close" {
+		b.closeCalls++
+		if b.pendingExit {
+			b.pendingExit, b.closing = false, true
+			if b.fault == "initial-close-lost" {
+				return nil, problem(503, "close result unknown")
+			}
+			if b.fault != "initial-close-delayed" && b.fault != "initial-close-replaced" {
+				b.desktop = ""
+				b.generation++
+			}
+		}
+	}
 	out, e := b.simulation.request(ctx, path, data, post)
 	if e != nil {
 		return nil, e
@@ -50,10 +84,31 @@ func (b *testDesktop) request(ctx context.Context, path string, data Object, pos
 		s["connection_id"], s["provider"], s["transport"], s["boot_id"], s["auto_usb"] = "current", "rdp", "usb", sequenceBoot, true
 	}
 	if path == "/api/desktop/reserved-open" {
+		b.dialog = false
 		b.inputs = 0
 	}
-	if path == "/api/desktop/reserved-input" && b.inputs == 3 && !b.reject {
-		b.desktop = "no"
+	if path == "/api/desktop/reserved-input" && !b.reject {
+		switch {
+		case b.inputs == 3, b.action == 'U' && b.inputs == 7:
+			b.desktop = "no"
+		case b.action == 'U' && b.inputs == 4:
+			b.desktop = "yes"
+		case b.action == 'O' && b.inputs == 5:
+			b.acceptLogout()
+		}
+	}
+	if path == "/api/desktop/reserved-frame" && b.dialog {
+		// Reproduce overview animation and a late focus transition. A
+		// fresh frame and even a new countdown alone cannot confirm either.
+		var buf bytes.Buffer
+		image := logoutPicture(b.inputs == 3 || b.focusChecks < 3, b.focusChecks >= 1)
+		if b.inputs == 4 {
+			for x := 96; x < 115; x++ {
+				image.SetGray(x, 54, color.Gray{Y: 200})
+			}
+		}
+		_ = png.Encode(&buf, image)
+		out["png_base64"] = base64.StdEncoding.EncodeToString(buf.Bytes())
 	}
 	if path != "/api/task-start" {
 		return out, nil
@@ -65,6 +120,18 @@ func (b *testDesktop) request(ctx context.Context, path string, data Object, pos
 	case strings.Contains(cmd, stationcases.ReadCaseEnvironment):
 		receipt["stdout"] = "debian\ngnome\nSpacemit K3\npresent\n"
 	case strings.Contains(cmd, "ListCachedUsers"):
+		if b.pendingExit {
+			// The USB handover is part of this session until the RDP link closes.
+			// Fail immediately rather than leaving a broken test polling for 30 s.
+			return nil, problem(409, "handover still attached")
+		}
+		if b.closing {
+			b.closing = false
+			b.checkedAfterClose++
+			if b.fault == "initial-close-read-failed" {
+				receipt["exit_code"] = 1
+			}
+		}
 		const greeter = "Id=g1\nClass=greeter\nName=greeter\nUser=120\nType=wayland\nActive=yes\nRemote=yes\nLockedHint=no\n"
 		s := sequenceBoot + "\n1001\n" + `{"data":[["/org/freedesktop/Accounts/User1001"]]}` + "\n"
 		if b.desktop != "no" {
@@ -73,8 +140,8 @@ func (b *testDesktop) request(ctx context.Context, path string, data Object, pos
 		if b.desktop != "" {
 			s += "Id=g2\nClass=user\nUser=1001\nName=demo\nLockedHint=" + b.desktop + "\nType=wayland\nActive=yes\nRemote=yes\n"
 		}
-		if b.logouts > 0 && b.fault != "reused" {
-			s = strings.Replace(s, "Id=g2", "Id=g3", 1)
+		if b.generation > 0 && b.fault != "reused" {
+			s = strings.Replace(s, "Id=g2", fmt.Sprintf("Id=g%d", b.generation+2), 1)
 		}
 		if b.locks > 0 {
 			switch b.fault {
@@ -90,13 +157,53 @@ func (b *testDesktop) request(ctx context.Context, path string, data Object, pos
 				s = strings.ReplaceAll(s, "Type=wayland\n", "")
 			}
 		}
+		if b.checkedAfterClose > 0 {
+			switch b.fault {
+			case "initial-close-delayed":
+				// Still visible on the first independent poll after closing.
+				b.desktop = ""
+			case "initial-close-replaced":
+				s = strings.ReplaceAll(s, "Remote=yes", "Remote=no")
+			}
+		}
 		receipt["stdout"] = s
 	case strings.Contains(cmd, "--after-cursor"):
 		receipt["stdout"] = `{"__CURSOR":"c2","MESSAGE":"pam_unix(gdm-password:auth): authentication failure user=demo"}`
 	case strings.Contains(cmd, "SYSLOG_IDENTIFIER"):
 		receipt["stdout"] = `{"__CURSOR":"c1"}`
+	case strings.Contains(cmd, "IsInhibited"):
+		if !strings.HasPrefix(b.fault, "initial-") || !strings.Contains(cmd, "--auto-start=no") || !strings.Contains(cmd, sequenceBoot) || !strings.Contains(cmd, "EnableAnimations") || b.desktop != "no" {
+			return nil, problem(409, "unexpected readiness probe")
+		}
+		b.readiness++
+		switch b.fault {
+		case "initial-starting":
+			if b.readiness == 1 {
+				receipt["stdout"] = ""
+			}
+		case "initial-inhibited":
+			receipt["stdout"] = "inhibited"
+		case "initial-malformed":
+			receipt["stdout"] = "b true\nb false"
+		case "initial-relocked":
+			b.desktop = "yes"
+		case "initial-probe-error":
+			receipt["exit_code"] = 1
+		}
+	case b.action == 'O' && strings.Contains(cmd, "gnome-session-quit") && !strings.Contains(cmd, "--no-prompt"):
+		// The interactive case confirms its own logout with Tab and Return.
+		b.dialog = true
+	case strings.Contains(cmd, "Atspi") && b.dialog:
+		b.focusChecks++
+		if b.fault == "initial-focus-error" && b.inputs == 4 {
+			receipt["exit_code"] = 1
+		} else if b.inputs == 3 {
+			receipt["stdout"] = cancelFocused
+		} else {
+			receipt["stdout"] = logoutFocused
+		}
 	case strings.Contains(cmd, "loginctl lock-session") || strings.Contains(cmd, "gnome-session-quit"):
-		if b.desktop != "no" || !strings.Contains(cmd, sequenceBoot) || !strings.Contains(cmd, "g2") || !strings.Contains(cmd, "1001") ||
+		if b.desktop != "no" || !strings.Contains(cmd, sequenceBoot) || !strings.Contains(cmd, fmt.Sprintf("g%d", b.generation+2)) || !strings.Contains(cmd, "1001") ||
 			!strings.Contains(cmd, "-p Remote") || strings.Contains(cmd, "--force") {
 			return nil, problem(409, "identity not pinned")
 		}
@@ -111,7 +218,7 @@ func (b *testDesktop) request(ctx context.Context, path string, data Object, pos
 				return nil, problem(409, "unsafe logout")
 			}
 			b.logouts++
-			b.desktop = ""
+			b.acceptLogout()
 		}
 	}
 	return out, nil
@@ -146,11 +253,57 @@ func captureLocalCheck(ctx context.Context, d *stationagent.DesktopTurn, chats *
 	return e
 }
 
+const (
+	cancelFocused = "1 42 63 60 20\n0 110 63 60 20\n"
+	logoutFocused = "0 42 63 60 20\n1 110 63 60 20\n"
+)
+
+func logoutPicture(cancel, visible bool) *image.Gray {
+	pic := image.NewGray(image.Rect(0, 0, 212, 118))
+	for i := range pic.Pix {
+		pic.Pix[i] = 66
+	}
+	if visible {
+		left := 110
+		if cancel {
+			left = 42
+		}
+		for x := left; x < left+60; x++ {
+			for _, y := range []int{63, 64, 81, 82} {
+				pic.SetGray(x, y, color.Gray{Y: 174})
+			}
+		}
+	}
+	return pic
+}
+
 func TestPlanSessionHandoff(t *testing.T) {
 	for _, tc := range []struct {
 		name, steps, want string
 		locks, logouts    int
 	}{
+		{"initial-login", "L", "completed", 0, 1},
+		{"initial-login-suite", "RLUO", "completed", 0, 3},
+		{"initial-focus-error", "O", "failed", 0, 0},
+		{"initial-close-login", "RLUO", "completed", 0, 3},
+		{"initial-close-desktop", "DD", "completed", 1, 1},
+		{"initial-close-lost", "L", "interrupted", 0, 1},
+		{"initial-close-delayed", "L", "completed", 0, 1},
+		{"initial-close-replaced", "L", "interrupted", 0, 1},
+		{"initial-close-read-failed", "L", "interrupted", 0, 1},
+		{"initial-desktop-suite", strings.Repeat("D", 14), "completed", 13, 1},
+		{"initial-starting", "D", "completed", 0, 1},
+		{"initial-inhibited", "L", "failed", 0, 0},
+		{"initial-malformed", "L", "failed", 0, 0},
+		{"initial-relocked", "D", "failed", 0, 0},
+		{"initial-probe-error", "D", "failed", 0, 0},
+		{"initial-desktop", "DDD", "completed", 2, 1},
+		{"initial-locked", "D", "failed", 0, 0},
+		{"initial-active", "D", "failed", 0, 0},
+		{"initial-old", "D", "blocked", 0, 0},
+		{"initial-missing", "D", "blocked", 0, 0},
+		{"initial-return", "D", "interrupted", 0, 1},
+		{"initial-reply", "D", "completed", 0, 1},
 		{"sign-in-desktop", "LDDD", "completed", 3, 0},
 		{"local-desktop", "ABC", "completed", 2, 0},
 		{"team-local-team", "DAD", "completed", 2, 0},
@@ -180,10 +333,15 @@ func TestPlanSessionHandoff(t *testing.T) {
 				{"id": "DESK-B", "title": "打开编辑器", "session": "desktop", "desktop": "interact", "steps": "查看编辑器", "assertion": "编辑器可见"},
 				{"id": "DESK-C", "title": "输入样例", "session": "desktop", "desktop": "interact", "steps": "输入公开样例", "assertion": "可以看到样例", "required_inputs": []any{"type_desktop_text"}},
 			}
-			s := fixture(t, append([]Object{signin, reject}, local...)...)
+			unlock := Object{"id": "GUI-03", "session": "login", "desktop": "interact", "title": "解锁", "steps": "锁屏再解锁", "assertion": "恢复桌面", "login_action": "lock-unlock"}
+			relogin := Object{"id": "GUI-04", "session": "login", "desktop": "interact", "title": "重新登录", "steps": "注销再登录", "assertion": "新桌面", "login_action": "logout-login"}
+			s := fixture(t, append([]Object{signin, reject, unlock, relogin}, local...)...)
 			b := &testDesktop{simulation: simulate(t), fault: tc.name}
-			if tc.name == "existing" {
+			if tc.name == "existing" || tc.name == "initial-locked" {
 				b.desktop = "yes"
+			}
+			if tc.name == "initial-active" {
+				b.desktop = "no"
 			}
 			account, err := s.Account("example-board", true, Object{"action": "save", "username": "demo", "password": b.secret, "allow_mcp": true})
 			if err != nil {
@@ -207,8 +365,13 @@ func TestPlanSessionHandoff(t *testing.T) {
 				pre, cmd, expect, stage := "已登录", "观察桌面", "桌面可见", "team-login-desktop"
 				if kind != 'D' {
 					profile := signin
-					if kind == 'R' {
+					switch kind {
+					case 'R':
 						profile = reject
+					case 'U':
+						profile = unlock
+					case 'O':
+						profile = relogin
 					}
 					pre, cmd, expect, stage = "DeckLab "+str(profile, "id")+" · 登录", str(profile, "steps"), str(profile, "assertion"), "team-login"
 				}
@@ -218,6 +381,19 @@ func TestPlanSessionHandoff(t *testing.T) {
 					"execution_mode": "ai_visual", "personal": true, "target": "desktop", "review_status": 2, "reviewed": true, "automated": true,
 					"runnable": true, "desktop_access": "allowed", "desktop_usb_available": true, "visual_sha256": hash}}
 				plan.Steps = append(plan.Steps, stationapi.CaseStep{Kind: "visual", CaseID: fmt.Sprintf("TX-%d", id), CaseCode: code, Stage: stage, VisualSHA: hash, Catalog: str(cat, "revision"), DesktopTransport: "usb"})
+			}
+			var firstID string
+			if strings.HasPrefix(tc.name, "initial-") {
+				cat["initial_user_supported"] = tc.name != "initial-old"
+				firstID = uid()
+				f := simulate(t)
+				f.secret = b.secret
+				runInitialFixture(t, s, f, Object{"run_id": firstID, "stage": "initial-user",
+					"connection_id": "current", "revision": cat["revision"], "login_account_revision": account["revision"],
+					"desktop_transport": "usb", "boot_id": setupBoot}, "")
+				for i := range plan.Steps {
+					plan.Steps[i].InitialUserRunID = firstID
+				}
 			}
 			board := stationapi.Attachment{Key: "demo", Serial: "example-board", Connection: "current"}
 			var runs []Object
@@ -238,7 +414,17 @@ func TestPlanSessionHandoff(t *testing.T) {
 				case "/api/visual-case-catalog":
 					send(cat)
 				case "/api/visual-login-account":
-					send(Object{"revision": account["revision"], "can_start_login": tc.name != "denied"})
+					out := Object{"revision": account["revision"], "can_start_login": tc.name != "denied"}
+					if firstID != "" {
+						if r.URL.Query().Get("initial_user_run_id") != firstID {
+							t.Fatal("missing origin")
+						}
+						if tc.name != "initial-missing" {
+							out["initial_user_run_id"] = firstID
+							out["initial_user_boot_id"] = setupBoot
+						}
+					}
+					send(out)
 				case "/api/team-test-cases":
 					send(cases[r.URL.Query().Get("id")])
 				case "/api/visual-case-run":
@@ -253,10 +439,12 @@ func TestPlanSessionHandoff(t *testing.T) {
 					}
 					posts++
 					link, ok := stationcases.PlanLogin(r.Context())
-					if !ok || link.Step != posts || posts > 1 && link.Previous != runs[posts-2]["run_id"] {
+					if !ok || link.InitialUserRunID != firstID || link.Step != posts || posts > 1 && link.Previous != runs[posts-2]["run_id"] {
 						t.Fatal("missing trusted context")
 					}
-					b.reject = tc.steps[posts-1] == 'R'
+					b.proof = Object{"id": uid(), "generation": posts + 1, "token": uid()}
+					b.action = tc.steps[posts-1]
+					b.reject = b.action == 'R'
 					var req Object
 					if e := json.NewDecoder(r.Body).Decode(&req); e != nil || has(req, "session_handoff") {
 						t.Fatal("invalid public request")
@@ -282,10 +470,13 @@ func TestPlanSessionHandoff(t *testing.T) {
 					if _, e := s.StartWithTeam(req, Caller{Principal: b.actor, CaseMaintainer: true}, testBoard(), nil, nil, load); e == nil {
 						t.Fatal("unlinked duplicate accepted")
 					}
-					if tc.name == "lost-reply" && posts == 1 {
+					if (tc.name == "lost-reply" || tc.name == "initial-reply") && posts == 1 {
 						w.WriteHeader(503)
 						send(Object{})
 						return
+					}
+					if tc.name == "initial-return" {
+						obj(run, "released_lease")["generation"] = posts
 					}
 					if tc.name == "disagree" {
 						run["session_handoff_confirmed"] = false
@@ -318,8 +509,39 @@ func TestPlanSessionHandoff(t *testing.T) {
 				}
 				t.FailNow()
 			}
-			if tc.name == "existing" && b.opens != 0 || tc.name == "unknown" && b.released || tc.name == "lost-reply" && reads != 1 {
+			if (tc.name == "existing" || tc.name == "initial-active" || tc.name == "initial-locked") && b.opens != 0 || tc.name == "unknown" && b.released || (tc.name == "lost-reply" || tc.name == "initial-reply") && reads != 1 {
 				t.Fatal("unsafe lifecycle")
+			}
+			if tc.name == "initial-focus-error" && (b.inputs != 4 || b.opens != 1 || b.focusChecks != 3) {
+				t.Fatal("an unconfirmed dialog must stop before Return", b.inputs, b.focusChecks)
+			}
+			if tc.name == "initial-login-suite" && b.focusChecks != 4 {
+				t.Fatal("used animation or timer as a focus change", b.focusChecks)
+			}
+			if strings.HasPrefix(tc.name, "initial-close-") {
+				expected := tc.logouts
+				if tc.name == "initial-close-login" {
+					expected++ // Interactive logout before a second login.
+				}
+				if tc.name == "initial-close-lost" {
+					expected = 0
+				}
+				if b.closeCalls != b.opens || b.checkedAfterClose != expected {
+					t.Fatal("unexpected close/verification count", b.opens, b.closeCalls, b.checkedAfterClose)
+				}
+				if tc.want == "interrupted" && (len(runs) != 1 || runs[0]["lease_released"] == true ||
+					runs[0]["desktop_cleanup_confirmed"] != (tc.name != "initial-close-lost") ||
+					stationcases.VerifiedInitialExit(obj(runs[0], "initial_user_desktop_exit"))) {
+					t.Fatal("an uncertain close or empty check must not permit continuation")
+				}
+			}
+			if tc.name == "initial-starting" && b.readiness != 2 || firstID == "" && b.readiness != 0 {
+				t.Fatal("unexpected number of readiness checks", b.readiness)
+			}
+			if b.readiness != 0 && b.logouts == 0 {
+				if len(runs) != 1 || stationcases.VerifiedInitialExit(obj(runs[0], "initial_user_desktop_exit")) {
+					t.Fatal("cannot confirm logout without a safe handoff")
+				}
 			}
 			if tc.name == "missing-input" {
 				if posts != 2 || len(runs) != 2 || rows(runs[1]["results"])[1]["verdict"] != "INCONCLUSIVE" || runs[1]["session_handoff_confirmed"] != false || runs[1]["desktop_cleanup_confirmed"] != true || runs[1]["lease_released"] != true {
@@ -333,8 +555,29 @@ func TestPlanSessionHandoff(t *testing.T) {
 				t.Fatal("missing run")
 			}
 			report := rows(final["report"])
+			generation := 2
 			for i, r := range runs {
+				saved, err := client.Visual(t.Context(), "get_visual_case_run", Object{"run_id": r["run_id"]})
+				if err != nil || saved["run_id"] != r["run_id"] || saved["plan_task_id"] != r["plan_task_id"] ||
+					integer(saved["plan_step"]) != i+1 || str(saved, "initial_user_run_id") != firstID ||
+					integer(obj(saved, "lease")["generation"]) != i+2 ||
+					firstID != "" && !stationcases.MatchingVisualRelease("example-board", obj(saved, "lease"), obj(saved, "released_lease")) ||
+					i > 0 && obj(saved, "lease")["id"] == obj(runs[i-1], "lease")["id"] ||
+					has(saved, "previous_run_id") != (i > 0) || i > 0 && saved["previous_run_id"] != runs[i-1]["run_id"] ||
+					has(saved, "initial_user_desktop_exit") != (firstID != "" && i == len(runs)-1) ||
+					!maps.Equal(obj(saved, "initial_user_desktop_exit"), obj(r, "initial_user_desktop_exit")) {
+					t.Fatal("incomplete archived handoff", i, err)
+				}
 				h := str(review.Items[i], "session_handoff")
+				for _, part := range []Object{r, review.Items[i], report[i]} {
+					if str(part, "initial_user_run_id") != firstID || has(part, "initial_user_run_id") != (firstID != "") {
+						t.Fatal("incorrect initial user binding")
+					}
+				}
+				wantExit := firstID != "" && i == len(runs)-1
+				if has(r, "initial_user_desktop_exit") != wantExit || wantExit != stationcases.VerifiedInitialExit(obj(r, "initial_user_desktop_exit")) {
+					t.Fatal("wrong terminal cleanup")
+				}
 				if r["stage"] == "login-desktop" {
 					if !passedLoginStep(r) || review.Items[i]["case_id"] != r["case_id"] || report[i]["case_id"] != r["case_id"] ||
 						obj(r, "desktop_connection")["transport"] != "usb" || report[i]["login_session"] != "g2" {
@@ -358,10 +601,13 @@ func TestPlanSessionHandoff(t *testing.T) {
 					t.Fatal("inconsistent handoff", i)
 				}
 				login := obj(r, "login")
-				wantSession := "g2"
 				if i > 0 && runs[i-1]["session_handoff"] == "logout" {
-					wantSession = "g3"
+					generation++
 				}
+				if tc.steps[i] == 'O' {
+					generation++
+				}
+				wantSession := fmt.Sprintf("g%d", generation)
 				if tc.steps[i] == 'R' {
 					if h != "verify-empty" || has(login, "desktop_handoff") {
 						t.Fatal("wrong password created a session")

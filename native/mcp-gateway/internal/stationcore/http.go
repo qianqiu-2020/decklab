@@ -32,6 +32,7 @@ type request struct {
 	principal                                     *principal
 	path, actor, client, connection               string
 	maintainerScope                               string
+	initialRun                                    string
 	caseMember                                    bool
 	caseSerial                                    string
 	generation                                    int64
@@ -190,6 +191,9 @@ func parseRequest(r *http.Request) (request, error) {
 	}
 	req.flashMaintainer = r.Header.Get("X-DeckLab-Flash-Maintainer") == "1"
 	req.desktopMaintainer = r.Header.Get("X-DeckLab-Desktop-Maintainer") == "1"
+	if req.reservedDesktop() {
+		req.initialRun = r.Header.Get("X-DeckLab-Initial-User")
+	}
 	req.maintainLabel = r.Header.Get("X-DeckLab-Device-Maintainer") == "1"
 	req.allFlash = req.flashMaintainer && !req.maintainLabel && req.connection == "" && r.Header.Get("X-DeckLab-Flash-All") == "1"
 	req.scoped = r.Header.Get("X-DeckLab-Owner") == "0"

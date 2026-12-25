@@ -92,7 +92,11 @@ func (a *adbChannel) Run(ctx context.Context, script string, input io.Reader, ou
 	if conn.SetDeadline(time.Now().Add(setupTimeout)) != nil || smartRequest(conn, "shell,v2,raw:"+script) != nil || conn.SetDeadline(time.Time{}) != nil {
 		return -1, ErrDispatch
 	}
-	// Inputs are verified local files. Do not block stdout while feeding stdin.
+	// A request/response reader may be waiting for the next event from
+	// stdout. Wake it before joining the pump on *every* transport exit.
+	// Ordinary uploads have no callbacks or additional ownership here.
+	dialogue, interactive := input.(interface{ StopInput() })
+	var stopped atomic.Bool
 	var failed atomic.Bool
 	done := make(chan struct{})
 	go func() {
@@ -114,11 +118,21 @@ func (a *adbChannel) Run(ctx context.Context, script string, input io.Reader, ou
 				}
 			}
 		}
-		if (frame{channel: closeStdin}).write(conn) != nil && input != nil {
+		if (frame{channel: closeStdin}).write(conn) != nil && input != nil && !(interactive && stopped.Load()) {
 			failed.Store(true)
 		}
 	}()
-	defer func() { conn.Close(); <-done }()
+	finish := func() {
+		if stopped.Swap(true) {
+			return
+		}
+		if interactive {
+			dialogue.StopInput()
+		}
+		conn.Close()
+		<-done
+	}
+	defer finish()
 	for {
 		f, err := readFrame(conn)
 		if err != nil {
@@ -139,8 +153,7 @@ func (a *adbChannel) Run(ctx context.Context, script string, input io.Reader, ou
 			if len(f.data) != 1 {
 				return -1, ErrDispatch
 			}
-			conn.Close()
-			<-done
+			finish()
 			if failed.Load() {
 				return -1, ErrDispatch
 			}

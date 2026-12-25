@@ -15,6 +15,13 @@ const directory={id:'directory-fixture',name:'Debian-custom.directory',size:2000
 const controllerArchive={id:'archive-fixture',name:'Debian-local.tar.gz',size:3000,sha256:'e'.repeat(64),state:'ready'};
 const requests=[],downloads=[],edits=[],previews=[],errors=[],shortcutTasks=[];let staged=Buffer.alloc(0), scopedTargetOffline=false, shortcutTest=false;
 let delayNextWorkspaceRead=false, releaseWorkspaceRead;
+const workspaceReads=[];
+const extensionless = [
+ {name:'build.1/README',size:68}, {name:'SHA256SUMS',size:150}, {name:'.config',size:0},
+ {name:'raw',size:128}, {name:'legacy',size:5}, {name:'overflow',size:1048577},
+ {name:'outdated',size:20},
+];
+const readme='说明\n<em id="raw-text">image</em>\n';
 let nativeShortcut=false, nativeControl, releaseNativeCapabilities;
 const nativeLookups=[];
 let cancelCount=0, cancelPhase='running', releaseCancel;
@@ -47,13 +54,20 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
  if(url.pathname==='/api/image-prepare')return json({task:prepared(p.id===osImage.id?osImage:p.id===firmware.id?firmware:directory)});
  if(url.pathname==='/api/image-workspace'){
   if(p.action==='directories')return json({ok:true,directory:p.directory,parent:'/data',directories:p.directory==='/data/simulated'?[{name:'manual-directory',path:'/data/simulated/manual-directory'}]:[],archives:p.directory==='/data/simulated'?[{name:controllerArchive.name,path:'/data/simulated/'+controllerArchive.name}]:[]});
-  if(p.action==='list')return json({ok:true,directory:'/data/simulated/debian-work',revision:'fixture-revision',editable:true,files:[{name:'partition_universal.json',size:200},{name:'rootfs.ext4',size:12000000000},{name:'factory/FSBL.bin',size:420326}]});
+  if(p.action==='list')return json({ok:true,directory:'/data/simulated/debian-work',revision:'fixture-revision',editable:true,files:[{name:'partition_universal.json',size:200},{name:'rootfs.ext4',size:12000000000},{name:'factory/FSBL.bin',size:420326},...extensionless]});
   if(p.action==='read'){
+   workspaceReads.push(p);
    if(delayNextWorkspaceRead){
     delayNextWorkspaceRead=false;
     releaseWorkspaceRead=()=>{res.setHeader('X-Fixture-Read','stale');json({ok:true,text:'{"format":"gpt","partitions":[{"name":"rootfs","offset":"88M"}]}'});};
     return;
    }
+   if(p.path==='build.1/README')return json({ok:true,text:readme});
+   if(p.path==='SHA256SUMS')return json({ok:true,text:'a'.repeat(64)+'  README\n'});
+   if(p.path==='.config')return json({ok:true,text:''});
+   if(p.path==='raw'){res.statusCode=415;return json({error:'文件不是可预览的 UTF-8 文本'});}
+   if(p.path==='legacy')return json({ok:true,text:'\x7fELF\0'});
+   if(p.path==='outdated'){res.statusCode=409;return json({error:'目录已变化，请刷新文件列表后重试'});}
    return json({ok:true,text:'{"format":"gpt","partitions":[{"name":"rootfs","offset":"1M"}]}'});
   }
   if(p.action==='save'){
@@ -171,6 +185,42 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
   await wait('!!window.fixtureWorkspace');
   await evaluate(`window.fixtureWorkspace.open(${JSON.stringify(osImage)})`);
   await wait('$("iw-files").textContent.includes("partition_universal.json")');
+  const chooseFile=path=>evaluate('[...$("iw-files").querySelectorAll("button")].find(b=>b.title==='+JSON.stringify(path)+').click()');
+  assert.deepEqual(workspaceReads,[]);
+  await chooseFile('build.1/README');
+  assert.equal(await evaluate('$("iw-binary").hidden'),true,'extensionless names are not evidence of binary content');
+  await wait('!$("iw-code").hidden && !$("iw-save").disabled');
+  assert.deepEqual(workspaceReads,[{action:'read',id:osImage.id,path:'build.1/README',revision:'fixture-revision'}]);
+  assert.equal(await evaluate('ace.edit("iw-code").getValue()'),readme);
+  assert.equal(await evaluate('ace.edit("iw-code").session.getMode().$id'),'ace/mode/text');
+  assert.equal(await evaluate('!!$("raw-text")'),false);
+  await shot('plain-text');
+  await chooseFile('outdated');
+  await wait('$("iw-status").textContent.includes("目录已变化") && $("iw-save").hidden');
+  for(const name of ['raw','legacy']){
+    await chooseFile(name);
+    await wait('!$("iw-binary").hidden && $("iw-save").hidden && $("iw-code").hidden');
+    assert.ok(await evaluate('!$("iw-replace").disabled && !$("iw-status").textContent.includes("目录已变化")'));
+  }
+  const count=workspaceReads.length;
+  await chooseFile('overflow');
+  await wait('$("iw-editor").innerText.includes("1 MiB") && $("iw-save").hidden');
+  await chooseFile('factory/FSBL.bin');
+  assert.equal(workspaceReads.length,count,'no request for oversized or known binary files');
+  await chooseFile('.config');
+  await wait('!$("iw-code").hidden && !$("iw-save").disabled && ace.edit("iw-code").getValue()===""');
+  delayNextWorkspaceRead=true;
+  await chooseFile('build.1/README');
+  for(let n=0;n<50&&!releaseWorkspaceRead;n++)await delay(20);
+  assert.ok(releaseWorkspaceRead);
+  await chooseFile('SHA256SUMS');
+  await wait('!$("iw-code").hidden && ace.edit("iw-code").getValue().endsWith("  README\\n")');
+  releaseWorkspaceRead();releaseWorkspaceRead=null;
+  const timeout=setTimeout(()=>onStaleReadFinished(false),3000);
+  try {assert.equal(await staleReadFinished,true,'the older read must reach Chromium');}
+  finally {clearTimeout(timeout);}
+  assert.ok(await evaluate('$("iw-name").textContent==="SHA256SUMS" && ace.edit("iw-code").getValue().endsWith("  README\\n")'));
+  assert.deepEqual(edits,[]);
   delayNextWorkspaceRead=true;
   await evaluate('document.querySelector(\'#iw-files button[title="partition_universal.json"]\').click()');
   for(let n=0;n<50&&!releaseWorkspaceRead;n++)await delay(20);
@@ -209,7 +259,8 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert.equal(await evaluate('window.chosenImage === undefined'),true);
   assert.deepEqual(errors,[]);
   fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({browser:(await rpc('Browser.getVersion')).product,
-    simulated:true,hardware_access:false,browse_during_file_read:true,draft_and_focus_preserved:true,
+    simulated:true,hardware_access:false,extensionless_preview:true,binary_blocked:true,stale_read_ignored:true,
+    browse_during_file_read:true,draft_and_focus_preserved:true,
     keyboard_import:true,duplicate_cancel_blocked:true,retry_after_rejection:true,cancelled_task_no_image:true},null,2));
   console.log('Image workspace editor lifecycle and import cancellation passed');
   return;
@@ -291,7 +342,7 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await wait('!document.querySelector("#image-workspace-dialog").open&&document.querySelector("#fl-artifact").value==="archive-fixture"');
  await evaluate('document.querySelector("#fl-close").click();ui.open(null,null,false,"fast")');
  assert.equal(await evaluate('$("fl-connect").getBoundingClientRect().top < $("fl-fast").getBoundingClientRect().top'),true);
- assert.equal(await evaluate('$("fl-fast-disk").parentElement.id'), 'fl-connect');
+ assert.equal(await evaluate('$("fl-fast-disk").closest(".fl-section").id'), 'fl-connect');
  await evaluate('document.querySelector("#fl-fast-store").click()');
  await wait('[...document.querySelectorAll("#is-list button")].some(b=>b.textContent==="填入 URL")');
  assert.equal(await evaluate('document.querySelector("#is-list").textContent.includes("Firmware")'),true);

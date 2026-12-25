@@ -7,6 +7,7 @@ import {mountOrder} from './order';
 import {comparePorts, createDirectoryOrder, portOf} from './directory-order';
 import {bindDeviceShortcuts} from './shortcuts';
 import {SerialWarningContent} from './serial-warning';
+import {previousBoard, reconnection} from './serial-conflict';
 
 interface Options {
   byId: ById;
@@ -34,6 +35,7 @@ interface RowView {
   props?: DirectoryRow;
   ref(card: HTMLDivElement | null): void;
   showUsage(event: MouseEvent): void;
+  openArchive(event: MouseEvent): void;
 }
 interface AliasReply {ports: PortAliases; revision: string; guarded?: boolean; error?: string}
 interface WiringCheck {pending?: boolean; error?: string}
@@ -328,6 +330,30 @@ function create(options: Options) {
     reorder.bind(element);
   }
 
+  // Group a plain history row visually only. Keep its own key, filters,
+  // terminal and log access independent from the pending attachment.
+  function previousArchive(board: Board) {
+    const prior = previousBoard(board);
+    if (!prior || !board.by_path || order.primaryCount('board:' + prior.serial) !== 1 || order.keyCount(board.key) !== 1) return;
+    return lastDevices.find(row => row.serial === prior.serial && row.last_path === board.by_path
+      && row.state === 'offline' && !row.alive && !row.controller && !row.management && !row.management_observation
+      && !row.flash_connected && !row.busy && !row.identity_error && order.keyCount(row.key) === 1);
+  }
+
+  function replacement(view: TerminalView) {
+    if (!view.serial && !(view.connectionId && view.byPath)) return;
+    const candidates = lastDevices.filter(row => {
+      const prior = previousBoard(row);
+      if (!prior || row.connection_id === view.connectionId) return false;
+      if (view.serial) return prior.serial === view.serial && previousArchive(row)?.key === view.key;
+      return row.key === view.key && order.keyCount(row.key) === 1 && row.by_path === view.byPath;
+    });
+    if (candidates.length !== 1) return;
+    const row = candidates[0];
+    if (row.connection_id && row.port_candidate?.reconnect_ms)
+      return {key:row.key, connection:row.connection_id, ms:row.port_candidate.reconnect_ms};
+  }
+
   function createRow(id: string): RowView {
     const view: RowView = {
       node: null,
@@ -339,6 +365,12 @@ function create(options: Options) {
         event.stopPropagation();
         const board = view.node && currentCardBoard(view.node);
         if (board) options.showUsage?.(board.key);
+      },
+      openArchive(event) {
+        event.stopPropagation();
+        const current = view.node && currentCardBoard(view.node);
+        const archive = current && previousArchive(current);
+        if (archive) options.open(archive.key);
       },
     };
     return view;
@@ -361,24 +393,26 @@ function create(options: Options) {
     }
     const flashAge = device.serial && !device.alive && !flashOnly && device.flash_last_seen ? ago(device.flash_last_seen) : '';
     const portAlias = portAliases[portOf(device)] || '';
-    const identity = JSON.stringify([language, portAlias, device.key, device.label, device.attachment_label, device.hostname,
+    const prior = previousBoard(device), archive = previousArchive(device);
+    const identity = JSON.stringify([language, portAlias, prior?.serial, archive?.key, device.key, device.label, device.attachment_label, device.hostname,
       device.state, device.management_mode, device.alive, device.serial, device.dev, device.last_dev, device.by_path,
       !!device.management, device.management?.reachable, device.management?.power_state, flashOnly, flashAge,
       device.management_observation?.reachable, device.management_observation?.identity_verified,
       device.management_observation?.availability,
       device.serial_conflict, device.rescue_note, device.log_error, healthFailed && health.reason, healthFailed, !!health.no_rx_since,
       device.identity_error, device.reported_serial, device.needs_provisioning && Object.keys(info).length > 0,
-      device.controller?.provider, device.port_candidate, device.registry_degraded,
+      device.controller?.provider, device.port_candidate, reconnection(device), device.registry_degraded,
       info.identity_status, info.serial_source, info.ips]);
     let content = view.props?.content, dragLabel = view.props?.dragLabel ?? '';
     if (!content || view.identity !== identity) {
       view.identity = identity;
-      const pending = device.state === 'pending' && !device.attachment_label;
+      const pending = device.state === 'pending' && !device.attachment_label && !prior;
       const managed = device.management_mode === 'port';
       const name = (managed ? portAlias || device.label || device.dev
-        : pending ? device.hostname || (device.dev || '').split('/').pop() : device.attachment_label || device.label) ?? '';
+        : pending ? device.hostname || (device.dev || '').split('/').pop() : device.attachment_label || prior?.label || device.label) ?? '';
       dragLabel = pending ? translate('待识别 · ') + name : name;
-      content = cardContent(device, {name, pending, healthFailed, flashOnly, flashAge, portAlias:managed ? '' : portAlias, translate});
+      content = cardContent(device, {name, pending, healthFailed, flashOnly, flashAge, portAlias:managed ? '' : portAlias, translate,
+        openArchive:archive ? view.openArchive : undefined});
     }
     const telemetry = cardTelemetry(device, view.props?.telemetry, {
       now, language, lightTheme, ambiguous, onHistory: view.showUsage, translate,
@@ -411,11 +445,20 @@ function create(options: Options) {
     function priority(device: Board) { return device.state === 'pending' ? 0 : state(device) === 'online' ? 1 : 2; }
     const sorted = order.sort(list, priority, portAliases);
     directoryOrder = sorted.map(orderId);
+    const grouped = new Set<Board>();
+    if (filter === 'all' && !query) {
+      for (const device of list) {
+        const archive = previousArchive(device);
+        if (archive) grouped.add(archive);
+      }
+    }
     const visible = sorted.filter(device => {
+      if (grouped.has(device)) return false;
       if (filter !== 'all' && state(device) !== filter && !(filter === 'active' && priority(device) < 2)) return false;
       if (!query) return true;
       const usbPaths = Object.values(device.usb_wiring || {}).map(row => row.path);
-      return [device.attachment_label, device.label, device.key, device.serial, device.hostname, portAliases[portOf(device)],
+      const prior = previousBoard(device);
+      return [device.attachment_label, device.label, prior?.label, prior?.serial, device.key, device.serial, device.hostname, portAliases[portOf(device)],
         device.by_path, device.last_path, device.dev, device.last_dev, ...usbPaths].join(' ').toLowerCase().includes(query);
     });
     updateOverview(list, visible.some(numberablePort));
@@ -604,7 +647,7 @@ function create(options: Options) {
       }
       await saveAliases(aliasRevision, {port, connection_id: connection, alias});
     },
-    jump, degraded: () => registryDegraded, poll: pollDevices, markSelected, adopt: adoptKey,
+    jump, degraded: () => registryDegraded, poll: pollDevices, markSelected, adopt: adoptKey, replacement,
     showPending() {
       requestedDevice = searchText = '';
       // The flashing shortcut is temporary. Only explicit filter choices persist.

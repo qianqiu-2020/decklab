@@ -209,6 +209,9 @@ func (s *Station) imageWorkspace(r request) (int, object, error) {
 		if errors.Is(e, stationimage.ErrCapacity) {
 			return 413, nil, problem(413, "文件过大，请下载或通过控制机检查")
 		}
+		if errors.Is(e, stationimage.ErrNotText) {
+			return 415, nil, problem(415, stationimage.ErrNotText.Error())
+		}
 		if e != nil {
 			return 409, nil, problem(409, "镜像文件不存在或已变化")
 		}

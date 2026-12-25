@@ -44,8 +44,107 @@ func (r readerRetry) matches(p stationuart.Port, now time.Time) bool {
 	return r.board != nil && r.port == p && now.Before(r.until)
 }
 
+const briefInterruption = 2 * time.Second
+
+// In between normal scans, check device metadata only while waiting for a
+// failed reader's replacement. A persistent error on an unchanged device
+// must not create a tight open/fail loop. Only Scan may open the new line.
+type reconnectWatch map[string]detachedPort
+
+func (w reconnectWatch) wait(ctx context.Context, s *Station, tick <-chan time.Time) {
+	var retry <-chan time.Time
+	for {
+		if len(w) > 0 && retry == nil {
+			retry = time.After(100 * time.Millisecond)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.ctx.Done():
+			return
+		case <-tick:
+			return
+		case p := <-s.readerLost:
+			if p.Identity != [3]uint64{} && p.Key != "" {
+				w[p.Key] = detachedPort{identity: p.Identity, until: time.Now().Add(briefInterruption)}
+			}
+		case now := <-retry:
+			retry = nil
+			keys := make([]string, 0, len(w))
+			for key, d := range w {
+				if now.Before(d.until) {
+					keys = append(keys, key)
+				} else {
+					delete(w, key)
+				}
+			}
+			if len(keys) == 0 {
+				continue
+			}
+			found, err := stationuart.Discover(s.config.Directory, keys)
+			if err == nil {
+				for _, p := range found {
+					if w[p.Key].replacedBy(p, now) {
+						delete(w, p.Key)
+						return
+					}
+				}
+			}
+		}
+	}
+}
+
+// Unlike readerRetry, a path hint cannot carry a board, a profile or a
+// terminal. The previous serial is only a selector for offline display rows.
+type detachedPort struct {
+	identity       [3]uint64
+	until          time.Time
+	lost           time.Time
+	previousSerial string
+	disconnectedAt float64
+}
+
+type briefReconnect struct {
+	elapsedMS      int64
+	previousSerial string
+	disconnectedAt float64
+}
+
+func (d detachedPort) briefReconnect(now time.Time) briefReconnect {
+	gap := now.Sub(d.lost)
+	if d.lost.IsZero() || gap <= 0 || gap > briefInterruption {
+		return briefReconnect{}
+	}
+	return briefReconnect{max(1, gap.Milliseconds()), d.previousSerial, d.disconnectedAt}
+}
+
+func (d detachedPort) replacedBy(p stationuart.Port, now time.Time) bool {
+	return now.Before(d.until) && d.identity != [3]uint64{} && p.Identity != [3]uint64{} && d.identity != p.Identity
+}
+
 // Called under scan after the reader and its last writer have released the line.
 func (s *Station) rememberReader(a *attachment, observed stationuart.Port) {
+	if a.port.Identity != [3]uint64{} && a.port != observed && a.portID == "" && a.controller == nil &&
+		a.port.Key != "" && !(runtime.GOOS == "windows" && transientCOM.MatchString(a.port.Key)) {
+		if s.detached == nil {
+			s.detached = make(map[string]detachedPort)
+		}
+		d := detachedPort{identity: a.port.Identity, until: time.Now().Add(2 * time.Minute), lost: a.readFailedAt}
+		if !d.lost.IsZero() {
+			events := view{a: a}.captureEvents()
+			if n := len(events); n > 0 && events[n-1].Event == "serial-reader-disconnected" {
+				d.disconnectedAt = events[n-1].At
+			}
+			if a.lastIdentity.Load() == nil && a.conflict.Load() == nil && !time.Now().Before(a.armedUntil) && !s.degrading() {
+				if a.board == nil {
+					d.previousSerial = a.brief.previousSerial
+				} else if s.boards[a.serial()] == a.board && text(a.board.info, "identity_status") == "confirmed" {
+					d.previousSerial = a.serial()
+				}
+			}
+		}
+		s.detached[a.port.Key] = d
+	}
 	if a.readFailedAt.IsZero() || a.port != observed || a.board == nil ||
 		text(a.board.info, "identity_status") != "confirmed" || a.lastIdentity.Load() != nil ||
 		time.Now().Before(a.armedUntil) || s.boards[a.serial()] != a.board || s.degrading() {

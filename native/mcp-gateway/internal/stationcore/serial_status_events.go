@@ -32,6 +32,7 @@ type captureHistory struct {
 }
 
 func (s *Station) startCapture(a *attachment) {
+	a.readerLost = s.readerLost
 	a.roundTrip.due = time.Now().Add(time.Hour)
 	a.captures = &captureHistory{journal: &s.journal}
 	a.captures.bind(a.board)
@@ -115,6 +116,10 @@ func (a *attachment) captureEvent(event string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	entry := stationtask.CaptureDetail{Event: event, ConnectionID: a.id, Received: a.bytes.Load(), At: epoch()}
+	if event == "serial-capture-started" && a.brief.elapsedMS != 0 {
+		entry.ReconnectMS = a.brief.elapsedMS
+		entry.DisconnectedAt = a.brief.disconnectedAt
+	}
 	if len(h.events) == 16 {
 		h.events = h.events[1:]
 	}

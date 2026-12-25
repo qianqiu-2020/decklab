@@ -188,3 +188,86 @@ func TestAgentTerminalScopeAndHandoff(t *testing.T) {
 		t.Fatal("revoked credential reused")
 	}
 }
+
+func TestPortCommandGuards(t *testing.T) {
+	for _, mode := range []string{"sent", "pending", "reconnected", "identified", "busy", "revoked", "cancelled", "lost", "partial", "wrong-key", "locked", "disabled"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			b := Board{Actor: "device-agent/" + NewID(), Key: "port", ConnectionID: "link", Commands: mode != "disabled"}
+			sends, checks := 0, 0
+			b.Check = func(context.Context) error {
+				checks++
+				if mode == "revoked" && checks > 1 {
+					return fail(403, "revoked")
+				}
+				return nil
+			}
+			b.Request = func(_ context.Context, path string, d Object, post bool) (Object, error) {
+				if path == "/api/devices" && !post {
+					row := Object{"key": b.Key, "connection_id": b.ConnectionID, "management_mode": "port", "serial": "", "alive": true}
+					switch mode {
+					case "pending":
+						row["management_mode"] = "board"
+					case "reconnected":
+						row["connection_id"] = "replacement"
+					case "identified":
+						row["serial"] = "board"
+					case "busy":
+						row["input_owner"] = Object{"actor": "web"}
+					case "cancelled":
+						cancel()
+					}
+					return Object{"devices": []Object{row}}, nil
+				}
+				if path != "/api/session-send" || !post || d["key"] != b.Key || d["connection_id"] != b.ConnectionID || d["serial"] != "" || d["sid"] != "serial" || d["data"] != "version\r" {
+					t.Fatal("unexpected request", path, d)
+				}
+				sends++
+				reply := Object{"key": b.Key, "ok": true, "written": 8}
+				switch mode {
+				case "lost":
+					return nil, fail(503, "lost")
+				case "locked":
+					return nil, fail(423, "busy")
+				case "partial":
+					reply["written"] = 1
+				case "wrong-key":
+					reply["key"] = "other"
+				}
+				return reply, nil
+			}
+			send := func() Object {
+				out, e := b.Call(ctx, "run_board_command", Object{"command": "version", "channel": "serial"})
+				if e != nil {
+					t.Fatal(e)
+				}
+				return out
+			}
+			out := send()
+			switch mode {
+			case "sent":
+				if sends != 1 || out["outcome"] != "acknowledged" || out["written"] != 8 || out["exit_code"] != nil || out["output"] != nil {
+					t.Fatal(out)
+				}
+				for _, args := range []Object{{"command": "version", "channel": "ssh"}, {"command": "version", "channel": "adb"}, {"command": "version\nhelp"}, {"command": "version\r"}} {
+					if v := b.command(ctx, args); v["outcome"] != "not-issued" || sends != 1 {
+						t.Fatal(v)
+					}
+				}
+			case "lost", "partial", "wrong-key":
+				if out["outcome"] != "unknown" || send()["outcome"] != "not-issued" || sends != 1 {
+					t.Fatal(out, sends)
+				}
+			case "locked":
+				if sends != 1 || out["outcome"] != "not-issued" {
+					t.Fatal(out)
+				}
+			default:
+				if sends != 0 || out["outcome"] != "not-issued" {
+					t.Fatal(mode, out)
+				}
+			}
+		})
+	}
+}

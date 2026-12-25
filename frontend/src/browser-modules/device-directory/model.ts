@@ -32,7 +32,7 @@ export interface RuntimeObservation {
 export interface Board {
   management_mode?: 'board' | 'port';
   registry_degraded?: boolean;
-  port_candidate?: PreviousBoard & {others: PreviousBoard[]};
+  port_candidate?: PreviousBoard & {others: PreviousBoard[]; reconnected?: boolean; reconnect_ms?: number};
   key: string;
   label?: string;
   attachment_label?: string;
@@ -73,6 +73,7 @@ export interface Board {
   links?: Record<string, BoardLink>;
   recent_output?: {text?: string; at?: number; archived?: boolean}[];
   last_line?: string;
+  bytes?: number;
   last_rx?: number;
   capture_started?: number;
   runtime_observation?: RuntimeObservation;

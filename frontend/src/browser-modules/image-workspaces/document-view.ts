@@ -1,5 +1,5 @@
 export interface FileEntry {name: string; size: number}
-export interface Preview {file: FileEntry; mode: 'loading' | 'binary' | 'ace' | 'text' | 'failed'}
+export interface Preview {file: FileEntry; mode: 'loading' | 'binary' | 'large' | 'ace' | 'text' | 'failed'}
 
 interface Props {
   files: FileEntry[];
@@ -57,7 +57,9 @@ export function DocumentView({files, member, preview, visible, busy, reading, fo
           h('strong', {id:'iw-name', 'data-i18n-ignore':''}, preview?.file.name || ''),
           h('span', {id:'iw-meta', class:'log-note', 'data-i18n-ignore':''},
             preview ? formatBytes(preview.file.size) : '')),
-        h('p', {id:'iw-binary', class:'iw-placeholder', hidden:preview?.mode !== 'binary'}, '二进制文件。可上传文件替换。'),
+        h('p', {id:'iw-binary', class:'iw-placeholder', hidden:preview?.mode !== 'binary'},
+          '无法按 UTF-8 文本预览。可上传文件替换。'),
+        preview?.mode === 'large' && h('p', {class:'iw-placeholder'}, '文件超过 1 MiB，无法预览。可上传文件替换。'),
         h('div', {id:'iw-code', class:'iw-code', hidden:preview?.mode !== 'ace'}),
         h('textarea', {id:'iw-text', rows:14, spellcheck:false, 'aria-label':'文件内容',
           hidden:preview?.mode !== 'text', readOnly:busy || reading}),

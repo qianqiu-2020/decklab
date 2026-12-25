@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 
 // The browser only talks to the demo. Hold every mutation here, including the
 // reply which is deliberately lost, so that an accidental replay is visible.
-module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
+module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,initialUser}) {
   const run = (fn,...args) => evaluate('(' + fn + ')(' + args.map(x=>JSON.stringify(x)).join(',') + ')');
   const click = selector => run(s=>document.querySelector(s).click(),selector);
   const press = (text,root='#case-plan-editor') => run((t,r)=>{
@@ -230,9 +230,6 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
   };
   const root='#case-plan-editor',report='#case-plan-report';
   await size(1480);
-  await run(fixture);
-  await open();
-  await click('.plan-board:nth-last-of-type(1) input');
   const fieldValue = async (label,value) => {
     await run((label,value)=>{
       const el=[...document.querySelectorAll('#case-plan-editor .plan-step-config label')]
@@ -242,6 +239,12 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot}) {
       el.dispatchEvent(new Event('change',{bubbles:true}));
     },label,value);
   };
+  if (initialUser) return require('./browser_initial_user')({
+    ...initialUser,evaluate,rpc,until,saveScreenshot,fixture,run,click,press,waitText,open,root,report,size,fieldValue,
+  });
+  await run(fixture);
+  await open();
+  await click('.plan-board:nth-last-of-type(1) input');
   await press('Debian 发版自测');
   await waitText(root,'芯片与板载存储');
   await fieldValue('芯片与板载存储','K3');

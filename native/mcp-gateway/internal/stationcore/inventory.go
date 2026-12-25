@@ -165,13 +165,25 @@ func (s *Station) candidate(v view, rows []view, history map[string]priorConnect
 			source, seen = "last-path", board.LastSeen
 		}
 		if source != "" {
-			candidates = append(candidates, object{"serial": board.Serial, "label": r.b.name(), "hostname": text(r.b.info, "hostname"), "source": source, "observed_at": seen})
+			hint := object{"serial": board.Serial, "label": r.b.name(), "hostname": text(r.b.info, "hostname"), "source": source, "observed_at": seen}
+			if board.Serial == a.brief.previousSerial && board.LastPath == a.port.Key && text(r.b.info, "identity_status") == "confirmed" &&
+				a.lastIdentity.Load() == nil && a.conflict.Load() == nil && !s.degrading() {
+				hint["reconnect_ms"] = a.brief.elapsedMS
+			}
+			candidates = append(candidates, hint)
 		}
 	}
 	if len(candidates) == 0 {
 		return nil
 	}
 	slices.SortFunc(candidates, func(i, j object) int {
+		// A known immediate predecessor takes priority over older path history.
+		if (i["reconnect_ms"] != nil) != (j["reconnect_ms"] != nil) {
+			if i["reconnect_ms"] != nil {
+				return -1
+			}
+			return 1
+		}
 		x, y := i["observed_at"].(float64), j["observed_at"].(float64)
 		if x > y {
 			return -1
@@ -182,6 +194,9 @@ func (s *Station) candidate(v view, rows []view, history map[string]priorConnect
 		return strings.Compare(text(i, "serial"), text(j, "serial"))
 	})
 	candidates[0]["ambiguous"], candidates[0]["others"] = len(candidates) > 1, candidates[1:]
+	if a.reconnected {
+		candidates[0]["reconnected"] = true
+	}
 	return candidates[0]
 }
 

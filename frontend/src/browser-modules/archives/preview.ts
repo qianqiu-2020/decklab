@@ -178,6 +178,13 @@ export function mountPreview(options: PreviewOptions) {
       fallback: PreviewState['fallback'], searchQuery = '') {
     closePreview();
     var target = new URL(url, window.location?.origin || 'http://localhost');
+    // Pin the preview before the sidebar can switch captures. Connection-scoped
+    // readers may guard the live attachment, but cannot request archive_connection.
+    const capture = target.searchParams.get('archive_connection');
+    if (!ctx.serial && ctx.connectionId && (!capture || capture === ctx.connectionId)) {
+      target.searchParams.delete('archive_connection');
+      target.searchParams.set('connection_id', ctx.connectionId);
+    }
     target.searchParams.delete('full');
     var follow = target.searchParams.get('tail') === '1' && !anchor;
     target.searchParams.delete('tail');
@@ -411,7 +418,9 @@ export function mountPreview(options: PreviewOptions) {
       if (!current()) return;
     }
     const url = new URL(path, origin), params = new URLSearchParams({log:selected.file, at:String(selected.off)});
-    var connection = view.url.searchParams.get('archive_connection'), boot = view.url.searchParams.get('id');
+    const source = view.url.searchParams;
+    const connection = source.get('archive_connection') || source.get('connection_id');
+    const boot = source.get('id');
     if (connection) params.set('connection', connection);
     if (boot) params.set('boot', boot);
     url.hash = 'device=' + encodeURIComponent(view.ctx.serial || view.ctx.key) + '&' + params;

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
 	"maps"
 	"regexp"
 	"strconv"
@@ -69,6 +70,8 @@ type loginRun struct {
 	desktop        *stationagent.DesktopTurn
 	backend        *fixtureBoard
 	singleDesktop  bool
+	initialUser    bool
+	closeErr       error
 	priorSession   string
 	origin         *loginOrigin
 	uid            string
@@ -222,6 +225,10 @@ func (l *loginRun) wait(seconds int, message string, check func() (bool, error))
 	}
 }
 func (l *loginRun) waitScreen(before Object, message string, threshold float64) (Object, error) {
+	return l.waitFrame(before, message, threshold, nil)
+}
+
+func (l *loginRun) waitFrame(before Object, message string, threshold float64, accept func(image.Image) (bool, error)) (Object, error) {
 	data, e := pixels(before)
 	if e != nil {
 		return nil, e
@@ -237,7 +244,9 @@ func (l *loginRun) waitScreen(before Object, message string, threshold float64) 
 		if e != nil {
 			return false, e
 		}
-		if str(next, "image") == last {
+		// A second capture of a stable dialog may have the same pixels
+		// after its accessibility state catches up.
+		if accept == nil && str(next, "image") == last {
 			return false, nil
 		}
 		last = str(next, "image")
@@ -252,6 +261,12 @@ func (l *loginRun) waitScreen(before Object, message string, threshold float64) 
 		changed, e := visualframe.PromptChanged(original, current, threshold)
 		if e != nil {
 			return false, problem(409, "无法校验登录截图的格式或尺寸")
+		}
+		if changed && accept != nil {
+			changed, e = accept(current)
+			if e != nil {
+				return false, e
+			}
 		}
 		if changed {
 			frame = next
@@ -373,8 +388,11 @@ func (l *loginRun) prompt() (Object, error) {
 }
 
 func (l *loginRun) userShell(command, label string) (string, error) {
-	script := l.guard(l.user) + `test "$(loginctl show-session "$sid" -p Remote --value)" = yes; runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" ` + command
-	return l.backend.command(l.ctx, script, label)
+	return l.backend.command(l.ctx, l.userCommand(command), label)
+}
+
+func (l *loginRun) userCommand(command string) string {
+	return l.guard(l.user) + `test "$(loginctl show-session "$sid" -p Remote --value)" = yes; runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" ` + command
 }
 func (l *loginRun) signIn() (Object, error) {
 	prompt, e := l.prompt()
@@ -518,7 +536,8 @@ func (l *loginRun) relogin() (Object, error) {
 	if _, e = l.userShell("gnome-session-quit --logout", "gnome-logout"); e != nil {
 		return nil, e
 	}
-	confirm, e := l.waitScreen(before, "桌面尚未显示注销确认", .01)
+	var buttons logoutButtons
+	confirm, e := l.waitLogoutButton(before, &buttons, false)
 	if e != nil {
 		return nil, e
 	}
@@ -528,12 +547,22 @@ func (l *loginRun) relogin() (Object, error) {
 	if e = l.key(confirm, "把焦点移到注销确认按钮。", true, "Tab"); e != nil {
 		return nil, e
 	}
-	focused, e := l.waitScreen(confirm, "注销确认按钮焦点尚未切换", .001)
+	focused, e := l.waitLogoutButton(confirm, &buttons, true)
 	if e != nil {
+		return nil, e
+	}
+	if e = l.current("no"); e != nil {
 		return nil, e
 	}
 	if e = l.key(focused, "确认注销，返回系统登录页。", true, "Return"); e != nil {
 		return nil, e
+	}
+	// The last input on this connection has its receipt. The next login
+	// still requires an independent empty check and a new session ID.
+	if l.initialUser {
+		if e = l.close(); e != nil {
+			return nil, e
+		}
 	}
 	e = l.wait(75, "原 GNOME 会话尚未退出", func() (bool, error) { s, e := l.state(); return !s.graphical(), e })
 	if e != nil {
@@ -589,9 +618,15 @@ func (l *loginRun) execute(action string) (Object, string, error) {
 	return frame, answer, e
 }
 func (l *loginRun) close() error {
+	// Deferred cleanup must preserve the first unconfirmed close. A second
+	// attempt cannot establish the outcome of the original request.
+	if l.closeErr != nil {
+		return l.closeErr
+	}
 	if l.desktop.SessionID != "" {
 		if !closeDesktop(l.ctx, l.desktop) {
-			return l.backend.uncertain("本轮系统登录桌面未确认关闭")
+			l.closeErr = l.backend.uncertain("本轮系统登录桌面未确认关闭")
+			return l.closeErr
 		}
 		l.desktop.SessionID = ""
 	}

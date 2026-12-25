@@ -123,16 +123,18 @@ type Station struct {
 
 	// The directory lock protects only a snapshot of attachment references.
 	// Never wait for registry, file or device I/O while holding it.
-	mu       sync.RWMutex
-	scan     sync.Mutex
-	ports    map[string]*attachment
-	failed   map[string]*attachment // diagnostic-only, never available for input
-	retries  map[string]readerRetry // protected by scan
-	boards   map[string]*board
-	degraded atomic.Bool
-	wiring   atomic.Pointer[object]
-	numbers  atomic.Pointer[controllerNumbers]
-	scans    controlScans
+	mu         sync.RWMutex
+	scan       sync.Mutex
+	ports      map[string]*attachment
+	failed     map[string]*attachment  // diagnostic-only, never available for input
+	retries    map[string]readerRetry  // protected by scan
+	detached   map[string]detachedPort // display only, protected by scan
+	readerLost chan stationuart.Port
+	boards     map[string]*board
+	degraded   atomic.Bool
+	wiring     atomic.Pointer[object]
+	numbers    atomic.Pointer[controllerNumbers]
+	scans      controlScans
 }
 
 type board struct {
@@ -165,6 +167,9 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 }
 
 type attachment struct {
+	reconnected          bool           // observed a new endpoint at the same location
+	brief                briefReconnect // display and capture journal only
+	readerLost           chan<- stationuart.Port
 	portID               string // immutable for this reader, empty in board mode
 	conflict             atomic.Pointer[stationuart.Conflict]
 	failCount            int
@@ -307,6 +312,10 @@ func (a *attachment) readGeneration() *attachment {
 		}
 		if err != nil && next == nil && !a.stopping.Load() {
 			a.readFailedAt = time.Now()
+			select {
+			case a.readerLost <- a.port:
+			default: // the normal scan is always available
+			}
 		}
 		done := err != nil || a.stopping.Load()
 		if done {
@@ -390,6 +399,7 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 		opts.ADB = stationadb.Local()
 	}
 	s = &Station{config: opts, owner: lock, ports: map[string]*attachment{}, boards: map[string]*board{}}
+	s.readerLost = make(chan stationuart.Port, 32)
 	s.filterSerialPorts(nil)
 	s.streams = make(chan struct{}, 128)
 	s.started = time.Now()
@@ -485,6 +495,7 @@ func (s *Station) Run(ctx context.Context) error {
 	s.startUsage(ctx)
 	tick := time.NewTicker(3 * time.Second)
 	defer tick.Stop()
+	watch := make(reconnectWatch)
 	for {
 		if !s.config.simulated && runtime.GOOS == "linux" {
 			rows := usbSerialWarnings("/sys/bus/usb/devices", "/run/udev/data")
@@ -500,12 +511,12 @@ func (s *Station) Run(ctx context.Context) error {
 		if err != nil && s.ctx.Err() != nil {
 			return nil
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-s.ctx.Done():
+		watch.wait(ctx, s, tick.C)
+		if s.ctx.Err() != nil {
 			return nil
-		case <-tick.C:
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 	}
 }
@@ -579,6 +590,11 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 	for key, retry := range s.retries {
 		if !retry.matches(byKey[key], time.Now()) {
 			delete(s.retries, key)
+		}
+	}
+	for key, port := range s.detached {
+		if !time.Now().Before(port.until) {
+			delete(s.detached, key)
 		}
 	}
 	s.mu.Lock()
@@ -706,6 +722,14 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 	}
 	a.profile.Store(&selected)
 	a.newline = selected.ending
+	if old, ok := s.detached[p.Key]; ok {
+		now := time.Now()
+		a.reconnected = pending.SwitchPending == nil && a.portID == "" && old.replacedBy(p, now)
+		if a.reconnected && a.board == nil && external == nil {
+			a.brief = old.briefReconnect(now)
+		}
+		delete(s.detached, p.Key)
+	}
 	s.armProbe(a)
 	if a.portID == "" && a.board == nil && pending.SwitchPending == nil {
 		if id, ok := stationuart.ControllerCandidate(a.port.Device); ok {

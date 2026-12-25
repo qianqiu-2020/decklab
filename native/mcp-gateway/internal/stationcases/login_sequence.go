@@ -10,11 +10,12 @@ var releaseRunID = regexp.MustCompile("^[0-9a-f]{32}$")
 // LoginSequence is derived from the reviewed steps by the plan runner.
 // It is never decoded from a client request or a team case definition.
 type LoginSequence struct {
-	Plan     string
-	Step     int
-	Previous string
-	Handoff  string
-	Release  *LoginBinding `json:"release,omitempty"`
+	Plan             string
+	Step             int
+	Previous         string
+	Handoff          string
+	InitialUserRunID string        `json:"initial_user_run_id,omitempty"`
+	Release          *LoginBinding `json:"release,omitempty"`
 }
 
 type loginSequenceKey struct{}

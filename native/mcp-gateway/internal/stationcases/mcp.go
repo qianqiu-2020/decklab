@@ -323,7 +323,7 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 // USBDesktopStage requires a GNOME entry point whose stage can be
 // verified over USB. A regular desktop may use a different provider.
 func USBDesktopStage(stage string) bool {
-	return stage == "team-setup" || LoginStage(stage)
+	return stage == "team-setup" || stage == "initial-user" || LoginStage(stage)
 }
 
 var visualProfile = regexp.MustCompile("^DeckLab (GUI-[0-9]+) · ")

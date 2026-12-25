@@ -1,3 +1,4 @@
+import {createInitialUser} from './initial-user';
 import {active,stateLabel,taskError,type createClient} from '../tasks/client';
 import {channelName,cleanupText,checkedTask,conditionText,temporaryLabel,desktopEvidence,routeText,stepName,type Dispatch,type Plan,type Report,type Run} from './case-plan-model';
 import {matchesPinyin,pinyinLabel,pinyinStep} from './pinyin';
@@ -49,10 +50,12 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
   let selected:Run;
   let generation=0, timer=0, overviewTimer=0;
   let reading:AbortController | undefined, overview:AbortController | undefined;
+  const firstUser=createInitialUser(request,paint,visible);
   let note='';
   const valid=(gen:number)=>gen===generation && visible();
 
   function stop() {
+    firstUser.stop();
     generation++;
     window.clearTimeout(timer);
     window.clearTimeout(overviewTimer);
@@ -111,6 +114,7 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
       row.task=task;
       row.task_id=task.id;
       row.error='';
+      void firstUser.load(row);
     } catch (e) {
       if (valid(gen)) row.error='暂未确认结果，请按原请求查询。'+taskError(e).message;
     } finally {
@@ -188,7 +192,9 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
     if (!visible()) return;
     const row=selected, task=row.task, plan=task?.result?.case_plan, report=task?.result?.report||[], p=task?.progress;
     const expanded=task?.result?.expanded_steps;
-    const bound=plan?.steps.some(s=>s.temporary_upload);
+    const initial=report.some(item=>item.initial_user_run_id || item.stage==='team-setup');
+    const reference=h('p',{class:'log-note'},'原请求 ',h('code',null,row.request_id),'　',row.task_id && '任务 '+row.task_id);
+    const bound=plan?.steps.some(s=>s.temporary_upload || s.initial_user_run_id);
     const remaining=!bound && !plan?.team_batches && !expanded && task?.state==='cancelled' && !active(task) && task.outcome==='observed' && !!plan &&
       !!p?.done && p.done<plan.steps.length && report.slice(0,p.done).length===p.done &&
       report.slice(0,p.done).every(item=>item.state==='completed') && report.slice(p.done).every(item=>!item.attempts?.length);
@@ -203,13 +209,15 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
         h('div',{class:'case-title'},h('h3',{'data-i18n-ignore':''},plan?.name || '测试计划'),
           remaining && plan && h('button',{type:'button',onClick:()=>use({...plan,steps:plan.steps.slice(p?.done)})},'只复制未执行步骤'),
           !bound && plan && h('button',{type:'button',onClick:()=>use(plan)},'复制为新计划')),
-        h('div',{class:'case-meta'},status(row),' · 已完成 ',String(p?.done ?? 0),' / ',String(p?.total ?? plan?.steps.length ?? '—'),
+        h('div',{class:'case-meta'},status(row),task?.state==='completed'?' · ':' · 已完成 ',String(p?.done ?? 0),' / ',String(p?.total ?? plan?.steps.length ?? '—'),
           p?.degraded && h('strong',{class:'plan-warn'},'发生重试或换路'),
           task && active(task) && h('button',{type:'button',disabled:row.cancelling||task.cancel_requested,onClick:()=>cancel(row)},'停止后续步骤')),
-        h('p',{class:'log-note'},'原请求 ',h('code',null,row.request_id),'　',row.task_id && '任务 '+row.task_id),
+        initial ? h('details',{class:'log-note'},h('summary',null,'查看计划编号'),reference) : reference,
         (row.error || task?.error) && h('p',{role:'alert'},row.error || task?.error),
         task?.outcome==='unknown' && h('p',{class:'plan-warn'},'操作结果尚未确认。请核对下方原回执，避免重复执行。'),
         note && h('p',{role:'status'},note),
+        firstUser.card(row),
+        report.some(item=>item.initial_user_run_id) && h('p',{class:'log-note'},'沿用本板首用户。请在本组最后一个图形步骤的原运行中核对退出结果。'),
         (expanded || plan?.steps)?.map((s,i)=>{
           const info=report[i];
           const interrupted=info?.state==='running' && task && !active(task);

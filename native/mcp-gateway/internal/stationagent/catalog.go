@@ -10,7 +10,8 @@ import (
 )
 
 // The same schema is sent to the model and enforced before any callback.
-func catalog(d *DesktopTurn, visual, library, commands, terminal bool) []Object {
+func catalog(o TurnOptions, visual bool) []Object {
+	d := o.Desktop
 	out := []Object{}
 	text := func(lo, hi int) Object { return Object{"type": "string", "minLength": lo, "maxLength": hi} }
 	choice := func(values ...string) Object { return Object{"enum": values} }
@@ -70,16 +71,18 @@ func catalog(d *DesktopTurn, visual, library, commands, terminal bool) []Object 
 		add("report_test_result", description, report, "verdict", "reason")
 		return out
 	}
-	if commands {
+	if o.PortCommands {
+		add("run_board_command", "Send one line followed by Enter to the current serial port (U-Boot, firmware or a signed-in shell). Use only commands for the current prompt and user request. Never send credentials. Acknowledgement confirms bytes written only. Verify output with read_serial if shared. Never repeat unconfirmed input.", Object{"command": text(1, 2048), "channel": choice("serial")}, "command")
+	} else if o.Commands {
 		channel := choice("auto", "ssh", "adb", "serial")
 		channel["description"] = "Default auto tries SSH, ADB, then serial. Use a specific channel when requested."
 		add("run_board_command", "Run a POSIX shell command on the selected board through DeckLab only for the current user request. Never use credentials. Report the channel, exit code, output and terminal session or task ID. If unconfirmed, report the original receipt and do not resend.", Object{"command": text(1, 2048), "channel": channel}, "command")
 		add("manage_terminal_input", "Claim terminal input only when essential to complete the current request, or release your claim to return control. Explain why the claim is necessary.", Object{"session_id": text(0, 40), "action": choice("claim", "release")}, "session_id", "action")
 	}
-	if terminal {
+	if o.Terminal {
 		add("read_shared_terminal", "Read the latest output and controller of a live terminal on the selected board. If several match, choose one before reading.", Object{"session_id": text(0, 40), "channel": choice("serial", "adb", "ssh")})
 	}
-	if library {
+	if o.Library {
 		add("list_visual_cases", "Read the registered graphical cases and exact catalogue revision.", nil)
 		add("start_visual_case_run", "Start an explicitly requested registered graphical case or stage with the exact catalogue revision. An empty case_id runs the stage. Use post-setup with an empty case_id for login and desktop together.", Object{"revision": text(0, 64), "stage": choice("setup", "desktop", "login", "post-setup"), "case_id": text(0, 40)}, "revision", "stage", "case_id")
 		add("get_visual_case_run", "Read the original graphical run using its returned ID.", Object{"run_id": text(0, 32)}, "run_id")

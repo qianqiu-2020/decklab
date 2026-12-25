@@ -36,6 +36,43 @@ func workspaceJob(t *testing.T, f *apiFixture, m object) object {
 	return child(completed, "result")
 }
 
+func TestWorkspacePreviewWithoutExtension(t *testing.T) {
+	f := apiStation(t, false)
+	dir := workSource(t)
+	const readme = "中文说明\r\n\t<em>image</em>\n"
+	files := map[string][]byte{
+		"v1.2/README": []byte(readme), "empty": {}, "payload": {0x7f, 'E', 'L', 'F', 0},
+		"unknown": {0xff}, "controls": {'a', 1, 2}, "large": make([]byte, 1<<20+1),
+	}
+	if err := os.Mkdir(filepath.Join(dir, "v1.2"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result := workspaceJob(t, f, object{"action": "import", "path": dir, "request_id": randomID()})
+	id := child(result, "artifact")["id"]
+	list := func() object { return f.call(t, "image-workspace", object{"action": "list", "id": id}, 200) }
+	rev := list()["revision"]
+	for _, tc := range []struct {
+		path string
+		code int
+	}{{"v1.2/README", 200}, {"empty", 200}, {"payload", 415}, {"unknown", 415}, {"controls", 415}, {"large", 413}, {"../empty", 409}} {
+		t.Run(tc.path, func(t *testing.T) {
+			m := f.call(t, "image-workspace", object{"id": id, "action": "read", "revision": rev, "path": tc.path}, tc.code)
+			if tc.code == 200 && m["text"] != string(files[tc.path]) || tc.code != 200 && m["text"] != nil {
+				t.Fatal("unexpected preview content")
+			}
+		})
+	}
+	if list()["revision"] != rev {
+		t.Fatal("preview changed the workspace")
+	}
+	f.call(t, "image-workspace", object{"id": id, "action": "read", "revision": "stale", "path": "payload"}, 409)
+}
+
 func TestControllerImageWorkspace(t *testing.T) {
 	f := apiStation(t, false)
 	dir := workSource(t)
@@ -194,6 +231,9 @@ func TestControllerScopedImageCopy(t *testing.T) {
 	}
 	if do("read", object{"path": "note.txt", "revision": list["revision"]}, 200)["text"] != "original" {
 		t.Fatal("missing text")
+	}
+	if do("read", object{"path": "SHA256SUMS", "revision": list["revision"]}, 200)["text"] != fingerprint("original")+" *./note.txt\n" {
+		t.Fatal("missing extensionless checksum list")
 	}
 	saved := do("save", object{"path": "note.txt", "text": "replacement", "revision": list["revision"], "request_id": randomID()}, 202)
 	raw, _ := json.Marshal(saved)

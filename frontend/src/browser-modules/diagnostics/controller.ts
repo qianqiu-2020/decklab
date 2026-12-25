@@ -1,5 +1,5 @@
 /* Diagnostics share one report model across the Web, device and task entry points. */
-import {serialWarning, type SerialConflict} from '../device-directory/serial-conflict';
+import {serialWarning, shortGap, type SerialConflict} from '../device-directory/serial-conflict';
 import {time, translate, known, errorText, sideError, addTo, type Field, type Section,
   type Report, type WindowLog, type View as ReportView} from './report-model';
 import {draw as drawReport} from './report-view';
@@ -21,6 +21,8 @@ interface Controller {actor?: string; client_id?: string; scope?: string}
 interface CaptureEvent {
   event: string;
   at: number;
+  reconnect_ms?: number;
+  disconnected_at?: number;
   connection_id?: string;
   received?: number;
   from?: number;
@@ -197,7 +199,14 @@ export function create(options: DiagnosticsOptions) {
     const timeline = (capture || board.capture_events || []).slice();
     if (ctx.lastCaptureGap) timeline.push({event:'browser-replay-gap', ...ctx.lastCaptureGap});
     timeline.sort(function (a, b) { return b.at - a.at; });
-    section('串口连续性', timeline.map(function (event) {
+    // Collapse the two boundaries only when the collector paired them.
+    // Independent failures and legacy events stay visible, even if close in time.
+    const paired = new Set(timeline.filter(e => e.event === 'serial-capture-started' && shortGap(e.reconnect_ms)
+      && e.disconnected_at && e.disconnected_at <= e.at).map(e => e.disconnected_at));
+    section('串口连续性', timeline.filter(e => e.event !== 'serial-reader-disconnected' || !paired.has(e.at)).map(function (event) {
+      if (event.event === 'serial-capture-started' && shortGap(event.reconnect_ms)) {
+        return [translate('串口已重连'), time(event.at) + ' · ' + event.reconnect_ms + ' ms'];
+      }
       const position = event.event === 'browser-replay-gap' ? event.from + ' → ' + event.to
         : [event.connection_id, size(event.received)].filter(Boolean).join(' · ');
       return [known(captureLabels, event.event), time(event.at) + ' · ' + position];

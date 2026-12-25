@@ -417,3 +417,110 @@ func TestAgentCaseWebAndPrivateRunner(t *testing.T) {
 		t.Fatal("missing or unsanitized history")
 	}
 }
+
+func TestAgentManagedPortTurn(t *testing.T) {
+	if !isolatedProvider(t) {
+		return
+	}
+	base := t.TempDir()
+	o := AgentOptions{Base: base, Root: base, Socket: filepath.Join(os.TempDir(), "port.sock")}
+	chat, id := stationagent.NewID(), stationagent.NewID()
+	var writes, calls atomic.Int32
+	s := agentFixture(t, o, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/devices":
+			reply(w, 200, object{"devices": []object{
+				{"key": "uart", "management_mode": "port", "connection_id": "link", "alive": true, "serial": ""},
+				{"key": "pending", "management_mode": "board", "connection_id": "link2", "alive": true, "serial": ""},
+			}})
+		case "/api/session":
+			q := r.URL.Query()
+			if q.Get("key") != "uart" || q.Get("connection_id") != "link" || q.Get("sid") != "serial" {
+				t.Error("unbound read")
+			}
+			line := "=> "
+			if writes.Load() > 0 {
+				line += "version\r\nU-Boot demo\r\n=> "
+			}
+			reply(w, 200, object{"key": "uart", "sid": "serial", "off": len(line), "data_b64": base64.StdEncoding.EncodeToString([]byte(line))})
+		case "/api/session-send":
+			d, e := readObject(r.Body, 8192)
+			if e != nil || d["actor"] != "device-agent/"+chat || d["connection_id"] != "link" || d["key"] != "uart" || d["serial"] != "" || d["sid"] != "serial" || d["data"] != "version\r" {
+				t.Error("unexpected serial input", d)
+			}
+			writes.Add(1)
+			reply(w, 200, object{"key": "uart", "written": 8, "ok": true})
+		default:
+			t.Error("unexpected collector request", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	})
+	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		d, _ := decode(raw)
+		tools := agentBody(object{"tools": d["tools"]})
+		if !strings.Contains(tools, "run_board_command") || !strings.Contains(tools, `"enum":["serial"]`) || strings.Contains(tools, "manage_terminal_input") || strings.Contains(tools, "read_shared_terminal") {
+			t.Error("incorrect tools", tools)
+		}
+		msg := object{}
+		switch calls.Add(1) {
+		case 1, 3:
+			msg["tool_calls"] = []object{{"id": fmt.Sprint("read", calls.Load()), "function": object{"name": "read_serial", "arguments": "{}"}}}
+			if calls.Load() == 3 && (!strings.Contains(string(raw), "acknowledged") || strings.Contains(string(raw), "exit_code")) {
+				t.Error("wrong write receipt")
+			}
+		case 2:
+			msg["tool_calls"] = []object{{"id": "line", "function": object{"name": "run_board_command", "arguments": `{"command":"version","channel":"serial","reason":"read firmware version"}`}}}
+		case 4:
+			if !strings.Contains(string(raw), "U-Boot demo") {
+				t.Error("missing response from firmware")
+			}
+			msg["content"] = "firmware verified"
+		default:
+			t.Error("replayed input")
+		}
+		json.NewEncoder(w).Encode(object{"choices": []object{{"message": msg}}})
+	}))
+	defer provider.Close()
+	cert := filepath.Join(base, "fixture.pem")
+	if e := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: provider.Certificate().Raw}), 0600); e != nil {
+		t.Fatal(e)
+	}
+	t.Setenv("SSL_CERT_FILE", cert)
+	t.Setenv("SSL_CERT_DIR", base)
+	t.Setenv("DECKLAB_DEVICE_AGENT_URL", provider.URL)
+	t.Setenv("DECKLAB_DEVICE_AGENT_KEY", stationagent.NewID())
+	startPrivateAgent(t, s, o)
+	const path = "/api/device-agent"
+	post := func(route string, d object, status int) object {
+		return output(t, call(t, s, bearer(request(path+route, agentBody(d)), s.admin()), status))
+	}
+	data := object{"key": "uart", "connection_id": "link", "chat_id": chat, "request_id": id, "message": "check firmware", "allow_board_commands": true, "share_serial": true, "browser_execution": true}
+	for k, v := range (object{"desktop": "interact", "share_terminal": true, "allow_visual_cases": true}) {
+		data[k] = v
+		post("", data, 409)
+		delete(data, k)
+	}
+	data["key"], data["connection_id"] = "pending", "link2"
+	post("", data, 409)
+	data["key"], data["connection_id"] = "uart", "link"
+	call(t, s, bearer(request(path, agentBody(data)), issue(t, s, "device", "maintainer")), 409)
+	token := post("", data, 202)["browser_token"]
+	for step, method := range []string{"model", "tools/call", "model", "tools/call", "model", "tools/call", "model"} {
+		params := object{"step": step, "request_id": id, "method": method, "token": token}
+		for range 2 {
+			post("/step", params, 200)
+		}
+		if step < 3 {
+			continue
+		}
+		archive := output(t, call(t, s, bearer(request(path+"/chats?chat_id="+chat+"&turn_id="+id, ""), s.admin()), 200))
+		trace := agentBody(archive)
+		if !strings.Contains(trace, `"written":8`) || !strings.Contains(trace, `"connection_id":"link"`) || !strings.Contains(trace, "acknowledged") || strings.Contains(trace, "version") {
+			t.Fatal("missing or unsafe trace", trace)
+		}
+	}
+	if writes.Load() != 1 || calls.Load() != 4 {
+		t.Fatal(writes.Load(), calls.Load())
+	}
+}

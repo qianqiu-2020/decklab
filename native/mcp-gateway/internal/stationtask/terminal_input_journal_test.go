@@ -208,6 +208,27 @@ func TestTerminalCaptureBatchIsIdempotentAcrossIdentityPromotion(t *testing.T) {
 	if err := json.Unmarshal(events[0], &stored); err != nil || stored != event {
 		t.Fatalf("stored capture event changed: %+v %v", stored, err)
 	}
+	restart := terminalCaptureRecord{Serial: "CAPTURE-NEW", Event: terminalCaptureDetail{
+		Event: "serial-capture-started", ConnectionID: "attachment-2", At: 12.9, ReconnectMS: 400, DisconnectedAt: event.At,
+	}}
+	for _, invalid := range []terminalCaptureDetail{
+		{Event: "serial-capture-started", ReconnectMS: 2001},
+		{Event: "serial-capture-started", DisconnectedAt: 12.5},
+		{Event: "serial-reader-disconnected", ReconnectMS: 1},
+	} {
+		invalid.At, invalid.ConnectionID = 12.9, "attachment-2"
+		if err := storeTerminalCapture(t.Context(), conn, []terminalCaptureRecord{{Serial: "CAPTURE-NEW", Event: invalid}}); err == nil {
+			t.Fatal("unexpected reconnect marker accepted")
+		}
+	}
+	if err := storeTerminalCapture(t.Context(), conn, []terminalCaptureRecord{restart, restart}); err != nil {
+		t.Fatal(err)
+	}
+	events, err = readTerminalCapture(t.Context(), conn, "CAPTURE-NEW")
+	var resumed terminalCaptureDetail
+	if err != nil || len(events) != 2 || json.Unmarshal(events[0], &resumed) != nil || resumed != restart.Event {
+		t.Fatalf("reconnect must survive a retry on its original start event: %s %v", events, err)
+	}
 }
 
 func TestTerminalInputShardMergeRenamedBoardAndOpaqueTicket(t *testing.T) {

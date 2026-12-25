@@ -6,6 +6,20 @@
 
 ## [Unreleased]
 
+## [1.19.211] - 2026-12-25
+
+### Added
+
+- 在全新 Debian GNOME 测试板上，工位所有人可以用[首次设置向导](docs/modules/case-plans.md)创建本板的专用测试用户，再选择该用户运行登录、桌面和拼音测试。建号需要单独确认，已有账号不会被覆盖。重开页面后可从执行记录继续。
+- [接口模式](docs/modules/agent-access.md)支持按轮授权设备助手向当前串口发送单行命令。默认关闭，重连或换板后需要重新确认。
+- [镜像工作目录](docs/modules/flashing.md)支持预览没有扩展名的 UTF-8 文本，包括 README 和 SHA256SUMS。超过 1 MiB 或含二进制内容时会提示原因。
+
+### Fixed
+
+- [串口](docs/modules/serial-and-ssh.md)读端断开后，工位会尽快检查原 USB 位置。两秒内重连且能确认原板记录时，列表保留原板名、标注板号待核，诊断页合并显示重连耗时。新连接仍须核实板号才会沿用板卡身份。
+- 从无板号的串口复制[日志链接](docs/operations/log-operations.md)时一并记录原连接。重新插拔后，链接仍指向当时的日志。
+- 修复图形测试中可能过早确认注销或误判桌面已退出的问题。工位会核对系统确认框的焦点、连接关闭结果和原会话的退出状态。
+
 ## [1.19.210] - 2026-12-25
 
 ### Fixed
@@ -1423,7 +1437,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.210...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.211...HEAD
+[1.19.211]: https://github.com/qianqiu-2020/decklab/compare/v1.19.210...v1.19.211
 [1.19.210]: https://github.com/qianqiu-2020/decklab/compare/v1.19.209...v1.19.210
 [1.19.209]: https://github.com/qianqiu-2020/decklab/compare/v1.19.208...v1.19.209
 [1.19.208]: https://github.com/qianqiu-2020/decklab/compare/v1.19.207...v1.19.208

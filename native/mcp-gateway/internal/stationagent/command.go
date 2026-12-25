@@ -70,12 +70,15 @@ func (b *Board) waitControl(ctx context.Context, borrowed string) (string, Objec
 	}
 }
 func (b *Board) command(ctx context.Context, args Object) Object {
-	if !b.Commands || b.Serial == "" || b.Actor == "" {
+	if !b.Commands || b.Actor == "" || b.Key == "" || b.ConnectionID == "" {
 		return refused("本轮没有允许执行板端命令")
 	}
 	cmd, preferred := str(args["command"]), first(args["channel"], "auto")
 	if strings.TrimSpace(cmd) == "" || len(cmd) > 2048 || !utf8.ValidString(cmd) || strings.IndexFunc(cmd, func(r rune) bool { return r == 127 || r < 32 && r != '\n' }) >= 0 || !slices.Contains([]string{"auto", "ssh", "adb", "serial"}, preferred) {
 		return refused("请提交不超过 2048 字节的板端命令")
+	}
+	if b.Serial == "" {
+		return b.portCommand(ctx, cmd, preferred)
 	}
 	if board, e := b.Selected(ctx); e != nil || board == nil {
 		return refused("请选择已识别的在线板卡并核对当前连接")
@@ -174,6 +177,39 @@ func (b *Board) command(ctx context.Context, args Object) Object {
 	}
 	out["attempts"] = attempts
 	return out
+}
+
+// A managed port may be at a firmware prompt. Use the collector's raw input
+// path without a shell frame, login, board lease or transport fallback.
+func (b *Board) portCommand(ctx context.Context, cmd, preferred string) Object {
+	if preferred != "serial" && preferred != "auto" || strings.Contains(cmd, "\n") {
+		return refused("接口模式仅支持单行串口命令")
+	}
+	if b.portUnconfirmed {
+		return refused("上次串口写入结果未确认，本轮已停止写入，请核对原终端")
+	}
+	board, err := b.Selected(ctx)
+	if err != nil || board == nil || board["management_mode"] != "port" || str(board["serial"]) != "" {
+		return refused("原接口连接已变化，请重新选择在线接口")
+	}
+	if board["input_owner"] != nil {
+		return refused("串口输入已被占用，命令未下发")
+	}
+	if b.check(ctx) != nil || ctx.Err() != nil {
+		return refused("授权已失效或请求已取消，命令未下发")
+	}
+	line := cmd + "\r"
+	receipt, err := b.request(ctx, "session-send", Object{"sid": "serial", "data": line}, true)
+	var f *Error
+	if errors.As(err, &f) && f.Status >= 400 && f.Status < 500 && f.Status != 408 {
+		return refused(f.Message)
+	}
+	n, ok := integer(receipt["written"])
+	if err != nil || !yes(receipt["ok"]) || receipt["key"] != b.Key || !ok || n != len(line) {
+		b.portUnconfirmed = true
+		return Object{"channel": "serial", "outcome": "unknown", "error": "串口写入结果未确认，请核对原终端，勿重复发送"}
+	}
+	return Object{"channel": "serial", "outcome": "acknowledged", "written": n}
 }
 
 func (b *Board) startTask(ctx context.Context, cmd, kind string, proof Object) (result Object, release, next bool) {

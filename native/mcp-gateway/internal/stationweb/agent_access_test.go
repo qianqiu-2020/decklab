@@ -156,6 +156,9 @@ func TestAgentWorkerTLSAndPrincipalMatrix(t *testing.T) {
 		r.Header.Set(runnerOwner, "1")
 		r.Header.Set(runnerToken, o.Token)
 		v := output(t, call(t, s, r, test.status))
+		if (v["port_commands"] == true) != (test.token == owner || test.token == all) {
+			t.Fatal("incorrect port command scope")
+		}
 		if has(v, "url") != test.manager || has(v, "config_revision") != test.manager {
 			t.Fatal("model settings exposed")
 		}

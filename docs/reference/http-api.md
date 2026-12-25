@@ -1028,8 +1028,17 @@ policy neither opens a session nor checks current availability.
 list is empty. If it or any row reports degradation, suspend writes and refresh
 the directory and wiring after recovery. An owner may see `port_candidate`
 on an idle, unidentified attachment. Its `source` is `last-path` or `handoff`.
-`ambiguous` and `others` indicate alternative matches. All candidates are
-historical hints. Never select a board or resume an old terminal on that basis.
+`ambiguous` and `others` indicate alternative matches. Optional
+`port_candidate.reconnected: true` means the collector saw a different
+serial endpoint at the same location within two minutes. For an interruption of
+at most two seconds, the last confirmed board at that port can also carry
+`port_candidate.reconnect_ms` (1–2000). It measures the interval from a read
+failure to opening the replacement. The new connection's `bytes` counter can
+be zero on a quiet port. These hints do not identify the attached board.
+Never select a board or resume an old terminal from history.
+For a short interruption, a `serial-capture-started` event can include
+`reconnect_ms` and the matching disconnect event's timestamp in `disconnected_at`.
+Keep other disconnect events separate even when they are close together.
 Check `flash_mode_current` for a verified current mode. `flash_mode` and
 `flash_last_seen` may describe an earlier observation. A stale, mismatched
 or degraded observation cannot establish a verified serial in the directory.
@@ -1735,7 +1744,10 @@ source partition table must also belong to that grant. Each edit creates a new
 artifact under the same grant. Workspace listings use relative member paths and
 omit the host directory. Browsing or importing host directories requires the
 owner credential.
-`read` accepts the artifact ID, revision, and relative member path and returns UTF-8 text.
+`read` accepts the artifact ID, revision, and relative member path and returns
+up to 1 MiB of UTF-8 text. No filename extension is required. A stale revision
+returns 409, an oversized file returns 413, and invalid UTF-8 or binary control
+bytes such as NUL return 415.
 `save` takes text, `replace` takes the ID of a sealed replacement from `stage`, and
 `fork` takes the workspace ID and revision. Each edit returns an image preparation task.
 On collectors advertising `features.image_workspace_edit_lookup`, add `lookup_only: true`
@@ -1970,6 +1982,17 @@ graphical test executors do not receive this tool.
 The owner Web sidebar enables command execution, recent serial output, desktop
 interaction and registered graphical runs by default when a board is selected.
 Each may be disabled for an individual message.
+When the assistant reports `port_commands: true`, an owner, named workstation
+maintainer or all-device maintainer can set `allow_board_commands: true` for
+the current `key` and `connection_id` of a live `management_mode: "port"`
+attachment. This opt-in resets after each sidebar message. Only single-line
+serial commands (up to 2048 UTF-8 bytes plus an appended CR) are available.
+There is no automatic login, terminal takeover, SSH, ADB, desktop or case access.
+An `acknowledged` receipt reports `written` bytes. Check the terminal for
+execution results or set `share_serial: true` to allow the assistant to read
+them. An unknown write blocks further input for that turn. Reconnects invalidate
+the selection. Unidentified ports in board mode remain ineligible.
+
 Set `share_terminal: true` to let the owner assistant read recent output from an
 identified board's live ADB or SSH terminal. This setting also works with board
 commands disabled. The owner Web sidebar enables terminal observation for an
@@ -2081,6 +2104,12 @@ The broker uses the private collector routes `/api/desktop/reserved-open`,
 route can clean up that session after a board disconnects. These routes are
 accessible only through the private collector connection.
 
+The dedicated first-user flow also uses the private collector route
+`/api/desktop/reserved-initial-user` for the original reserved setup session.
+The collector verifies the board, connection, boot, run, lease and phase.
+Web requests, MCP tools and ordinary desktop input cannot call this route.
+Creation has no model turn and does not archive credential fields or images.
+
 To read live progress or review an ad-hoc test afterward, call
 `GET /api/board-visual-test` with its original `chat_id` and `turn_id`.
 Use the same device grant that submitted the test. If the POST response was
@@ -2161,6 +2190,28 @@ run by exact ID and do not alter the bundled release groups.
 Send the board `key` and current `connection_id`, the catalogue `revision`,
 the `stage` (`setup`, `desktop`, `login`, `login-desktop`, or `post-setup`), and a new lowercase hexadecimal
 32-character `run_id`. Omit `case_id` to select the entire stage except for `login-desktop`.
+
+For a new Debian GNOME installation, the owner can explicitly request a
+separate `stage="initial-user"` run after checking the welcome page. Check
+`initial_user_supported` on the catalogue and `can_start_initial_user` on the
+selected board's login account. Include the current board key, connection,
+catalogue revision and fresh run ID as above, plus `desktop_transport="usb"`,
+`boot_id` (the current lowercase UUID) and `login_account_revision`. Do not
+include a case, account details, input text or a lease. This operation uses
+the board's initial setup wizard and the previously saved test account.
+The image grants its first user administrator privileges. Granting login
+access alone does not authorize this operation.
+
+Retrieve the same run even if the connection closes. A true
+`initial_user.submission_started` means that the wizard could have saved
+the account already. Require a completed run with `initial_user.login_ready`,
+the same boot and connection, verified account and administrator status, a
+closed wizard, empty desktop, confirmed cleanup and matching lease return.
+Use `initial_user_run_id` on every visual step of one continuous USB login
+or desktop group on that board. Check the binding in preview, the parent
+report and each child run. Only the last child reports
+`initial_user_desktop_exit`. Require `empty_confirmed=true` and state
+`logged_out` or `already_empty` before starting the next group.
 
 The station owner can also select `team-desktop` or `team-login-desktop`
 to run a reviewed personal TitanX graphical case locally. Both require the
@@ -2258,6 +2309,14 @@ the Agent runner is unavailable. The runner remains responsible for confirming l
 
 `GET /api/visual-login-account?key=…&connection_id=…` returns the configured
 test username, `password_saved`, `allow_mcp` and `revision` for the selected board.
+The owner can query this GET with `initial_setup_boot_id` to recover
+`initial_setup_run_id` for the same boot. If that ID is present, look it
+up before doing anything else. For reuse, the owner or an authorized
+maintainer can instead query with `initial_user_run_id` to confirm the
+account binding and read `initial_user_boot_id`. Both selectors are
+read-only and mutually exclusive. Require the matching selector to be
+echoed. An older station may ignore unknown query fields.
+
 `POST /api/visual-login-account` takes the same board identity fields.
 Use `action="save"` with `username`, `password` and optional `allow_mcp`.
 An empty password reuses the saved password when the username matches.

@@ -67,6 +67,12 @@ in separate captures remain separate. These are attachment records, not proof
 that the same board stayed connected. Confirming a serial promotes only the
 current connection's logs through the existing identity workflow.
 
+For a port without a board serial, links copied from daily and boot logs
+include the capture ID (`connection`). After a reconnect, the link opens the
+original line if the archive is still available and the reader can access it.
+Older links without this ID use the current connection. To replace one, select
+the original connection in the archive panel and copy the line again.
+
 `GET /api/logs` includes `connections` for an unidentified attachment. The optional
 `archive_connection` selects a listed capture on `/api/logs`, `/api/log`,
 `/api/boot-log` and `/api/boot-search`. Current-connection Agent grants keep their

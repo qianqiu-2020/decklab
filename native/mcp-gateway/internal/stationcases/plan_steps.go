@@ -43,6 +43,7 @@ type PlanStep struct {
 	BoardSHA         string           `json:"board_script_sha256,omitempty"`
 	VisualSHA        string           `json:"visual_sha256,omitempty"`
 	Stage            string           `json:"stage,omitempty"`
+	InitialUserRunID string           `json:"initial_user_run_id,omitempty"`
 	DesktopTransport string           `json:"desktop_transport,omitempty"`
 	Catalog          string           `json:"catalogue_revision,omitempty"`
 	Systems          []string         `json:"systems,omitempty"`
@@ -73,6 +74,7 @@ func (s *PlanStep) UnmarshalJSON(raw []byte) error {
 	var in struct {
 		step
 		Temporary        json.RawMessage `json:"temporary_upload"`
+		InitialUserRunID json.RawMessage `json:"initial_user_run_id"`
 		DesktopTransport json.RawMessage `json:"desktop_transport"`
 		SkipEC           json.RawMessage `json:"skip_ec"`
 	}
@@ -87,6 +89,9 @@ func (s *PlanStep) UnmarshalJSON(raw []byte) error {
 		if upload.Decode(&in.step.Temporary) != nil || in.step.Temporary == nil {
 			return errors.New("temporary_upload must be an object")
 		}
+	}
+	if in.InitialUserRunID != nil && (json.Unmarshal(in.InitialUserRunID, &in.step.InitialUserRunID) != nil || !releaseRunID.MatchString(in.step.InitialUserRunID)) {
+		return errors.New("initial_user_run_id must be the original first-user run ID")
 	}
 	if in.DesktopTransport != nil {
 		if json.Unmarshal(in.DesktopTransport, &in.step.DesktopTransport) != nil || in.step.DesktopTransport == "" {
@@ -116,6 +121,9 @@ func ParseStepPlan(input any) (StepPlan, error) {
 			return StepPlan{}, fmt.Errorf("第 %d 步，%w", i+1, err)
 		}
 	}
+	if err := plan.ValidateInitialUser(); err != nil {
+		return StepPlan{}, err
+	}
 	if err := plan.ValidateBatches(); err != nil {
 		return StepPlan{}, err
 	}
@@ -138,6 +146,9 @@ func (step PlanStep) validate() error {
 	}
 	team, visual, flash := step.Kind == "titanx", step.Kind == "visual", step.Kind == "flash"
 	shell, local, check := step.Kind == "shell", step.Kind == "local", step.Kind == "check"
+	if step.InitialUserRunID != "" && (!visual || !LoginStage(step.Stage) || step.DesktopTransport != "usb" || !releaseRunID.MatchString(step.InitialUserRunID)) {
+		return errors.New("仅 USB 专用登录或登录后桌面步骤可绑定首次建号运行")
+	}
 	if step.DesktopTransport != "" && (!visual || step.DesktopTransport != "usb" || !USBDesktopStage(step.Stage)) {
 		return errors.New("仅团队首次设置、专用登录及登录后桌面步骤可指定 USB 桌面")
 	}

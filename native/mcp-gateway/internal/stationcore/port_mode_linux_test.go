@@ -64,10 +64,16 @@ func TestManagedPortMixedSwapAndReconnect(t *testing.T) {
 	f.call(t, "identify", object{"key": next.key(), "connection_id": next.id}, 409)
 	f.call(t, "probe-settings", object{"key": next.key(), "connection_id": next.id, "mode": "linux"}, 409)
 	old := object{"key": next.key(), "connection_id": next.id, "client_id": "mine", "data": "first\r"}
+	agent := object{"key": next.key(), "connection_id": next.id, "actor": "device-agent/0123456789abcdef0123456789abcdef", "sid": "serial", "serial": "", "data": "version\r"}
 	f.call(t, "send", object{"key": next.key(), "client_id": "mine", "data": "stale\r"}, 409)
 	f.call(t, "send", old, 200)
 	reader := &apiFixture{v: port}
 	reader.expect(t, "first\r")
+	receipt := f.call(t, "session-send", agent, 200)
+	if receipt["written"] != float64(8) || receipt["ok"] != true || receipt["key"] != next.key() {
+		t.Fatal(receipt)
+	}
+	reader.expect(t, "version\r")
 	port.feed(t, "first log\r\nlogin: ")
 	awaitBytes(t, next, "first log\r\nlogin: ")
 	after := f.changeMode(t, next, "")
@@ -76,6 +82,7 @@ func TestManagedPortMixedSwapAndReconnect(t *testing.T) {
 	}
 	see(after)
 	f.call(t, "send", old, 404)
+	f.call(t, "session-send", agent, 404)
 	f.call(t, "switch-mode", modeChange(next, "board"), 409)
 	reader.expect(t, "")
 	port.feed(t, "new log\r\n")

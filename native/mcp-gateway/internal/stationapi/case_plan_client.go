@@ -134,7 +134,8 @@ func (s *Session) submitCasePlan(ctx context.Context, a Attachment, args Object)
 			}
 			if step.Kind == "flash" && (info["skip_ec"] != step.SkipEC || info["target_storage"] != step.Storage ||
 				obj(info, "image")["id"] != step.Artifact || str(obj(info, "firmware"), "id") != step.Firmware || info["verify"] != step.Verify) ||
-				step.CaseCode != "" && info["code"] != step.CaseCode || str(info, "desktop_transport") != step.DesktopTransport {
+				step.CaseCode != "" && info["code"] != step.CaseCode || str(info, "desktop_transport") != step.DesktopTransport ||
+				str(info, "initial_user_run_id") != step.InitialUserRunID || has(info, "initial_user_run_id") != (step.InitialUserRunID != "") {
 				return nil, errors.New("Plan preview does not match the requested case, desktop transport or flash scope")
 			}
 		}

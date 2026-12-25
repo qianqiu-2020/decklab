@@ -43,10 +43,12 @@ type terminalCaptureRecord struct {
 }
 
 type terminalCaptureDetail struct {
-	Event        string  `json:"event"`
-	At           float64 `json:"at"`
-	ConnectionID string  `json:"connection_id"`
-	Received     int64   `json:"received"`
+	Event          string  `json:"event"`
+	At             float64 `json:"at"`
+	ConnectionID   string  `json:"connection_id"`
+	Received       int64   `json:"received"`
+	ReconnectMS    int64   `json:"reconnect_ms,omitempty"`
+	DisconnectedAt float64 `json:"disconnected_at,omitempty"`
 }
 
 type archivedTerminalSession struct {
@@ -283,7 +285,10 @@ func storeTerminalCapture(ctx context.Context, conn *sql.Conn, records []termina
 	for _, row := range records {
 		event := row.Event
 		if !validRegistrySerial(row.Serial) || !validTerminalConnection(event.ConnectionID) ||
-			event.At <= 0 || event.Received < 0 {
+			event.At <= 0 || event.Received < 0 ||
+			event.ReconnectMS < 0 || event.ReconnectMS > 2000 || event.DisconnectedAt < 0 ||
+			event.ReconnectMS != 0 && event.Event != "serial-capture-started" ||
+			event.DisconnectedAt != 0 && event.ReconnectMS == 0 {
 			return invalidTerminalJournal
 		}
 		switch event.Event {

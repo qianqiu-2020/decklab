@@ -18,6 +18,10 @@ import (
 	"decklab/mcp-gateway/internal/stationconfig"
 )
 
+func (p principal) agentPortCommands() bool {
+	return p.owner || p.allMaintainer() || p.member != nil && p.member.Role == "maintainer"
+}
+
 func (s *Server) agentOperation(r *http.Request, p principal, d object) (object, int, error) {
 	o := s.cfg.Agent
 	path := r.URL.Path
@@ -93,6 +97,7 @@ func (s *Server) agentOperation(r *http.Request, p principal, d object) (object,
 		}
 		status["case_tools"] = p.owner
 		status["board_commands"] = true
+		status["port_commands"] = p.agentPortCommands()
 		status["terminal_observe"] = true
 		return status, 200, nil
 	}
@@ -241,10 +246,13 @@ func (s *Server) agentStart(r *http.Request, p principal, id assistantIdentity, 
 		if board == nil {
 			return nil, 0, agentError(409, "原板卡连接已改变，请重新选择在线设备")
 		}
-		if (b.Commands || b.ShareTerminal || v.visual || v.cases || diagnostic) && str(board, "serial") == "" {
-			return nil, 0, agentError(409, "请选择已识别的在线板卡")
-		}
 		b.Serial = str(board, "serial")
+		if b.Serial == "" {
+			if b.ShareTerminal || v.mode != "none" || v.visual || v.cases || diagnostic ||
+				b.Commands && (board["management_mode"] != "port" || !p.agentPortCommands()) {
+				return nil, 0, agentError(409, "请选择已识别的在线板卡")
+			}
+		}
 	}
 	if b.Commands {
 		b.Actor = "device-agent/" + v.chat
@@ -276,7 +284,11 @@ func (s *Server) agentStart(r *http.Request, p principal, id assistantIdentity, 
 		}
 		return object{"chat_id": v.chat, "turn_id": v.turn, "turn": previous}, status, nil
 	}
-	opts := stationagent.TurnOptions{Message: v.message, Assertion: v.assertion, TurnID: v.turn, ConnectionID: b.ConnectionID, History: history, Chats: c, Library: v.visual, Commands: b.Commands, Terminal: b.ShareTerminal, Stream: v.stream, Check: b.Check, Call: b.Call}
+	opts := stationagent.TurnOptions{
+		Message: v.message, Assertion: v.assertion, TurnID: v.turn, ConnectionID: b.ConnectionID,
+		History: history, Chats: c, Library: v.visual, Commands: b.Commands, PortCommands: b.Commands && b.Serial == "",
+		Terminal: b.ShareTerminal, Stream: v.stream, Check: b.Check, Call: b.Call,
+	}
 	if v.cases {
 		opts.Cases = &stationagent.CaseWorkspace{Session: s.planSession(r, p), Board: stationapi.Attachment{Key: b.Key, Serial: b.Serial, Connection: b.ConnectionID}}
 		opts.Call = nil

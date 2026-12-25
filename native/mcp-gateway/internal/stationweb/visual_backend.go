@@ -106,6 +106,12 @@ func (s *Server) visualBind(r *http.Request, p principal, board object) stationv
 			if args["initial_setup"] == true || args["system_login"] == true {
 				limit = 40 * time.Second
 			}
+			if path == "/api/desktop/reserved-initial-user" {
+				if !p.owner {
+					return nil, denied
+				}
+				limit = 75 * time.Second
+			}
 			ctx, cancel := context.WithTimeout(ctx, limit)
 			defer cancel()
 			headers := http.Header{}
@@ -116,6 +122,13 @@ func (s *Server) visualBind(r *http.Request, p principal, board object) stationv
 			// Only the private reserved routes require it in addition to the payload.
 			if strings.HasPrefix(path, "/api/desktop/reserved-") {
 				headers.Set("X-DeckLab-Connection", str(board, "connection_id"))
+				if p.owner {
+					if path == "/api/desktop/reserved-open" && args["initial_setup"] == true {
+						headers.Set("X-DeckLab-Initial-User", str(args, "initial_run_id"))
+					} else if path == "/api/desktop/reserved-initial-user" {
+						headers.Set("X-DeckLab-Initial-User", str(args, "run_id"))
+					}
+				}
 				if path == "/api/desktop/reserved-open" && args["auto_usb"] == true && p.managesCases() {
 					headers.Set("X-DeckLab-Desktop-Maintainer", "1")
 				}

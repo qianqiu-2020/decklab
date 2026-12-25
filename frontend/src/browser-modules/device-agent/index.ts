@@ -5,7 +5,7 @@ import {ChatTimeline, executors, states, timestamp, type AgentSource, type ChatN
 import {createReplay} from './replay';
 import {createDeviceAgentModelSettings} from './model-settings';
 
-export interface AgentBoard {key: string; serial?: string; connection_id?: string; label?: string; hostname?: string}
+export interface AgentBoard {key: string; management_mode?: string; alive?: boolean; serial?: string; connection_id?: string; label?: string; hostname?: string}
 
 export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | null,
     reviewTerminal?: (sid: string, connectionId: string) => void) {
@@ -168,11 +168,12 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     const working = running();
     const {available, board_commands, terminal_observe} = model.runtime;
     const target = available ? approval(board) : null;
-    const desktop = Boolean(target && board?.serial);
+    const port = Boolean(target && board?.management_mode === 'port' && board.alive && !board.serial);
+    const desktop = Boolean(target && board?.serial && board.management_mode !== 'port');
     return {
       board, chat, readonly, hidden,
-      access:{version:composerVersion, target, desktop, terminal:desktop && terminal_observe === true,
-        commands:desktop && board_commands === true, caseTools:desktop && model.runtime.case_tools === true},
+      access:{version:composerVersion, target, desktop, port, terminal:desktop && terminal_observe === true,
+        commands:port ? model.runtime.port_commands === true : desktop && board_commands === true, caseTools:desktop && model.runtime.case_tools === true},
       disabled:readonly || wrongBoard, unavailable:hidden || loading || working || !available || wrongBoard,
       note:wrongBoard ? '切到原设备继续，或新建会话' : working ? '设备助手正在处理' : '',
     };

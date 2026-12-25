@@ -11,7 +11,7 @@ export interface Step {
   kind:'mixed'|'local'|'shell'|'pc'|'titanx'|'visual'|'check'|'flash';
   case_id?:string; case_code?:string; case_revision?:number; rounds?:number;
   project?:string; script_sha256?:string; board_script_sha256?:string; visual_sha256?:string;
-  stage?:string; catalogue_revision?:string; desktop_transport?:'usb';
+  stage?:string; initial_user_run_id?:string; catalogue_revision?:string; desktop_transport?:'usb';
   systems?:string[]; channels?:Channel[]; retries?:number; wait_seconds?:number;
   artifact_id?:string; firmware_artifact_id?:string; verify?:string; target_storage?:string; skip_ec?:boolean;
 }
@@ -24,7 +24,7 @@ export function environmentText(info?:Environment) {
   return info.required_desktop==='gnome' ? '仅限 Debian GNOME' : '仅限 Debian';
 }
 export interface Summary extends Environment {
-  stage?:string; chip?:string; release_check?:string; visual_sha256?:string;
+  stage?:string; setup_profile?:string; initial_user_run_id?:string; chip?:string; release_check?:string; visual_sha256?:string;
   team_batch?:number; batch_index?:number; device_code?:string; personal?:boolean; total_rounds?:number;
   temporary_role?:'prepare'|'test'|'cleanup'; temporary_upload?:TemporaryUpload; temporary_command_sha256?:string;
   case_id?:string;
@@ -85,13 +85,13 @@ export interface DesktopConnection {provider:string; transport?:string; boot_id?
 export function usbDesktopStage(stage?:string) {
   return stage==='login-desktop' || stage==='team-setup' || stage==='team-login' || stage==='team-login-desktop';
 }
-export function desktopEvidence(request?:string, connection?:DesktopConnection) {
+export function desktopEvidence(request?:string, connection?:DesktopConnection, showBoot=true) {
   const via = connection?.transport;
   if (!request && !via) return '';
   const actual = via==='usb' ? 'USB' : via==='network' ? '网络' : via;
   return [request==='usb' && '指定 USB',actual ? '实际连接 '+actual : '未确认桌面连接',
     actual && connection?.provider?.toUpperCase(),
-    connection?.boot_id && '启动编号 '+connection.boot_id].filter(Boolean).join(' · ');
+    showBoot && connection?.boot_id && '启动编号 '+connection.boot_id].filter(Boolean).join(' · ');
 }
 export function validHandoff(step:Step,next:Step|undefined,action?:SessionHandoff) {
   const login=(s?:Step)=>s?.kind==='visual' && (s.stage==='team-login'||s.stage==='team-login-desktop'||s.stage==='login-desktop');
@@ -197,6 +197,8 @@ export function readPlan(input:unknown):Plan {
         !step.case_revision || step.case_revision<1 || Object.keys(step).length!==3)) throw invalid;
     for (const [k,v] of Object.entries(step)) {
       if (k==='temporary_upload' && step.kind==='titanx' && uploadKey(step.temporary_upload)) continue;
+      if (k==='initial_user_run_id' && step.kind==='visual' && step.desktop_transport==='usb' &&
+          (step.stage==='team-login' || step.stage==='team-login-desktop') && typeof v==='string' && /^[a-f0-9]{32}$/.test(v)) continue;
       if (k==='desktop_transport' && step.kind==='visual' && usbDesktopStage(step.stage) && v==='usb') continue;
       if (k==='skip_ec' && step.kind==='flash' && typeof v==='boolean') continue;
       if (k==='case_code' && (step.kind==='titanx' || step.kind==='visual' && typeof step.stage==='string' && step.stage.startsWith('team-')) &&
@@ -205,6 +207,19 @@ export function readPlan(input:unknown):Plan {
           numbers.includes(k) && Number.isSafeInteger(v) || k==='channels' && Array.isArray(v) && v.length<=3 && new Set(v).size===v.length && v.every(x=>routes.includes(x)) ||
           k==='systems' && Array.isArray(v) && v.length<=12 && v.every(x=>typeof x==='string' && /^[a-z0-9][a-z0-9_.-]{0,63}$/.test(x))) continue;
       throw invalid;
+    }
+  }
+  const initial=p.steps.find(step=>step.initial_user_run_id)?.initial_user_run_id;
+  if (initial) {
+    let started=false,ended=false;
+    for (const step of p.steps) {
+      if (step.kind==='visual') {
+        if (ended || step.initial_user_run_id!==initial) throw new Error('同组图形步骤须连续使用同一次建号结果。');
+        started=true;
+      } else {
+        if (step.kind==='flash'||step.kind==='mixed') throw new Error('建号后请在同一次启动中单独运行登录或桌面组。');
+        ended=started;
+      }
     }
   }
   if (!validGroups(p)) throw new Error('请检查合批步骤的顺序、项目、原码、脚本摘要与轮数。');
