@@ -1121,6 +1121,7 @@ invoke() {
             control_unit = (extracted / 'lib/systemd/system/decklab.service').read_text()
             agent_unit = (extracted / 'lib/systemd/system/decklab-agent-runner.service').read_text()
             self.assertIn('RuntimeDirectory=decklab', collector_unit)
+            self.assertIn('RuntimeDirectoryPreserve=restart', collector_unit.splitlines())
             self.assertIn('KillMode=mixed', collector_unit)
             self.assertIn('TimeoutStopSec=20', collector_unit)
             self.assertNotIn('RuntimeDirectory=decklab', control_unit.splitlines())

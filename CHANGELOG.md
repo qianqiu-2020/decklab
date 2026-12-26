@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+## [1.19.214] - 2026-12-26
+
+### Fixed
+
+- 修复注册库写入慢时，采集器重启后部分已识别板卡变成「待识别」的问题。首次扫描中断时保留原交接记录，重试不会延长原来的 120 秒有效期。
+- Ubuntu 工位的采集器异常退出后，服务自动重启时可用最近 120 秒内的记录核对原串口和板号。恢复后会分配新连接编号。已点「换板」、串口实例变化或缺少有效记录时，仍需[重新识别](docs/modules/device-identity.md)。
+
+### Changed
+
+- 减少采集器启动和定期清理任务时对历史记录的读取。注册库写入超时时，[采集器日志](docs/operations/install-linux.md)会记录操作类别、排队和执行耗时。
+
 ## [1.19.213] - 2026-12-26
 
 ### Added
@@ -1461,7 +1472,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.213...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.214...HEAD
+[1.19.214]: https://github.com/qianqiu-2020/decklab/compare/v1.19.213...v1.19.214
 [1.19.213]: https://github.com/qianqiu-2020/decklab/compare/v1.19.212...v1.19.213
 [1.19.212]: https://github.com/qianqiu-2020/decklab/compare/v1.19.211...v1.19.212
 [1.19.211]: https://github.com/qianqiu-2020/decklab/compare/v1.19.210...v1.19.211

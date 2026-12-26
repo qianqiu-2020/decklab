@@ -288,6 +288,10 @@ func readBoardRegistryRow(ctx context.Context, tx *sql.Tx, serial string) (*boar
 	return &row, nil
 }
 
+const bindConnectionArtifactsSQL = `UPDATE transfer_artifacts SET serial=? WHERE serial='' AND task_id IN
+	(SELECT task_id FROM task_targets WHERE connection_id=? GROUP BY task_id
+	HAVING (SELECT COUNT(*) FROM task_targets t WHERE t.task_id=task_targets.task_id)=1)`
+
 func bindBoardConnection(ctx context.Context, tx *sql.Tx, serial string, connectionID *string, now float64) error {
 	if connectionID == nil {
 		return nil
@@ -315,9 +319,7 @@ func bindBoardConnection(ctx context.Context, tx *sql.Tx, serial string, connect
 	}
 	// Only the one target of a submitted task proves who owns an unbound
 	// artifact. Unsubmitted data and transfers between boards stay untouched.
-	_, err = tx.ExecContext(ctx, `UPDATE transfer_artifacts SET serial=? WHERE serial='' AND task_id IN
-		(SELECT task_id FROM task_targets WHERE connection_id=? GROUP BY task_id
-		HAVING (SELECT COUNT(*) FROM task_targets t WHERE t.task_id=task_targets.task_id)=1)`, serial, *connectionID)
+	_, err = tx.ExecContext(ctx, bindConnectionArtifactsSQL, serial, *connectionID)
 	return err
 }
 

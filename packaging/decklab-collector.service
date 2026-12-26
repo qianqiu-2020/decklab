@@ -19,6 +19,7 @@ TimeoutStopSec=20
 KillMode=mixed
 RuntimeDirectory=decklab
 RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=restart
 UMask=0007
 PrivateTmp=true
 ProtectHome=true

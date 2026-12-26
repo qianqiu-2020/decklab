@@ -163,13 +163,15 @@ func (r *LocalRegistry) PlanCheckpoint(ctx context.Context, id, actor, state, ou
 	})
 }
 
+const expirePlansSQL = `UPDATE tasks SET state='interrupted',updated=?,result=json_set(result,'$._task_outcome','unknown'),
+	error='计划协调已中断，请核对原步骤的回执' WHERE kind='case-plan' AND state='running' AND updated<?`
+
 // Web can be restarted independently of the collector. An abandoned runner
 // cannot advance past the next checkpoint. Do not touch its child tasks.
 func (r *LocalRegistry) ExpirePlans(ctx context.Context) error {
-	_, err := useLocal(ctx, r, true, func(ctx context.Context, db *sql.Conn) (sql.Result, error) {
+	_, err := useLocalOp(ctx, r, true, "expire-plans", func(ctx context.Context, db *sql.Conn) (sql.Result, error) {
 		now := desktopJournalTime()
-		return db.ExecContext(ctx, `UPDATE tasks SET state='interrupted',updated=?,result=json_set(result,'$._task_outcome','unknown'),
-      error='计划协调已中断，请核对原步骤的回执' WHERE kind='case-plan' AND state='running' AND updated<?`, now, now-300)
+		return db.ExecContext(ctx, expirePlansSQL, now, now-300)
 	})
 	return err
 }

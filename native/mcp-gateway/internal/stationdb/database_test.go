@@ -283,6 +283,14 @@ func checkSchema(t *testing.T, db *sql.DB, want, upgradedGroup string) {
 	h := sha256.New()
 	var foundCancellations, foundPorts, foundCaseDebugGrants, foundDefinitions bool
 	var foundMCPTasks, foundMCPExpiry bool
+	withExtensions := upgradedGroup == "boards" || upgradedGroup == "audit"
+	recoveryIndexes := map[string]string{
+		"adb_path_events":  "create index adb_path_events on events(serial,id desc) where action='adb-usb-path'",
+		"collector_events": "create index collector_events on events(detail) where actor='collector'",
+		"switch_events":    "create index switch_events on events(detail,id desc) where action in ('switch-armed','switch-port','attachment-bound','identified','identified-usb-link')",
+		"task_connection":  "create index task_connection on task_targets(connection_id,task_id)",
+		"task_state_kind":  "create index task_state_kind on tasks(state,kind)",
+	}
 	for rows.Next() {
 		var kind, name, ddl string
 		if err = rows.Scan(&kind, &name, &ddl); err != nil {
@@ -291,6 +299,13 @@ func checkSchema(t *testing.T, db *sql.DB, want, upgradedGroup string) {
 		normalized := strings.Join(strings.Fields(strings.ToLower(ddl)), " ")
 		// Preserve every historical digest. Verify new additive tables
 		// separately on both fresh upgrades and reopens of current files.
+		if expected, ok := recoveryIndexes[name]; ok {
+			if !withExtensions || kind != "index" || normalized != expected {
+				t.Fatal(ddl)
+			}
+			delete(recoveryIndexes, name)
+			continue
+		}
 		if name == "mcp_tasks" {
 			if kind != "table" || normalized != "create table mcp_tasks (id text primary key, actor text not null, tool text not null, replay text unique, created integer not null, updated integer not null, expires integer not null, status text not null, message text not null, receipts text not null, sealed blob)" {
 				t.Fatal(ddl)
@@ -344,7 +359,9 @@ func checkSchema(t *testing.T, db *sql.DB, want, upgradedGroup string) {
 	if access := upgradedGroup == "access"; foundMCPTasks != access || foundMCPExpiry != access {
 		t.Fatalf("mcp_tasks present=%t, mcp_tasks_expiry present=%t, wanted both %t", foundMCPTasks, foundMCPExpiry, access)
 	}
-	withExtensions := upgradedGroup == "boards" || upgradedGroup == "audit"
+	if withExtensions && len(recoveryIndexes) != 0 {
+		t.Fatalf("missing recovery indexes %v", recoveryIndexes)
+	}
 	if foundDefinitions != withExtensions {
 		t.Fatalf("board_case_definitions present=%t, wanted %t", foundDefinitions, withExtensions)
 	}

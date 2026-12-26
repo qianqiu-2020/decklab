@@ -115,6 +115,12 @@ sudo systemctl start decklab.service
 
 升级后检查服务状态，从应用菜单或运行 `decklab-open` 打开工位。登录后核对版本、已知板卡、新串口输出和一份历史归档。服务启动失败时，查看 `journalctl -u decklab -u decklab-collector -u decklab-agent-runner -b`，确认端口占用、数据目录权限和配置。
 
+采集器因 `station registry unavailable` 退出时，查看日志中的首个失败原因。对于写入超时（`cause=write-timeout`），
+可按 `op` 查看操作类型，`queue_ms` 和 `work_ms` 分别是排队和执行耗时。用 `journalctl -k -b` 对照同一时段的磁盘错误。
+重启后若串口仍显示待识别，请按[板卡身份与接线](../modules/device-identity.md)核对当前连接，原任务按原编号查结果。
+安装版使用 systemd 的 `RuntimeDirectoryPreserve=restart` 在服务重启时保留短期串口记录。
+该记录只写入服务专用的内存文件系统。单独停止服务或重启主机后，不能用它恢复板号。
+
 需要回退时，先确认原版支持当前数据库，保留升级后的现场副本。完整包用户可将 `VERSION` 设为已核验的原版本，在空闲窗口用原渠道安装包执行以下操作，确认 APT 给出的包变更后再继续。
 
 ```sh

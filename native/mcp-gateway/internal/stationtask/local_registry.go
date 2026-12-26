@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,7 +31,7 @@ type LocalRegistry struct {
 	auditSlots chan struct{}
 	auditJobs  sync.WaitGroup
 	timings    registryTimings
-	dead       atomic.Bool
+	dead       atomic.Pointer[string]
 	slow       atomic.Int64
 }
 type DirectoryRequest = boardDirectoryRequest
@@ -57,7 +58,7 @@ func (r *LocalRegistry) Terminal(ctx context.Context, q TerminalRequest) (Termin
 		})
 	}
 	read := q.Action == "login-metadata" || q.Action == "identified"
-	return useLocal(ctx, r, !read, func(ctx context.Context, c *sql.Conn) (TerminalReply, error) { return terminalJournal(ctx, c, q) })
+	return useLocalOp(ctx, r, !read, "terminal", func(ctx context.Context, c *sql.Conn) (TerminalReply, error) { return terminalJournal(ctx, c, q) })
 }
 func AllowCommand(command string) bool { return reusableTerminalCommand(command) }
 
@@ -119,7 +120,7 @@ func ConnectLocal(ctx context.Context, db *sql.DB, base string, perBoard bool, h
 }
 
 func (r *LocalRegistry) FinishHandoff(ctx context.Context, attached map[string]bool) error {
-	_, err := useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (int, error) {
+	_, err := useLocalOp(ctx, r, true, "handoff", func(ctx context.Context, c *sql.Conn) (int, error) {
 		return boardTransaction(ctx, c, func(tx *sql.Tx) (int, error) {
 			return 0, fenceRestartLeases(ctx, tx, desktopJournalTime(), attached)
 		})
@@ -131,7 +132,7 @@ func (r *LocalRegistry) Close() error {
 	if r == nil {
 		return nil
 	}
-	r.dead.Store(true)
+	r.markLost("closed")
 	r.token <- struct{}{}
 	defer func() { <-r.token }()
 	r.readMu.Lock()
@@ -143,8 +144,22 @@ func (r *LocalRegistry) Close() error {
 
 // Fence stops further admission after a durable task could not be settled.
 // Only a new owner running RecoverStation may resume service.
-func (r *LocalRegistry) Fence()     { r.dead.Store(true) }
-func (r *LocalRegistry) Lost() bool { return r == nil || r.dead.Load() }
+func (r *LocalRegistry) Fence()                 { r.markLost("unsettled operation") }
+func (r *LocalRegistry) markLost(reason string) { r.dead.CompareAndSwap(nil, &reason) }
+func (r *LocalRegistry) Lost() bool             { return r == nil || r.dead.Load() != nil }
+
+// Failure is for the collector's exit log only. Keep the first cause, never
+// the underlying driver message, arguments or request. Clients get ErrRegistryLost.
+func (r *LocalRegistry) Failure() error {
+	if r == nil {
+		return ErrRegistryLost
+	}
+	if reason := r.dead.Load(); reason != nil {
+		return fmt.Errorf("%w (%s)", ErrRegistryLost, *reason)
+	}
+	return nil
+}
+
 func (r *LocalRegistry) Degraded() bool {
 	if r == nil {
 		return true
@@ -191,15 +206,24 @@ func useLocalOp[T any](ctx context.Context, r *LocalRegistry, write bool, op str
 		defer stop()
 	}
 	result, err = run(ctx, r.conn)
-	if errors.Is(err, sql.ErrConnDone) || errors.Is(err, driver.ErrBadConn) || errors.Is(err, ErrJournalConnection) || write && ctx.Err() != nil && err != nil {
-		r.dead.Store(true)
-		return result, ErrRegistryLost
+	var cause string
+	switch {
+	case errors.Is(err, sql.ErrConnDone), errors.Is(err, driver.ErrBadConn):
+		cause = "connection"
+	case errors.Is(err, ErrJournalConnection):
+		cause = "transaction"
+	case write && ctx.Err() != nil && err != nil:
+		cause = "write-timeout"
+	default:
+		return result, err
 	}
-	return result, err
+	r.markLost(fmt.Sprintf("cause=%s op=%s queue_ms=%d work_ms=%d", cause, op,
+		acquired.Sub(started).Milliseconds(), time.Since(acquired).Milliseconds()))
+	return result, ErrRegistryLost
 }
 
 func (r *LocalRegistry) Directory(ctx context.Context, q DirectoryRequest) (DirectoryReply, error) {
-	return useLocal(ctx, r, false, func(ctx context.Context, c *sql.Conn) (DirectoryReply, error) { return readBoardDirectory(ctx, c, q) })
+	return useLocalOp(ctx, r, false, "directory", func(ctx context.Context, c *sql.Conn) (DirectoryReply, error) { return readBoardDirectory(ctx, c, q) })
 }
 func (r *LocalRegistry) Bind(ctx context.Context, q IdentityRequest, valid func() bool) (IdentityReply, error) {
 	return useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (IdentityReply, error) {
@@ -232,6 +256,15 @@ func (r *LocalRegistry) Receipt(ctx context.Context, q ReceiptQuery) (ReceiptRep
 	})
 }
 
+// ObservedAttachment checks the previous connection on the registry owner.
+// The collector holds its scan lock through the check and attachment, including
+// when a rolled-back transaction is retried after the first scan.
+func (r *LocalRegistry) ObservedAttachment(ctx context.Context, serial, connection string) (bool, error) {
+	return useLocalOp(ctx, r, false, "observed-attachment", func(ctx context.Context, c *sql.Conn) (bool, error) {
+		return terminalIdentityProof(ctx, c, serial, connection)
+	})
+}
+
 // Attach checks the short-lived handoff after waiting for write admission and
 // again within the transaction. An expired or replaced UART is never linked.
 func (r *LocalRegistry) Attach(ctx context.Context, serial, connection string, reopened *ReopenedPort, valid func() bool) error {
@@ -240,7 +273,7 @@ func (r *LocalRegistry) Attach(ctx context.Context, serial, connection string, r
 		return &QueueFailure{400, "invalid reconnected serial port"}
 	}
 	req := boardIdentityRequest{Action: "attach-connection", Serial: serial, ConnectionID: &connection, reopened: reopened}
-	_, err := useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (boardIdentityReply, error) {
+	_, err := useLocalOp(ctx, r, true, "attach", func(ctx context.Context, c *sql.Conn) (boardIdentityReply, error) {
 		return mutateObservedIdentity(ctx, c, req, valid)
 	})
 	return err
@@ -272,7 +305,7 @@ type SwitchReply = boardSwitchReply
 // leaves the previous connection alone. A failed lookup must stop attachment,
 // since treating a configured console as a new board could start a probe.
 func (r *LocalRegistry) OpenPort(ctx context.Context, path, connection string) (string, error) {
-	return useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (string, error) {
+	return useLocalOp(ctx, r, true, "open-port", func(ctx context.Context, c *sql.Conn) (string, error) {
 		id, _, err := managedPort(ctx, c, path)
 		if err != nil || id == "" {
 			return "", err

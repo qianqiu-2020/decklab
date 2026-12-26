@@ -13,6 +13,32 @@ import (
 	"decklab/mcp-gateway/internal/stationuart"
 )
 
+// A second registry failure during startup must not turn a partial scan
+// into a fresh handoff. Leave the file and its original deadlines intact.
+func (s *Station) finishStartup(ctx context.Context) error {
+	if s.leaseHandoff {
+		s.leaseHandoff = false
+		if err := s.finishLeaseHandoff(context.WithoutCancel(ctx)); err != nil {
+			return err
+		}
+	}
+	if !s.scanStarted || s.prior.file == nil {
+		return nil
+	}
+	if s.registry.Lost() {
+		return stationtask.ErrRegistryLost
+	}
+	if err := errors.Join(ctx.Err(), s.ctx.Err()); err != nil {
+		return err
+	}
+	if s.prior.path == s.config.Checkpoint {
+		// Attach consumes each matched entry. Keep any rolled-back
+		// attachment for the next scan, with its original deadline.
+		return s.prior.check()
+	}
+	return s.prior.consume()
+}
+
 // Only the first scan runs before the collector accepts clients. At that
 // point every confirmed reader came through the original instance match
 // and transactional Attach checks. A missing or failed reader cannot carry
@@ -204,8 +230,13 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port) {
 // Only an observed connection can select a board profile before opening.
 // Last-path history and stale handoff records remain display hints.
 func (s *Station) readerBoard(ctx context.Context, p stationuart.Port, old detachedPort) (*board, *priorConnection, func() bool, error) {
-	if p.Identity == [3]uint64{} || runtime.GOOS == "windows" && transientCOM.MatchString(p.Key) || s.degrading() {
+	if p.Identity == [3]uint64{} || runtime.GOOS == "windows" && transientCOM.MatchString(p.Key) {
 		return nil, nil, nil, nil
+	}
+	if s.degrading() {
+		// A busy writer is not evidence that this port is unassigned.
+		// Leave the handoff for the next scan instead of consuming it.
+		return nil, nil, nil, stationtask.ErrRegistryLost
 	}
 	v, ok := s.prior.match(p, epoch(), uptime())
 	eligible := func() bool { return s.prior.eligible(epoch(), uptime()) }
@@ -241,8 +272,24 @@ func (s *Station) readerBoard(ctx context.Context, p stationuart.Port, old detac
 		old.confirmed != nil && row.Record.Board.LastPath != p.Key {
 		return nil, nil, nil, nil
 	}
+	if s.config.Checkpoint != "" && s.prior.path == s.config.Checkpoint && v.Key != "" {
+		// A board switch retires the old connection even if the USB adapter
+		// never moved. Check the journal before selecting any board profile.
+		if v.Previous == "" || row.Record.Board.LastPath != p.Key || row.Record.Board.LastDev != p.Device ||
+			text(b.info, "identity_status") != "confirmed" {
+			return nil, nil, nil, nil
+		}
+		if bound, err := s.registry.ObservedAttachment(ctx, v.Serial, v.Previous); err != nil || !bound {
+			return nil, nil, nil, err
+		}
+		v.Banner, v.Screen, v.Geometry = nil, nil, nil
+	}
 	valid := func() bool {
-		return ctx.Err() == nil && !s.degrading() && stationuart.Attached(s.config.Directory, p) && eligible()
+		// Attach rejects new writes while the registry is slow. Once inside
+		// its transaction, the slow writer can only be Attach itself. Check
+		// actual loss and the original evidence again, even after a long wait.
+		return ctx.Err() == nil && s.ctx.Err() == nil && !s.registry.Lost() &&
+			stationuart.Attached(s.config.Directory, p) && eligible()
 	}
 	return b, &v, valid, nil
 }

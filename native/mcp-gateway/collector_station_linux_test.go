@@ -8,7 +8,35 @@ import (
 	"testing"
 
 	"decklab/mcp-gateway/internal/stationowner"
+	"golang.org/x/sys/unix"
 )
+
+func TestCollectorCheckpointDirectory(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "runtime")
+	if err := os.Mkdir(dir, 0750); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{"", "relative", link, dir + ":" + root, filepath.Join(root, "missing")} {
+		if collectorCheckpoint(invalid) != "" {
+			t.Fatal("accepted unsuitable runtime directory", invalid)
+		}
+	}
+	var fs unix.Statfs_t
+	if err := unix.Statfs(dir, &fs); err != nil {
+		t.Fatal(err)
+	}
+	if (collectorCheckpoint(dir) != "") != (fs.Type == unix.TMPFS_MAGIC) {
+		t.Fatal("expected observations on tmpfs only")
+	}
+	if err := os.Chmod(dir, 0770); err != nil || collectorCheckpoint(dir) != "" {
+		t.Fatal("accepted group-writable directory", err)
+	}
+}
 
 func TestCollectorSocketOwnership(t *testing.T) {
 	// Keep the Unix address within the kernel limit even under a long TMPDIR.

@@ -158,7 +158,7 @@ func TestHandoffPreviousFormatAndRollback(t *testing.T) {
 	if e := saveHandoff(path, []priorConnection{{Key: p.Key, Device: p.Device, Serial: "replacement", Identity: p.Identity[:]}}); e != nil {
 		t.Fatal(e)
 	}
-	if r.consume(path) == nil {
+	if r.consume() == nil {
 		t.Error("consumed replacement")
 	}
 }

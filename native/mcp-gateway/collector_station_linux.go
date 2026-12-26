@@ -12,13 +12,32 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationcore"
+	"golang.org/x/sys/unix"
 )
 
 func init() { stationCollectorCommand = runStationCollector }
+
+// Use only the service's private runtime directory. Never fall back to a
+// shared temporary directory or periodically write the data disk.
+func collectorCheckpoint(dir string) string {
+	if !filepath.IsAbs(dir) || strings.Contains(dir, ":") {
+		return ""
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0022 != 0 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return ""
+	}
+	var fs unix.Statfs_t
+	if unix.Statfs(dir, &fs) != nil || fs.Type != unix.TMPFS_MAGIC {
+		return ""
+	}
+	return filepath.Join(dir, "collector-observed.json")
+}
 
 // Called only while holding the same exclusive station lock as the previous
 // collector. Never unlink a live listener, a symlink, or another file that has
@@ -96,6 +115,7 @@ func serveCollector(args []string, restart func()) (err error) {
 	if *socket == "" {
 		*socket = filepath.Join(o.Base, "decklab.sock")
 	}
+	o.Checkpoint = collectorCheckpoint(os.Getenv("RUNTIME_DIRECTORY"))
 	// No listeners or workers have been started yet.
 	syscall.Umask(0007)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

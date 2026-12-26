@@ -75,10 +75,12 @@ func (record *boardRegistryRecord) scan(row interface{ Scan(...any) error }, ext
 	return nil
 }
 
-func loadBoardDirectory(ctx context.Context, conn *sql.Conn) (*boardDirectorySnapshot, error) {
-	rows, err := conn.QueryContext(ctx, `SELECT `+directoryColumns+`,coalesce((
+const boardDirectorySQL = `SELECT ` + directoryColumns + `,coalesce((
 		SELECT e.detail FROM events e WHERE e.serial=b.serial AND e.action='adb-usb-path'
-		ORDER BY e.id DESC LIMIT 1), '') FROM boards b ORDER BY b.label`)
+		ORDER BY e.id DESC LIMIT 1), '') FROM boards b ORDER BY b.label`
+
+func loadBoardDirectory(ctx context.Context, conn *sql.Conn) (*boardDirectorySnapshot, error) {
+	rows, err := conn.QueryContext(ctx, boardDirectorySQL)
 	if err != nil {
 		return nil, err
 	}

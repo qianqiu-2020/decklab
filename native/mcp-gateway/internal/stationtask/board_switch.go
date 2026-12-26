@@ -210,11 +210,13 @@ type boardSwitchReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+const pendingBoardSwitchSQL = `SELECT ts,action FROM events WHERE detail=?
+	AND action IN ('switch-armed','switch-port','attachment-bound','identified','identified-usb-link') ORDER BY id DESC LIMIT 1`
+
 func readPendingBoardSwitch(ctx context.Context, db boardSwitchReader, path string) (*float64, error) {
 	var seen float64
 	var action string
-	err := db.QueryRowContext(ctx, `SELECT ts,action FROM events WHERE detail=?
-		AND action IN ('switch-armed','switch-port','attachment-bound','identified','identified-usb-link') ORDER BY id DESC LIMIT 1`,
+	err := db.QueryRowContext(ctx, pendingBoardSwitchSQL,
 		path).Scan(&seen, &action)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && action != "switch-armed" {
 		return nil, nil

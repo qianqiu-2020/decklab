@@ -4,6 +4,7 @@ package stationtask
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -190,6 +191,43 @@ func TestDisplayReadsRespectCancellationAndFencing(t *testing.T) {
 	}
 	if m, err := r.DisplayLeases(t.Context(), ""); !errors.Is(err, ErrRegistryLost) || m != nil {
 		t.Fatal("lost owner appeared usable", err)
+	}
+}
+
+func TestRegistryFailureDiagnostic(t *testing.T) {
+	for _, tc := range []struct {
+		cause string
+		err   error
+	}{
+		{"connection", sql.ErrConnDone},
+		{"transaction", ErrJournalConnection},
+		{"write-timeout", context.DeadlineExceeded},
+	} {
+		t.Run(tc.cause, func(t *testing.T) {
+			r := localRegistryFixture(t, false)
+			ctx := t.Context()
+			if tc.cause == "write-timeout" {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+				defer cancel()
+			}
+			_, err := useLocalOp(ctx, r, true, "attach", func(ctx context.Context, _ *sql.Conn) (int, error) {
+				if tc.cause == "write-timeout" {
+					<-ctx.Done()
+				}
+				return 0, fmt.Errorf("private fixture: %w", tc.err)
+			})
+			if err != ErrRegistryLost || !r.Lost() {
+				t.Fatal("unexpected client result", err)
+			}
+			r.Fence() // A later cleanup failure must not hide the original reason.
+			failure := r.Failure()
+			if !errors.Is(failure, ErrRegistryLost) || !strings.Contains(failure.Error(), tc.cause) ||
+				!strings.Contains(failure.Error(), "op=attach queue_ms=") || !strings.Contains(failure.Error(), "work_ms=") ||
+				strings.Contains(failure.Error(), "private") {
+				t.Fatal("unsafe or incomplete service diagnostic", failure)
+			}
+		})
 	}
 }
 
@@ -389,5 +427,41 @@ func TestLocalAuditConcurrentHistory(t *testing.T) {
 				t.Fatal("lost input audit, including empty returns", n, err)
 			}
 		})
+	}
+}
+
+// Exercise the actual statements with the bundled SQLite planner. A missing
+// connection or switch is the common case, and must not read all old rows.
+func TestRegistryRecoveryQueryPlans(t *testing.T) {
+	r := localRegistryFixture(t, false)
+	for _, q := range []struct {
+		stmt, index string
+		args        []any
+	}{
+		{pendingBoardSwitchSQL, "switch_events", []any{"port"}},
+		{boardDirectorySQL, "adb_path_events", nil},
+		{insertCaptureSQL, "collector_events", []any{1, "serial-capture-started", "{}", "board-a", "new", "serial-capture-started", "{}"}},
+		{bindConnectionArtifactsSQL, "task_connection", []any{"board-a", "new"}},
+		{expirePlansSQL, "task_state_kind", []any{2, 1}},
+	} {
+		rows, err := r.conn.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+q.stmt, q.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var step string
+			if err := rows.Scan(&id, &parent, &unused, &step); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, step)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.Join(plan, "\n"), "INDEX "+q.index+" (") {
+			t.Errorf("expected lookup via %s, got %v", q.index, plan)
+		}
 	}
 }

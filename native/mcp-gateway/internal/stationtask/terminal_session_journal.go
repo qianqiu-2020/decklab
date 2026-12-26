@@ -278,6 +278,16 @@ func readTerminalCapture(ctx context.Context, conn journalReader, serial string)
 	})
 }
 
+// A capture thread may report its final event after identity promotion.
+// Follow the same proven attachment only when the original board identity
+// has been replaced.
+const insertCaptureSQL = `INSERT INTO events(serial,ts,actor,action,detail)
+	SELECT b.serial,?,'collector',?,? FROM boards b
+	WHERE b.serial=coalesce((SELECT serial FROM boards WHERE serial=?),
+	  (SELECT serial FROM connection_identities WHERE connection_id=?))
+	AND NOT EXISTS(SELECT 1 FROM events WHERE serial=b.serial AND actor='collector'
+	  AND action=? AND detail=?)`
+
 func storeTerminalCapture(ctx context.Context, conn *sql.Conn, records []terminalCaptureRecord) error {
 	if len(records) == 0 || len(records) > terminalCaptureLimit {
 		return invalidTerminalJournal
@@ -305,15 +315,7 @@ func storeTerminalCapture(ctx context.Context, conn *sql.Conn, records []termina
 			if err != nil {
 				return false, err
 			}
-			// A capture thread may report its final event after identity
-			// promotion. Follow the same proven attachment only when the
-			// original board identity has been replaced.
-			if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
-				SELECT b.serial,?,'collector',?,? FROM boards b
-				WHERE b.serial=coalesce((SELECT serial FROM boards WHERE serial=?),
-				  (SELECT serial FROM connection_identities WHERE connection_id=?))
-				AND NOT EXISTS(SELECT 1 FROM events WHERE serial=b.serial AND actor='collector'
-				  AND action=? AND detail=?)`, terminalTime(), event.Event, string(detail),
+			if _, err := tx.ExecContext(ctx, insertCaptureSQL, terminalTime(), event.Event, string(detail),
 				row.Serial, event.ConnectionID, event.Event, string(detail)); err != nil {
 				return false, err
 			}

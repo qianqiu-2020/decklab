@@ -42,9 +42,12 @@ func TestCollectorHandoffKeptLease(t *testing.T) {
 }
 
 func TestCollectorHandoffFencesUncertainLease(t *testing.T) {
-	for _, kind := range []string{"crash", "expired", "recovery", "hold", "stale", "unplug", "conflict", "replaced", "reserved"} {
+	for _, kind := range []string{"crash", "crash-observed", "expired", "recovery", "hold", "stale", "unplug", "conflict", "replaced", "reserved"} {
 		t.Run(kind, func(t *testing.T) {
 			opts, p := prepareAPIStation(t, false, 0)
+			if kind == "crash-observed" {
+				opts.Checkpoint = filepath.Join(t.TempDir(), "observed")
+			}
 			f := openAPIStation(t, opts, p)
 			data := object{"scope": "board", "serial": "BOARD-1", "connection_id": f.a.id, "client_id": "first"}
 			proof := f.call(t, "input-claim", data, 200)["execution_lease"].(object)
@@ -74,7 +77,7 @@ func TestCollectorHandoffFencesUncertainLease(t *testing.T) {
 			if err := db.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if err := f.s.close(kind != "crash"); err != nil {
+			if err := f.s.close(kind != "crash" && kind != "crash-observed"); err != nil {
 				t.Fatal(err)
 			}
 			if kind == "unplug" || kind == "replaced" {
@@ -94,6 +97,11 @@ func TestCollectorHandoffFencesUncertainLease(t *testing.T) {
 			}
 			if err := s.Scan(t.Context()); err != nil {
 				t.Fatal(err)
+			}
+			if kind == "crash-observed" {
+				if a := s.ports[p.port.Key]; a == nil || a.id == f.a.id || a.serial() != "BOARD-1" {
+					t.Fatal("expected a new attachment for the same board")
+				}
 			}
 			got, err := s.registry.Lease(t.Context(), stationtask.LeaseRequest{Action: "status", Serial: "BOARD-1", Actor: "service"})
 			if err != nil || got.InputOwner == nil || got.InputOwner.ID != proof["id"] || got.InputOwner.State != "recovery" {

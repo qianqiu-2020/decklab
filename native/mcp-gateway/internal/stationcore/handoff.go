@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationuart"
 )
 
@@ -27,6 +28,7 @@ type priorConnection struct {
 	Device   string          `json:"dev"`
 	Serial   string          `json:"serial"`
 	Identity []uint64        `json:"identity"`
+	Previous string          `json:"connection_id,omitempty"` // volatile observation only
 	Banner   *banner         `json:"login_banner,omitempty"`
 	Screen   json.RawMessage `json:"terminal_snapshot,omitempty"`
 	Geometry json.RawMessage `json:"terminal_geometry,omitempty"`
@@ -67,6 +69,7 @@ type restartRecord struct {
 
 type handoff struct {
 	byPath         map[string]priorConnection
+	path           string
 	file           os.FileInfo
 	created, until float64
 }
@@ -119,7 +122,7 @@ func readHandoff(path string, now, tick float64, boot string) (handoff, error) {
 	if len(raw) > 64<<20 || json.Unmarshal(raw, &record) != nil || record.Created == nil || *record.Created < 0 || record.Connections == nil || record.Boot == "" || (record.Version != 1 && record.Version != 2) {
 		return empty, nil
 	}
-	h := handoff{created: *record.Created, byPath: map[string]priorConnection{}}
+	h := handoff{path: path, created: *record.Created, byPath: map[string]priorConnection{}}
 	serials := map[string]bool{}
 	for _, v := range record.Connections {
 		if v.Key == "" || v.Serial == "" || v.Device == "" || len(v.Identity) != 3 || h.byPath[v.Key].Key != "" || serials[v.Serial] {
@@ -164,18 +167,27 @@ func readHandoff(path string, now, tick float64, boot string) (handoff, error) {
 	}
 	return h, nil
 }
-func (h *handoff) consume(path string) error {
+func (h *handoff) check() error {
 	if h.file == nil {
 		return nil
 	}
-	current, e := os.Lstat(path)
+	current, e := os.Lstat(h.path)
 	if e != nil {
 		return e
 	}
 	if !os.SameFile(current, h.file) {
 		return errors.New("collector handoff changed during startup")
 	}
-	return os.Remove(path)
+	return nil
+}
+func (h *handoff) consume() error {
+	if h.file == nil {
+		return nil
+	}
+	if err := h.check(); err != nil {
+		return err
+	}
+	return os.Remove(h.path)
 }
 func publishRecord(path string, v restartRecord, previous os.FileInfo) error {
 	file, e := os.CreateTemp(filepath.Dir(path), ".handoff-*")
@@ -214,4 +226,32 @@ func saveHandoff(path string, connections []priorConnection) error {
 	}
 	created, stamp := epoch(), uptime()
 	return publishRecord(path, restartRecord{1, &created, bootID(), connections, &stamp}, nil)
+}
+
+// Called under scan. A crash may prevent Close from writing a handoff.
+// Keep just the observed attachment identities on tmpfs, never a terminal
+// snapshot, a login hint, or a grant. A failed refresh cannot retain a
+// previous assignment indefinitely.
+func (s *Station) checkpoint() {
+	path := s.config.Checkpoint
+	if path == "" || s.degrading() {
+		return
+	}
+	created, stamp := epoch(), uptime()
+	var records []priorConnection
+	for _, a := range s.ports {
+		if a.board == nil || s.boards[a.serial()] != a.board || text(a.board.info, "identity_status") != "confirmed" ||
+			a.portID != "" || a.controller != nil || a.stopping.Load() || a.lastIdentity.Load() != nil ||
+			a.conflict.Load() != nil || time.Now().Before(a.armedUntil) || !stationuart.Attached(s.config.Directory, a.port) {
+			continue
+		}
+		records = append(records, priorConnection{Key: a.port.Key, Device: a.port.Device, Serial: a.serial(), Identity: a.port.Identity[:], Previous: a.id})
+	}
+	if len(records) > 0 {
+		raw, err := json.Marshal(restartRecord{1, &created, bootID(), records, &stamp})
+		if err == nil && stationowner.ReplacePrivate(path, raw, nil) == nil {
+			return
+		}
+	}
+	_ = os.Remove(path)
 }

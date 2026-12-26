@@ -71,6 +71,7 @@ type Options struct {
 	OpenSSH                    func(context.Context, stationadb.SSHOptions, string) (stationadb.Channel, error)
 	Version                    string
 	Base, Directory, Handoff   string
+	Checkpoint                 string // optional Linux service tmpfs file
 	Ports                      map[string]Settings
 	Profiles                   *Profiles
 	Default                    Settings
@@ -395,6 +396,9 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	if opts.Handoff == "" {
 		opts.Handoff = filepath.Join(opts.Base, "collector-handoff.json")
 	}
+	if opts.Checkpoint == opts.Handoff || opts.simulated {
+		opts.Checkpoint = ""
+	}
 	lock, e := stationowner.Acquire(opts.Base)
 	if e != nil {
 		return nil, e
@@ -453,6 +457,15 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	s.registry, err = stationtask.ConnectLocal(ctx, s.db.DB, opts.Base, s.db.WriteAudit, candidates)
 	if err != nil {
 		return nil, err
+	}
+	// A volatile observation must never nominate an owner for handoff. Load
+	// it only after ConnectLocal has fenced the interrupted collector's work.
+	if opts.Checkpoint != "" && s.prior.file == nil {
+		if _, e := os.Lstat(opts.Handoff); errors.Is(e, os.ErrNotExist) {
+			if h, e := readHandoff(opts.Checkpoint, epoch(), uptime(), bootID()); e == nil && h.file != nil {
+				s.prior = h
+			}
+		}
 	}
 	s.artifacts, err = stationartifact.Open(opts.Base, s.registry, opts.Artifacts, disk)
 	if err != nil {
@@ -524,8 +537,8 @@ func (s *Station) Run(ctx context.Context) error {
 		if errors.Is(err, errHandoff) {
 			return err
 		}
-		if s.registry.Lost() {
-			return stationtask.ErrRegistryLost
+		if failure := s.registry.Failure(); failure != nil {
+			return failure
 		}
 		if err != nil && s.ctx.Err() != nil {
 			return nil
@@ -551,10 +564,17 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 	if s.ctx.Err() != nil {
 		return s.ctx.Err()
 	}
-	if s.leaseHandoff {
-		s.leaseHandoff = false
+	if s.config.Checkpoint != "" {
 		defer func() {
-			if err := s.finishLeaseHandoff(context.WithoutCancel(ctx)); err != nil {
+			if result == nil && ctx.Err() == nil {
+				s.checkpoint()
+			}
+		}()
+	}
+	if !s.scanStarted {
+		defer func() {
+			if err := s.finishStartup(ctx); err != nil {
+				s.scanStarted = false // Close must not publish a partial list.
 				s.registry.Fence()
 				result = errors.Join(result, errHandoff, err)
 			}
@@ -587,14 +607,13 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 	if e != nil {
 		return e
 	}
-	// A failed listener or discovery must leave the previous collector's
-	// original evidence available for rollback. Consume it exactly once
-	// under the owner lock before opening any readers.
+	// Check before opening any reader. The exclusive owner consumes the
+	// original handoff only after the first scan, before serving clients.
 	if !s.scanStarted {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := s.prior.consume(s.config.Handoff); err != nil {
+		if err := s.prior.check(); err != nil {
 			return errors.Join(errHandoff, err)
 		}
 		s.scanStarted = true
@@ -644,6 +663,18 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 	}
 	// Inspect all managed ports together. Never open a second reader to probe.
 	readers := stationuart.ExternalReaders(found)
+	// A failed registry transaction can be retried only while every scan
+	// still sees the same instance without an external reader or open error.
+	if s.config.Checkpoint != "" && s.prior.path == s.config.Checkpoint && len(s.prior.byPath) != 0 {
+		s.mu.Lock()
+		for key := range s.prior.byPath {
+			p := byKey[key]
+			if _, ok := s.prior.match(p, epoch(), uptime()); !ok || readers[p] != nil || s.failed[key] != nil {
+				delete(s.prior.byPath, key)
+			}
+		}
+		s.mu.Unlock()
+	}
 	for _, a := range s.ports {
 		// An exclusive helper temporarily owns the port by design.
 		if a.capturePaused() {
@@ -832,7 +863,11 @@ func (s *Station) close(publish bool) error {
 			}
 		}
 		if publish {
-			collect(saveHandoff(s.config.Handoff, records))
+			if err := saveHandoff(s.config.Handoff, records); err != nil {
+				collect(err)
+			} else if s.config.Checkpoint != "" {
+				_ = os.Remove(s.config.Checkpoint)
+			}
 		}
 		if s.artifacts != nil {
 			collect(s.artifacts.Close())

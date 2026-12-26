@@ -121,6 +121,13 @@ var registry = layout{application: 0x444c5247, root: "boards", revisions: [][]st
 	`CREATE INDEX IF NOT EXISTS command_steps_time ON command_steps(kind,created)`,
 	`CREATE INDEX IF NOT EXISTS command_session_leases ON tasks(json_extract(result,'$.reservation_id')) WHERE kind='command-session' AND state='running'`,
 	`CREATE INDEX IF NOT EXISTS command_artifact_task ON transfer_artifacts(task_id) WHERE task_id IS NOT NULL`,
+	// Restart and periodic expiry must not walk the station's entire history.
+	`CREATE INDEX IF NOT EXISTS switch_events ON events(detail,id DESC)
+		WHERE action IN ('switch-armed','switch-port','attachment-bound','identified','identified-usb-link')`,
+	`CREATE INDEX IF NOT EXISTS adb_path_events ON events(serial,id DESC) WHERE action='adb-usb-path'`,
+	`CREATE INDEX IF NOT EXISTS collector_events ON events(detail) WHERE actor='collector'`,
+	`CREATE INDEX IF NOT EXISTS task_connection ON task_targets(connection_id,task_id)`,
+	`CREATE INDEX IF NOT EXISTS task_state_kind ON tasks(state,kind)`,
 }, columns: map[string]string{
 	"boards":                  "serial label info first_seen last_seen last_path last_dev",
 	"sessions":                "sid serial actor title ip started ended status completed exit_code",
