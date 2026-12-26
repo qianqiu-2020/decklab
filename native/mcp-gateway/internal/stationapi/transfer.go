@@ -30,6 +30,37 @@ func localPath(path string) (string, error) {
 }
 
 func (s *Session) Stage(ctx context.Context, a Attachment, path string) (Object, error) {
+	return s.stage(ctx, a, nil, path)
+}
+
+// StageUSB pins creation to the selected live USB target. Later chunks are
+// bound to the verified board and host artifact ID, not a serial connection.
+func (s *Session) StageUSB(ctx context.Context, target Object, path string) (Object, error) {
+	v, e := s.flashScope(ctx, target, true, false)
+	if e != nil {
+		return nil, e
+	}
+	if v.Serial == "" || v.expectedSerial != v.Serial {
+		return nil, errors.New("use the verified --serial from flash-capabilities")
+	}
+	w, release, e := s.usbWrite(v, nil)
+	if e != nil {
+		return nil, e
+	}
+	defer release()
+	return w.stage(ctx, Attachment{}, v.fields(), path)
+}
+
+func (s *Session) stage(ctx context.Context, a Attachment, usb Object, path string) (Object, error) {
+	post := func(ctx context.Context, api string, data Object) (Object, error) {
+		if usb != nil {
+			data["serial"] = usb["serial"]
+			if api == "/api/artifact-create" {
+				data["target_id"], data["target_generation"] = usb["target_id"], usb["target_generation"]
+			}
+		}
+		return s.Post(ctx, a, api, data)
+	}
 	name, err := localPath(path)
 	if err != nil {
 		return nil, err
@@ -46,7 +77,7 @@ func (s *Session) Stage(ctx context.Context, a Attachment, path string) (Object,
 	if err != nil || !stat.Mode().IsRegular() {
 		return nil, errors.New("Local source must be a regular file")
 	}
-	reply, err := s.Post(ctx, a, "/api/artifact-create", Object{"name": filepath.Base(name), "size": stat.Size()})
+	reply, err := post(ctx, "/api/artifact-create", Object{"name": filepath.Base(name), "size": stat.Size()})
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +90,7 @@ func (s *Session) Stage(ctx context.Context, a Attachment, path string) (Object,
 		// Ownership may pass to a task only after a successful seal. In
 		// particular never delete the artifact after a task-start error.
 		if !sealed {
-			s.Post(context.WithoutCancel(ctx), a, "/api/artifact-delete", Object{"id": id})
+			post(context.WithoutCancel(ctx), "/api/artifact-delete", Object{"id": id})
 		}
 	}()
 	hash := sha256.New()
@@ -71,7 +102,7 @@ func (s *Session) Stage(ctx context.Context, a Attachment, path string) (Object,
 			if offset+int64(n) > stat.Size() {
 				return nil, errors.New("Local source changed during staging")
 			}
-			reply, e := s.Post(ctx, a, "/api/artifact-append", Object{"id": id, "offset": offset, "data_b64": base64.StdEncoding.EncodeToString(buf[:n])})
+			reply, e := post(ctx, "/api/artifact-append", Object{"id": id, "offset": offset, "data_b64": base64.StdEncoding.EncodeToString(buf[:n])})
 			if e != nil {
 				return nil, e
 			}
@@ -91,7 +122,7 @@ func (s *Session) Stage(ctx context.Context, a Attachment, path string) (Object,
 	if offset != stat.Size() {
 		return nil, errors.New("Local source changed during staging")
 	}
-	reply, err = s.Post(ctx, a, "/api/artifact-seal", Object{"id": id})
+	reply, err = post(ctx, "/api/artifact-seal", Object{"id": id})
 	if err != nil {
 		return nil, err
 	}

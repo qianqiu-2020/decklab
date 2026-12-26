@@ -23,7 +23,7 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
       if (url.pathname === '/api/visual-case-catalog') {
         return Promise.resolve(state.needsPassword ? Response.json({error:'远程运行图形用例前，请先设置并应用主访问密码。',
           code:'owner-password-required'}, {status:403}) :
-          Response.json({revision:'visual-fixture', cases:[desktop,camera,login,custom], can_edit:!state.maintenance}));
+          Response.json({revision:'visual-fixture', test_user:state.testUser, cases:[desktop,camera,login,custom], can_edit:!state.maintenance}));
       }
       if (url.pathname === '/api/visual-login-account') {
         if (method === 'GET') {
@@ -32,6 +32,10 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
             state.replyRead = () => resolve(Response.json(account));
           });
           if (state.failRead) return Promise.resolve(Response.json({error:'账号暂时不可用'}, {status:503}));
+          if (state.testUser && !state.legacyResponse) return Promise.resolve(Response.json({
+            username:state.testUser, source:'titanx', can_start_login:true, password_saved:true, allow_mcp:true,
+            revision:'b'.repeat(64), can_edit:true
+          }));
           return Promise.resolve(Response.json(state.maintenance
             ? {password_saved:true, allow_mcp:state.allowLogin, can_edit:false} : account));
         }
@@ -199,7 +203,35 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
     return [key,serial,connection_id,action,expected_username,password === undefined];
   })()`), [boardKey,serial,connection,'remove','fixture',true]);
 
-  await evaluate(`visualFixture.maintenance = true; visualFixture.allowLogin = false; visualNode('reload').click();`);
+  // A current catalog must not fall back to the manual workflow when
+  // another component still returns a legacy account.
+  const beforeFixed = await evaluate('visualFixture.writes.length');
+  await evaluate(`Object.assign(visualFixture,{testUser:'bianbu',legacyResponse:true});visualNode('reload').click()`);
+  await until(() => evaluate(`visualNode('feedback').textContent.includes('测试账号已变化') &&
+    visualNode('run').disabled && !visualNode('login-password')`), 'mixed versions block sign-in');
+  await evaluate(`visualFixture.legacyResponse=false;visualFixture.inconclusive=false;visualNode('reload').click()`);
+  await until(() => evaluate(`visualNode('feedback').textContent.includes('bianbu') && !visualNode('login-password') &&
+    !visualNode('run').disabled`), 'test login without a saved user');
+  await evaluate(`visualNode('run').click();visualNode('run').click()`);
+  await until(() => evaluate(`visualNode('status').textContent.includes('2 / 2') &&
+    !visualNode('run').disabled`), 'fixed user group completed');
+  await evaluate(`visualChoose('stage','desktop');visualChoose('case','SCREEN')`);
+  await until(() => evaluate(`visualNode('login-first').checked && !visualNode('run').disabled`), 'automatic sign-in offered for a new case');
+  await evaluate(`visualNode('login-first').click();`);
+  assert.equal(await evaluate(`visualNode('login-first').checked`), false);
+  await evaluate(`visualNode('login-first').click();`);
+  await until(() => evaluate(`visualNode('login-first').checked && !visualNode('run').disabled`), 'test user reselected');
+  await evaluate(`visualNode('run').click();visualNode('run').click()`);
+  await until(() => evaluate(`visualNode('status').textContent.includes('2 / 2') &&
+    !visualNode('run').disabled`), 'fixed user single case completed');
+  const fixed = await evaluate(`visualFixture.writes.slice(${beforeFixed})`);
+  assert.deepEqual(fixed.map(({path,body})=>[path,body.stage,body.case_id,body.login_account_revision]), [
+    ['/api/visual-case-run','post-setup',null,'b'.repeat(64)],
+    ['/api/visual-case-run','login-desktop','SCREEN','b'.repeat(64)]
+  ]);
+  assert.doesNotMatch(JSON.stringify(fixed),/bianbu|password|username/);
+  await evaluate(`visualChoose('stage','post-setup');visualFixture.testUser=undefined;
+    visualFixture.maintenance = true; visualFixture.allowLogin = false; visualNode('reload').click();`);
   await until(() => evaluate(`visualNode('create').hidden && !visualNode('login-form') &&
     visualNode('feedback').textContent.includes('请让工位管理员允许使用专用账号')`), 'scoped account stays read-only');
   assert.equal(await evaluate(`visualNode('run').disabled`), true);
@@ -216,5 +248,5 @@ module.exports = async function visualLaunch({evaluate, rpc, until, boardKey, se
   assert.equal(await evaluate(`visualFixture.liveReplay.case_id`), 'LOGIN');
   return {catalog_and_camera:true, account_error_retry:true, credential_scope:true, account_removal:true,
     single_launch:true, login_then_selected_case:true, stale_account_blocked:true, failed_run_receipt:true,
-    active_and_stored_runs:true, scoped_live_steps:true};
+    active_and_stored_runs:true, scoped_live_steps:true, testUserWithoutConfiguration:true, mixedVersionBlocked:true};
 };

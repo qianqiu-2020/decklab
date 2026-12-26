@@ -163,11 +163,13 @@ K1 跨项目登录、桌面、拼音和 K3 拼音均须在子运行中核对 `le
 
 ### 复用首次设置创建的用户
 
-先看[网页操作与恢复](case-plans.md#创建首个用户后继续测试)。从 `list_visual_cases` 读取 `initial_user_supported`。这个标记只说明版本支持，所有人还需从 `get_visual_login_account` 确认 `can_start_initial_user=true`。登录授权不包含建号。请勿在工具参数、计划或对话中传入口令。
+在 `list_visual_cases` 看到 `test_user` 后，用当前 `device` 和 `connection_id` 调用 `get_visual_login_account`。确认返回 `source="titanx"`、用户名与目录一致、`can_start_login=true` 并取得 `revision`。直接运行需要登录的用例即可。工位先在首次设置中创建固定测试用户，或复用本板本次启动已确认的用户。通过 `get_visual_case_run` 查看原运行，`test_setup.run_id` 指向独立的建号记录。建号成功和业务通过要分别核对。
+
+如需单独核对[首次设置和用户创建](case-plans.md#创建首个用户后继续测试)，还要确认 `initial_user_supported`、`password_saved=true` 和 `can_start_initial_user=true`。工位所有人和本板维护者可以发起。普通设备授权和设备助手不能建号。无需保存账号或修改旧账号的 MCP 设置。旧工位没有 `test_user` 时沿用原账号流程，不能假定支持自动建号。
 
 - 完整向导检查通过后，用同一板卡的 `device`、`connection_id` 和这次的 `initial_setup_boot_id` 查询原账号接口。若返回非空 `initial_setup_run_id`，直接用 `get_visual_case_run` 查原号。
-- 只有工位所有人明确选择创建后，才能单独调用 `start_visual_case_run`。传 `device`、`connection_id`、`stage="initial-user"`、`desktop_transport="usb"`、本次 `boot_id`、目录 `revision`、`login_account_revision` 和预先保存的 32 位小写十六进制 `run_id`。不传用例、凭据或预约。提交后只按原号查询。响应丢失、结果未知或向导还未退出时均不得换号重试。
-- 确认 `state="completed"`、`initial_user.login_ready=true` 和原预约已经归还。所有人或已获本板登录授权的用例维护者可以用 `get_visual_login_account` 的 `initial_user_run_id` 再核对原账号和启动。一个后续计划只选一块板，在每个连续的 USB 登录或桌面图形步骤顶层带上同一个 `initial_user_run_id`。预检逐条核对回显。核版步骤不带这个字段。
+- 只有明确选择建号、原号为空、授权和账号修订复核一致且 `can_start_initial_user` 仍为真时，才单独调用 `start_visual_case_run`。维护者无需等待工位所有人操作网页。只运行四项检查不会建号。旧工位没有返回明确许可时不要发起。传 `device`、`connection_id`、`stage="initial-user"`、`desktop_transport="usb"`、本次 `boot_id`、目录 `revision`、`login_account_revision` 和预先保存的 32 位小写十六进制 `run_id`。不传用例、凭据或预约。提交后只按原号查询。响应丢失、结果未知或向导还未退出时均不得换号重试。
+- 确认 `state="completed"`、`initial_user.login_ready=true` 和原预约已经归还。工位所有人或本板用例维护者可以用 `get_visual_login_account` 的 `initial_user_run_id` 再核对原账号和启动。一个后续计划只选一块板，在每个连续的 USB 登录或桌面图形步骤顶层带上同一个 `initial_user_run_id`。预检逐条核对回显。核版步骤不带这个字段。
 - 由父任务中的每个图形运行号读回子运行，逐条核对 `plan_task_id`、`plan_step` 和 `initial_user_run_id`。首项没有 `previous_run_id`，其余指向组内前一项。组末只在最后一个子运行核对 `initial_user_desktop_exit`。仅当 `empty_confirmed=true` 且状态为 `logged_out` 或 `already_empty` 才表示此刻已核空。用户创建、登录、业务结论和退出分别记账。
 
 ### 用同一份计划运行多次自测
@@ -988,6 +990,31 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 刷机进入支持跳过的回读阶段后，主访问客户端可在操作者明确确认时调用 `skip_flash_verification`。传入原任务编号、当前任务的 USB 目标与代次，以及 `confirm_skip=true`。任务若已切换到临时加载器，使用回执中的 `prepared_target_generation`。旧版固定板卡绑定使用已登记板卡目标。提交应答丢失时按原任务查询。回执中的 `verify_skip_requested` 表示已接受请求，最终的 `verify_result` 表示实际校验结果。
 
 `get_board_stage`、`reboot_to_bootrom` 等设备工具的 `device` 是字符串。刷机工具的 `target` 是对象。
+## 仅接 USB 刷机和制卡
+
+板已手动进入下载模式时，跳过控制器复位。没有已知板号时，先由工位所有人在网页点「读取板载身份」。所有人亲自用命令行操作时，须用自己的主访问凭据，并在子命令前显式加 `--actor web`。默认命令行和普通 MCP 授权无法认领未知板号，不能代替所有人。维护者仅操作授权范围内已核实的板卡。没有可核实的板号时不要借用其他设备的身份。每个提交步骤使用独立的 `request_id`，等待自己的任务完成。途中断线在同一身份下用 `get_task(request_id=…)` 或 `decklabctl task-request REQUEST_ID` 查原号，不重复写入。
+
+| 步骤 | MCP | decklabctl 子命令 |
+| --- | --- | --- |
+| 找接线 | `list_flash_targets`，按物理端口选取一条 | `flash-targets` |
+| 核对 USB | `probe_flash_target`，target 先只带 `target_id` 和 `target_generation` | `flash-probe` |
+| 未知板号 | 确认 `eeprom_identity_supported` 后，`read_board_eeprom` 只读板载身份 | `flash-identify --request-id READ_ID` |
+| 重新核对 | 对读取结果中的新目标和代次再次探测，核对板号。之后 target 还须带 `serial`。从 `flash_capabilities` 取 `binding_revision` | `flash-probe` 后用 `flash-capabilities` |
+| 从本地或 URL 准备镜像 | `create_flash_artifact` 走上传和封存，或 `download_image`。如有 `result.preparation_task.id` 须再等该任务完成 | `flash-upload --local FILE` 或 `flash-download --image-url URL --request-id DOWNLOAD_ID`，有摘要可加 `--sha256 SHA256` |
+| 查盘 | 系统盘用 `inspect_flash_disks`。制卡单独传 `removable=true` | `flash-disks --binding-revision REV --request-id SCAN_ID`，制卡加 `--removable` |
+| 预览 | `preview_flash`，核对完成任务的 `result.plan` | `flash-plan --mode MODE --artifact ARTIFACT_ID --binding-revision REV --request-id PREVIEW_ID` 加以下对应参数 |
+| 已明确同意覆盖 | `start_flash` 使用原计划号，别带其他刷机选项 | `flash-start PLAN_ID --binding-revision REV --request-id WRITE_ID` |
+| 追踪原任务 | `get_flash_events`、`get_task` | `flash-events TASK_ID --after 0`、`task TASK_ID` |
+
+从探测到提交的 CLI 命令都需加 `--target-id ID --target-generation GENERATION`，核对板号后再加 `--serial SERIAL`。探测和识别后的重新探测使用该次 USB 二元组。任务查询可只给任务号。查盘若再次移交给临时加载器，需要采用本次回执的目标代次并复核板号。不要假定盘号、代次或版本号。
+
+- 板内刷机选择 `full` 或 `partitions`。整包可指定 `--target-storage DISK`。单独固件包使用 `--firmware-artifact NOR_ARTIFACT_ID` 搭配系统包，或仅把固件作为主镜像。按原步骤核对各介质。
+- 制卡前要求 `removable_media_supported=true`，核对 `removable_media_kinds`。仅从本次 `result.storage_inventory.media[]` 明确选择一项。可选的 `usb_hint` 方便用户核对 U 盘，不能作为写入依据。把其 `id` 和 `media_id` 原样传为 `target_storage`、`media_id`，CLI 用 `--target-storage DISK --media-id MEDIA_ID`。模式为 `boot-card`（启动卡）或 `production-card`（量产卡）。只用一个镜像。默认 `verify=none`，要回读时在预览前指定 `verify=required`，CLI 用 `--verify required`。当前制卡组件对 `if-supported` 也会完整回读。禁止混用固件、备份、自动重启或中途修改回读选择。
+- 核对原计划的 `verify` 和写入总量。完成时 `result` 及其 `media_result` 中的 `written_bytes` 都应等于预览总量。关闭回读时要求 `verify_result=not-requested` 和两处 `verified_bytes=0`，开启时要求 `verify_result=verified` 和两处校验量均等于写入总量。
+- 预览及结果须与所选用途、介质标识、容量、板号、目标代次和镜像摘要一致。仅在 `result.media_result` 匹配、写入完成且满足原计划的回读选择后报告制卡完成。关闭回读时请注明未回读。量产卡上电可能直接覆盖板内存储，先拔下。请参见[制卡文件与接线](flashing.md#用板卡制作-sd-卡或-u-盘)。
+
+## 已核实的 USB 目标与整包刷写
+
 `flash_capabilities`、`download_image`、`create_flash_artifact` 也可接受 `{"device":"设备完整 key 或序列号"}`。
 探盘、预览和提交写入都需要以下 USB 目标。直接使用已核实的 `flash_target`，不要根据接口位置或 IP 猜测。
 

@@ -39,11 +39,11 @@ module.exports = async function initialUser({board,reopen,evaluate,rpc,until,sav
         const post=init?.method==='POST';
         if (path==='/api/visual-case-catalog') {
           const cat=await (await inner(input,init)).json();
-          return Response.json({...cat,initial_user_supported:f.supported});
+          return Response.json({...cat,initial_user_supported:f.supported,test_user:f.supported?'bianbu':undefined});
         }
         if (path==='/api/visual-login-account') {
           if (post) f.mutations.push(path);
-          const account={can_start_initial_user:true,can_start_login:f.active,password_saved:true,username:'demo',revision:'2'.repeat(64)};
+          const account={can_start_initial_user:true,can_start_login:f.active,password_saved:true,username:'bianbu',source:'titanx',revision:'2'.repeat(64)};
           if (q.get('initial_setup_boot_id')===boot)
             return Response.json({...account,initial_setup_boot_id:boot,initial_setup_run_id:f.id});
           if (f.id && q.get('initial_user_run_id')===f.id && q.get('key')===board.key &&
@@ -81,21 +81,17 @@ module.exports = async function initialUser({board,reopen,evaluate,rpc,until,sav
   await install('',true);
   await open();
   await press('查看上次提交 · 1 块板');
-  await waitText(report,'创建首个用户');
-  await press('创建首个用户',report);
-  const cancelButton='.initial-user .board-tests-actions button:not(.pri)';
-  assert.ok(await run(selector=>{
-    const el=document.querySelector(selector);
-    return el.textContent==='取消' && el.checkVisibility() && !el.disabled && getComputedStyle(el).opacity==='1';
-  },cancelButton));
-  await click(cancelButton);
-  await waitText(report,'创建首个用户');
-  assert.ok(await evaluate('!document.querySelector(".initial-user").innerText.includes("确认在本板创建")'));
+  await waitText(report,'在本板创建首个用户');
+  assert.ok(await run(serial=>{
+    const card=document.querySelector('.initial-user');
+    return card.querySelectorAll('button').length===1 && card.querySelector('button').checkVisibility() &&
+      !card.querySelector('button').disabled &&
+      ['bianbu','管理员',serial.slice(-4)].every(text=>card.innerText.includes(text));
+  },board.serial));
   assert.deepEqual(await evaluate('[initialDemo.posts,initialDemo.reads,initialDemo.mutations]'),[0,0,[]]);
-  await press('创建首个用户',report);
   await size(390);
   await shot('.initial-user','confirm');
-  await press('确认在本板创建',report);
+  await press('在本板创建首个用户',report);
   await waitText(report,'查询原运行');
   await shot('.initial-user','lost');
   const info=await evaluate('initialDemo');

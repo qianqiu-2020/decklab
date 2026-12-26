@@ -81,7 +81,7 @@ func flashDocument(data any, limit int) (json.RawMessage, error) {
 // invocation in either case, including when the executor emits no progress.
 func writesStorage(op string, payload object) bool {
 	switch op {
-	case "execute", "stream-flash", "boot-priority":
+	case "execute", "media-execute", "stream-flash", "boot-priority":
 		return true
 	case "eeprom-identity":
 		return payload["field"] != nil
@@ -102,7 +102,7 @@ func writesStorage(op string, payload object) bool {
 }
 
 func (j *job) flashCall(op string, payload object, limit time.Duration, check func() error, event stationflash.EventSink) (object, error) {
-	keep := op == "execute" || op == "stream-flash" || op == "boot-priority" || op == "ram-boot" && child(payload, "ram_boot")["files"] != nil
+	keep := op == "execute" || op == "media-execute" || op == "stream-flash" || op == "boot-priority" || op == "ram-boot" && child(payload, "ram_boot")["files"] != nil
 	return j.flashWork(limit, check, keep, func(ctx context.Context) (object, error) {
 		if writesStorage(op, payload) {
 			if err := j.beginStorageWrite(); err != nil {

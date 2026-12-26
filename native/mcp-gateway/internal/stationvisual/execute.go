@@ -31,6 +31,7 @@ func (s *Service) Start(payload Object, principal string, board Object, fromAgen
 // Caller is constructed from the authenticated request. Never infer a role
 // from the submitted definition or replace a maintainer's receipt identity.
 type Caller struct {
+	parent         string // In-process automatic setup for an admitted login only.
 	Principal      string
 	CaseMaintainer bool
 	FromAgent      bool
@@ -97,7 +98,7 @@ func (w *execution) cleanup() {
 		w.record["lease_released"] = false
 	case b != nil:
 		if b.proof != nil {
-			strict := w.record["stage"] == "initial-user" || has(w.record, "initial_user_run_id") || w.isPinyin() || stationcases.K1LoginRule(str(w.record, "release_check")).Suite != ""
+			strict := w.account["source"] == "titanx" || w.record["stage"] == "initial-user" || has(w.record, "initial_user_run_id") || w.isPinyin() || stationcases.K1LoginRule(str(w.record, "release_check")).Suite != ""
 			receipt, ok := b.release(ctx, str(w.board, "serial"), strict)
 			w.record["lease_released"] = ok
 			if strict && ok {
@@ -213,7 +214,8 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 	if err != nil {
 		return err
 	}
-	if w.record["desktop_transport"] == "usb" {
+	fixed := w.account["source"] == "titanx"
+	if fixed || w.record["desktop_transport"] == "usb" {
 		b.usb = &usbDesktop{serial: str(w.board, "serial"), connection: str(w.board, "connection_id"), boot: str(w.record, "previous_boot_id")}
 		if initial {
 			b.usb.boot = str(w.record, "boot_id")
@@ -269,6 +271,11 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 			return err
 		}
 	}
+	if fixed && !has(w.record, "initial_user_run_id") {
+		if err := w.prepareTestUser(ctx); err != nil {
+			return err
+		}
+	}
 	var identity desktopIdentity
 	session := ""
 	if w.account != nil {
@@ -277,7 +284,7 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		l := &loginRun{ctx: ctx, user: str(w.account, "username"), password: str(w.account, "password"), backend: f, chats: w.store, desktop: b.newDesktop(str(w.board, "serial"), "interact", "", false, nil)}
 		l.singleDesktop = w.record["stage"] == "login-desktop" || w.record["stage"] == "team-login-desktop"
 		l.origin = w.origin
-		l.initialUser = has(w.record, "initial_user_run_id")
+		l.initialUser = fixed || has(w.record, "initial_user_run_id")
 		w.login = l
 		for _, c := range cases {
 			if c["session"] == "login" {
@@ -345,8 +352,10 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		}
 		if missing != "" {
 			w.record["results"] = append(rows(w.record["results"]), Object{"id": c["id"], "verdict": "INCONCLUSIVE", "answer": missing})
-			if w.teamSequence() || w.origin != nil {
-				return nil
+			// A missing fixture (e.g. no camera card) skips only this case
+			// in the local suite, even when we created its user on demand.
+			if w.teamSequence() || w.origin != nil && w.record["stage"] != "post-setup" {
+				return w.stopVisualGroup()
 			}
 			continue
 		}
@@ -413,7 +422,11 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		}
 		if w.teamSequence() || w.origin != nil {
 			if result["verdict"] != "PASS" {
-				return nil
+				if release != nil {
+					// Complete the local suite's final system readback and logout.
+					break
+				}
+				return w.stopVisualGroup()
 			}
 			delete(w.record, "current_case")
 		}
@@ -425,6 +438,17 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 		}
 	}
 	return w.handoff()
+}
+
+// A failed assertion ends the group here. Keep the verdict, never hand
+// off to another case, and close only our disposable user's session.
+// Unknown inputs and transport errors return earlier without logging out.
+func (w *execution) stopVisualGroup() error {
+	if w.account["source"] != "titanx" {
+		return nil
+	}
+	w.record["initial_user_desktop_exit"] = Object{"state": "unconfirmed", "empty_confirmed": false}
+	return w.finishInitialGroup()
 }
 
 func (w *execution) loginCase(ctx context.Context, c Object) error {

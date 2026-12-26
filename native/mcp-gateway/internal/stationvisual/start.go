@@ -48,8 +48,8 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	manager := !fromAgent && (principal == "web" || caller.CaseMaintainer)
 	id, stage, selection := str(payload, "run_id"), str(payload, "stage"), payload["case_id"]
 	initial := stage == "initial-user"
-	if initial && (principal != "web" || fromAgent || caller.Setup != nil || caller.Sequence != nil) {
-		return nil, nil, problem(403, "只有工位所有人可以独立确认创建首个用户")
+	if initial && (!manager || principal == "" || caller.Setup != nil || caller.Sequence != nil) {
+		return nil, nil, problem(403, "创建首个用户需要本板维护权限，并单独发起")
 	}
 	if initial && (!stationcases.InitialUserRequest(payload, false) || payload["connection_id"] != board["connection_id"] ||
 		has(payload, "key") && payload["key"] != board["key"] || has(payload, "serial") && payload["serial"] != board["serial"]) ||
@@ -81,12 +81,13 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 		return nil, nil, problem(400, "仅团队首次设置、专用登录和登录后桌面可指定 USB 桌面")
 	}
 	accountRevision := str(payload, "login_account_revision")
-	bindAccount := initial || single || stage == "team-login"
+	group := stage == "login" || stage == "post-setup"
+	bindAccount := initial || single || stage == "team-login" || group && has(payload, "login_account_revision")
 	if bindAccount {
 		if !manager {
 			return nil, nil, problem(403, "仅工位主用户或板卡维护者可以选择登录后运行单项桌面用例")
 		}
-		if !initial && !casePattern.MatchString(str(payload, "case_id")) || !digestPattern.MatchString(accountRevision) {
+		if !initial && !group && !casePattern.MatchString(str(payload, "case_id")) || !digestPattern.MatchString(accountRevision) {
 			return nil, nil, problem(400, "请选择一项桌面用例并核对本板的专用登录账号")
 		}
 	} else if has(payload, "login_account_revision") {
@@ -242,7 +243,14 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 			return nil, nil, problem(409, "整组自测需要一个能够建立 GNOME 会话的登录用例")
 		}
 		var revision string
-		account, revision, err = s.loadAccount(str(target, "serial"))
+		serial := str(target, "serial")
+		if !bindAccount && manager {
+			accountRevision = testRevision(serial)
+		}
+		if initial && accountRevision != testRevision(serial) {
+			return nil, nil, problem(409, "首次设置仅使用固定测试用户，请重新核对本板测试账号")
+		}
+		account, revision, err = s.loginAccount(serial, accountRevision)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -259,6 +267,9 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 			return nil, nil, problem(403, "板卡操作者尚未允许通过 MCP 启动此板的登录用例")
 		}
 		groupMedia := caller.Sequence != nil && caller.Sequence.Release != nil && stationcases.K1LoginRule(caller.Sequence.Release.Profile).Suite == "desktop"
+		if account["source"] == "titanx" && str(catalogue, "media_test_user") != "" {
+			catalogue["media_test_user"] = TestUser
+		}
 		if (groupMedia || combined && needsMedia) && account["username"] != catalogue["media_test_user"] {
 			return nil, nil, problem(409, "专用登录账号须与工位媒体用例账号一致")
 		}
@@ -282,13 +293,19 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 			return nil, nil, problem(409, "本次启动已有建号记录，请查询原运行")
 		}
 	}
-	if len(s.active) >= 2 {
-		return nil, nil, problem(429, "已有图形测试运行中，请稍后再试")
+	if caller.parent != "" && (!initial || s.active[caller.parent] != target["serial"]) {
+		return nil, nil, problem(409, "原登录任务已结束")
 	}
-	for _, sn := range s.active {
-		if sn == target["serial"] {
+	// A login and its synchronous first-user run share one board slot.
+	busy := map[string]bool{}
+	for active, sn := range s.active {
+		if active != caller.parent && sn == target["serial"] {
 			return nil, nil, problem(409, "这块板已有图形用例正在运行")
 		}
+		busy[sn] = true
+	}
+	if caller.parent == "" && len(busy) >= 2 {
+		return nil, nil, problem(429, "已有图形测试运行中，请稍后再试")
 	}
 	if e = os.MkdirAll(s.runs, 0700); e != nil {
 		return nil, nil, e
@@ -305,6 +322,11 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 		record["desktop_transport"] = payload["desktop_transport"]
 	}
 	if initial {
+		// Preserve the real caller for retries. Only mark delegated runs after
+		// checking the board scope and the fixed test profile.
+		if principal != "web" {
+			record["initial_maintainer"] = true
+		}
 		record["boot_id"] = payload["boot_id"]
 		record["initial_user"] = Object{"state": "not_started", "boot_id": payload["boot_id"], "login_ready": false,
 			"account_revision_confirmed": true, "account_confirmed": false, "administrator_confirmed": false, "wizard_closed": false, "session_state": "unknown", "submission_started": false}
@@ -320,9 +342,6 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 		record["plan_task_id"], record["plan_step"] = link.Plan, link.Step
 		if link.InitialUserRunID != "" {
 			record["initial_user_run_id"] = link.InitialUserRunID
-			if link.Handoff == "" {
-				record["initial_user_desktop_exit"] = Object{"state": "unconfirmed", "empty_confirmed": false}
-			}
 		}
 		if b := link.Release; b != nil {
 			record["chip"], record["project"], record["device_code"], record["release_check"] = "K1", "K3", b.Device, b.Profile
@@ -337,7 +356,10 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 			record["session_handoff"], record["session_handoff_confirmed"] = link.Handoff, false
 		}
 	}
-	if bindAccount {
+	if !initial && !has(record, "session_handoff") && (has(record, "initial_user_run_id") || account["source"] == "titanx") {
+		record["initial_user_desktop_exit"] = Object{"state": "unconfirmed", "empty_confirmed": false}
+	}
+	if bindAccount || account["source"] == "titanx" {
 		record["account_binding"] = digest([]byte(id + accountRevision))
 	}
 	if single && !team {

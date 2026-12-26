@@ -380,7 +380,8 @@ func physicalImageFixture(t *testing.T, op string, q object, want string, mismat
 	if err != nil || op == "prepare-image" {
 		return result, err
 	}
-	firmware := child(q, "artifact")["name"] == "firmware.img"
+	name := child(q, "artifact")["name"]
+	firmware := name == "firmware.img" || name == "firmware.zip"
 	if firmware && q["target_storage"] != nil || !firmware && q["target_storage"] != want || q["board_serial"] != "BOARD-1" || q["mode"] != "full" || q["boot_materials"] != nil {
 		t.Error("lost live disk selection")
 	}
@@ -401,7 +402,7 @@ func physicalImageFixture(t *testing.T, op string, q object, want string, mismat
 	if op == "image-plan" {
 		profile := maps.Clone(child(q, "profile"))
 		disk := maps.Clone(profile["storages"].([]any)[0].(object))
-		disk["layout_target"], disk["package_tables"] = "gpt", []any{"partition_universal.json"}
+		disk["layout_target"], disk["package_tables"], disk["sparse"] = "gpt", []any{"partition_universal.json"}, true
 		profile["system_storage"], profile["storages"] = want, []any{disk}
 		result["execution_profile"] = profile
 	} else {

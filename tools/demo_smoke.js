@@ -433,6 +433,9 @@ async function until(check, description) {
     assert.deepEqual(errors, []);
     return;
   }
+  // Start the serial history check before other views can resize the demo
+  // terminal and leave their own stty/TERM commands in its scrollback.
+  if (!process.argv.includes('--usb-topology-only')) await require('./browser_command_lists')({evaluate, rpc, until});
   const fleet = await fetch(address + 'api/fleet-node');
   assert.equal(fleet.status, 409, 'the normal demo cannot enroll with a center');
   await until(() => evaluate('!document.querySelector("#b-usb-topology").hidden'), 'USB topology entry');
@@ -445,7 +448,6 @@ async function until(check, description) {
   await require('./browser_device_directory')({evaluate, rpc, until});
   await require('./browser_flash_review')({evaluate, rpc, until, onEvent});
   await require('./browser_device_usage')({evaluate, rpc, until});
-  await require('./browser_command_lists')({evaluate, rpc, until});
   await require('./browser_device_records')({evaluate, rpc, until});
   await require('./browser_boot_compare')({evaluate, rpc, until});
   await evaluate(`window.beforeLoginSettingsFetch = window.fetch;

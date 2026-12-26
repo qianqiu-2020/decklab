@@ -22,6 +22,7 @@ function resultCounts(run: VisualRun) {
 interface TeamReceipt {
   initial_user?: InitialState;
   initial_user_run_id?: string;
+  test_setup?: {run_id?:string};
   initial_user_desktop_exit?: {state:string; empty_confirmed:boolean};
   desktop_transport?: 'usb';
   desktop_connection?: import('./case-plan-model').DesktopConnection;
@@ -46,7 +47,8 @@ function teamSummary(run: TeamReceipt, running: boolean, completed: number, tota
   const stopped = stoppedAt && (stoppedAt.startsWith(prefix) ? '停止于第 ' + stoppedAt.slice(prefix.length) + ' 步' : '登录未通过');
   const verdict = run.team_verdict && verdicts[run.team_verdict];
   const outcome = verdict && (run.team_verdict !== 'PASS' || completed === total && total > 0) ? verdict : '无结论';
-  return ['DeckLab 运行 TitanX #' + run.case_id?.slice(3), run.visual_sha256?.slice(0, 12),
+  return [run.test_setup ? '本地复测' : 'DeckLab 运行 TitanX #' + run.case_id?.slice(3),
+    !run.test_setup && run.visual_sha256?.slice(0, 12),
     '步骤 ' + completed + ' / ' + total, !running && '用例' + outcome, stopped,
     !running && total > completed && (stoppedAt ? '未执行 ' : '未完成 ') + (total - completed) + ' 步'].filter(Boolean).join(' · ');
 }
@@ -169,6 +171,7 @@ export function syncHistory(rows: VisualHistory[], run?: VisualRun) {
   row.completed = run.results.length;
   row.verdicts = resultCounts(run);
   if (run.stage==='initial-user') row.initial_user=run.initial_user;
+  if (run.test_setup?.run_id) row.test_setup = {run_id:run.test_setup.run_id};
   if (run.team_case) {
     row.team_completed = teamCompleted(run);
     row.team_total = run.team_case.steps.length;
@@ -290,7 +293,9 @@ export class VisualResults extends Component<VisualResultsProps & import('preact
         || interruptedReplay === item.id || live?.steps.some(stepFrame);
       const pending = pendingCase === item.id;
       const showExpected = run.team_case && item.session !== 'login';
-      const explanation = row?.answer || item.requirement || (!showExpected && !item.step_pairs?.length && item.assertion);
+      const requirement = item.session === 'login' && (run.test_setup || run.initial_user_run_id)
+        ? '使用本板首次设置创建的测试用户。' : item.requirement;
+      const explanation = row?.answer || requirement || (!showExpected && !item.step_pairs?.length && item.assertion);
       return h('li', {key:item.id}, h('details', null,
         h('summary', null, h('span', {'data-i18n-ignore':''}, item.title),
           h('span', {class:'case-verdict', 'data-verdict':row?.verdict || state},
@@ -346,7 +351,8 @@ export function History({open, busy, rows, next, status, focusedId, liveId, task
       rows.map(run => h('li', {key:run.run_id},
         h('button', {type:'button', 'aria-current':focusedId === run.run_id ? 'true' : undefined,
           onClick:() => select(run.run_id)}, run.title),
-        h('p', {title:run.visual_sha256, 'data-state':run.state}, [historyDate.format(run.created * 1000), taskStates[run.state], appDescription(run),
+        h('p', {title:run.visual_sha256, 'data-state':run.state}, [historyDate.format(run.created * 1000),
+          run.state==='completed' && run.test_setup && run.team_total !== undefined ? '' : taskStates[run.state], appDescription(run),
           run.pinyin_input_confirmed !== undefined && pinyinLabel(run.pinyin_input_confirmed),
           run.initial_user ? (run.state==='completed' && run.initial_user.login_ready ? '首用户已就绪' :
             run.initial_user.account_confirmed ? '账号已保存，请核对收尾' : run.initial_user.submission_started ? '已开始提交' : '尚未提交') :

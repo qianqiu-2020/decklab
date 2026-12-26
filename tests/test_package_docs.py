@@ -71,6 +71,9 @@ class PackageDocsTests(unittest.TestCase):
                 self.assertFalse((root / 'examples/decklabctl.py.md').exists())
                 source = Path(__file__).resolve().parents[1] / '.claude/skills/decklab-flash/SKILL.md'
                 self.assertEqual((root / 'examples/decklab-flash.md').read_bytes(), source.read_bytes())
+                for name in ('reader.go', 'ext.go', 'fat.go', 'boot_volume.go'):
+                    shared = Path(__file__).resolve().parents[1] / 'native/mcp-gateway/internal/stationimage' / name
+                    self.assertEqual((root / 'examples/removable-media/stationimage' / name).read_bytes(), shared.read_bytes())
                 self.assertFalse(any(root.rglob('SKILL*.md')))
                 for example in root.glob('examples/*.py.md'):
                     src = example.read_text(encoding='utf-8').split('~~~~python\n', 1)[1].removesuffix('~~~~\n')

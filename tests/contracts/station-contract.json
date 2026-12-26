@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "f50bd37f0644f3c3c32ea2f0259b0bb48312608e6337643c335c2c8a5ccd442d",
+ "catalog_sha256": "8c7f6d8a97c998f2aa339001bdecb8e2e26282589953920ef32bd4aaab3f386f",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -4869,6 +4869,12 @@
        "title": "Include Versions",
        "description": "Request OS versions when storage_inventory_versions_supported is true. K1 does not read OS versions.",
        "default": false
+      },
+      "removable": {
+       "type": "boolean",
+       "title": "List only removable media on the board",
+       "default": false,
+       "description": "Requires target.serial and removable_media_supported=true. Reads SD or supported USB storage on the board. Do not combine with include_versions. Poll the original request for result.storage_inventory.media and the current target generation."
       }
      },
      "additionalProperties": false,
@@ -6075,7 +6081,9 @@
        "type": "string",
        "enum": [
         "full",
-        "partitions"
+        "partitions",
+        "boot-card",
+        "production-card"
        ],
        "title": "Mode"
       },
@@ -6109,13 +6117,13 @@
         "none"
        ],
        "title": "Verify",
-       "description": "Full images default to none. Partition previews default to required. Specify required for readback."
+       "description": "Full images and both card modes default to none. Partition previews default to required. Use required for readback. Supported card writers also perform full readback for if-supported."
       },
       "target_storage": {
        "type": "string",
        "title": "Target Storage",
        "default": "",
-       "description": "System disk ID from the current inventory. For K1 full images require k1_disk_write=true and a verified disk (e.g. mmc:2) to pin it. Omit or use active only for an independently confirmed Fastboot disk."
+       "description": "System disk ID from the current inventory. For K1 full images require k1_disk_write=true and a verified disk (e.g. mmc:2) to pin it. Omit or use active only for an independently confirmed Fastboot disk. For card modes use the explicitly selected removable medium ID (mmc:0 or usb:N)."
       },
       "execution_lease": {
        "anyOf": [
@@ -6163,6 +6171,12 @@
        ],
        "title": "Loader Source",
        "default": ""
+      },
+      "media_id": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{64}$",
+       "title": "Removable medium ID",
+       "description": "Card modes only. Copy both media_id and target_storage (the matching id) from one current result.storage_inventory.media entry. Never infer either from the system disk list."
       }
      },
      "additionalProperties": false,

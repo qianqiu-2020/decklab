@@ -107,7 +107,7 @@ func (s *Server) visualBind(r *http.Request, p principal, board object) stationv
 				limit = 40 * time.Second
 			}
 			if path == "/api/desktop/reserved-initial-user" {
-				if !p.owner {
+				if !p.managesCases() {
 					return nil, denied
 				}
 				limit = 75 * time.Second
@@ -122,7 +122,7 @@ func (s *Server) visualBind(r *http.Request, p principal, board object) stationv
 			// Only the private reserved routes require it in addition to the payload.
 			if strings.HasPrefix(path, "/api/desktop/reserved-") {
 				headers.Set("X-DeckLab-Connection", str(board, "connection_id"))
-				if p.owner {
+				if p.managesCases() {
 					if path == "/api/desktop/reserved-open" && args["initial_setup"] == true {
 						headers.Set("X-DeckLab-Initial-User", str(args, "initial_run_id"))
 					} else if path == "/api/desktop/reserved-initial-user" {

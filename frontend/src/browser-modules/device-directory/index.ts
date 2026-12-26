@@ -488,7 +488,7 @@ function create(options: Options) {
     visibleOrder = visible.map(orderId);
     emptyPorts = emptyAliases(list, query);
     emptyMessage = query || filter !== 'all' ? '没有符合当前搜索和筛选条件的设备。' :
-      '把开发板的日志串口（UART / Debug）接到工位电脑并给板卡供电。检测到串口后，点设备即可查看日志。';
+      '只接了刷机线？让开发板进入下载模式，点「仅接 USB 刷机」即可刷写或制卡。要看日志，请接好串口（UART / Debug）并给板卡供电。';
     const now = Date.now(), language = window.DeckLabI18n?.locale;
     const lightTheme = window.matchMedia?.('(prefers-color-scheme: light)').matches;
     const previous = rowViews;

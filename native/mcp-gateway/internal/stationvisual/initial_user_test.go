@@ -15,10 +15,8 @@ const setupBoot = "01234567-1234-4567-89ab-0123456789ab"
 func setupTestRequest(t *testing.T, s *Service, f *simulation) Object {
 	t.Helper()
 	board := testBoard()
-	acc, err := s.Account(str(board, "serial"), true, Object{"action": "save", "username": "demo", "password": f.secret})
-	if err != nil {
-		t.Fatal(err)
-	}
+	acc := TestAccount(str(board, "serial"))
+	f.secret = TestUser
 	cat, err := s.Catalogue()
 	if err != nil {
 		t.Fatal(err)
@@ -52,7 +50,7 @@ func runInitialFixture(t *testing.T, s *Service, f *simulation, req Object, fail
 				out := Object{"run_id": id, "boot_id": setupBoot, "phase": phase, "status": "ready"}
 				switch phase {
 				case "prepare":
-					if d["username"] != "demo" {
+					if d["username"] != TestUser {
 						t.Error("wrong identity")
 					}
 					if fail == "wallpaper" {
@@ -167,11 +165,20 @@ func TestInitialUserRun(t *testing.T) {
 func TestInitialUserAuthority(t *testing.T) {
 	s, f := fixture(t), simulate(t)
 	req := setupTestRequest(t, s, f)
-	for _, c := range []Caller{{Principal: "web", FromAgent: true}, {Principal: f.actor, CaseMaintainer: true}, {Principal: f.actor}} {
+	// A stored account must never be copied to a new installation.
+	saved, err := s.Account(str(testBoard(), "serial"), true, Object{"action": "save", "username": "demo", "password": uid(), "allow_mcp": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := maps.Clone(req)
+	other["login_account_revision"] = saved["revision"]
+	_, _, err = s.beginWithTeam(other, Caller{Principal: f.actor, CaseMaintainer: true}, testBoard(), nil)
+	wantStatus(t, err, 409)
+	for _, c := range []Caller{{Principal: f.actor}, {Principal: f.actor, CaseMaintainer: true, FromAgent: true}, {CaseMaintainer: true}} {
 		_, _, err := s.beginWithTeam(req, c, testBoard(), nil)
 		wantStatus(t, err, 403)
 	}
-	for k, v := range (Object{"case_id": "CHECK", "username": "demo", "secret": "ignored", "initial_user": Object{}, "boot_id": "other", "execution_lease": f.proof, "connection_id": "another", "desktop_transport": "network", "login_account_revision": digest([]byte("old"))}) {
+	for k, v := range (Object{"initial_maintainer": true, "case_id": "CHECK", "username": "demo", "secret": "ignored", "initial_user": Object{}, "boot_id": "other", "execution_lease": f.proof, "connection_id": "another", "desktop_transport": "network", "login_account_revision": digest([]byte("old"))}) {
 		wrong := maps.Clone(req)
 		wrong[k] = v
 		if _, _, err := s.beginWithTeam(wrong, Caller{Principal: "web"}, testBoard(), nil); err == nil {

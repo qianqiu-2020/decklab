@@ -95,6 +95,17 @@ func (s *Station) executeFlash(r request) (int, object, error) {
 	if e != nil || !ok || plan["plan_id"] != q.PlanID || !stationtask.ValidDigest(text(plan, "digest")) || plan["binding_digest"] != stationflash.BindingDigest(a.binding(), []string{s.config.FlashProgram}) {
 		return 409, nil, problem(409, "flash binding changed; refresh the preview")
 	}
+	if intent := child(plan, "intent"); stationflash.CardMode(text(intent, "mode")) {
+		if d["retain_backup"] == true || d["temporary_snapshot"] == true {
+			return 400, nil, problem(400, "制卡不支持备份板载固件。")
+		}
+		if e := a.checkCardChoice(s, r, intent); e != nil {
+			return 409, nil, e
+		}
+		if !sameSelectedCard(a.cardInventory, child(child(plan, "executor_plan"), "media")) {
+			return 409, nil, problem(409, "制卡介质已变化，请重新预览。")
+		}
+	}
 	if d["retain_backup"] == true && stationflash.SnapshotInspection(plan) == nil {
 		return 409, nil, problem(409, "this plan cannot read a verified NOR snapshot")
 	}
@@ -134,7 +145,7 @@ func (w *writeAttempt) complete(j *job, result object, err error) error {
 	}
 	if result != nil {
 		allowed := object{}
-		for _, k := range []string{"write_result", "ec_result", "verify_result", "boot_result", "written_bytes", "verified_bytes", "readback_bytes", "verification_scope"} {
+		for _, k := range []string{"write_result", "ec_result", "verify_result", "boot_result", "written_bytes", "verified_bytes", "readback_bytes", "verification_scope", "media_result"} {
 			if v, ok := result[k]; ok {
 				allowed[k] = stationflash.Public(v)
 			}
@@ -195,7 +206,8 @@ func (w *writeAttempt) event(j *job, component string) stationflash.EventSink {
 		case "verifying", "verifying-system", "verifying-nor":
 			// Ordinary readback follows the component write. The next
 			// component, if any, crosses a fresh dispatch boundary.
-			if w.profile["ram_loader_protocol"] != stationflash.K1NOR {
+			// Card writers finish every segment before the optional readback, even on K1.
+			if w.profile["ram_loader_protocol"] != stationflash.K1NOR || stationflash.CardMode(text(child(w.recorded, "intent"), "mode")) {
 				j.endStorageWrite()
 			}
 		}
@@ -211,13 +223,25 @@ func (w *writeAttempt) event(j *job, component string) stationflash.EventSink {
 }
 func (w *writeAttempt) call(j *job, req object, component string) (object, error) {
 	w.progress = stationflash.NewWriteProgress(child(w.recorded, "executor_plan"))
-	result, e := j.flashCall("execute", req, time.Hour, func() error { return w.check(j) }, w.event(j, component))
+	op := "execute"
+	if req["card_plan"] != nil {
+		op = "media-execute"
+	}
+	result, e := j.flashCall(op, req, time.Hour, func() error { return w.check(j) }, w.event(j, component))
 	if e != nil {
 		var failed *stationflash.Failure
 		if errors.As(e, &failed) {
 			return failed.Outcome, e
 		}
 		return nil, e
+	}
+	if plan := child(req, "card_plan"); plan != nil {
+		receipt, e := stationflash.CardReceipt(plan, result)
+		if e != nil {
+			return nil, e
+		}
+		result["media_result"] = receipt
+		return result, nil
 	}
 	if result["ok"] != true || result["write_result"] != "completed" {
 		return result, problem(502, "flash executor did not confirm all planned writes")

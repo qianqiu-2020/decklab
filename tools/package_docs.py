@@ -38,8 +38,13 @@ def document_map(platform):
     pairs['packaging/flash-components/fastboot-sequence.patch'] = 'examples/fastboot-sequence.patch'
     pairs['packaging/flash-components/k3-usb-speed.patch'] = 'examples/k3-usb-speed.patch'
     pairs['packaging/flash-components/k1-disk-inventory.patch'] = 'examples/k1-disk-inventory.patch'
+    media = ROOT / 'packaging/flash-components/removable-media'
+    for source in sorted([media / 'integration.patch', *media.glob('common/*.go'), *media.glob('public/*.go')]):
+        pairs[source.relative_to(ROOT).as_posix()] = 'examples/removable-media/' + source.relative_to(media).as_posix()
     pairs['tools/rapidgzip/README.md'] = prefix + 'development/rapidgzip-replay.md'
     pairs['tools/rapidgzip/importer/README.md'] = prefix + 'development/rapidgzip-importer.md'
+    for shared in ('reader.go', 'ext.go', 'fat.go', 'boot_volume.go'):
+        pairs['native/mcp-gateway/internal/stationimage/' + shared] = 'examples/removable-media/stationimage/' + shared
     pairs['tools/check_station_https.py'] = 'examples/check_station_https.py'
     pairs['tools/render_station_ingress.py'] = 'examples/render_station_ingress.py'
     pairs['tools/ingress_controller_probe.py'] = 'examples/ingress_controller_probe.py'

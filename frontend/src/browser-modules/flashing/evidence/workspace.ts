@@ -1,6 +1,7 @@
 /* Shared stage navigation and actions for regular flashing, URL flashing and RAM boot. */
 export type FlashWorkspaceFlow = 'normal' | 'fast' | 'ram';
 export interface FlashWorkspacePlan {
+  mode?: string;
   ready?: boolean; requires_prepare?: boolean; confirm_after_prepare?: boolean;
   id?: string; plan_id?: string; can_backup_nor?: boolean;
 }
@@ -19,7 +20,7 @@ export interface FlashWorkspaceView {
   fallback: boolean; builtinLayout: boolean;
   fastReady: boolean; fastPrepareDevice: boolean; fastPrepare: boolean; fastPrepared: boolean; ramReady: boolean; ramReason: string;
   previewPending: boolean; hidePlan: boolean; planReady: boolean; hasImage: boolean; prepareDevice: boolean; preparable: boolean;
-  fullMode: boolean; unsupportedK1NOR: boolean; missingDisk: string; systemPlan: boolean; prepareOnly: boolean;
+  cardMode?: FlashCardMode; fullMode: boolean; unsupportedK1NOR: boolean; missingDisk: string; systemPlan: boolean; prepareOnly: boolean;
   nor: boolean; chooseDisk: boolean; needsCatalogue: boolean; packageReview: boolean; selectionReady: boolean;
   reviewedSelection: FlashWorkspacePlan | null; reviewAvailable: boolean; previewInSelection: boolean; norBackupSupported: boolean;
 }
@@ -57,6 +58,7 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
     if (!v.hasImage) return '请先选择镜像';
     if (v.unsupportedK1NOR) return '当前不支持 K1 NOR 单分区';
     if (v.missingDisk) return v.missingDisk;
+    if (v.cardMode) return '预览制卡范围';
     if (v.prepareDevice) return '准备设备并核对写入范围';
     if (!v.preparable) return '预览写入范围';
     return v.fullMode ? '准备设备并预览写入范围' : '预览刷机准备步骤';
@@ -90,7 +92,8 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
     const cancelLabel = preview ? '取消预览' : active && task?.kind === 'ram-boot' ? '取消内存启动'
       : v.otherPreparation || v.nor && selecting || task?.flash?.operation === 'stream-prepare' ? '结束准备'
         : readingStorage ? '取消读取' : '取消刷机';
-    const startLabel = v.plan?.confirm_after_prepare && v.plan.ready === false
+    const startLabel = v.plan?.mode === 'boot-card' ? '确认覆盖并制作启动卡'
+      : v.plan?.mode === 'production-card' ? '确认覆盖并制作量产卡' : v.plan?.confirm_after_prepare && v.plan.ready === false
       ? (v.systemPlan ? '准备环境并核对写入范围' : '准备环境并核对固件范围') : v.prepareOnly ? '准备刷机环境并读取布局' : '开始刷写';
     return {
       edit: {label:'返回修改', hidden:stage !== 'review' || !(v.plan && !task || v.hasSelectionPlan && !v.fullConfirmation), disabled:locked},
@@ -189,6 +192,8 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
           h('span', {id:'fl-prepare-board-slot', style:'display:contents'}),
           h('span', {id:'fl-fast-connect', style:'display:contents', hidden:true})),
         h('p', {id:'fl-storage-limit', class:'fl-hint', hidden:true})),
+      h('p', {id:'fl-usb-direct-hint', class:'fl-hint', hidden:true},
+        '只接刷机 USB 即可。让板卡进入下载模式后，按 USB 位置选板。核对板号后，可刷写板卡或制作启动卡、量产卡。'),
       h('div', {id:'fl-target-picker', class:'fl-discovery'}),
       h('p', {id:'fl-fast-attach-hint', class:'fl-hint', hidden:true},
         '请按物理 USB 位置确认本次目标。选择 USB 设备用于本次刷机。'),
@@ -235,13 +240,14 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
       h('div', {id:'fl-heading', class:'fl-head'},
         h('div', null, h('strong', {id:'fl-title'}), h('small', {id:'fl-board', 'data-i18n-ignore':''}),
           h('div', {id:'fl-usb-link', class:'fl-usb-link', hidden:true, 'aria-live':'polite'})),
-        h('div', null, h('button', {id:'fl-history', type:'button'}, '刷机记录'), ' ',
+        h('div', {class:'fl-head-actions'}, h('button', {id:'fl-history', type:'button'}, '刷机记录'),
           h('button', {id:'fl-close', type:'button', onClick:close}, '关闭'))),
       h('ol', {id:'fl-stage-navigation', class:'fl-stage-list', 'aria-label':'刷机阶段'}),
       h('div', {id:'fl-stage-body', tabIndex:-1},
         h('div', {id:'fl-setup'},
           h('section', {id:'fl-bound-boards', class:'fl-section', 'aria-labelledby':'fl-bound-boards-title', hidden:true}),
           h('section', {id:'fl-preview-overall', class:'fl-section', hidden:true, 'aria-label':'正在预览写入范围'}),
+          h('div', {id:'fl-purpose', class:'fl-section', hidden:true}),
           h(ImageSection, null), h(BoardSection, null),
           h('section', {id:'fl-fast', class:'fl-section', 'aria-label':'镜像包 URL', hidden:true}),
           h(WriteSection, null)),
@@ -331,9 +337,11 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
     return {
       status(message: string, failed = false) {
         status.dataset.error = failed ? 'true' : '';
-        render(tr(message), status);
+        // Keep the source text so the page translator can switch back after a
+        // preview or task was opened in English, without reissuing the action.
+        render(message, status);
       },
-      task(message: string) { render(tr(message), task); },
+      task(message: string) { render(message, task); },
       skippedFirmware(tables: Set<string>) {
         skipped.hidden = !tables.size;
         render(tables.size > 0 ? tr('包内 NOR 固件已跳过') + ' · ' + [...tables].join('、') : null, skipped);

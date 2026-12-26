@@ -3,14 +3,14 @@
   "platform": "windows-amd64",
   "executor": {
     "path": "decklab-flash.exe",
-    "sha256": "219c8489e8349d085b19ad428a330008bbf4001bdeed4821afbb303726adcdb9"
+    "sha256": "c550d8fc97853bf600398a44275bd6fa984e37025031291f90cb54d18fa77859"
   },
   "loaders": {
     "path": "flash-loaders",
     "files": {
       "BUILD-INFO.txt": {
-        "sha256": "71a063bbf650ae5b0c6f1682f10c36c81b4c1ea2a5133d4b037a4022dd3b48e6",
-        "size": 1977
+        "sha256": "9aa7fb0c8c93ac42f3bb290b83f4a86a1586be748896ceaf95da140730ce4b86",
+        "size": 2327
       },
       "CONFIGURATION.txt": {
         "sha256": "353e1e79fcdadce10b5649bf1cf7e4dc233a3f56ab9e19944cb79ed1bf2c8a8a",
@@ -65,8 +65,8 @@
         "size": 1212
       },
       "k1-nor/BUILD-INFO.txt": {
-        "sha256": "45886ee7d97bb5aab9cf5f9982cedaa99f99342a90c499d57880f3441bc22875",
-        "size": 1472
+        "sha256": "2ba271fa8fb6eed81ea3208631115d6d7ab6b4a14b9b9a1fedd2bbe1b4568653",
+        "size": 1825
       },
       "k1-nor/CONFIGURATION.txt": {
         "sha256": "3a47d225ae35a11187a0eed2e1e3027dfeb4a386df1f312968b45f62be797265",
@@ -81,12 +81,12 @@
         "size": 198208
       },
       "k1-nor/SOURCE-OFFER.txt": {
-        "sha256": "46dc38002004ef95f55e1c3d9bb99951073ab49887a034f4ff5ce9a13145a3e2",
-        "size": 994
+        "sha256": "c661ef2097f7f496f3a98cd3597a87aebeb677a70e3db28dd50784ab613855bd",
+        "size": 1047
       },
       "k1-nor/u-boot.itb": {
-        "sha256": "36a6710b0435beaae187fcb00892c52e9637bd0b6242081f2604ae8fc4eb86b4",
-        "size": 1482668
+        "sha256": "35c9d5c9e0247ff29ef6a2793f0d39a979fe17f8c8e9c6b2ff29aaad8bf39e78",
+        "size": 1483884
       },
       "k1-ram-boot/CONFIGURATION.txt": {
         "sha256": "c903c3bc209b9e99a0ade97c6c66cfea1fe90ba2fbeafdc0f681c1299b3529bc",
@@ -121,12 +121,12 @@
         "size": 1396
       },
       "k3/SOURCE-OFFER.txt": {
-        "sha256": "4d67cf706a29eb702fc253ad36e2dd2d85c1842c5c011f8fe51b7eb0d030d9aa",
-        "size": 1595
+        "sha256": "5f6f42b32ca196761f106ea9f6fb905679019c9673fa963ded4a2b2197ffe364",
+        "size": 1656
       },
       "k3/u-boot.itb": {
-        "sha256": "57e44cc512b89bc3127b9fff5249ea0801b546653e10f8ec162b53d7b5543e40",
-        "size": 971738
+        "sha256": "398a427c271de8e911225c72c6b0161f048a3d24153c311c62095b5e1b8dc019",
+        "size": 973682
       },
       "k3-ram-boot/BUILD-INFO.txt": {
         "sha256": "daeeb1783f22ca29d94b4ac526d720eabb8ac7ba73cd13aa0f034a64605b7cee",
@@ -145,7 +145,7 @@
         "size": 1176365
       },
       "manifest.json": {
-        "sha256": "7ee106c5af44ca4de1d3bc4bda8762d798033747a61ad8c085314887298a95a5",
+        "sha256": "3221a0a42dd017cd47de8619070be01406c9c5690c0abd1c1f4392e711940822",
         "size": 2239
       },
       "patches/0002-k3-ram-fastboot-speed-follows-oem-speed.patch": {
@@ -163,6 +163,10 @@
       "patches/0005-k1-fastboot-eeprom-serial.patch": {
         "sha256": "c2e36a9767265d2acaf6cbe8d7726b56826bfbe1b551a1acf924e0af2aea1882",
         "size": 2444
+      },
+      "patches/deckmedia.c": {
+        "sha256": "4724f2d9001ab5d9d3509fa55f213619a37054f77afb31009b76ab45f12a4209",
+        "size": 9268
       }
     }
   },

@@ -1,8 +1,11 @@
+import {cardMode, matchesCardPlan, matchesCardRequest} from './media';
+
 /* Carry the reviewed write scope and original request through normal-flash confirmation. */
 export const {createWriteConfirmation} = (function (browser: Window) {
   'use strict';
 
   interface Target {
+    card?: FlashBoard['card'];
     id?: string;
     key?: string;
     serial?: string;
@@ -98,6 +101,11 @@ export const {createWriteConfirmation} = (function (browser: Window) {
     async function submitPlan(plan: Plan, forReview: boolean) {
       const view = options.view(), {board, sequence} = view;
       if (!board) return;
+      const card = cardMode(plan.mode);
+      if ((card || plan.media || plan.media_id) && (!board.card || plan.verify !== options.selectionFields().verify || !matchesCardPlan(plan, board, board.card))) {
+        options.status('制卡介质或 USB 连接已变化，请重新查找并预览。');
+        return;
+      }
       const requestId = forReview ? 'prepare-' + plan.id : view.requestId;
       options.planRequestId(requestId);
       options.busy(true);
@@ -105,13 +113,13 @@ export const {createWriteConfirmation} = (function (browser: Window) {
       try {
         options.operationReference(board, 'write/' + requestId);
         const response = await options.request<{task?: Task}>('/api/task-start', Object.assign(options.scope(board), {
-          kind:'flash', ...(forReview ? {prepare_for_review:true} : {}), ...(view.mode === 'partitions' ? {temporary_snapshot:true} : {}),
-          ...(view.retainBackup ? {retain_backup:true} : {}), plan_id:plan.id,
+          kind:'flash', ...(forReview ? {prepare_for_review:true} : {}), ...(!card && view.mode === 'partitions' ? {temporary_snapshot:true} : {}),
+          ...(!card && view.retainBackup ? {retain_backup:true} : {}), plan_id:plan.id,
           binding_revision:plan.binding_revision === undefined ? view.bindingRevision : plan.binding_revision, request_id:requestId
         }));
         if (!options.current(board, sequence)) return;
         const task = response.task, echoed = task?.request_id || task?.flash?.request_id;
-        if (!task?.id || echoed && echoed !== requestId) throw new Error('任务响应与请求不匹配');
+        if (!task?.id || echoed && echoed !== requestId || !matchesCardRequest(task, plan, requestId)) throw new Error('任务响应与请求不匹配');
         options.planSubmitted(task, forReview);
         options.status('');
         options.observe(task, board, sequence);

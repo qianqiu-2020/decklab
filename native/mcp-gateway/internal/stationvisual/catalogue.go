@@ -260,6 +260,11 @@ func (s *Service) PlanCatalogue(withRelease bool) (Object, error) {
 		return nil, e
 	}
 	index, _ := c["_release_index"].(*stationcases.ReleaseIndex)
+	// The installed manifest (including its historical media user) has
+	// already been verified. Only the runtime destination follows the login.
+	if str(c, "media_test_user") != "" {
+		c["media_test_user"] = TestUser
+	}
 	c["debian_release_template"] = index != nil
 	c["debian_release_k1_setup"] = index.HasK1Setup()
 	c["pinyin_input_supported"] = true

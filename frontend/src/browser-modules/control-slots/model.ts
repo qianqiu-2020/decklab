@@ -310,6 +310,7 @@ export interface WiringActions {
   details?: (id: string) => void;
   guideStep: (step: WiringGuide['step']) => void;
   guideOpenConsole: (port: import('./first-board').FirstPort) => void;
+  guideOpenFlash: () => void;
   guideRefreshConsole: () => void;
   guideRetryHTTPS: () => void;
   guideMultiple: (multiple: boolean) => void;

@@ -314,9 +314,12 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
       },
       showDestinations(next: Disk[], hasInventory: boolean, norOnly: boolean, recovered?: string, physical?: string) {
         const previous = destination().value;
-        stores = next; inspected = hasInventory;
+        // A loader may advertise verification before it can name any disk.
+        // Such capability entries are not destinations, even on USB-only boards.
+        stores = next.filter(disk => disk && typeof diskId(disk) === 'string' && diskId(disk).trim());
+        inspected = hasInventory;
         const desired = norOnly ? '' : previous || restored || recovered ||
-          (inspected && stores.length === 1 ? diskId(stores[0]) : !inspected ? physical || '' : '');
+          (inspected && next.length === 1 && stores.length === 1 ? diskId(stores[0]) : !inspected ? physical || '' : '');
         if (stores.length || inspected || norOnly) restored = '';
         paintDestination(stores.some(disk => diskId(disk) === desired && eligible(disk)) ? desired : '');
       },

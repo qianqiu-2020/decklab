@@ -30,6 +30,7 @@ type diskAttempt struct {
 	storage           bool
 	k1LoaderIdentity  object
 	k1Disks           bool
+	cardInventory     object
 	k1Maintenance     bool
 	k1Write           bool
 	settled           chan error
@@ -46,11 +47,11 @@ func (s *Station) startStorage(r request) (int, object, error) {
 	if r.actor == "web" && !r.owner && text(m, "serial") == "" {
 		return 409, nil, problem(409, "USB storage inspection requires the previously verified board")
 	}
-	if !r.only("target_id", "target_generation", "inventory_only", "read_system", "temporary_snapshot", "binding_revision", "include_versions") || m["connection_id"] != nil || !requestPattern.MatchString(text(m, "request_id")) {
+	if !r.only("target_id", "target_generation", "removable", "inventory_only", "read_system", "temporary_snapshot", "binding_revision", "include_versions") || m["connection_id"] != nil || !requestPattern.MatchString(text(m, "request_id")) {
 		return 400, nil, problem(400, "invalid USB storage request")
 	}
 	identity := object{"operation": "nor-workspace", "serial": m["serial"], "binding_revision": m["binding_revision"], "target_id": m["target_id"], "target_generation": m["target_generation"]}
-	for _, k := range []string{"inventory_only", "read_system", "include_versions", "temporary_snapshot"} {
+	for _, k := range []string{"removable", "inventory_only", "read_system", "include_versions", "temporary_snapshot"} {
 		if raw, ok := m[k]; ok {
 			v, valid := raw.(bool)
 			if !valid {
@@ -61,10 +62,13 @@ func (s *Station) startStorage(r request) (int, object, error) {
 			}
 		}
 	}
+	if m["removable"] == true && (text(m, "serial") == "" || m["inventory_only"] != true || m["read_system"] != true || m["include_versions"] == true || m["temporary_snapshot"] == true) {
+		return 400, nil, problem(400, "请指定已核对的板号，只读取制卡介质清单，不要同时读取系统版本或备份。")
+	}
 	if m["inventory_only"] == true && m["read_system"] != true || m["include_versions"] == true && m["inventory_only"] != true {
 		return 400, nil, problem(400, "disk inventory requires a system storage read")
 	}
-	q := stationtask.FlashPrepare{Action: "match", Actor: r.actor, RequestID: text(m, "request_id"), InputDigest: fingerprint(stationconfig.CompactASCII(identity)), IncludeVersions: m["include_versions"] == true, Maintainer: r.flashMaintainer}
+	q := stationtask.FlashPrepare{Action: "match", Actor: r.actor, RequestID: text(m, "request_id"), InputDigest: fingerprint(stationconfig.CompactASCII(identity)), IncludeVersions: m["include_versions"] == true, Removable: m["removable"] == true, Maintainer: r.flashMaintainer}
 	if m["inventory_only"] != true {
 		q.Action, q.BindingRevision = "execute-match", 1
 	}
@@ -84,6 +88,12 @@ func (s *Station) startStorage(r request) (int, object, error) {
 	}
 	if !a.liveK1() && !a.canReadNOR(s) {
 		return 409, nil, problem(409, "disk inventory requires a detected K1 or K3 USB target and a compatible loader")
+	}
+	if m["removable"] == true {
+		if !s.flashFeatures(r.ctx)["removable_media"] || (a.profile["chip_family"] == "k1" && !a.k1Write) {
+			return 409, nil, problem(409, "当前加载器不支持制卡，请更新工位并重新进入下载模式。")
+		}
+		return a.launch(s, r, a.inventoryCards)
 	}
 	return a.launch(s, r, a.inventory)
 }
@@ -117,7 +127,7 @@ func (s *Station) newDiskAttempt(r request, q stationtask.FlashPrepare) (*diskAt
 	}
 	q.Selector = selected.Selector
 	q.TaskID, q.ClientID, q.TargetID, q.Generation = randomID(), r.client, row.ID, row.Generation
-	a := &diskAttempt{q: q, profile: p, device: d, k1Maintenance: k1MaintenanceLoader(doc)}
+	a := &diskAttempt{q: q, profile: p, device: d, cardInventory: child(doc, "removable_media"), k1Maintenance: k1MaintenanceLoader(doc)}
 	if p["chip_family"] == "k1" && (q.Action == "match" || q.Action == "preview-match" || q.Action == "stream-match") {
 		flags := s.flashFeatures(r.ctx)
 		a.k1Disks = k1DiskListSupported(doc, flags)

@@ -12,6 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
 GO_MODULES = {'native/mcp-gateway', 'native/fleet-center', 'native/desktop-worker'}
 STATION = ('-timeout=15m', '-tags', 'decklab_registry_slice', '-modfile=registry-slice.mod')
+# Same complementary filters as the native station CI. Real terminal tests and
+# the flash/task integration tests together can exceed one package timeout.
+CONNECTION_TESTS = '^Test(Batch|Slot|Identify|Alias|Hardware|ResolvedBoard|Serial|Collector|EEPROM)'
 WEB_SUITES = ('frontend', 'share', 'image-store', 'desktop', 'browser-process')
 FRONTEND_SUITES = ('serial-progress', 'board-control', 'board-links', 'flashing', 'device-order',
                    'i18n', 'session-list', 'station-plan', 'station-status')
@@ -64,6 +67,10 @@ def plan(root, paths):
             commands.append(('bash', '-n', name))
         elif name in ('tools/build_deb.py', 'packaging/postinst', 'packaging/prerm', 'packaging/postrm'):
             suites.update(('test_package.py', 'test_deb_archive.py'))
+        elif (name.startswith('packaging/flash-components/') or name in (
+                'tests/fixtures/deckmedia_mock.c', 'tools/build_ram_loaders.py', 'tools/package_flash_loaders.py')):
+            suites.update(('test_flash_loaders.py', 'test_install_components.py', 'test_prepared_loaders.py',
+                           'test_removable_loader.py', 'test_check_flash_release.py', 'test_package_docs.py'))
         elif name == 'tools/check_native_install.py':
             suites.add('test_native_install.py')
         elif name.startswith('tools/') and path.suffix == '.py':
@@ -86,7 +93,12 @@ def plan(root, paths):
     for module, packages in sorted(modules.items()):
         targets = ['./...'] if './...' in packages else sorted(packages)
         options = STATION if module == 'native/mcp-gateway' else ()
-        commands.append(('go', '-C', module, 'test', '-p=1', *options, *targets))
+        base = ('go', '-C', module, 'test', '-p=1', *options)
+        if options and ('./internal/stationcore' in targets or './...' in targets):
+            commands.append((*base, '-skip=' + CONNECTION_TESTS, *targets))
+            commands.append((*base, '-run=' + CONNECTION_TESTS, *targets))
+        else:
+            commands.append((*base, *targets))
     if web:
         if web != {'browser-process'}:
             commands.append((PYTHON, 'tools/frontend_assets.py'))

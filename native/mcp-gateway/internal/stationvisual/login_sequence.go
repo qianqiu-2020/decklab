@@ -15,6 +15,7 @@ import (
 // resume only the exact session created and locked in this chain.
 type loginOrigin struct {
 	boot, uid, session, retired string
+	setup                       string
 }
 
 var planID = regexp.MustCompile(`^[0-9a-f]{24}$`)
@@ -54,8 +55,9 @@ func (s *Service) loginOrigin(caller Caller, target Object, stage, revision, act
 			return nil, invalid
 		}
 	}
+	automatic := revision == testRevision(str(target, "serial"))
 	if caller.FromAgent || !stationcases.LoginStage(stage) || !planID.MatchString(q.Plan) || q.Step < 1 || q.Step > 32 ||
-		q.Release == nil && q.Handoff == "" && q.Previous == "" && q.InitialUserRunID == "" || q.Handoff != "" && (q.Step == 32 ||
+		!automatic && q.Release == nil && q.Handoff == "" && q.Previous == "" && q.InitialUserRunID == "" || q.Handoff != "" && (q.Step == 32 ||
 		q.Handoff != stationcases.LoginHandoff(action, "team-login") && q.Handoff != stationcases.LoginHandoff(action, "team-login-desktop")) {
 		return nil, invalid
 	}
@@ -91,6 +93,15 @@ func (s *Service) loginOrigin(caller Caller, target Object, stage, revision, act
 	}
 	login := obj(prev, "login")
 	o := &loginOrigin{boot: str(login, "boot_id"), uid: str(prev, "handoff_uid")}
+	// Continue the setup we actually used, even when the plan did not
+	// specify an initial_user_run_id. Never search for a replacement in
+	// the middle of a group.
+	if q.InitialUserRunID == "" && automatic {
+		o.setup = str(obj(prev, "test_setup"), "run_id")
+		if !runPattern.MatchString(o.setup) || !stationcases.MatchingVisualRelease(str(target, "serial"), obj(prev, "lease"), obj(prev, "released_lease")) {
+			return nil, invalid
+		}
+	}
 	if q.InitialUserRunID != "" && (o.boot != first.boot || o.uid != first.uid || prev["desktop_transport"] != "usb" ||
 		!stationcases.MatchingVisualRelease(str(target, "serial"), obj(prev, "lease"), obj(prev, "released_lease"))) {
 		return nil, invalid
@@ -265,7 +276,7 @@ runuser -u "$user" -- env XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDR
 func (w *execution) handoff() error {
 	action := str(w.record, "session_handoff")
 	if action == "" {
-		if has(w.record, "initial_user_run_id") {
+		if has(w.record, "initial_user_run_id") || w.account["source"] == "titanx" {
 			return w.finishInitialGroup()
 		}
 		return nil

@@ -5,7 +5,7 @@ import type {FlashWorkspaceFlow} from './workspace';
 export const {createImageTransfer} = (function (browser: Window) {
   'use strict';
 
-  interface Board {key?: string; serial?: string; target_id?: string}
+  interface Board {key?: string; serial?: string; target_id?: string; card?: FlashBoard['card']}
   interface Scope extends Board {actor?: string; target_generation?: string}
   interface View {
     board: Board | null; sequence: number; flow: FlashWorkspaceFlow; busy: boolean;
@@ -280,6 +280,9 @@ export const {createImageTransfer} = (function (browser: Window) {
       const view = options.view(), board = view.board;
       if (!board || view.busy || active || !options.canUpload(!!companion)) return;
       const files = Array.from(input.files || []);
+      if (board.card && (companion || files.length > 1)) {
+        input.value = ''; status('制卡只用一份镜像，请勿同时选择固件包或其他文件。', true); return;
+      }
       if (view.flow === 'ram' && (files.length !== 1 || !options.ramSource(files[0]))) {
         input.value = ''; status('请选择一个原始系统镜像包（tar.gz、tgz、tar 或 zip）。', true); return;
       }

@@ -21,6 +21,8 @@ DeckLab 是给 OS 和 BSP 开发者用的工作台。板子接到 Windows 或 Ub
 2. 在这台电脑打开 **DeckLab**（Ubuntu 也可运行 `decklab-open`），在[本机工作台](http://127.0.0.1:8898/)设置管理员密码。接好 UART 日志串口并给板卡供电，在「先看串口日志」点 **打开串口**。待识别的板也能看日志。详见[第一次使用和排查](docs/operations/first-run.md)。
 3. 核对板卡身份，起个好认的名字。下次重启后，点[历史日志](docs/operations/log-operations.md#boot-records)回看输出，或点 **启动对比** 比较两次启动。
 
+**只接了刷机线？** 让板卡进入下载模式，在向导或设备列表点 **仅接 USB 刷机**。按 USB 位置选设备，核对板号后就能[刷写板卡、制作启动卡或量产卡](docs/modules/flashing.md)。
+
 一台电脑就能用，安装包自带网页和命令行。浏览器和 AI 客户端可以在其他电脑上。实验室有多台工位时，[资源中心](docs/modules/fleet.md)可以按项目分配板卡，到期自动回收。
 
 ## 让 Agent 帮你查一次启动故障

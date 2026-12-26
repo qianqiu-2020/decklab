@@ -68,7 +68,7 @@ export interface ReplayTurn {state: string; id?: string}
 const labels: Record<string, string> = {call_model: '请求模型', list_devices: '读取设备列表', get_device_status: '读取设备状态',
   read_serial: '读取串口片段', capture_desktop: '桌面截图', click_desktop: '桌面点击',
   visual_input_limits: '图形输入限制',
-  gnome_login: '本地登录检查', login_secret: '输入专用账号口令',
+  gnome_login: '本地登录检查', login_secret: '输入专用账号口令', login_submit: '提交系统认证',
   press_desktop_key: '桌面按键', drag_desktop: '桌面拖动', scroll_desktop: '桌面滚动',
   type_desktop_text: '桌面文字输入', list_visual_cases: '读取图形用例目录',
   list_local_test_cases: '查找本机用例', save_local_test_case: '保存本机用例', save_visual_case: '保存 AI 步骤',

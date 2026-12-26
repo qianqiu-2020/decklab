@@ -89,6 +89,10 @@ def main():
             for patch in (speed_patch, usb3_patch, gpt_patch):
                 subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(patch)],
                                cwd=source, check=True)
+            media = kit / 'patches/deckmedia.c'
+            (source / 'cmd/deckmedia.c').write_bytes(media.read_bytes())
+            with (source / 'cmd/Makefile').open('a') as makefile:
+                makefile.write('\nobj-y += deckmedia.o\n')
             profile = source / 'configs/decklab-k3-download.config'
             environment = source / 'board/spacemit/k3/decklab-download.env'
             template = source / 'board/spacemit/k3/configs/uboot_fdt.its'
@@ -102,6 +106,7 @@ def main():
                 'usb_speed_patch_sha256': digest(speed_patch),
                 'usb3_patch_sha256': digest(usb3_patch),
                 'gpt_probe_patch_sha256': digest(gpt_patch),
+                'removable_media_sha256': digest(media),
                 'source_date_epoch': os.environ.get('SOURCE_DATE_EPOCH'),
             }, indent=2) + '\n')
             with (args.output / 'build.log.txt').open('w') as log:

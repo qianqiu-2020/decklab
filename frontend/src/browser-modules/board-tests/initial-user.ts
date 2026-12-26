@@ -15,6 +15,7 @@ export interface InitialRun {
   released_lease?:{id:string;generation:number;serial:string}; error?:string;
 }
 interface Account {
+  source?: string;
   can_start_initial_user?:boolean; can_start_login?:boolean; password_saved?:boolean; revision?:string;
   initial_setup_boot_id?:string; initial_setup_run_id?:string;
   username?:string; initial_user_run_id?:string; initial_user_boot_id?:string;
@@ -109,14 +110,14 @@ export function confirmedOrigin(plan:Plan,preview:Preview,supported?:boolean) {
 export function createInitialUser(request:Request,paint:()=>void,visible:()=>boolean) {
   const {h}=window.preact;
   const path='/api/visual-case-run';
-  let generation=0, timer=0, reading=false, ready=false, confirming=false;
+  let generation=0, timer=0, reading=false, ready=false;
   let account:Account|undefined, run:InitialRun|undefined, selected:Run|undefined;
   let revision='', id='', boot='', problem='';
   const active=(gen:number)=>gen===generation && visible();
   function stop() {
     ++generation;
     window.clearTimeout(timer);
-    reading=ready=confirming=false;
+    reading=ready=false;
     account=run=selected=undefined;
     revision=id=boot=problem='';
   }
@@ -204,11 +205,10 @@ export function createInitialUser(request:Request,paint:()=>void,visible:()=>boo
     }
   }
   async function submit(row:Run) {
-    if (selected!==row || id || reading || !visible() || !confirming || !boot || setupBoot(row)!==boot ||
-        !account?.can_start_initial_user || !account.password_saved || !account.revision || !revision) return;
+    if (selected!==row || id || reading || !visible() || !boot || setupBoot(row)!==boot ||
+        account?.can_start_initial_user!==true || account.password_saved!==true || !account.username || !account.revision || !revision) return;
     const gen=generation;
     const prior=readID(row.board,boot);
-    confirming=false;
     if (prior) {id=prior;await follow();return;}
     const {key,serial,connection_id}=row.board;
     reading=true;problem='';paint();
@@ -220,7 +220,7 @@ export function createInitialUser(request:Request,paint:()=>void,visible:()=>boo
         await follow();
         return;
       }
-      if (!check.can_start_initial_user || !check.password_saved || check.revision!==account.revision ||
+      if (check.can_start_initial_user!==true || check.password_saved!==true || check.revision!==account.revision ||
           check.username!==account.username) throw new Error('账号或授权已变化');
     } catch {
       if (active(gen)) {stop();problem='账号、授权或建号记录有变。请刷新执行记录后重新核对。';paint();}
@@ -247,7 +247,7 @@ export function createInitialUser(request:Request,paint:()=>void,visible:()=>boo
     const button=(label:string,action:()=>void,primary=false)=>h('button',{type:'button',
       key:label,class:primary?'pri':'',disabled:reading,onClick:action},label);
     const running=run?.state==='running'||run?.state==='queued';
-    const allowed=account?.can_start_initial_user && account.password_saved && account.revision;
+    const allowed=account?.can_start_initial_user===true && account.password_saved===true && account.username && account.revision;
     const board=row.board.label || row.board.key;
     return h('section',{class:'plan-step-config initial-user','aria-label':'首用户'},
       h('div',{class:'case-title'},h('strong',null,ready?'首用户已就绪':id?'创建首个用户':'首次设置检查已通过'),
@@ -259,14 +259,13 @@ export function createInitialUser(request:Request,paint:()=>void,visible:()=>boo
         problem ? button('查询原运行',()=>void follow()) :
           retryable(run) && button('重新核对建号条件',()=>void recheck(row)),
         h('details',null,h('summary',null,'核对本次运行'),h('code',null,id),h('p',null,'本次启动 ',boot))) :
-      !allowed ? h('p',null,account?.password_saved?'请由工位所有人单独确认建号。':'请由工位所有人在图形检查中设置本板的专用登录账号，然后刷新执行记录。') :
+      !allowed ? h('p',null,account?.source==='titanx'?'请核对本板的首用户记录和当前连接，再刷新执行记录。':
+        account?.password_saved?'请核对本板维护权限、专用账号的登录授权和工位版本。':'请在图形检查中保存本板的专用登录账号，然后刷新执行记录。') :
       h('div',null,
-        h('p',null,'在这块板上通过系统向导创建 ',h('strong',null,account?.username),
-          '。首用户按镜像默认规则成为管理员。已有用户时会停止。'),
-        confirming && h('p',{class:'plan-warn'},'账号可能在向导结束前就已保存。若自动进入桌面，工位将正常注销此次新会话。'),
-        h('div',{class:'board-tests-actions'},confirming ?
-          [button('取消',()=>{confirming=false;paint();}),button('确认在本板创建',()=>void submit(row),true)] :
-          button('创建首个用户',()=>{confirming=true;paint();},true))));
+        h('p',null,account?.source==='titanx'?'固定测试用户 ':'专用账号 ',h('strong',null,account?.username)),
+        h('p',{class:'plan-warn'},'系统会将首个用户设为管理员。已有用户时会停止。'),
+        h('p',null,account?.source==='titanx'?'直接运行登录用例也会自动完成这一步。':'账号可能在向导结束前就已保存。若自动进入桌面，工位将正常注销此次新会话。'),
+        h('div',{class:'board-tests-actions'},button('在本板创建首个用户',()=>void submit(row),true))));
   }
   return {load,card,stop};
 }

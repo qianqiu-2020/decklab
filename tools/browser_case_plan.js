@@ -206,7 +206,9 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
         debian_release_k1_setup:f.setup,debian_release_k1_login:f.login,debian_release_k1_desktop:f.desktop,
         debian_release_k1_pinyin:f.pinyin,pinyin_input_supported:f.input,
         desktop_usb_supported:!f.noUSB,session_handoff_supported:!f.noHandoff,
-        cases:[{id:'window',title:names.visual,session:'desktop'}]});
+        ...(f.autoLogin && {test_user:'bianbu',initial_user_supported:true}),
+        cases:[{id:'window',title:names.visual,session:'desktop'},
+          ...(f.autoLogin ? [{id:'GUI-25',title:'正常登录',session:'login',login_action:'sign-in'}] : [])]});
       if (path==='/api/team-test-cases' && query.view==='detail' && query.id==='4931') {
         if (init?.body || query.serial!==(f.pinyinSerial || 'DEMO-001') || !query.connection_id || !query.key || query.case_code!=='OS_DEBIAN_FCITX_0001')
           f.unexpected.push('unbound Pinyin lookup');
@@ -493,6 +495,27 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   assert.deepEqual(await evaluate("JSON.parse(document.querySelector('#case-plan-editor textarea').value)"),manual);
   await selectDemo('DEMO-001');
   await expectPreview({chip:'K1',release_check:'TX-4931',device_code:'example:3'});
+  assert.deepEqual(await evaluate('planFixture.start'),[]);
+  await evaluate('planFixture.autoLogin=true');
+  await press('＋ 新建计划');
+  await press('＋ 添加步骤');
+  await waitText(root,'检查应用窗口与标题');
+  await fieldValue('DeckLab AI','window');
+  await waitText(root,'通过 USB 自动登录 bianbu');
+  await snapshot('fresh-user');
+  for (const stage of ['login-desktop','desktop']) {
+    if (stage==='desktop') {
+      await press('配置');
+      await fieldValue('桌面阶段','desktop');
+    }
+    await press('完成');
+    await press('计划 JSON');
+    const added=await evaluate("JSON.parse(document.querySelector('#case-plan-editor textarea').value).steps");
+    assert.deepEqual(added,[{kind:'visual',case_id:'window',stage,catalogue_revision:'c'.repeat(64),
+      ...(stage==='login-desktop' && {desktop_transport:'usb'})}]);
+    await press('计划 JSON');
+  }
+  await evaluate('planFixture.autoLogin=false');
   assert.deepEqual(await evaluate('planFixture.start'),[]);
   await press('＋ 新建计划');
   await selectDemo('DEMO-002');

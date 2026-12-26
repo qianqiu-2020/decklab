@@ -44,6 +44,7 @@ interface FlashTargetSnapshot {
 }
 
 interface FlashBoard extends FlashTargetSnapshot {
+  card?: {mode: FlashCardMode; selected?: string; inspected?: FlashCardDisk};
   supported?: boolean;
   reason?: string;
   last_verified_serial?: string;
@@ -81,6 +82,9 @@ interface FlashCapabilityArtifact extends FlashFirmwareArtifact {
 }
 
 interface FlashCapabilities extends FlashTargetSnapshot {
+  removable_media_supported?: boolean;
+  removable_media_kinds?: string[];
+  removable_media?: FlashCardInventory;
   board_serial?: string;
   binding_revision?: number;
   supported?: boolean;

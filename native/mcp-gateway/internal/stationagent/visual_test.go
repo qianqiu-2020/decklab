@@ -241,3 +241,90 @@ func TestAgentVisualLoginBoundary(t *testing.T) {
 		})
 	}
 }
+
+func TestVisualSystemPromptRechecksFrameWithoutChangingCaseResult(t *testing.T) {
+	for _, name := range []string{"ordinary", "unsupported", "stale", "unconfirmed", "cancelled", "unchanged", "max", "not-requested", "not-verified", "login-screen"} {
+		t.Run(name, func(t *testing.T) {
+			chats, _, id := testChat(t, "visual")
+			png := base64.StdEncoding.EncodeToString(originalImage(t))
+			captures, attempts := 0, 0
+			d := &DesktopTurn{Mode: "interact", SessionID: "session"}
+			d.Request = func(_ context.Context, path string, _ Object, post bool) (Object, error) {
+				if post || path != "/api/desktop/frame" {
+					t.Fatal("unexpected ordinary desktop operation", path)
+				}
+				captures++
+				f := fmt.Sprint("frame", captures)
+				if name == "unchanged" {
+					f = "frame1"
+				}
+				return Object{"session": Object{"id": "session"}, "frame": Object{"id": f, "width": 480, "height": 320}, "png_base64": png}, nil
+			}
+			secret := NewID()
+			if name != "unsupported" {
+				d.ConfirmSystemPrompt = func(context.Context) error {
+					attempts++
+					if name == "not-verified" || name == "login-screen" {
+						return fmt.Errorf("private: %s", secret)
+					}
+					return nil
+				}
+			}
+			turn, err := (&Model{Name: "fixture", key: NewID()}).Start(t.Context(), TurnOptions{Desktop: d, Assertion: "see a list", Chats: chats, TurnID: id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer turn.Close()
+			if _, err = turn.invoke(t.Context(), "capture_desktop", Object{}); err != nil {
+				t.Fatal(err)
+			}
+			tag := "SYSTEM_LOGIN_REQUIRED"
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			switch name {
+			case "stale":
+				d.frame["id"] = "different"
+			case "unconfirmed":
+				d.InputUnconfirmed = true
+			case "max":
+				turn.requests = turn.limit
+			case "not-requested":
+				tag = "SCREEN_LOCKED"
+			case "cancelled":
+				cancel()
+			}
+			report := Object{"verdict": "INCONCLUSIVE", "reason": tag}
+			got, err := turn.invoke(ctx, "report_test_result", report)
+			if name == "cancelled" {
+				if err == nil || attempts != 0 {
+					t.Fatal("submitted after cancellation")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch name {
+			case "ordinary":
+				if got["recorded"] != false || turn.verdict != nil || turn.frame != "frame2" || turn.image == "" || attempts != 1 || captures != 2 {
+					t.Fatal("no fresh observation after the single submission", attempts, captures, turn.frame, turn.verdict)
+				}
+				got, err = turn.invoke(ctx, "report_test_result", report)
+				if err != nil || attempts != 1 || captures != 2 {
+					t.Fatal("retried")
+				}
+			case "not-verified", "login-screen", "unchanged":
+				if attempts != 1 || d.ConfirmSystemPrompt != nil {
+					t.Fatal("did not consume callback")
+				}
+			default:
+				if attempts != 0 || captures != 1 {
+					t.Fatal("unexpected prompt handling", attempts, captures)
+				}
+			}
+			if turn.verdict["verdict"] != "INCONCLUSIVE" || got["recorded"] != true || strings.Contains(jsonText(turn.verdict), secret) {
+				t.Fatal("wrong public result")
+			}
+		})
+	}
+}

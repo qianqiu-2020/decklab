@@ -1,3 +1,4 @@
+import {cardMode, selectedMedium} from './media';
 import type {FlashFirmwareInputView, FlashFirmwareJob} from './firmware-inputs';
 import type {FlashImageDeleteView} from './image-delete';
 import type {FlashImageArtifact, FlashImageInputView} from './image-inputs';
@@ -97,7 +98,7 @@ export const {createWorkspaceControls} = (function (browser: Window) {
     function imageReady() {
       if (!options.view().capabilities?.image_preparation_supported) return true;
       const ids = [image.artifactId];
-      if (image.mode() === 'full' && !firmware.table) ids.push(firmware.choice);
+      if (!options.view().board?.card && image.mode() === 'full' && !firmware.table) ids.push(firmware.choice);
       return ids.filter(Boolean).every(id => preparation.get(id)?.state === 'completed');
     }
 
@@ -111,6 +112,12 @@ export const {createWorkspaceControls} = (function (browser: Window) {
     }
 
     function diskSelectionMessage(board: Board | null, artifact?: Artifact) {
+      if (board?.card) {
+        const boot = board.card.mode === 'boot-card';
+        if (artifact && (options.isNorOnly(artifact) || !options.isPackage(artifact) && !(boot && /\.img(?:\.gz)?$/i.test(artifact.name || ''))))
+          return boot ? '请选择完整镜像包或启动盘镜像' : '请选择完整镜像包';
+        return selectedMedium(board, options.view().capabilities) ? '' : '请选择制卡介质';
+      }
       if (!artifact || !board?.diskInventory || image.mode() !== 'full' || options.isNorOnly(artifact) || options.destination()) return '';
       if (k1Readout(board.diskInventory) && !k1Writable(board.diskInventory, options.view().capabilities)) return '';
       return board.diskInventory.storages.length ? '请选择目标系统盘' : '未发现可读取的系统盘。';
@@ -121,6 +128,9 @@ export const {createWorkspaceControls} = (function (browser: Window) {
       const {board, capabilities, task, previewTask, plan, selectionPlan, pageBoard, flow, sequence,
         busy, preparingBoard, submissionUnknown} = state;
       const observing = !!board?.observingTask;
+      const purpose = flow === 'normal' ? board?.card?.mode || (cardMode(plan?.mode) ? plan.mode : undefined) : undefined;
+      const medium = purpose && selectedMedium(board, capabilities);
+      $('flash-dialog').dataset.purpose = purpose || 'board';
       const available = !!capabilities && capabilities.supported !== false && !observing;
       const preparable = preparationPending(capabilities), active = activeTask(task);
       eeprom.showIdentity();
@@ -142,7 +152,7 @@ export const {createWorkspaceControls} = (function (browser: Window) {
         image.setMode('partitions');
         image.applyWrite('required');
       }
-      const partitionSetup = flow === 'normal' && image.mode() === 'partitions' && (!options.partitionCount() || nor && !selecting && !active);
+      const partitionSetup = !purpose && flow === 'normal' && image.mode() === 'partitions' && (!options.partitionCount() || nor && !selecting && !active);
       const canReadPartitions = partitionSetup && (canResolve || storageReadable);
       const targetMissing = task?.state === 'failed' && missingFlashTarget(task);
       const storageReadAction = storageReadable && !active && !targetMissing;
@@ -159,7 +169,7 @@ export const {createWorkspaceControls} = (function (browser: Window) {
       options.renderPreparation();
       const artifacts = options.view().artifacts;
       const primary = artifacts.find(item => item.id === image.artifactId);
-      const selectedFirmware = image.mode() === 'full' && firmware.choice;
+      const selectedFirmware = !purpose && image.mode() === 'full' && firmware.choice;
       const compatible = image.showCompatibility(capabilities?.chip || board?.chip, artifacts
         .filter(item => item === primary || item.id === selectedFirmware)
         .map(item => ({name:item.name, families:preparation.get(item.id)?.result?.preparation?.chip_families})));
@@ -190,9 +200,9 @@ export const {createWorkspaceControls} = (function (browser: Window) {
       const deleteLocked = options.deleteView({board, sequence, visible:deleteVisible, artifact:primary,
         locked:busy || preparingBoard || transfer.active || submissionUnknown || active || observing || !board});
       options.lockDestination(busy || submissionUnknown || (workspace ? transfer.active : preparingBoard || active));
-      const requiredSupported = !capabilities || !!capabilities.nor_workspace_supported || (capabilities.verification?.required !== false
+      const requiredSupported = !!purpose || !capabilities || !!capabilities.nor_workspace_supported || (capabilities.verification?.required !== false
         && capabilities.readback_supported !== false && !capabilities.storages?.some(store => store.verify === false));
-      image.show({flow, source:primary ? primary.name + ' · ' + options.format(primary.directory_bytes || primary.size) : '',
+      image.show({flow, cardMode:purpose, source:primary ? primary.name + ' · ' + options.format(primary.directory_bytes || primary.size) : '',
         sourceLocked:busy || preparingBoard || submissionUnknown || active && !selecting && !pickingImage || !uploadAvailable,
         directoryLocked:busy || preparingBoard || transfer.active || active && !pickingImage || !options.workspaceAvailable(),
         directoryHidden:options.hostImportAvailable?.() === false,
@@ -204,7 +214,7 @@ export const {createWorkspaceControls} = (function (browser: Window) {
           || !(primary && /\.directory$/i.test(primary.name)) && (!capabilities || !!capabilities.image_preparation_supported)
             && preparation.get(image.artifactId)?.state !== 'completed',
         verifyLocked:k1NorOnly || busy || submissionUnknown || (selecting ? transfer.active : preparingBoard || active),
-        resetLocked:busy || preparingBoard || transfer.active || submissionUnknown || options.preparedStream(task, board) || active && !selecting
+        resetLocked:!!purpose || busy || preparingBoard || transfer.active || submissionUnknown || options.preparedStream(task, board) || active && !selecting
           || (capabilities ? !capabilities.reset_after_supported : active),
         requiredSupported, verifyTitle:requiredSupported ? '' : capabilities?.supported === false || preparable
           ? '回读支持待确认' : '当前下载环境不支持写后回读校验。'});
@@ -221,7 +231,8 @@ export const {createWorkspaceControls} = (function (browser: Window) {
         ? !packages.inspection.storages.some(item => item.physical_device) : image.mode() !== 'full' && !workspace);
       options.recoveryView(task && details?.recovery_required === true ? {taskId:task.id, attemptId:details.attempt_id} : null, busy || active);
       options.paintPartitionRows();
-      const missingDisk = diskSelectionMessage(board, primary), fullMode = image.mode() === 'full';
+      const missingDisk = diskSelectionMessage(board, primary);
+      const fullMode = image.mode() === 'full';
       const readyImage = imageReady(), chooseDisk = needsWorkspaceDisk();
       options.workspaceView({flow, task, preview:previewTask, plan, hasSelectionPlan:!!selectionPlan, active, selecting,
         fullConfirmation:confirmFull, otherPreparation:fastPreparationBlocks(flow, task), expired:selectionExpired(task),
@@ -237,9 +248,11 @@ export const {createWorkspaceControls} = (function (browser: Window) {
         ramReady:(canResolve || !!capabilities?.ram_boot_supported) && options.isRamImage(primary) && compatible,
         ramReason:capabilities?.ram_boot_reason || '', previewPending:!!state.previewRequestId && busy,
         hidePlan:targetMissing || canReadPartitions || readingStorage,
-        planReady:!targetMissing && !unsupportedK1Nor && !missingDisk && !observing && (available || preparable || canResolve)
+        cardMode:purpose,
+        planReady:purpose ? !!medium && !missingDisk && !targetMissing && !observing && !!primary && readyImage && compatible
+          : !targetMissing && !unsupportedK1Nor && !missingDisk && !observing && (available || preparable || canResolve)
           && !!image.artifactId && readyImage && compatible && !(nor && image.mode() === 'partitions' && !active),
-        hasImage:!!primary, prepareDevice:canResolve, preparable, fullMode, unsupportedK1NOR:unsupportedK1Nor, missingDisk,
+        hasImage:!!primary, prepareDevice:canResolve, preparable, fullMode, unsupportedK1NOR:!purpose && unsupportedK1Nor, missingDisk,
         systemPlan:systemPlan(plan), prepareOnly:options.prepareOnly(plan), nor, chooseDisk,
         needsCatalogue:workspace && options.isPackage(primary) && !packages.catalogue,
         packageReview:workspace && !!packages.catalogue && fullMode || confirmFull && systemPlan(details?.prepared_plan),

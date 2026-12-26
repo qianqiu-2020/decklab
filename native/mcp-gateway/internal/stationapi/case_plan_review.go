@@ -18,6 +18,7 @@ type PlanReview struct {
 	Items                      []Object
 	groups                     map[int]MixedStep
 	wiring, login, initialBoot string
+	autoSetup                  bool
 }
 
 func (p PlanReview) Fingerprint(plan CasePlan, a Attachment) string {
@@ -259,6 +260,16 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 					r.initialBoot = str(account, "initial_user_boot_id")
 				} else {
 					account, err = s.Visual(ctx, "get_visual_login_account", Object{"device": a.Key, "connection_id": a.Connection})
+					// Mixing an updated catalogue and an older account response
+					// must never silently select a saved login (or vice versa).
+					if err == nil && (has(visual, "test_user") || account["source"] == "titanx") {
+						if str(visual, "test_user") == "" || visual["test_user"] != account["username"] ||
+							account["source"] != "titanx" || account["can_start_login"] != true ||
+							account["password_saved"] != true || visual["initial_user_supported"] != true {
+							return r, errors.New("测试用户与工位目录不一致，请刷新后重新预检")
+						}
+						r.autoSetup = true
+					}
 				}
 				r.login = str(account, "revision")
 				if err != nil || !revisionHash.MatchString(r.login) {

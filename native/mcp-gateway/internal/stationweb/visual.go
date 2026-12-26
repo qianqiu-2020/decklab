@@ -123,6 +123,9 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 			data["session_handoff_supported"] = true
 			data["local_login_sequence_supported"] = true
 			data["initial_user_supported"] = stationvisual.InitialUserSupported
+			if stationvisual.InitialUserSupported {
+				data["test_user"] = stationvisual.TestUser
+			}
 		}
 	case "visual-case-definition":
 		if !manager {
@@ -161,10 +164,26 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 		if !write {
 			d = nil
 		}
-		data, e = service.Account(str(board, "serial"), manager, d)
-		if e == nil && !write && manager {
+		serial := str(board, "serial")
+		if write || !manager {
+			data, e = service.Account(serial, manager, d)
+			break
+		}
+		data = stationvisual.TestAccount(serial)
+		if !recoverInitial && !lookup {
+			if saved, err := service.Account(serial, true, nil); err == nil && saved["password_saved"] == true {
+				data["saved_account"] = saved
+			}
+		}
+		if lookup {
+			// Keep archived runs bound to their original configured user.
+			if _, err := service.InitialUserBoot(board, initialID, str(data, "revision")); err != nil {
+				data, e = service.Account(serial, true, nil)
+			}
+		}
+		if e == nil {
 			data["can_start_login"] = data["password_saved"] == true && (actor == "web" || data["allow_mcp"] == true)
-			data["can_start_initial_user"] = stationvisual.InitialUserSupported && p.owner && data["password_saved"] == true
+			data["can_start_initial_user"] = stationvisual.InitialUserSupported && !lookup && data["can_start_login"] == true
 			if recoverInitial {
 				prior, err := service.InitialRun(str(board, "serial"), requestedBoot)
 				if err != nil {
@@ -191,8 +210,18 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 		pixels, e = service.Screenshot(str(d, "run_id"), str(d, "case_id"), reader, readSerial, str(d, "before"))
 	case "visual-case-run":
 		if write {
-			if d["stage"] == "initial-user" && (!p.owner || !stationvisual.InitialUserSupported) {
-				return nil, nil, 403, visualError(403, "需支持首次建号的工位和所有人单次确认")
+			if d["stage"] == "initial-user" {
+				if !manager || !stationvisual.InitialUserSupported {
+					return nil, nil, 403, visualError(403, "请使用支持首次建号的工位和本板维护授权")
+				}
+				// HTTP omits the MCP transport label. Verify it when present,
+				// then pass only the authenticated identity to the runner.
+				if has(d, "actor") {
+					if p.owner && d["actor"] != "web" || !p.owner && d["actor"] != "decklab-mcp" {
+						return nil, nil, 403, visualError(403, "请核对本板建号授权")
+					}
+					delete(d, "actor")
+				}
 			}
 			board, err := s.visualBoard(ctx, p, d)
 			if err != nil {

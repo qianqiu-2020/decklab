@@ -193,14 +193,12 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		}
 		stage := str(args, "stage")
 		initial := stage == "initial-user"
-		if initial && s.actor != "web" {
-			return nil, errOwner
-		}
 		if initial && !stationcases.InitialUserRequest(args, true) || !initial && has(args, "boot_id") {
 			return nil, errors.New("For initial-user, confirm the current boot, account revision and USB setup without extra parameters")
 		}
 		team := stage == "team-desktop" || stage == "team-setup" || stage == "team-login" || stage == "team-login-desktop"
-		bindAccount := initial || stage == "team-login" || stage == "team-login-desktop" || stage == "login-desktop"
+		group := stage == "login" || stage == "post-setup"
+		bindAccount := initial || group && has(args, "login_account_revision") || stage == "team-login" || stage == "team-login-desktop" || stage == "login-desktop"
 		if (team || bindAccount || args["preferred_app"] != nil || args["visual_sha256"] != nil) && !s.managesCases() {
 			return nil, errOwner
 		}
@@ -214,7 +212,7 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 		} else if args["visual_sha256"] != nil {
 			return nil, errors.New("Only team stages accept visual_sha256")
 		}
-		if bindAccount && (!visualRevision.MatchString(str(args, "login_account_revision")) || !initial && str(args, "case_id") == "") || !bindAccount && args["login_account_revision"] != nil {
+		if bindAccount && (!visualRevision.MatchString(str(args, "login_account_revision")) || !initial && !group && str(args, "case_id") == "") || !bindAccount && args["login_account_revision"] != nil {
 			return nil, errors.New("For initial-user and sign-in runs supply login_account_revision from get_visual_login_account. A selected sign-in case also needs case_id")
 		}
 		desktop := stage == "desktop" || stage == "team-desktop" || stage == "login-desktop" || stage == "team-login-desktop"
@@ -246,7 +244,7 @@ func (s *Session) Visual(ctx context.Context, name string, args Object) (Object,
 	d := fields("run_id", "revision", "stage", "camera_test_card", "preferred_app", "visual_sha256", "case_code", "login_account_revision", "desktop_transport")
 	if d["stage"] == "initial-user" {
 		if client.proof != nil {
-			return nil, errors.New("The owner must start initial-user without an existing lease")
+			return nil, errors.New("Start initial-user without an existing lease")
 		}
 		d["boot_id"] = args["boot_id"]
 	} else {

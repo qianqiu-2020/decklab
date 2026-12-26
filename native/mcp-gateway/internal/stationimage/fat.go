@@ -109,6 +109,9 @@ func (x *fat) data(n node, limit int64) []byte {
 		}
 		b = append(b, data...)
 		if int64(len(b)) == limit {
+			if n.dir && x.next(c) < x.eof {
+				x.fs.incompleteDirectory = true
+			}
 			break
 		}
 	}

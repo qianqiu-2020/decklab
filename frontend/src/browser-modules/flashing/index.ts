@@ -27,6 +27,7 @@ import {mountTargets, mountStorageControls, createTargetDiscovery} from './evide
 import {createTaskObservation} from './evidence/task-observation';
 import {createTaskPresentation, failedBeforeWriting} from './evidence/task-presentation';
 import {createTaskRestore, createRecoveryNavigation} from './evidence/task-restore';
+import {cardMode, mountMedia, selectedMedium} from './evidence/media';
 import {createWorkspaceControls} from './evidence/workspace-controls';
 import {createWorkspaceLifecycle} from './evidence/workspace-lifecycle';
 import {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadReview, mountFlashNotices} from './evidence/workspace';
@@ -545,10 +546,7 @@ function create(options: FlashingOptions) {
         previewProgress:previewProgress, loaderSpeed:loaderLinkSpeed, configuration:capabilities?.flash_configuration ?? undefined};
     },
     adoptTask:function (current) { task = current; },
-    applyTaskOptions:function (current) {
-      var original = taskWriteOptions(current);
-      imageInputs.applyWrite(original.verify || writeOptions.verify, capabilities?.reset_after_supported === true && original.reset_after === true);
-    },
+    applyTaskOptions,
     clearPreviewProgress:function () { previewProgress = null; },
     configuration:function (value) { if (capabilities) capabilities.flash_configuration = value; },
     rememberBackupKey:function (key) { renderedBackup = key; },
@@ -570,7 +568,7 @@ function create(options: FlashingOptions) {
     return target.target_id && task.actor === actor ? actor : '';
   }
   var taskObservation = createTaskObservation({
-    view:function () { return {board:board, task:task, preview:previewTask, sequence:sequence, busy:busy,
+    view:function () { return {board:board, plan:plan, task:task, preview:previewTask, sequence:sequence, busy:busy,
       flow:flow, open:$('flash-dialog').open, hasCapabilities:!!capabilities, requestId:requestId}; },
     current:same, query:query, scope:scope, request:client.request, operationReference:operationReference,
     setFlow:applyFlow, retainedTask:retainedTask, streamPreparation:streamPreparation, preparedStream:preparedStream,
@@ -612,6 +610,31 @@ function create(options: FlashingOptions) {
   var evidence = mountFlashTaskRecord({
     byId:$, request:client.request, formatBytes:options.formatBytes, copyText:options.copyText,
     hasLayout:hasBuiltinLayoutOffer, taskError:taskError, resumeLayout:resumeHistoryLayout
+  });
+  var cardControls = mountMedia($('fl-purpose'), {
+    view:() => ({board, flow, capabilities,
+      available:!!board?.serial && !!board.target_id && !board.observingTask && !workspaceSelection() && !task?.flash?.recovery_required,
+      locked:busy || preparingBoard || submissionUnknown || downloadControl.unresolved || imageTransfer.active || !!previewTask
+        || !!task || !!plan}),
+    format,
+    change(newPurpose) {
+      if (board?.card) {
+        imageInputs.setMode('full');
+        if (newPurpose) imageInputs.applyWrite('none', false);
+        selectors.restoreDestination('');
+        ($('fl-fastboot-sequence') as HTMLDetailsElement).open = false;
+        $('fl-identity').open = false;
+      } else if (newPurpose) {
+        imageInputs.applyWrite(writeOptions.verify, !!capabilities?.reset_after_supported && writeOptions.reset_after);
+      }
+      invalidatePlan();
+    },
+    scan() {
+      if (!board?.card || !capabilities?.removable_media_supported || busy || task || plan || submissionUnknown) return;
+      delete board.card.selected;
+      delete capabilities.removable_media;
+      void storage.read(true, false, undefined, true);
+    }
   });
   var workspaceControls = createWorkspaceControls({
     view:function () {
@@ -683,7 +706,7 @@ function create(options: FlashingOptions) {
     hasPartitionOverrides:function () { return !!partitionView.chosen().length; }, assignPartition:partitionView.assign,
     canAutoRead:storage.canAutoRead, read:storage.readForPreview, inspect:inspectSource,
     scope:scope, requestDelete:function (payload) { return client.request('/api/artifact-delete', payload); },
-    ramStatus:ramImageStatus, waitingStatus:imageWaitingForBoard, capabilityReason:capabilityReason,
+    ramStatus:ramImageStatus, waitingStatus:imageWaitingForBoard, diskStatus:diskSelectionMessage, capabilityReason:capabilityReason,
     normalFlow:function () { applyFlow('normal'); }, renderPartitions:renderPartitions,
     clearReplacement:function () { renderReplacementInfo(null); }, invalidatePlan:invalidatePlan,
     busy:function (value) { busy = value; }, paint:updateControls, translate:translate, status:status
@@ -790,16 +813,18 @@ function create(options: FlashingOptions) {
     restoreDraft:function (intent, source, companion) {
       if (source) artifacts = [source];
       if (companion) artifacts.push(companion);
-      if (intent.mode) imageInputs.setMode(intent.mode);
+      if (cardMode(intent.mode) && board) board.card = {mode:intent.mode, selected:intent.media_id};
+      else if (intent.mode) imageInputs.setMode(intent.mode);
       imageInputs.applyWrite(intent.verify || undefined, !!intent.reset_after);
       if (intent.loader_source) firmwareInputs.restoreLoader(intent.loader_source);
       if (intent.artifact_id) imageInputs.setArtifacts(artifacts, intent.artifact_id);
       if (intent.firmware_table) renderFirmwareOptions('table:' + intent.firmware_table);
       if (intent.firmware_artifact_id) renderFirmwareOptions(intent.firmware_artifact_id);
-      if (intent.target_storage) selectors.restoreDestination(intent.target_storage);
+      if (!cardMode(intent.mode) && intent.target_storage) selectors.restoreDestination(intent.target_storage);
     },
     restorePlan:function (value, liveInspection) {
-      if (value.mode) imageInputs.setMode(value.mode);
+      if (cardMode(value.mode) && board) board.card = {mode:value.mode, selected:value.media_id, inspected:value.media && {...value.media}};
+      else if (value.mode) imageInputs.setMode(value.mode);
       if (value.loader_source) firmwareInputs.restoreLoader(value.loader_source);
       if (value.firmware_table) renderFirmwareOptions('table:' + value.firmware_table);
       if (value.firmware_artifact_id) {
@@ -869,12 +894,15 @@ function create(options: FlashingOptions) {
   function systemPlan(value: Plan | null) { return workspaceControls.systemPlan(value); }
   function selectionExpired(current: Task | null) { return workspaceControls.selectionExpired(current); }
   function preparationPending() { return workspaceControls.preparationPending(capabilities); }
-  function taskWriteOptions(current: Task): {verify?: FlashImageVerification; reset_after?: boolean} {
-    var details = current.flash || {};
-    return current.result?.stream_preparation
+  function applyTaskOptions(current: Task) {
+    const details = current.flash || {};
+    // Scanning the card slots is read-only. Keep the user's current card choice.
+    if (board?.card && details.removable) return;
+    const original: {verify?: FlashImageVerification; reset_after?: boolean} = current.result?.stream_preparation
       || (details.operation !== 'nor-workspace' && (details.prepared_plan || details.plan)) || writeOptions;
+    imageInputs.applyWrite(original.verify || writeOptions.verify, capabilities?.reset_after_supported === true && original.reset_after === true);
   }
-  function updateControls() { workspaceControls.update(); sequences?.draw(); boundBoards?.sync(); }
+  function updateControls() { workspaceControls.update(); sequences?.draw(); boundBoards?.sync(); cardControls.draw(); }
   function awaitingSelection(current: Task | null) { return workspaceControls.awaitingSelection(current); }
   function fastPreparationBlocks(current: Task | null) { return workspaceControls.fastPreparationBlocks(flow, current); }
   function norContext() { return workspaceControls.norContext(task, capabilities); }
@@ -933,8 +961,9 @@ function create(options: FlashingOptions) {
         preparing:!!preparationPending(), hasTarget:hasDownloadTarget()};
     },
     fields:function () {
-      return {artifactId:imageInputs.artifactId, mode:imageInputs.mode(), verify:imageInputs.verify,
-        reset:imageInputs.resetAfter, disk:selectors.destination(), norOnly:!!currentNOROnly()};
+      const card = board?.card;
+      return {card, artifactId:imageInputs.artifactId, mode:imageInputs.mode(), verify:imageInputs.verify,
+        reset:imageInputs.resetAfter, disk:card ? selectedMedium(board, capabilities)?.id || '' : selectors.destination(), norOnly:!!currentNOROnly()};
     },
     choose:partitionView.chosen, firmware:function (mode) { return firmwareInputs.intent(mode, true); },
     prepare:function (description) { return prepareDevice('normal', description); },
@@ -979,8 +1008,7 @@ function create(options: FlashingOptions) {
   }
   function restoreCachedCapabilities(value: Capabilities, current: Task) {
     capabilities = value;
-    var original = taskWriteOptions(current);
-    imageInputs.applyWrite(original.verify || writeOptions.verify, capabilities.reset_after_supported === true && original.reset_after === true);
+    applyTaskOptions(current);
     // Rendering the full capabilities panel would reset image and partition choices.
     updateControls();
   }
@@ -995,7 +1023,7 @@ function create(options: FlashingOptions) {
     Parameters<OptionsOf<typeof createStorageInventory>['adoptNormal']>) {
     if (!board) return;
     Object.assign(board, target, {target_generation:generation, observingTask:false,
-      diskInventory:inventory, priorityInventory:inventory.boot_priority_editable ? current : null});
+      diskInventory:inventory.removable ? undefined : inventory, priorityInventory:inventory.boot_priority_editable ? current : null});
     capabilities = refreshedCapabilities; task = null; inspection = null;
     $('flash-dialog').dataset.taskState = '';
     notices.task('');

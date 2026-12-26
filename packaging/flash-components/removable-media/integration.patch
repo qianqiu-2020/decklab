@@ -1,0 +1,103 @@
+--- a/cmd/decklab-flash/main.go
++++ b/cmd/decklab-flash/main.go
+@@ -62 +62 @@
+-		return fail(fmt.Errorf("operation required: calibrate, stream-flash, discover, inspect, prepare-image, prepare-directory, image-plan, check-plan, prepare, nor-read-profile, snapshot-nor, storage-inventory, storage-metadata, boot-priority, ram-boot-profile, ram-boot, execute, fastboot-sequence"))
++		return fail(fmt.Errorf("operation required: calibrate, stream-flash, discover, inspect, prepare-image, prepare-directory, image-plan, check-plan, prepare, nor-read-profile, snapshot-nor, storage-inventory, storage-metadata, boot-priority, ram-boot-profile, ram-boot, execute, fastboot-sequence, media-inventory, media-plan, media-execute"))
+@@ -66 +66 @@
+-		if err := json.NewEncoder(stdout).Encode(map[string]bool{"ram_boot": true, "ram_boot_k1": true, "custom_fastboot_sequence": true, "k3_usb_speed": true, "k1_disk_inventory": true, "k1_disk_write": true}); err != nil {
++		if err := json.NewEncoder(stdout).Encode(map[string]bool{"ram_boot": true, "ram_boot_k1": true, "custom_fastboot_sequence": true, "k3_usb_speed": true, "k1_disk_inventory": true, "k1_disk_write": true, "removable_media": true, "eeprom_identity_read": true}); err != nil {
+@@ -72 +72 @@
+-	case "calibrate", "stream-flash", "discover", "inspect", "prepare-image", "prepare-directory", "image-plan", "check-plan", "prepare", "nor-read-profile", "snapshot-nor", "storage-inventory", "storage-metadata", "boot-priority", "ram-boot-profile", "ram-boot", "execute", "fastboot-sequence":
++	case "calibrate", "stream-flash", "discover", "inspect", "prepare-image", "prepare-directory", "image-plan", "check-plan", "prepare", "nor-read-profile", "snapshot-nor", "media-inventory", "media-plan", "media-execute", "storage-inventory", "storage-metadata", "boot-priority", "ram-boot-profile", "ram-boot", "execute", "fastboot-sequence", "eeprom-identity":
+@@ -96,0 +97,16 @@
++	if operation == "eeprom-identity" {
++		var req flashplan.USBIdentityRequest
++		d := json.NewDecoder(strings.NewReader(string(data)))
++		d.DisallowUnknownFields()
++		if err := d.Decode(&req); err != nil {
++			return fail(fmt.Errorf("invalid USB identity read request: %w", err))
++		}
++		result, err := flashplan.ReadUSBIdentity(req, flashplan.OpenSession)
++		if err != nil {
++			return fail(err)
++		}
++		if err := emit(flashplan.Event{Event: "result", Result: result}); err != nil {
++			return 1
++		}
++		return 0
++	}
+@@ -114 +130 @@
+-	case "calibrate", "stream-flash", "prepare", "check-plan", "snapshot-nor", "storage-inventory",
++	case "calibrate", "stream-flash", "prepare", "check-plan", "snapshot-nor", "media-inventory", "media-plan", "media-execute", "storage-inventory",
+@@ -129,0 +146,24 @@
++	}
++	if operation == "media-inventory" || operation == "media-plan" || operation == "media-execute" {
++		var req flashplan.RemovableRequest
++		decoder := json.NewDecoder(strings.NewReader(string(data)))
++		decoder.DisallowUnknownFields()
++		if err := decoder.Decode(&req); err != nil {
++			return fail(fmt.Errorf("invalid card request: %w", err))
++		}
++		if err = flashplan.ValidateRequest(req.Request); err != nil {
++			return fail(err)
++		}
++		session, err := flashplan.OpenSession(req.Device)
++		if err != nil {
++			return fail(err)
++		}
++		defer session.Close()
++		result, err := flashplan.RunRemovable(operation, req, session.Device, emit)
++		if err != nil {
++			return fail(err)
++		}
++		if err := emit(flashplan.Event{Event: "result", Result: result}); err != nil {
++			return 1
++		}
++		return 0
+--- a/internal/flashplan/errors.go
++++ b/internal/flashplan/errors.go
+@@ -23,0 +24,18 @@
++	case contains("missing or ambiguous removable media report"):
++		return "card-media-ambiguous"
++	case contains("bootfs contains an installer marker"):
++		return "card-bootfs-installer"
++	case contains("bootfs directory unavailable"):
++		return "card-bootfs-unreadable"
++	case contains("card loader"):
++		return "card-loader-unavailable"
++	case contains("selected removable medium"):
++		return "card-media-changed"
++	case contains("card readback mismatch", "incomplete card readback"):
++		return "verify-failed"
++	case contains("card image rejected") && contains("exceed", "does not fit", "capacity", "out of space"):
++		return "card-capacity"
++	case contains("card image rejected"):
++		return "card-layout-unsupported"
++	case contains("sealed card plan changed", "card content changed"):
++		return "card-plan-changed"
+--- a/internal/flashplan/k1_nor.go
++++ b/internal/flashplan/k1_nor.go
+@@ -11 +11 @@
+-const k1NORFIT = "36a6710b0435beaae187fcb00892c52e9637bd0b6242081f2604ae8fc4eb86b4"
++const k1NORFIT = "35c9d5c9e0247ff29ef6a2793f0d39a979fe17f8c8e9c6b2ff29aaad8bf39e78"
+--- a/internal/flashplan/import.go
++++ b/internal/flashplan/import.go
+@@ -271,0 +272,8 @@
++	if req.Profile.ID == "image-preparation-v1" {
++		if card, e := importCardArchive(root); e != nil {
++			return Imported{}, e
++		} else if card {
++			keep = true
++			return Imported{Root: root, ImageType: archivedCard}, nil
++		}
++	}
+@@ -649,0 +658,3 @@
++				if len(p.Offset) == 0 {
++					offset, err = contiguousK1Start(name, table.Format, recipe.Support, out.Partitions)
++				}
+--- a/internal/flashplan/image_preparation.go
++++ b/internal/flashplan/image_preparation.go
+@@ -473,0 +474,3 @@
++	if out.ImageType == archivedCard {
++		return Imported{}, fmt.Errorf("choose boot card to write an archived SD card image")
++	}

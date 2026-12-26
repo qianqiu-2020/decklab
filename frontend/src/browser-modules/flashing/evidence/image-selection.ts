@@ -15,7 +15,7 @@ export const {createImageSelection} = (function (browser: Window) {
     id?: string; mode?: Mode; firmware?: string; loader_source?: string;
     write_options?: {verify?: string; reset_after?: boolean};
   }
-  interface Target {key?: string; serial?: string; target_id?: string; target_generation?: string; generation?: string}
+  interface Target {key?: string; serial?: string; card?: FlashBoard['card']; target_id?: string; target_generation?: string; generation?: string}
   interface Partition {storage: string; partition: string}
   interface View {
     board: Target | null; sequence: number; flow: FlashWorkspaceFlow; task: FlashWorkspaceTaskView | null; open: boolean;
@@ -52,6 +52,7 @@ export const {createImageSelection} = (function (browser: Window) {
     requestDelete(payload: object): Promise<FlashImageDeleteReceipt>;
     ramStatus(): string;
     waitingStatus(): string;
+    diskStatus(artifact?: Artifact): string;
     capabilityReason(): string;
     normalFlow(): void;
     renderPartitions(): void;
@@ -154,11 +155,13 @@ export const {createImageSelection} = (function (browser: Window) {
     }
 
     function selectPayloadMode(artifact?: Artifact) {
+      if (options.view().board?.card) return;
       if (/\.(itb|ext[234]|f2fs|squashfs|ubifs|dtb)$/i.test(artifact?.name || '') && !running(options.view().task))
         image.setMode('partitions');
     }
 
     function addSource(artifact: Artifact, target?: Partition) {
+      if (options.view().board?.card && artifact.firmware) artifact = {...artifact, firmware:null};
       const source = find(image.artifactId), replacingPartition = !!target || options.hasPartitionOverrides();
       const artifacts = replaceArtifact(artifact), packaged = options.isPackage(artifact);
       selectPayloadMode(artifact);
@@ -261,7 +264,7 @@ export const {createImageSelection} = (function (browser: Window) {
       const {board, sequence} = options.view(), primary = image.artifactId, attachment = generation(board);
       return {primary, serial:board?.serial || '', current() {
         const state = options.view();
-        return board === state.board && sequence === state.sequence && attachment === generation(state.board) && primary === image.artifactId
+        return !state.board?.card && board === state.board && sequence === state.sequence && attachment === generation(state.board) && primary === image.artifactId
           && state.flow === 'normal' && image.mode() === 'full' && (!running(state.task) || state.selecting || state.reading);
       }};
     }
@@ -278,10 +281,14 @@ export const {createImageSelection} = (function (browser: Window) {
       await options.inspect();
     }
 
+    function cardStatus() {
+      return options.diskStatus(find(image.artifactId)) || '已选择制卡镜像。准备完成后请预览并核对介质。';
+    }
+
     async function downloaded(artifact: Artifact) {
       addSource(artifact);
       const {flow, capabilities} = options.view();
-      options.status(flow === 'ram' ? options.ramStatus() : capabilities
+      options.status(options.view().board?.card ? cardStatus() : flow === 'ram' ? options.ramStatus() : capabilities
         ? '镜像已下载并校验 SHA-256；请选择写入范围并预览。' : options.waitingStatus());
       await inspectPackage(artifact);
     }
@@ -289,6 +296,7 @@ export const {createImageSelection} = (function (browser: Window) {
     function uploadStatus(view: View) {
       if (running(view.task) && view.awaitingSelection) return view.nor ? '' : '载荷已准备，请在原任务选择实际分区并预览。';
       if (view.flow === 'ram') return options.ramStatus();
+      if (view.board?.card) return cardStatus();
       if (!view.capabilities) return options.waitingStatus();
       if (view.preparingFromImage) return '镜像已准备；请预览仅加载临时环境和读取布局的准备步骤。';
       if (view.capabilities.supported === false) return '镜像已准备；设备尚未提供刷机所需能力：' + options.capabilityReason();

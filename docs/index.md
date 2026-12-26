@@ -18,7 +18,7 @@
 | [设备身份](modules/device-identity.md) · [硬件控制](modules/hardware-control.md) | 串口、USB、板卡序列号、复位槽位和换板 |
 | [串口与 SSH](modules/serial-and-ssh.md) · [终端协调](modules/console-transactions.md) | 日志、终端尺寸、输入权、探测和命令执行 |
 | [ADB](modules/adb.md) · [远程桌面](modules/remote-desktop.md) | USB 调试和图形会话，包括身份匹配与连接诊断 |
-| [镜像商店](modules/image-store.md) · [刷机](modules/flashing.md) · [内存启动](modules/ram-boot.md) | 镜像缓存、目标盘、写入范围、进度和临时启动 |
+| [镜像商店](modules/image-store.md) · [刷机](modules/flashing.md) · [内存启动](modules/ram-boot.md) | 镜像缓存、仅接 USB 刷机、制作启动卡和量产卡、写入范围、进度和临时启动 |
 | [文件传输](modules/file-transfer.md) · [任务](modules/tasks.md) | 上传、下载、板间传输及后台执行的结果与恢复 |
 | [Agent 接入](modules/agent-access.md) · [MCP](modules/mcp.md) · [平台集成](modules/platform-integration.md) | 授权、工具调用和共享执行记录 |
 | [用例与测试计划](modules/case-plans.md) | 编排刷机、系统检查、脚本和桌面 AI，按板查看回执，复用计划 JSON |

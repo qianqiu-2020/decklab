@@ -88,6 +88,9 @@ func CheckScope(intent, plan Document) error {
 	if plan == nil {
 		return badPlan("invalid flash executor plan")
 	}
+	if CardMode(str(intent, "mode")) || CardMode(str(plan, "mode")) || plan["media"] != nil || plan["image_type"] == "card" || intent["media_id"] != nil {
+		return checkCardScope(intent, plan)
+	}
 	skipEC := intent["skip_ec"] == true
 	if v, ok := plan["skip_ec"]; ok && v != skipEC || skipEC && !excludesEC(plan) {
 		return badPlan("EC update differs from the requested flash scope")
@@ -139,6 +142,9 @@ func PlanRecord(actor string, binding Document, digest string, intent, result Do
 	p := sub(result, "plan")
 	if err := CheckScope(intent, p); err != nil {
 		return nil, err
+	}
+	if CardMode(str(intent, "mode")) && (!CardBinding(binding, p) || selection != nil || result["execution_profile"] != nil || result["execution_device"] != nil || result["requires_prepare"] != false || result["inspection"] != nil) {
+		return nil, badPlan("card preview board or loader changed")
 	}
 	prepare, ok := result["requires_prepare"].(bool)
 	if _, supplied := result["requires_prepare"]; supplied && !ok {
@@ -254,7 +260,7 @@ func Preview(record Document, id, digest string) Document {
 		out["storage_selection"] = Public(selected)
 	}
 	in := sub(record, "intent")
-	for _, k := range []string{"artifact_id", "skip_ec", "firmware_table", "firmware_artifact_id", "loader_source"} {
+	for _, k := range []string{"artifact_id", "media_id", "skip_ec", "firmware_table", "firmware_artifact_id", "loader_source"} {
 		if v, ok := in[k]; ok {
 			out[k] = v
 		}

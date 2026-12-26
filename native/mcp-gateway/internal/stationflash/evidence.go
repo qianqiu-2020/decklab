@@ -173,6 +173,51 @@ func publicProtocol(d Document) (Document, error) {
 
 func (f *Failure) diagnostic(operation string, message any) {
 	text, ok := message.(string)
+	media := operation == "media-inventory" || operation == "media-plan" || operation == "media-execute"
+	// A transport error can arrive without a usable protocol code or write
+	// receipt. Never suggest retrying a write with an uncertain outcome.
+	switch operation {
+	case "media-inventory":
+		f.Message = "查找介质未完成。请检查刷机线和板上的介质，重新进入下载模式后再查找。"
+	case "media-plan":
+		f.Message = "制卡预览未完成。请核对镜像、USB 连接和板上介质后重新预览。"
+	case "media-execute":
+		f.Message = "制卡写入可能不完整。请勿使用该介质，先在刷机记录中核对原任务。"
+		if f.Outcome["write_result"] == "completed" && f.Outcome["verify_result"] == "not-requested" {
+			f.Message = "制卡写入后未能确认介质身份。请勿使用该介质，先在刷机记录中核对原任务。"
+		} else if f.Outcome["write_result"] == "completed" {
+			f.Message = "制卡回读校验未完成。请勿使用该介质，先在刷机记录中核对原任务。"
+		}
+	}
+	// A zipped disk may be inspected while preparing its sole member.
+	if operation == "prepare-image" || operation == "prepare-directory" || media {
+		switch f.Code {
+		case "card-bootfs-installer":
+			f.Message = "启动分区含量产标记，使用它启动可能覆盖板内系统。请改选普通启动镜像。"
+		case "card-bootfs-unreadable":
+			f.Message = "无法核对启动分区。请使用带有完整 FAT 或 ext 启动分区的镜像。"
+		}
+	}
+	// Removable-media errors originate in a separate command. Do not offer
+	// disk fallback or echo diagnostic text from an image, device or path.
+	if media {
+		switch f.Code {
+		case "card-capacity":
+			f.Message = "介质或分区空间不足。请核对镜像的分区大小，或使用容量更大的卡。"
+		case "card-layout-unsupported":
+			f.Message = "镜像与制卡方式或芯片不匹配。量产卡需要包含量产分区表的完整刷机包。"
+		case "card-loader-unavailable":
+			f.Message = "无法确认板端制卡能力。请先接好介质，重新进入下载模式并使用新版工位读取板号。"
+		case "card-media-ambiguous":
+			f.Message = "介质列表不完整或标识重复。请只接要写入的介质，重新进入下载模式后查找。"
+		case "card-media-changed", "target-changed":
+			f.Message = "板卡或介质已变化。请重新核对 USB 连接、查找介质并预览。"
+		case "card-plan-changed", "checksum-mismatch":
+			f.Message = "镜像或写入计划已变化。请重新选择镜像并预览。"
+		case "verify-failed":
+			f.Message = "制卡回读校验未通过。请勿使用此介质启动或量产。"
+		}
+	}
 	// Capacity errors also describe board media. Only a known host preparation
 	// error may trigger cache reclamation. Never copy arbitrary helper text.
 	if (operation == "prepare-image" || operation == "prepare-directory") && f.Code == "capacity-mismatch" {

@@ -244,7 +244,20 @@ func acceptFlashPreview(ctx context.Context, tx *sql.Tx, req flashPreviewRequest
 		d.Operation, d.StreamOptions = flashStreamPrepareOperation, req.StreamOptions
 		d.WriteResult, phase = "not-started", "preparing-loader"
 	}
-	details, err := json.Marshal(d)
+	var intent json.RawMessage
+	if len(req.Details) != 0 {
+		if d.BootROM || req.StreamOptions != nil {
+			return flashPreviewReply{}, flashPreviewInvalid
+		}
+		intent, err = initialCardIntent(req.Details, attachment.Document, document.Profile.Chip, d.Serial, d.Generation)
+		if err != nil {
+			return flashPreviewReply{}, err
+		}
+	}
+	details, err := json.Marshal(struct {
+		flashPreviewBinding
+		Intent json.RawMessage `json:"preview_intent,omitempty"`
+	}{d, intent})
 	if err != nil {
 		return flashPreviewReply{}, err
 	}
@@ -353,7 +366,7 @@ func insertFlashPreviewPlan(ctx context.Context, tx *sql.Tx, req flashPreviewReq
 		plan.Actor != req.Actor || plan.Serial != d.Serial || plan.TargetID != d.TargetID || plan.Generation != generation ||
 		plan.Revision != d.Revision || !desktopDigest.MatchString(plan.BindingDigest) || plan.RequiresPrepare == nil || *plan.RequiresPrepare ||
 		plan.SelectionTask != "" || !plan.readyForPreview() ||
-		len(plan.ExecutorPlan.Writes) == 0 || plan.Intent.Mode != "full" && plan.Intent.Mode != "partitions" ||
+		len(plan.ExecutorPlan.Writes) == 0 || !plan.validMode(ctx, tx, []byte(req.PlanDocument)) ||
 		plan.Intent.Mode == "partitions" && len(plan.Intent.Selections) == 0 || !artifactID.MatchString(plan.Intent.Artifact) ||
 		plan.Intent.Firmware != "" && !artifactID.MatchString(plan.Intent.Firmware) || !validFlashPreviewWorkspace(plan.Workspace) ||
 		len(plan.SourceWorkspaces) > 128 || slices.ContainsFunc(plan.SourceWorkspaces, func(path string) bool {

@@ -110,6 +110,7 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
     'target-unavailable': '无法打开 USB 下载连接。请检查数据线、驱动或其他刷机程序是否占用了设备。',
     'probe-protocol-failed': 'USB 数据传输失败，尚未读取芯片型号。请检查数据线和端口，重新进入下载模式后检测。',
     'download-capability-unavailable': '设备尚未提供下载能力，无法确认下载模式。请重新进入下载模式后检测。',
+    'board-identity-reader-unavailable': '当前刷机组件无法读取板号。请更新工位的刷机组件后重新检测 USB。',
     'board-identity-read-required': '请点击「读取板载身份」后继续。',
     'connection-generation-unavailable': '无法确认当前 USB 连接，请重新检测。',
     'layout-discovery-unavailable': '当前下载环境没有提供可识别的存储布局。',
@@ -316,7 +317,8 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       options.picker({board, pageBoard:page, discovered:targets.targets, manual:targets.manual,
         linked:hasAttachment(view), chip:capabilities?.chip, loaderSpeed, ram:view.flow === 'ram', busy, preparing,
         locked:pending || active(task) || view.transferring,
-        canDiscover:!!board?.target_id && capabilities?.supported === false && !options.preparationPending(),
+        canDiscover:(!page && !board?.target_id || !!board?.target_id && capabilities?.supported === false)
+          && !uncertain && !options.preparationPending(),
         offerBinding:!!page?.connection_id && !view.wired && !!options.canBind?.(), bindLocked:pending || !!task});
     }
 
@@ -331,7 +333,8 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       const {chip} = capabilities;
       if (board && chip && /^(k1|k3)$/i.test(chip)) board.chip = chip;
       options.renderSystem();
-      image.applyWrite(verify, capabilities.reset_after_supported === true && reset_after);
+      // A removable inventory refresh keeps the current card selection.
+      if (!board?.card) image.applyWrite(verify, capabilities.reset_after_supported === true && reset_after);
       const saved = options.savedImage(), artifacts = (capabilities.artifacts || []).slice();
       options.setArtifacts(artifacts);
       image.setArtifacts(artifacts, saved?.id);
@@ -344,13 +347,14 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       const pending = options.preparationPending();
       const modes = capabilities.modes || (pending ? ['partitions'] : ['full', 'partitions']);
       const initialMode = modes.includes('full') ? 'full' : modes[0] || 'full';
-      image.setWriteModes(modes, saved?.mode && modes.includes(saved.mode) ? saved.mode : initialMode);
+      image.setWriteModes(modes, !board?.card && saved?.mode && modes.includes(saved.mode) ? saved.mode : initialMode);
       if (saved && image.artifactId === saved.id) firmware.restoreLoader(saved.loader_source || '');
       const retained = artifacts.find(item => item.id === image.artifactId);
       if (retained) options.prepareImage(retained);
       (options.byId('fl-storage-details') as HTMLDetailsElement).open = image.mode() === 'partitions';
       const unsupported = capabilities.supported === false && !pending;
-      if (unsupported) status(options.capabilityReason(), capabilities.reason !== verifyingLoader);
+      if (unsupported) status(options.capabilityReason(),
+        capabilities.reason !== verifyingLoader && capabilities.reason !== 'board-identity-read-required');
       else if (flow === 'ram') status(options.ramStatus());
       else if (flow === 'fast') {
         if (chip === 'k1' && capabilities.storage_inventory_supported && capabilities.preparable)

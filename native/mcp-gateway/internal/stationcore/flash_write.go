@@ -65,6 +65,17 @@ func (w *writeAttempt) components(ctx context.Context, s *Station) ([]flashPart,
 			req["profile"] = profile
 		}
 		req["task_id"], req["attempt_id"], req["workspace"], req["plan"] = w.q.TaskID, w.q.TaskID, dir, plan
+		if stationflash.CardMode(text(in, "mode")) {
+			if !stationflash.CardBinding(req, plan) || label != "" || reset || dir != s.imageDir(text(child(plan, "artifact"), "sha256")) {
+				return problem(409, "制卡计划与当前设备或镜像不一致。")
+			}
+			delete(req, "plan")
+			delete(req, "tuning")
+			req["card_plan"], req["artifact"] = plan, plan["artifact"]
+			for _, key := range []string{"mode", "target_storage", "media_id", "verify"} {
+				req[key] = in[key]
+			}
+		}
 		if last && reset {
 			req["reset_after"] = true
 		}
@@ -142,7 +153,7 @@ func (w *writeAttempt) write(j *job, baseline object) (object, error) {
 	if baseline != nil && partial {
 		parts[0].request["nor_baseline"] = baseline
 	}
-	details := object{"write_inspection": stationflash.Public(record["inspection"]), "payload_candidates": stationflash.Public(record["payload_candidates"]), "can_skip_verification": w.profile["ram_loader_protocol"] != stationflash.K1NOR}
+	details := object{"write_inspection": stationflash.Public(record["inspection"]), "payload_candidates": stationflash.Public(record["payload_candidates"]), "can_skip_verification": !stationflash.CardMode(text(child(record, "intent"), "mode")) && w.profile["ram_loader_protocol"] != stationflash.K1NOR}
 	if family, replaced := stationflash.WrittenSystem(record); replaced {
 		// If a write is interrupted, the next login must not use the previous
 		// OS. Non-issued attempts are excluded by lookupLatestFlashOS.

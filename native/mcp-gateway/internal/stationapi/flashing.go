@@ -27,7 +27,8 @@ type flashScope struct {
 	ID, Generation string
 	// Only send the caller's serial constraint. Attachment.Serial may also
 	// be learned during preflight solely to look up a cached board lease.
-	expectedSerial string
+	expectedSerial     string
+	removableSupported bool
 }
 
 func (v flashScope) fields() Object {
@@ -99,6 +100,7 @@ func (s *Session) flashScope(ctx context.Context, t Object, check, board bool) (
 			return v, e
 		}
 		v.Serial = str(status, "board_serial")
+		v.removableSupported = status["removable_media_supported"] == true
 	}
 	return v, nil
 }
@@ -152,6 +154,11 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 		v, e = s.flashScope(ctx, obj(args, "target"), name != "get_flash_events" && name != "flash_capabilities" && name != "skip_flash_verification", name == "flash_capabilities" || name == "get_flash_events" || name == "create_flash_artifact")
 		if e != nil {
 			return nil, e
+		}
+	}
+	if name == "inspect_flash_disks" && args["removable"] == true || name == "preview_flash" && stationflash.CardMode(str(args, "mode")) {
+		if v.expectedSerial == "" || !v.removableSupported {
+			return nil, failure("removable-media-unavailable", "Use the verified target.serial and a current loader with removable_media_supported=true")
 		}
 	}
 	if name == "flash_capabilities" {
@@ -224,7 +231,7 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 	case "preview_flash":
 		operation = "flash-preview"
 		fields["verify"], fields["target_storage"], fields["selections"] = stationflash.DefaultVerification(str(args, "mode"), "required"), "", []any{}
-		maps.Copy(fields, pick(args, "artifact_id", "binding_revision", "mode", "verify", "target_storage"))
+		maps.Copy(fields, pick(args, "artifact_id", "binding_revision", "mode", "verify", "target_storage", "media_id"))
 		if args["selections"] != nil {
 			fields["selections"] = args["selections"]
 		}
@@ -257,6 +264,12 @@ func (s *Session) Flash(ctx context.Context, name string, args Object) (Object, 
 		operation = "storage-inventory"
 		fields["kind"], fields["read_system"], fields["inventory_only"] = "nor-backup", true, true
 		fields["binding_revision"], fields["include_versions"] = args["binding_revision"], args["include_versions"] == true
+		if args["removable"] == true {
+			if fields["include_versions"] == true {
+				return nil, errors.New("removable media cannot be combined with system version inspection")
+			}
+			fields["removable"] = true
+		}
 	case "run_fastboot_sequence":
 		operation = "fastboot-sequence"
 		fields["action"], fields["id"], fields["revision"] = "sequence-run", args["preset_id"], args["revision"]
@@ -344,9 +357,30 @@ func (s *Session) submitUSB(ctx context.Context, scope flashScope, op string, in
 		}
 		switch op {
 		case "flash":
-			return r.task["kind"] == "flash" && f["plan_id"] == input["plan_id"] && f["binding_revision"] == input["binding_revision"]
+			if r.task["kind"] != "flash" || f["plan_id"] != input["plan_id"] || f["binding_revision"] != input["binding_revision"] {
+				return false
+			}
+			plan := obj(f, "plan")
+			if stationflash.CardMode(str(plan, "mode")) || plan["media_id"] != nil || plan["media"] != nil || plan["image_type"] == "card" {
+				return f["request_serial"] == scope.expectedSerial && f["target_id"] == scope.ID && f["target_generation"] == scope.Generation &&
+					stationflash.CardRequestMatches(plan, str(input, "plan_id"), scope.expectedSerial, scope.ID, scope.Generation) &&
+					(r.state != "completed" || stationflash.CardCompletionMatches(plan, obj(r.task, "result")))
+			}
+			return true
+		case "storage-inventory":
+			return (input["removable"] == true) == (f["removable"] == true) &&
+				(input["removable"] != true || r.task["kind"] == "flash" && f["request_serial"] == scope.expectedSerial && f["storage_inventory_only"] == true)
 		case "flash-preview":
-			return r.task["kind"] == "flash-preview" && (f["operation"] == nil || f["operation"] == "")
+			if r.task["kind"] != "flash-preview" || f["operation"] != nil && f["operation"] != "" {
+				return false
+			}
+			intent := obj(f, "preview_intent")
+			if stationflash.CardMode(str(input, "mode")) || stationflash.CardMode(str(intent, "mode")) {
+				return scope.expectedSerial != "" && f["request_serial"] == scope.expectedSerial &&
+					intent["mode"] == input["mode"] && intent["artifact_id"] == input["artifact_id"] &&
+					intent["target_storage"] == input["target_storage"] && intent["media_id"] == input["media_id"] && stationflash.ValidVerification(str(intent, "verify")) && intent["verify"] == input["verify"]
+			}
+			return true
 		case "stream", "stream-prepare":
 			return streamMatches(r.task, op, input)
 		case "ram-boot":

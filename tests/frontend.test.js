@@ -160,6 +160,7 @@ function harness(options = {}) {
       'b-home':'device-directory-home', 'b-close':'device-directory-close',
       'b-records':'terminal-primary-tools', 'b-boot-compare':'terminal-primary-tools', 'b-tasks':'terminal-primary-tools',
       'b-file-transfer':'terminal-transfer-action', 'b-home-flash-menu':'directory-flash-actions',
+      'b-usb-direct-flash':'directory-flash-actions', 'b-device-usb-flash':'board-flash-actions',
       'b-flash-discover':'directory-flash-actions', 'b-fast-flash':'directory-flash-actions',
       'b-ram-boot':'directory-flash-actions', 'home-flash-menu':'directory-flash-actions',
       'b-device-flash-menu':'board-flash-actions', 'flash-menu':'board-flash-actions', 'b-flash':'board-flash-actions',
@@ -6864,6 +6865,13 @@ test('workbench launchers preserve USB-only and selected-board flashing scopes',
   }));
   h.take('/api/devices').resolve({devices});
   await drain();
+  h.get('b-usb-direct-flash').click();
+  await drain();
+  assert.deepEqual(h.flashCalls.splice(0)[0], [null, null, true, 'normal']);
+  h.select('B');
+  h.get('b-device-usb-flash').click();
+  assert.deepEqual(h.flashCalls.splice(0)[0], [null, null, true, 'normal'], 'USB-only entry must forget the selected serial device');
+  h.get('b-home').click();
   for (const [home, board, flow] of [
     ['b-flash-discover', 'b-flash', 'normal'],
     ['b-fast-flash', 'b-device-fast-flash', 'fast'],
@@ -10939,9 +10947,9 @@ test('batch panel only calls routes that exist in the station contract snapshot'
 
 const httpStation = assigned => ({origin:'http://127.0.0.1:8898', protocol:'http:', assign:url => assigned.push(url)});
 
-async function firstBoardGuide({devices = [], launch = '', assigned = [], history} = {}) {
+async function firstBoardGuide({devices = [], launch = '', assigned = [], history, flashCapture = false} = {}) {
   const search = launch && '?setup=' + launch;
-  const h = harness({location:{...httpStation(assigned), search, href:'http://127.0.0.1:8898/' + search}, history});
+  const h = harness({flashCapture, location:{...httpStation(assigned), search, href:'http://127.0.0.1:8898/' + search}, history});
   const poll = async (rows, status=200, degraded=false) => {
     h.intervals.find(item => item.delay === 3000).fn();
     h.take('/api/devices').resolve({devices:rows, registry_degraded:degraded}, status);
@@ -11038,11 +11046,32 @@ test('an incomplete controller list does not hide a UART or expose an internal e
   assert.ok(h.take('/api/session').url.includes('key=uart'));
 });
 
+test('setup opens USB-only flashing without a UART and ignores stale callbacks', async () => {
+  const {h, dialog, poll, buttons} = await firstBoardGuide({flashCapture:true});
+  assert.equal(h.flashCalls.length, 0);
+  const stale = buttons('仅接 USB 刷机')[0];
+  assert.ok(stale && !stale.disabled);
+  await poll([], 200, true);
+  assert.equal(buttons('仅接 USB 刷机').length, 0);
+  stale.click();
+  await drain();
+  assert.equal(h.flashCalls.length, 0);
+  await poll([]);
+  buttons('仅接 USB 刷机')[0].click();
+  await drain();
+  assert.ok(!dialog.open);
+  assert.deepEqual(h.flashCalls, [[null, null, true, 'normal']]);
+  stale.click();
+  await drain();
+  assert.equal(h.flashCalls.length, 1);
+  assert.equal(h.terminals.length, 0);
+});
+
 test('losing owner access removes the first-board list and revokes its callbacks', async () => {
-  const {h, dialog, consoles} = await firstBoardGuide({devices:[
+  const {h, dialog, consoles, buttons} = await firstBoardGuide({flashCapture:true, devices:[
     {key:'uart',dev:'COM7',connection_id:'v1',alive:true,management_mode:'port',port_alias:'Debug'}]});
   assert.match(dialog.textContent, /COM7Debug接口模式/);
-  const old = consoles()[0];
+  const old = consoles()[0], oldUSB = buttons('仅接 USB 刷机')[0];
   h.document.visibilityState = 'visible';
   h.intervals.find(item => item.delay === 20000).fn();
   h.take('/api/access').resolve({board_recovery_authorized:false});
@@ -11050,6 +11079,9 @@ test('losing owner access removes the first-board list and revokes its callbacks
   assert.doesNotMatch(dialog.textContent, /COM7/);
   assert.equal(h.get('wiring-entry').textContent, '');
   old.click();
+  oldUSB.click();
+  await drain();
+  assert.equal(h.flashCalls.length, 0);
   assert.equal(h.terminals.length, 0);
 });
 

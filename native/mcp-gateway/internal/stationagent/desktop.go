@@ -31,6 +31,9 @@ type DesktopTurn struct {
 	IntermediateScreenshots, Events []Object
 	Connection, Screenshot          Object
 	InputUnconfirmed                bool
+	// Installed only by the test login executor. The model can report an
+	// obstacle, but it cannot choose an account, a password or a recipient.
+	ConfirmSystemPrompt func(context.Context) error
 
 	frame                     Object
 	retained                  int

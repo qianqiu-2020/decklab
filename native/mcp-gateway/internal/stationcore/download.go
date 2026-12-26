@@ -37,6 +37,7 @@ func (s *Station) flashContract() object {
 		"modes": []string{"full", "partitions"}, "verification": []string{"required", "if-supported", "none"}, "readback": "per-target",
 		"nor_backup":        object{"submit_kind": "nor-backup", "task_kind": "flash", "availability_field": "nor_workspace_supported", "requires_supported_k3_usb_target": true},
 		"storage_inventory": object{"availability_field": "storage_inventory_supported"},
+		"removable_media":   object{"availability_field": "removable_media_supported", "modes": []string{"boot-card", "production-card"}, "inventory_field": "removable", "target_field": "media_id", "verify": "none", "verification_policies": []string{"none", "if-supported", "required"}},
 	}
 }
 func (j *job) downloadEvent(q stationtask.ControlDownload) (stationtask.DownloadResult, error) {

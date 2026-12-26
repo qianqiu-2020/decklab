@@ -59,6 +59,7 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
     assert.equal(await evaluate('document.activeElement.id'), trigger);
   }
 
+  assert.ok(await evaluate(id('b-usb-direct-flash') + '.checkVisibility()'), 'USB-only entry is visible without a serial selection');
   await checkFlashMenu('b-home-flash-menu', 'home-flash-menu', ['b-flash-discover', 'b-fast-flash', 'b-ram-boot']);
   // Simulate a live serial stream and record only the query scope of archive searches.
   await evaluate(`window.workspaceTerminals = [];
@@ -82,7 +83,7 @@ module.exports = async function terminalWorkspace({evaluate, rpc, out, posts}) {
   await wait('workspaceTerminals[0]?.buffer.active.getLine(0)?.translateToString(true).includes("workspace-marker")');
   assert.equal(await evaluate(id('d-loading-status') + '.offsetWidth'), 0);
   assert.equal(await evaluate('workspaceTerminals.length'), 1, 'recover without replacing the terminal');
-  await checkFlashMenu('b-device-flash-menu', 'flash-menu', ['b-flash', 'b-device-fast-flash', 'b-device-ram-boot']);
+  await checkFlashMenu('b-device-flash-menu', 'flash-menu', ['b-flash', 'b-device-fast-flash', 'b-device-ram-boot', 'b-device-usb-flash']);
   await evaluate(id('b-device-menu') + '.focus()');
   await key('Enter');
   await wait(id('device-menu') + '.matches(":popover-open")');

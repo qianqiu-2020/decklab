@@ -25,7 +25,7 @@ func (s *Station) startPreview(r request) (int, object, error) {
 		return 403, nil, problem(403, "预览普通刷机需要目标板卡的维护者授权或工位主访问身份。")
 	}
 	d := r.data
-	if !r.only("artifact_id", "target_id", "target_generation", "mode", "binding_revision", "selections", "verify", "target_storage", "firmware_table", "firmware_artifact_id", "loader_source", "reset_after", "skip_ec") || d["connection_id"] != nil || d["kind"] != nil || !requestPattern.MatchString(text(d, "request_id")) {
+	if !r.only("artifact_id", "target_id", "target_generation", "mode", "binding_revision", "selections", "verify", "target_storage", "media_id", "firmware_table", "firmware_artifact_id", "loader_source", "reset_after", "skip_ec") || d["connection_id"] != nil || d["kind"] != nil || !requestPattern.MatchString(text(d, "request_id")) {
 		return 400, nil, problem(400, "invalid flash preview request")
 	}
 	if text(d, "target_id") == "" {
@@ -53,7 +53,17 @@ func (s *Station) startPreview(r request) (int, object, error) {
 	if in["mode"] == "partitions" && len(in["selections"].([]any)) == 0 {
 		return 409, nil, problem(409, "select at least one target partition")
 	}
-	if id := text(in, "target_storage"); a.profile["chip_family"] == "k1" && stationflash.IsPhysicalDisk(id) &&
+	if stationflash.CardMode(text(in, "mode")) {
+		if e = a.checkCardChoice(s, r, in); e != nil {
+			return 409, nil, e
+		}
+		// Recovery must distinguish a submitted card preview even while
+		// the worker is still opening the archive.
+		a.q.Details, e = flashDocument(in, 4096)
+		if e != nil {
+			return 400, nil, e
+		}
+	} else if id := text(in, "target_storage"); a.profile["chip_family"] == "k1" && stationflash.IsPhysicalDisk(id) &&
 		(!a.k1Write || !stationflash.IsK1Disk(id) || in["mode"] != "full" || in["loader_source"] == "image") {
 		return 409, nil, problem(409, "K1 指定物理盘需要内置选盘加载器和整包刷写，请重新进入下载模式并读取磁盘列表。")
 	}
@@ -75,7 +85,7 @@ func (a *diskAttempt) preview(j *job, intent object) (end stationtask.FlashPrepa
 	requested := text(intent, "target_storage")
 	auto := requested == "auto"
 	bootROM := len(child(a.profile, "bootrom_identity")) > 0
-	k1Disk := a.k1Write && (stationflash.IsK1Disk(requested) || auto && !bootROM)
+	k1Disk := !stationflash.CardMode(text(intent, "mode")) && a.k1Write && (stationflash.IsK1Disk(requested) || auto && !bootROM)
 	if auto || bootROM {
 		intent = maps.Clone(intent)
 	}
@@ -303,6 +313,9 @@ func (p *imagePlan) component(intent object, id, scope string) (object, error) {
 	b["mode"], b["verify"] = intent["mode"], intent["verify"]
 	if target := text(intent, "target_storage"); target != "" {
 		b["target_storage"] = target
+	}
+	if stationflash.CardMode(text(intent, "mode")) {
+		return p.cardComponent(intent, b)
 	}
 	stationflash.SetCatalogue(b, prep, intent, scope)
 	var bundle object

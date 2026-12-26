@@ -20,9 +20,13 @@ export function k1VerifiedDisk(disk: FlashInspectionDiskReceipt) {
     && (sector === 512 || sector === 4096) && !!disk.size && disk.size > 0 && disk.size % sector === 0 && disk.size / sector < 2 ** 32;
 }
 
-export function matchesDiskRead(task: FlashTaskReceipt, board: FlashBoard, requestId: string) {
+export function matchesDiskRead(task: FlashTaskReceipt, board: FlashBoard, requestId: string, removable = false) {
   // The loader can change generation, but it cannot change the request, target or board.
   const flash = task.flash;
+  if (removable !== (flash?.removable === true)) return false;
+  if (removable && (!board.serial || task.kind !== 'flash' || task.request_id !== requestId
+      || flash?.operation !== 'storage-inventory' || !flash.storage_inventory_only ||
+      flash.target_id !== board.target_id || flash.request_serial !== board.serial)) return false;
   return (!task.request_id || task.request_id === requestId) && (!flash?.request_id || flash.request_id === requestId)
     && (!flash?.target_id || flash.target_id === board.target_id)
     && (!flash?.request_serial || !board.serial || flash.request_serial === board.serial);
@@ -119,6 +123,7 @@ export const {createStorageInventory} = (function (browser: Window) {
       return prefersInventory(flow, capabilities, options.mode());
     }
     function canAutoRead() {
+      if (options.view().board?.card) return false;
       const {flow, board, capabilities} = options.view(), mode = options.mode();
       return flow === 'normal' && !options.boardToolsOpen() && options.open() && !!board?.target_id && !board.observingTask
         && (!prefersInventory(flow, capabilities, mode) || !board.diskInventory)
@@ -167,10 +172,12 @@ export const {createStorageInventory} = (function (browser: Window) {
       }
     }
 
-    async function read(inventoryOnly?: boolean, includeVersions?: boolean, afterRead?: () => void) {
+    async function read(inventoryOnly?: boolean, includeVersions?: boolean, afterRead?: () => void, removable = false) {
       const {board, capabilities, flow, sequence, busy, transferring, submissionUnknown, task} = options.view();
       const mode = options.mode();
-      if (!board || !capabilities || busy || transferring || submissionUnknown || active(task) || !supports(capabilities, mode)) return;
+      if (!board || !capabilities || busy || transferring || submissionUnknown || active(task)) return;
+      if (removable ? flow !== 'normal' || !board.card || !board.serial || !capabilities.removable_media_supported
+        : !!board.card || !supports(capabilities, mode)) return;
       if (capabilities.storage_inventory_only === true || inventoryOnly === undefined && prefersInventory(flow, capabilities, mode)) {
         inventoryOnly = true;
         if (flow === 'normal' && includeVersions === undefined) includeVersions = true;
@@ -180,19 +187,19 @@ export const {createStorageInventory} = (function (browser: Window) {
         options.setMode('partitions');
         options.applyWrite('required');
       }
-      const readSystem = capabilities.storage_inventory_supported && (inventoryOnly || capabilities.chip !== 'k1');
+      const readSystem = removable || capabilities.storage_inventory_supported && (inventoryOnly || capabilities.chip !== 'k1');
       if (flow === 'fast' && inventoryOnly === true) {
         board.diskDetails = null;
         options.renderSystemInventory();
       }
       afterInventory = undefined;
       const reading = ++readSequence, requestId = options.begin();
-      options.status(includeVersions ? '正在读取分区布局和系统版本…' : inventoryOnly === true ? '正在读取系统盘列表…'
+      options.status(removable ? '正在查找板上的制卡介质…' : includeVersions ? '正在读取分区布局和系统版本…' : inventoryOnly === true ? '正在读取系统盘列表…'
         : readSystem ? '正在读取 NOR 和系统盘信息…' : '正在提交 NOR 读取与备份任务…');
       const current = () => reading === readSequence && options.current(board, sequence);
       try {
         const payload = {...options.scope(board), kind:'nor-backup',
-          ...(inventoryOnly && capabilities.chip === 'k1' ? {} : {temporary_snapshot:true}),
+          ...(removable ? {removable:true} : inventoryOnly && capabilities.chip === 'k1' ? {} : {temporary_snapshot:true}),
           binding_revision:capabilities.binding_revision, request_id:requestId,
           ...(readSystem ? {read_system:true} : {}),
           ...(inventoryOnly === true ? {inventory_only:true} : {}), ...(includeVersions ? {include_versions:true} : {})};
@@ -200,7 +207,7 @@ export const {createStorageInventory} = (function (browser: Window) {
         const {task} = await options.request<{task?: Task}>('/api/task-start', payload);
         if (!current()) return;
         if (!task?.id) throw new Error('缺少备份任务回执');
-        if (inventoryOnly && !matchesDiskRead(task, board, requestId)) throw new Error('任务响应与请求不匹配');
+        if (inventoryOnly && !matchesDiskRead(task, board, requestId, removable)) throw new Error('任务响应与请求不匹配');
         if (afterRead && flow === 'normal' && inventoryOnly) afterInventory = {taskId:task.id, run:afterRead};
         options.observe(task, board, sequence);
       } catch (error) {
@@ -278,7 +285,9 @@ export const {createStorageInventory} = (function (browser: Window) {
           const next = afterInventory?.taskId === task.id ? afterInventory.run : undefined;
           afterInventory = undefined;
           options.adoptNormal(target, generation, refreshed, task, inventory);
-          if (k1Readout(inventory)) options.showDetails(inventory);
+          if (inventory.removable) {
+            options.status(inventory.media?.length ? '请选择要覆盖的介质。' : '未发现可写介质。');
+          } else if (k1Readout(inventory)) options.showDetails(inventory);
           else options.status(editablePriority(task) ? '已回读校验，下次启动生效。' : inventory.storages.length > 1
             ? '已读取磁盘列表，请选择本次要写入的目标系统盘。'
             : inventory.storages.length ? '已读取磁盘列表。' : '未发现可读取的系统盘。');
@@ -335,6 +344,8 @@ export const {createStorageInventory} = (function (browser: Window) {
       const flow = options.view().flow, details = task.flash;
       if (task.state !== 'completed' || !details?.storage_inventory || details.recovery_required ||
           !(details.operation === 'storage-inventory' && (flow === 'normal' || flow === 'fast') || editablePriority(task) && flow === 'normal')) return false;
+      if ((details.removable === true) !== (details.storage_inventory.removable === true) ||
+          (details.removable && flow !== 'normal')) return false;
       void reopen(task, board, sequence, details.storage_inventory);
       return true;
     }

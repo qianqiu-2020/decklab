@@ -122,12 +122,19 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
         return Promise.resolve(Response.json(result));
       }
       if (url.pathname === '/api/visual-case-catalog') return Promise.resolve(Response.json({
+        ...(fixture.fixed && {initial_user_supported:true,test_user:'bianbu'}),
         can_edit:true, desktop_usb_supported:true, pinyin_input_supported:fixture.input, revision:'fixture-catalogue', cases:[login,{session:'desktop',id:'DESKTOP',title:'内置桌面用例'}]}));
       if (url.pathname === '/api/visual-login-account') {
         fixture.accountQuery = Object.fromEntries(url.searchParams);
-        return Promise.resolve(Response.json({password_saved:true, can_edit:true, revision:'c'.repeat(64)}));
+        return Promise.resolve(Response.json({password_saved:true, can_edit:true, revision:'c'.repeat(64),
+          ...(fixture.fixed && {source:'titanx',username:'bianbu',can_start_login:true})}));
       }
       if (url.pathname === '/api/visual-case-run') {
+        if (fixture.fixed && url.searchParams.get('run_id') === 'd'.repeat(32)) {
+          fixture.checkedSetup = true;
+          return Promise.resolve(Response.json({run_id:'d'.repeat(32),board:scope,stage:'initial-user',state:'failed',
+            title:'创建首个用户',initial_user:{state:'not_started',submission_started:false},cases:[],results:[]}));
+        }
         if (url.searchParams.get('run_id') === previous) {
           fixture.restored = true;
           return Promise.resolve(Response.json({run_id:previous, board:scope, stage:'desktop', state:'completed',
@@ -141,12 +148,20 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
           const steps = visual.steps.map(({command, expected},i) => ({id:'TX-1-'+(i+1),title:command,
             session:'desktop',steps:command, assertion:expected}));
           local = {...body, board:scope, state:'running', team_case:visual, results:[], cases:signIn ? [login,...steps] : steps};
+          if (fixture.fixed) {
+            local.test_setup = {run_id:'d'.repeat(32)};
+            local.initial_user_desktop_exit = {state:'unconfirmed',empty_confirmed:false};
+          }
           if (fixture.loseReply) return Promise.reject(new Error('模拟回执丢失'));
         }
         if (!local || (url.searchParams.has('run_id') && url.searchParams.get('run_id') !== local.run_id)) return deny();
         if (fixture.finished) {
           const signIn = local.stage === 'team-login-desktop';
           local.state = 'completed';
+          if (fixture.fixed) {
+            local.initial_user_desktop_exit = {state:'logged_out',empty_confirmed:true};
+            local.login = {desktop_handoff:{session:'fixture-session',boot_id:'00000000-0000-0000-0000-000000000000'}};
+          }
           if (local.desktop_transport==='usb') local.desktop_connection={provider:'rdp',transport:'usb',boot_id:'00000000-0000-0000-0000-000000000000'};
           local.results = signIn ? [{id:login.id,verdict:'PASS'}, {id:'TX-1-1', verdict:'FAIL', answer:'没有打开'}] :
             local.cases.map(row => ({id:row.id, verdict:'PASS'}));
@@ -483,14 +498,38 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     assert.equal(await evaluate(`localNode('launch').textContent.includes('当前工位无法核验拼音输入')`),blocked);
   }
   assert.deepEqual(await evaluate('[teamFixture.starts.length,teamFixture.localRuns.length]'),[previousStarts,3]);
-  await evaluate(`teamFixture.pinyin=false;teamNode('tab').click();teamSearch('')`);
+  await evaluate(`teamFixture.pinyin=false;teamFixture.fixed=true;teamFixture.stale=false;teamNode('tab').click();teamSearch('')`);
   await until(() => evaluate(`teamNode('list').textContent.includes('画板绘制直线')`), 'return to original case');
   await evaluate(`teamNode('list').querySelector('button').click()`);
   await until(() => evaluate(`teamNode('detail').querySelector('button[type=submit]')?.checkVisibility()`), 'platform executor still available');
+  await evaluate(`teamNode('local-visual').click()`);
+  await until(() => evaluate(`localNode('login-first')?.checked && !localNode('run').disabled &&
+    localNode('launch').textContent.includes('bianbu')`), 'automatic test user on an unchanged TitanX case');
+  assert.ok(await evaluate(`!localNode('usb') && !localNode('login-password') && teamFixture.localRuns.length===3`));
+  await evaluate(`teamFixture.finished=false;localNode('run').click();localNode('run').click()`);
+  await until(() => evaluate(`localNode('status').textContent.includes('正在准备测试用户')`), 'preparing test user');
+  assert.doesNotMatch(await evaluate(`localNode('status').textContent`), /退出未确认|已核实组末|正在登录/);
+  await evaluate('teamFixture.finished=true');
+  await until(() => evaluate(`localNode('status').textContent.includes('用例失败') &&
+    localNode('status').textContent.includes('已核实组末无用户桌面')`), 'case result and confirmed logout');
+  assert.doesNotMatch(await evaluate(`localNode('status').textContent`), /已完成|bbbbbbbb|fixture-session|退出未确认/);
+  assert.ok(await evaluate(`localNode('run-id').closest('details:not([open])').textContent.includes('b'.repeat(64))`));
+  await until(() => evaluate(`!!Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='查看首用户记录' && b.checkVisibility())`),
+    'independent setup receipt available from business run');
+  const {run_id:newID,client_id:newClient,source:newSource,...automatic} = await evaluate('teamFixture.localRuns.at(-1)');
+  assert.notEqual(newID,localId);
+  assert.deepEqual(automatic,localRequest, 'same TitanX reference, same launch parameters, no credentials');
+  if (saveScreenshot) await saveScreenshot('team-visual-test-login.png');
+  await evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='查看首用户记录' && b.checkVisibility()).click()`);
+  await until(() => evaluate('teamFixture.checkedSetup'), 'look up the original first user run');
+  await evaluate(`teamNode('tab').click();teamSearch('')`);
+  await until(() => evaluate(`teamNode('list').textContent.includes('画板绘制直线')`), 'return to platform');
+  await evaluate(`teamNode('list').querySelector('button').click()`);
+  await until(() => evaluate(`teamNode('detail').querySelector('button[type=submit]')?.checkVisibility()`), 'platform after setup readback');
   await evaluate(`teamNode('detail').querySelector('form').requestSubmit()`);
   assert.equal(await evaluate('teamFixture.starts.at(-1).visual_sha256'),localRuns[0].visual_sha256);
-  assert.deepEqual(await evaluate('[teamFixture.starts.length,teamFixture.localRuns.length]'),[previousStarts+1,3]);
-  return {project_filter:true, pinyin_input_selection:true, same_visual_definition:true, local_step_outcomes:true, local_login_separate:true, local_lost_reply:true,
+  assert.deepEqual(await evaluate('[teamFixture.starts.length,teamFixture.localRuns.length]'),[previousStarts+1,4]);
+  return {project_filter:true, pinyin_input_selection:true, same_visual_definition:true, automatic_test_login:true, local_step_outcomes:true, local_login_separate:true, local_lost_reply:true,
     personal_job_and_round_logs:true, personal_receipt_link:true, server_paging:true, stale_list_and_detail_ignored:true, exact_team_scope:true,
     acknowledged_launch_clears_request:true, next_launch_available:true, retired_retry_blocked:true};
 };

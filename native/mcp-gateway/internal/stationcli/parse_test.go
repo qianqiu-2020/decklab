@@ -11,7 +11,7 @@ import (
 )
 
 func TestFlashPlanVerificationDefault(t *testing.T) {
-	for args, expected := range map[string]string{"": "none", "--mode full": "none", "--mode partitions": "if-supported", "--verify required": "required", "--verify if-supported": "if-supported", "--verify none": "none"} {
+	for args, expected := range map[string]string{"": "none", "--mode full": "none", "--mode partitions": "if-supported", "--mode boot-card": "none", "--mode production-card": "none", "--mode boot-card --verify required": "required", "--mode production-card --verify if-supported": "if-supported", "--verify required": "required", "--verify if-supported": "if-supported", "--verify none": "none"} {
 		var c invocation
 		if err := c.parse(strings.Fields("flash-plan " + args)); err != nil || c.options["verify"] != expected {
 			t.Fatal(args, c.options["verify"], err)

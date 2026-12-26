@@ -676,7 +676,7 @@
     },
     {
       "name": "list_visual_cases",
-      "description": "Find registered GUI cases and their exact catalogue revision. For K1 MUSE-Pi-Pro reuse of K3 project definitions, check the separate debian_release_k1_setup, debian_release_k1_login, debian_release_k1_desktop and debian_release_k1_pinyin flags here and in the personal devices view. Only explicit true permits checking that group via run_test_plan. On K1 and K3, require pinyin_input_supported=true here before selecting the reviewed TX-4931. Only initial_user_supported=true advertises owner-confirmed setup and reuse of a verified first user. Check the separate account permissions for the selected board.",
+      "description": "Find registered GUI cases and their exact catalogue revision. For K1 MUSE-Pi-Pro reuse of K3 project definitions, check the separate debian_release_k1_setup, debian_release_k1_login, debian_release_k1_desktop and debian_release_k1_pinyin flags here and in the personal devices view. Only explicit true permits checking that group via run_test_plan. On K1 and K3, require pinyin_input_supported=true here before selecting the reviewed TX-4931. Require initial_user_supported=true for explicit first-user creation and reuse. Check the separate account permissions for the selected board.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -697,7 +697,7 @@
     },
     {
       "name": "start_visual_case_run",
-      "description": "Start a registered graphical case or stage. Supply the current attachment, local catalogue revision and a fresh 32-character lowercase hex run_id. Use desktop with a case_id for one case, post-setup without a case_id for login and desktop together. Owners and all-device or single-board maintainers can run one reviewed TitanX case with DeckLab locally on an already signed-in desktop with team-desktop, case_id TX-<id> and visual_sha256 from get_team_test_case. No remote plan is created. Match a migrated DeckLab GUI profile in the prerequisite to list_visual_cases: use team-setup for setup or team-login for a matching protected login action. To sign in before one desktop case use login-desktop (local) or team-login-desktop (team). For these sign-in stages require the saved account to allow MCP and pass login_account_revision from get_visual_login_account. Owners and maintainers may name a preferred_app for a selected desktop case if unspecified in the definition. Poll get_visual_case_run with the same ID after a lost receipt. A device grant can reuse its execution lease for one selected desktop case. Set camera_test_card only after confirming a connected camera aimed solely at the test card. For the same definition through TitanX use run_team_test_case instead. Do not switch engines if a receipt is lost. Optional desktop_transport=usb requires verified USB on supported team stages or local login-desktop. Check desktop_connection for observed transport and boot ID. Approved K1 reuse of K3 project definitions requires a reviewed run_test_plan sequence. It cannot start here. For the reviewed TX-4931, require pinyin_input_supported=true from list_visual_cases. Only the workstation owner may explicitly select initial-user to create the first administrator through the GNOME wizard on a fresh system. Require initial_user_supported and can_start_initial_user, a saved account, its login_account_revision, the current boot_id from the four setup checks, and desktop_transport=usb. Omit case selection, leases and credentials. If submission or cleanup is uncertain, read the original run_id and stop.",
+      "description": "Start a registered graphical case or stage. Supply the current attachment, local catalogue revision and a fresh 32-character lowercase hex run_id. Use desktop with a case_id for one case, post-setup without a case_id for login and desktop together. Owners and all-device or single-board maintainers can run one reviewed TitanX case with DeckLab locally on an already signed-in desktop with team-desktop, case_id TX-<id> and visual_sha256 from get_team_test_case. No remote plan is created. Match a migrated DeckLab GUI profile in the prerequisite to list_visual_cases: use team-setup for setup or team-login for a matching protected login action. To sign in before one desktop case use login-desktop (local) or team-login-desktop (team). Pass login_account_revision from get_visual_login_account. On stations advertising test_user, sign-in prepares the fixed test user automatically over USB on a fresh Debian GNOME image. It reuses only verified setup from this boot. Existing manual systems are skipped. Standalone setup checks never create a user. Owners and maintainers may name a preferred_app for a selected desktop case if unspecified in the definition. Poll get_visual_case_run with the same ID after a lost receipt. A device grant can reuse its execution lease for one selected desktop case. Set camera_test_card only after confirming a connected camera aimed solely at the test card. For the same definition through TitanX use run_team_test_case instead. Do not switch engines if a receipt is lost. Optional desktop_transport=usb requires verified USB on supported team stages or local login-desktop. Check desktop_connection for observed transport and boot ID. Approved K1 reuse of K3 project definitions requires a reviewed run_test_plan sequence. It cannot start here. For the reviewed TX-4931, require pinyin_input_supported=true from list_visual_cases. After the four checks an owner or a maintainer of this board may also run initial-user separately. Require initial_user_supported and can_start_initial_user. Query get_visual_login_account with initial_setup_boot_id first and read any existing initial_setup_run_id instead of retrying. Supply login_account_revision, boot_id from those checks and desktop_transport=usb. Omit case selection, leases and credentials. If submission or cleanup is uncertain, read the original run_id and stop.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -1107,7 +1107,7 @@
     },
     {
       "name": "get_visual_login_account",
-      "description": "Check whether the graphical test account is ready and allowed for remote login cases. Owners and all-device or single-board maintainers can also read the account name and revision. Passwords are never returned. Only the owner may create a first user after explicit selection. Check can_start_initial_user independently of login permission. To find a previous request use initial_setup_boot_id. To check a completed first-user binding use initial_user_run_id instead. Both lookups are read-only and require board maintenance access.",
+      "description": "Read the effective graphical login for this board, without a password. For owners and board maintainers, source=titanx selects the fixed disposable user. Its revision is ready for sign-in and first setup without saving a credential. This does not prove a board user exists. A prior manual configuration is returned separately as saved_account. Check can_start_initial_user before separate first setup. Query initial_setup_boot_id to recover initial_setup_run_id and read any existing run instead of creating another. For reuse query initial_user_run_id instead. Both selectors are read-only.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -1153,7 +1153,7 @@
     },
     {
       "name": "save_visual_login_account",
-      "description": "Station owner or all-device or single-board maintainer. Save or rotate a dedicated graphical test credential in DeckLab using the revision from get_visual_login_account. The empty revision means no account is saved. The password is never returned. This updates station configuration and does not create a board user or run a case.",
+      "description": "Owner or board maintainer only. Save or rotate an optional legacy account in DeckLab. For source=titanx use saved_account.revision from get_visual_login_account or the empty string if absent. Otherwise use revision. This never creates a board user or changes the fixed test login. Passwords are never returned.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -1207,7 +1207,7 @@
     },
     {
       "name": "set_visual_login_access",
-      "description": "Allow or deny device assistant and MCP graphical login cases for the existing dedicated test account. Read get_visual_login_account first and supply its username. Uses the existing station password.",
+      "description": "Change MCP access to the saved legacy account. Use saved_account.username if source=titanx, otherwise username from get_visual_login_account. This leaves the automatic test login unchanged.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -1251,7 +1251,7 @@
     },
     {
       "name": "remove_visual_login_account",
-      "description": "Remove the saved graphical test account from the station, which prevents its login cases from running. Read get_visual_login_account first and supply its username. Leaves the actual board account alone.",
+      "description": "Remove a legacy graphical test credential from the station. Use saved_account.username if source=titanx, otherwise username from get_visual_login_account. Board accounts and automatic test login are unchanged.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -4478,7 +4478,7 @@
     },
     {
       "name": "run_test_plan",
-      "description": "Preview saved cases, OS checks and optional full flashes without writes. Start with the identical plan, per-board review and unique request_id. For multiple boards use targets. Identical previews share top-level steps. A missing reply never authorizes reissue. Follow the parent with get_task(compact=true, until=\"terminal\", wait_seconds=45). Use compact=false for steps and child IDs. Cancellation stops subsequent tests. A reviewed temporary_upload cleanup may still run once after confirmed preparation and stop. Check its separate report row and lease_released. dispatch_check and directory_retries track pre-dispatch checks of the original board and grant (up to two extra reads, no command replay). Only confirmed unissued transport failures may switch routes. For supported visual steps set desktop_transport=usb to require USB. Check report[].desktop_connection for the actual session. Adjacent team-login, team-login-desktop and login-desktop steps require no existing user desktop at the start. Review session_handoff (verify-empty, lock or logout) and check session_handoff_confirmed, desktop_cleanup_confirmed and lease_released. For one board, action=template and template.id=debian-release read pinned references and coverage. This does not run, approve or flash. Check the candidate, required tools and per-step project before preview. chip identifies the physical board. Only approved shared Debian checks may use K3 on K1. For K1 setup using K3, require debian_release_k1_setup=true, a mapped MUSE-Pi-Pro, desktop_transport=usb and explicit checks [GUI-01] (observe only) or [GUI-01,GUI-02,GUI-03,GUI-17] (includes input). Keep chip=K1. The same board, project and USB requirements apply to login, desktop and Pinyin. Require the matching debian_release_k1_login, debian_release_k1_desktop or debian_release_k1_pinyin flag in both the personal devices view and list_visual_cases. Select one whole group in order. For login use checks [GUI-27,GUI-25,GUI-26,GUI-28]. For desktop use [GUI-05,GUI-06,GUI-08,GUI-09,GUI-10,GUI-11,GUI-16,GUI-13,GUI-15,GUI-18,GUI-19,GUI-20,GUI-21,GUI-12]. For Pinyin on either chip require pinyin_input_supported=true from list_visual_cases. Use suite=check, then append only the reviewed TX-4931 as one USB team-login-desktop step. Repeat any candidate verification unchanged after it. Use the dedicated account. For shared K1 steps check chip, release_check, project, device_code and session_handoff in the preview. Compare preview chip and required_medium with report[].environment on the original task. Input kind=mixed expands saved script and AI steps. To share one TitanX plan per group, check plan_team_batch, preview explicit plan.team_batches, and retain those positions when starting. Read the shared child with compact=false and use each member's task_case_id for rounds. Never resubmit an uncertain batch. To reuse an owner-created first user, preview one continuous USB login or signed-in desktop group for one board. Supply the same initial_user_run_id on every visual step and verify that each preview step echoes it. Check the final child initial_user_desktop_exit separately. Never create a user as a plan step.",
+      "description": "Preview saved cases, OS checks and optional full flashes without writes. Start with the identical plan, per-board review and unique request_id. For multiple boards use targets. Identical previews share top-level steps. A missing reply never authorizes reissue. Follow the parent with get_task(compact=true, until=\"terminal\", wait_seconds=45). Use compact=false for steps and child IDs. Cancellation stops subsequent tests. A reviewed temporary_upload cleanup may still run once after confirmed preparation and stop. Check its separate report row and lease_released. dispatch_check and directory_retries track pre-dispatch checks of the original board and grant (up to two extra reads, no command replay). Only confirmed unissued transport failures may switch routes. For supported visual steps set desktop_transport=usb to require USB. Check report[].desktop_connection for the actual session. Adjacent team-login, team-login-desktop and login-desktop steps require no existing user desktop at the start. Review session_handoff (verify-empty, lock or logout) and check session_handoff_confirmed, desktop_cleanup_confirmed and lease_released. For one board, action=template and template.id=debian-release read pinned references and coverage. This does not run, approve or flash. Check the candidate, required tools and per-step project before preview. chip identifies the physical board. Only approved shared Debian checks may use K3 on K1. For K1 setup using K3, require debian_release_k1_setup=true, a mapped MUSE-Pi-Pro, desktop_transport=usb and explicit checks [GUI-01] (observe only) or [GUI-01,GUI-02,GUI-03,GUI-17] (includes input). Keep chip=K1. The same board, project and USB requirements apply to login, desktop and Pinyin. Require the matching debian_release_k1_login, debian_release_k1_desktop or debian_release_k1_pinyin flag in both the personal devices view and list_visual_cases. Select one whole group in order. For login use checks [GUI-27,GUI-25,GUI-26,GUI-28]. For desktop use [GUI-05,GUI-06,GUI-08,GUI-09,GUI-10,GUI-11,GUI-16,GUI-13,GUI-15,GUI-18,GUI-19,GUI-20,GUI-21,GUI-12]. For Pinyin on either chip require pinyin_input_supported=true from list_visual_cases. Use suite=check, then append only the reviewed TX-4931 as one USB team-login-desktop step. Repeat any candidate verification unchanged after it. Use the dedicated account. For shared K1 steps check chip, release_check, project, device_code and session_handoff in the preview. Compare preview chip and required_medium with report[].environment on the original task. Input kind=mixed expands saved script and AI steps. To share one TitanX plan per group, check plan_team_batch, preview explicit plan.team_batches, and retain those positions when starting. Read the shared child with compact=false and use each member's task_case_id for rounds. Never resubmit an uncertain batch. On stations advertising test_user, login steps prepare the fixed user on fresh test images. To bind an existing first-user run, preview one continuous USB login or signed-in desktop group for one board. Supply the same initial_user_run_id on every visual step and verify that each preview step echoes it. Check the final child initial_user_desktop_exit separately. Do not add a separate initial-user plan step.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -7078,7 +7078,7 @@
     },
     {
       "name": "probe_flash_target",
-      "description": "Read capabilities/physical EEPROM identity of a discovered USB target. May associate a verified board; never writes storage or changes EEPROM. Use the returned target generation. If an unverified BootROM attachment returns usb-target-verification-required, call reboot_to_bootrom(device, request_id) to get a verified target instead of retrying here. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\"}. Keep serial if returned by the station.",
+      "description": "Read capabilities/physical EEPROM identity of a discovered USB target. May associate a verified board; never writes storage or changes EEPROM. Use the returned target generation. For an unknown USB-only BootROM target with eeprom_identity_supported, the owner may call read_board_eeprom then probe its resulting USB pair and check the serial. A maintenance grant needs a verified target. Do not reset a board already in download mode. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\"}. Keep serial if returned by the station.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -7140,7 +7140,7 @@
     },
     {
       "name": "flash_capabilities",
-      "description": "Read supported modes, binding_revision, storage and verification capabilities. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. For USB operations reuse the verified flash_target, including serial when present. A device alone does not select USB. If stream_prepare_only is true, use prepare_stream_flash before confirmation. Check k1_disk_write for K1 physical disks, stream_nor_supported for K1/K3 URL firmware and stream_active_only for legacy active-system-only writes. Pass target as an object {\"device\":\"key\"} or {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when serial is available.",
+      "description": "Read supported modes, binding_revision, storage and verification capabilities. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. For USB operations reuse the verified flash_target, including serial when present. A device alone does not select USB. If stream_prepare_only is true, use prepare_stream_flash before confirmation. Check k1_disk_write for K1 physical disks, stream_nor_supported for K1/K3 URL firmware and stream_active_only for legacy active-system-only writes. Pass target as an object {\"device\":\"key\"} or {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when serial is available. Check removable_media_supported and removable_media_kinds before offering boot-card or production-card.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -7284,7 +7284,7 @@
     },
     {
       "name": "preview_flash",
-      "description": "Preview a full image or selected partitions without writing storage. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. Requires owner or board maintainer access, a verified USB target and stable request_id. Supply artifact_id and poll get_task by request_id. Review proposed writes in result.plan. A K1 full preview can succeed without reading the existing GPT. With k1_disk_write=true, set target_storage to a verified physical disk from inspect_flash_disks and use the builtin loader. Otherwise K1 can only address the independently confirmed active disk. Full mode accepts a separate firmware_artifact_id or a firmware_table from the same OS archive. For BootROM choose builtin or image loader_source from flash_capabilities. Use the verified prepared_target_generation for confirmation when present. Selections contain storage, partition and optional artifact_id. Review erase, write_layout and verification before asking the user to authorize start_flash. skip_ec omits the optional embedded controller update. reset_after requests a reset after successful writes and verification. If writes exclude NOR, check installed firmware compatibility. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when the receipt includes serial.",
+      "description": "Preview a full image, selected partitions or a boot-card or production-card without writing storage. Boot cards also accept a matching complete .img, .img.gz, or a ZIP or tar.gz containing one .img. Production cards require a complete package with partition_flash.json. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. Requires owner or board maintainer access, a verified USB target and stable request_id. Supply artifact_id and poll get_task by request_id. Review proposed writes in result.plan. A K1 full preview can succeed without reading the existing GPT. With k1_disk_write=true, set target_storage to a verified physical disk from inspect_flash_disks and use the builtin loader. Otherwise K1 can only address the independently confirmed active disk. Full mode accepts a separate firmware_artifact_id or a firmware_table from the same OS archive. For BootROM choose builtin or image loader_source from flash_capabilities. Use the verified prepared_target_generation for confirmation when present. Selections contain storage, partition and optional artifact_id. Review erase, write_layout and verification before asking the user to authorize start_flash. skip_ec omits the optional embedded controller update. reset_after requests a reset after successful writes and verification. If writes exclude NOR, check installed firmware compatibility. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when the receipt includes serial. For boot-card or production-card use one complete package, a verified target.serial, target_storage and media_id. Readback defaults to none for cards. Select required before preview for full readback. No partial writes, companion firmware, mid-write policy changes or reset. Production media can overwrite on-board storage when booted.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -7326,7 +7326,9 @@
             "type": "string",
             "enum": [
               "full",
-              "partitions"
+              "partitions",
+              "boot-card",
+              "production-card"
             ],
             "title": "Mode"
           },
@@ -7360,13 +7362,13 @@
               "none"
             ],
             "title": "Verify",
-            "description": "Full images default to none. Partition previews default to required. Specify required for readback."
+            "description": "Full images and both card modes default to none. Partition previews default to required. Use required for readback. Supported card writers also perform full readback for if-supported."
           },
           "target_storage": {
             "type": "string",
             "title": "Target Storage",
             "default": "",
-            "description": "System disk ID from the current inventory. For K1 full images require k1_disk_write=true and a verified disk (e.g. mmc:2) to pin it. Omit or use active only for an independently confirmed Fastboot disk."
+            "description": "System disk ID from the current inventory. For K1 full images require k1_disk_write=true and a verified disk (e.g. mmc:2) to pin it. Omit or use active only for an independently confirmed Fastboot disk. For card modes use the explicitly selected removable medium ID (mmc:0 or usb:N)."
           },
           "execution_lease": {
             "anyOf": [
@@ -7414,6 +7416,12 @@
             ],
             "title": "Loader Source",
             "default": ""
+          },
+          "media_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Removable medium ID",
+            "description": "Card modes only. Copy both media_id and target_storage (the matching id) from one current result.storage_inventory.media entry. Never infer either from the system disk list."
           }
         },
         "additionalProperties": false,
@@ -7434,7 +7442,7 @@
     },
     {
       "name": "start_flash",
-      "description": "Start the exact user-authorized writes. Use result.plan.id as plan_id and the preview's flash.prepared_target_generation when present, otherwise its original target_generation. For a supported NOR snapshot use temporary_snapshot to stage one and retain_backup to keep it. On a lost response query get_task by request_id. Check final write and verification results. If awaiting selection, use preview_flash_selection and confirm_flash_selection. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\"}.",
+      "description": "Start the exact user-authorized writes. Use result.plan.id as plan_id and the preview's flash.prepared_target_generation when present, otherwise its original target_generation. For a supported NOR snapshot use temporary_snapshot to stage one and retain_backup to keep it. On a lost response query get_task by request_id. Check final write and verification results. If awaiting selection, use preview_flash_selection and confirm_flash_selection. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\"}. For card modes recheck the exact removable medium and purpose before starting. Verify result.media_result, including the medium identity and byte count. Do not reset.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -8776,7 +8784,7 @@
     },
     {
       "name": "inspect_flash_disks",
-      "description": "Inspect system disks as owner or board maintainer without an image, storage writes or a NOR backup. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. Requires storage_inventory_supported=true and binding_revision from flash_capabilities. BootROM may load temporary U-Boot into RAM. K1 with storage_inventory_scope=physical lists attached disks, sizes and available GPT partitions in storages[]. With k1_disk_write=true use a capacity_verified disk with capacity_source=block-count for full or URL flashing. Approximate MMC sizes are for display only. No K1 default is set. Scope active reports only the current Fastboot GPT, which does not identify the medium. K3 supports include_versions=true. Releases the task hold on completion. Poll get_task for result.storage_inventory (default_storage and storages[].id) and use result.target_generation for the next operation. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when the receipt includes serial.",
+      "description": "Inspect system disks as owner or board maintainer without an image, storage writes or a NOR backup. For flashing or OTA, read this server's MCP resource decklab://guides/flash once per session if available. Requires storage_inventory_supported=true and binding_revision from flash_capabilities. BootROM may load temporary U-Boot into RAM. K1 with storage_inventory_scope=physical lists attached disks, sizes and available GPT partitions in storages[]. With k1_disk_write=true use a capacity_verified disk with capacity_source=block-count for full or URL flashing. Approximate MMC sizes are for display only. No K1 default is set. Scope active reports only the current Fastboot GPT, which does not identify the medium. K3 supports include_versions=true. Releases the task hold on completion. Poll get_task for result.storage_inventory (default_storage and storages[].id) and use result.target_generation for the next operation. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\",\"serial\":\"…\"} when the receipt includes serial. To make a boot or production card, set removable=true. Never use default_storage for this workflow.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -8823,6 +8831,12 @@
             "title": "Include Versions",
             "description": "Request OS versions when storage_inventory_versions_supported is true. K1 does not read OS versions.",
             "default": false
+          },
+          "removable": {
+            "type": "boolean",
+            "title": "List only removable media on the board",
+            "default": false,
+            "description": "Requires target.serial and removable_media_supported=true. Reads SD or supported USB storage on the board. Do not combine with include_versions. Poll the original request for result.storage_inventory.media and the current target generation."
           }
         },
         "additionalProperties": false,
@@ -9045,7 +9059,7 @@
     },
     {
       "name": "read_board_eeprom",
-      "description": "Read the board serial and base Ethernet MAC on the specified USB attachment. Maintainers must use a verified USB attachment. All-device maintainers must include target.serial matching this board. BootROM may need a temporary RAM loader. K3 prefers USB 3.0 unless configured otherwise. Poll get_task for the final USB path and generation. If the path changed, check previous_usb_endpoint, previous_target_generation and the board serial before proceeding. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\"}.",
+      "description": "Read the board serial and base Ethernet MAC on the specified USB attachment. Maintainers must use a verified USB attachment. All-device maintainers must include target.serial matching this board. BootROM may need a temporary RAM loader. K3 prefers USB 3.0 unless configured otherwise. Poll get_task for the final USB path and generation. If the path changed, check previous_usb_endpoint, previous_target_generation and the board serial before proceeding. Pass target as an object {\"target_id\":\"…\",\"target_generation\":\"…\"}. A workstation owner can identify an unregistered USB download target without a UART when eeprom_identity_supported is true. Reading does not authorize edits.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,

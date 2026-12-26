@@ -418,6 +418,14 @@ func (r *execution) runCase(ctx context.Context, b *Backend, store *stationagent
 		e = d.BindSetupComparison(r.teamDesktop, kind)
 	} else if session == "" {
 		e = d.OpenReserved(ctx, c["session"] == "setup", false)
+	} else if r.account["source"] == "titanx" && r.login != nil && c["session"] == "desktop" && d.Mode == "interact" {
+		d.ConfirmSystemPrompt = func(ctx context.Context) error {
+			err := r.login.confirmPrompt(ctx, turn, session)
+			if r.login.desktop.InputUnconfirmed || r.login.backend.unknown {
+				d.InputUnconfirmed = true
+			}
+			return err
+		}
 	}
 	var result Object
 	if e == nil {

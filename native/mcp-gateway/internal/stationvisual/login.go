@@ -312,6 +312,21 @@ func (l *loginRun) key(capture Object, decision string, retain bool, keys ...str
 }
 
 func (l *loginRun) authenticate(password string) error {
+	return l.submitPassword(password, nil)
+}
+
+func (l *loginRun) submitPassword(password string, verify func(string) error) error {
+	// In a business turn the replay's input slots correspond one-to-one
+	// to case actions and their before-images. Keep both private receipts
+	// visible as executor events, without inventing extra case actions.
+	record := func(label string, receipt Object, decision string) error {
+		if verify != nil {
+			receipt = maps.Clone(receipt)
+			delete(receipt, "input")
+			delete(receipt, "shortcut")
+		}
+		return l.inputReceipt(label, receipt, decision)
+	}
 	before, e := l.desktop.Capture(l.ctx)
 	if e != nil {
 		return e
@@ -319,17 +334,32 @@ func (l *loginRun) authenticate(password string) error {
 	if e = l.observe(before, "核对输入口令前的 GNOME 提示。"); e != nil {
 		return e
 	}
+	if verify != nil {
+		if e = verify("empty"); e != nil {
+			return e
+		}
+	}
 	receipt, e := l.desktop.LoginSecret(l.ctx, password)
 	if e != nil {
 		return e
 	}
-	if e = l.inputReceipt("login_secret", receipt, "在专用账号的口令提示中输入口令。"); e != nil {
+	if e = record("login_secret", receipt, "在专用账号的口令提示中输入口令。"); e != nil {
 		return e
 	}
 	// Do not save or publish the frame between entering and submitting a secret.
 	private, e := l.desktop.Capture(l.ctx)
 	if e != nil {
 		return e
+	}
+	if verify != nil {
+		if e = verify("filled"); e != nil {
+			return e
+		}
+		receipt, e = l.desktop.Input(l.ctx, "press_desktop_key", Object{"frame_id": obj(private, "frame")["id"], "keys": []string{"Return"}})
+		if e != nil {
+			return e
+		}
+		return record("login_submit", receipt, "提交系统密码提示，继续核对原用例。")
 	}
 	return l.key(private, "提交口令，等待 GNOME 验证。", false, "Return")
 }

@@ -440,11 +440,16 @@ func (t *Turn) invoke(ctx context.Context, name string, args Object) (Object, er
 		return reply, t.event(ctx, event)
 	}
 	if name == "report_test_result" {
+		if args["verdict"] == "INCONCLUSIVE" && args["reason"] == "SYSTEM_LOGIN_REQUIRED" &&
+			t.Assertion != "" && t.Desktop.ConfirmSystemPrompt != nil && t.visualStop == "" && t.requests < t.limit &&
+			t.frame != "" && t.frame == t.Desktop.frame["id"] && t.image != "" && !t.Desktop.InputUnconfirmed {
+			return t.confirmSystemPrompt(ctx)
+		}
 		t.verdict = args
 		if !t.Desktop.initialSetup {
 			switch strings.TrimSpace(str(args["reason"])) {
 			case "SYSTEM_LOGIN_REQUIRED":
-				t.verdict = Object{"verdict": "INCONCLUSIVE", "reason": "模型报告系统仍在登录界面，未满足已登录桌面的前提。请核对最后一帧，先完成系统登录，或使用专用登录流程后再运行此用例。"}
+				t.verdict = Object{"verdict": "INCONCLUSIVE", "reason": "画面显示登录界面或系统认证提示，已停止操作。请核对最后一帧和本步回执。"}
 			case "SCREEN_LOCKED":
 				t.verdict = Object{"verdict": "INCONCLUSIVE", "reason": "模型报告系统已锁屏，未满足桌面已解锁的前提。请核对最后一帧，手动解锁桌面后再运行此用例。"}
 			}
@@ -482,6 +487,39 @@ func (t *Turn) invoke(ctx context.Context, name string, args Object) (Object, er
 		reply["observation"] = observation
 	}
 	return reply, nil
+}
+
+// The original report ends the step unless the station has handled a
+// verified system prompt. A confirmation never counts as a case action.
+func (t *Turn) confirmSystemPrompt(ctx context.Context) (Object, error) {
+	d := t.Desktop
+	handle := d.ConfirmSystemPrompt
+	d.ConfirmSystemPrompt = nil
+	if err := t.check(ctx); err != nil {
+		return nil, err
+	}
+	if err := handle(ctx); err != nil {
+		t.verdict = Object{"verdict": "INCONCLUSIVE", "reason": "无法确认本次测试用户的系统密码提示或处理结果，已停止本步，请核对原画面和回执。"}
+		d.playbackReport(t.verdict)
+		return Object{"recorded": true}, nil
+	}
+	prior := t.frame
+	t.frame, t.image = "", ""
+	d.frame, d.Screenshot = nil, nil
+	if err := t.check(ctx); err != nil {
+		return nil, err
+	}
+	observation, err := t.record(ctx, "capture_desktop", Object{}, "检查系统密码提示关闭后的桌面，继续原用例")
+	if err != nil {
+		return nil, err
+	}
+	t.attach(observation)
+	if t.frame == "" || t.frame == prior || t.image == "" {
+		t.verdict = Object{"verdict": "INCONCLUSIVE", "reason": "未取得系统提示关闭后的新画面，已停止本步。"}
+		d.playbackReport(t.verdict)
+		return Object{"recorded": true}, nil
+	}
+	return Object{"recorded": false, "observation": observation, "message": "The station handled the system prompt. Inspect the new frame and continue the original step. This is not evidence that the step passed."}, nil
 }
 func (t *Turn) attach(reply Object) {
 	t.image = str(reply["image"])

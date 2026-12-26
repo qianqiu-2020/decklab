@@ -50,6 +50,8 @@ func failureDetails(err error) (stationapi.Object, string) {
 			hint = "Check get_input_owner. For board recovery use expected_generation=input_owner.generation. For a command session select the exact entry in channel_owners and use its channel and generation. Only an authorized maintainer or owner, after the operator confirms the original process stopped, may use recover_board_lease with process_stopped_confirmed=true and a reason. Never take over active or center-managed work."
 		case "stream-prepare-required":
 			hint = "Check flash_capabilities, then use prepare_stream_flash with binding_revision. Review result.stream_preparation and its new USB generation before confirmation."
+		case "removable-media-unavailable":
+			hint = "Check flash_capabilities on the current USB attachment. Require a verified target.serial and removable_media_supported=true. Never substitute an internal disk."
 		case "storage-not-found", "storage-default-unavailable":
 			hint = "Check inspect_flash_disks on the current target. Review result.storage_inventory.storages[].id before choosing a disk."
 		case "invalid-arguments":

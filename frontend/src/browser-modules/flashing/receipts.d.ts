@@ -6,7 +6,22 @@ type FlashFirmwareTable = import('./evidence/catalogue').FlashFirmwareTable;
 type FlashWorkspacePlan = import('./evidence/workspace').FlashWorkspacePlan;
 type FlashWorkspaceTaskView = import('./evidence/workspace').FlashWorkspaceTaskView;
 
+type FlashCardMode = 'boot-card' | 'production-card';
+interface FlashCardDisk {
+  media_id: string; id: string; kind: 'sd' | 'usb'; size: number;
+  sector_size: number; capacity_verified: boolean; usb_hint?: string;
+}
+interface FlashCardInventory {
+  removable: boolean; read_only: boolean; full_backup: boolean;
+  board_serial: string; target_generation: string; media: FlashCardDisk[];
+}
+interface FlashCardResult {
+  mode: FlashCardMode; media: FlashCardDisk; written_bytes?: number; verified_bytes: number;
+  board_serial: string; target_generation: string; artifact_sha256: string;
+}
+
 interface FlashDraftReceipt {
+  media_id?: string;
   mode?: string;
   verify?: FlashImageVerification;
   reset_after?: boolean;
@@ -18,6 +33,7 @@ interface FlashDraftReceipt {
 }
 
 interface FlashPlanArtifactReceipt extends FlashFirmwareArtifact {
+  sha256?: string;
   size?: number;
   label?: string;
 }
@@ -90,7 +106,7 @@ interface FlashInspectionDiskReceipt {
   error?: string;
 }
 
-interface FlashStorageInventoryReceipt {
+interface FlashStorageInventoryReceipt extends Partial<FlashCardInventory> {
   storages: FlashInspectionDiskReceipt[];
   inventory_scope?: 'active' | 'physical';
   unresponsive_slots?: string[];
@@ -134,6 +150,8 @@ interface FlashEraseScopeReceipt {
 }
 
 interface FlashPlanReceipt extends FlashDraftReceipt, FlashWorkspacePlan {
+  artifact?: Partial<FlashPlanArtifactReceipt>;
+  media?: FlashCardDisk; board_serial?: string; total_bytes?: number; image_type?: string;
   target_id?: string;
   target_generation?: string;
   binding_revision?: number;
@@ -216,6 +234,7 @@ interface FlashTaskDetailsReceipt extends NonNullable<FlashWorkspaceTaskView['fl
   recovery_confirmation?: import('../tasks/recovery').Confirmation;
   request_id?: string;
   request_serial?: string;
+  plan_id?: string; media_result?: FlashCardResult;
   phase?: string;
   attempt_id?: string;
   target_id?: string;
@@ -238,6 +257,7 @@ interface FlashTaskDetailsReceipt extends NonNullable<FlashWorkspaceTaskView['fl
   native_execute?: string;
   include_versions?: boolean;
   storage_inventory_only?: boolean;
+  removable?: boolean;
   k1_nor_only?: boolean;
   confirmation_mode?: string;
   layout_digest?: string;
@@ -276,7 +296,7 @@ interface FlashTaskReceipt extends FlashWorkspaceTaskView {
   board_targets?: (string | {serial?: string})[];
   progress?: FlashTaskProgressReceipt;
   result?: FlashPreviewReceipt & NonNullable<FlashWorkspaceTaskView['result']> & FlashRunReceipt & {
-    cleanup_confirmed?: boolean; storage_writes?: string;
+    cleanup_confirmed?: boolean; storage_writes?: string; media_result?: FlashCardResult;
     target_generation?: string; stream_preparation?: FlashStreamPreparationReceipt;
     recovery_confirmation?: import('../tasks/recovery').Confirmation};
   flash?: FlashTaskDetailsReceipt;

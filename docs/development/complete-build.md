@@ -224,12 +224,12 @@ Windows 可单独更新经过审核的桌面 SDK。公开构建用 `WINDOWS_DESK
 
 公开构建使用本标签提供的执行器和平台清单。若更换执行器，需查明新二进制的再分发许可，更新同平台清单，并对新包重新执行实板回归。查看当前工件的扩展能力可执行 `decklab-flash --capabilities`。适用范围见[刷机工作区](../modules/flashing.md)。
 
-公开执行器基于可逐字节复现原组件的源码构建。按顺序用 `git apply --unidiff-zero <补丁路径>` 应用 [Fastboot 序列补丁](../../packaging/flash-components/fastboot-sequence.patch)、[K3 选速补丁](../../packaging/flash-components/k3-usb-speed.patch) 和 [K1 查盘和选盘补丁](../../packaging/flash-components/k1-disk-inventory.patch)。用 Go 1.25.0、`CGO_ENABLED=0` 和 `go build -mod=readonly -trimpath -buildvcs=false -tags remote -ldflags="-s -w" ./cmd/decklab-flash` 依次构建 `linux/amd64` 和 `windows/amd64`。配套执行器的 `--capabilities` 应包含 `"k3_usb_speed": true`、`"k1_disk_inventory": true` 和 `"k1_disk_write": true`。不发送选速命令的旧执行器使用统一加载器时，K3 下载速率上限为 480 Mbit/s。
+公开执行器基于可逐字节复现原组件的源码构建。按顺序用 `git apply --unidiff-zero <补丁路径>` 应用 [Fastboot 序列补丁](../../packaging/flash-components/fastboot-sequence.patch)、[K3 选速补丁](../../packaging/flash-components/k3-usb-speed.patch) 和 [K1 查盘和选盘补丁](../../packaging/flash-components/k1-disk-inventory.patch)。接着以相同方式应用[制卡及只读身份集成补丁](../../packaging/flash-components/removable-media/integration.patch)，把该补丁同目录下 `common/` 和 `public/` 的 `.go` 文件复制到执行器的 `internal/flashplan/`。将本仓库 `native/mcp-gateway/internal/stationimage/` 的 `reader.go`、`ext.go`、`fat.go` 和 `boot_volume.go` 一并复制到执行器的 `internal/stationimage/`（安装包文档中为 `examples/removable-media/stationimage/`），用于只读核对启动目录。两平台都要重建，并检查 `eeprom_identity_read` 和 `removable_media`。用 Go 1.26.12、`CGO_ENABLED=0` 和 `go build -mod=readonly -trimpath -buildvcs=false -tags remote -ldflags="-s -w" ./cmd/decklab-flash` 依次构建 `linux/amd64` 和 `windows/amd64`。配套执行器的 `--capabilities` 应包含 `"k3_usb_speed": true`、`"k1_disk_inventory": true` 和 `"k1_disk_write": true`。不发送选速命令的旧执行器使用统一加载器时，K3 下载速率上限为 480 Mbit/s。
 
 K1 和 K3 临时加载器共用 `flash-loaders/patches/0004-fastboot-limit-gpt-probe.patch`。K3 的 `tools/build_ram_loaders.py` 自动应用该补丁。K1 普通下载版和 NOR 维护版分别按各自目录的 `BUILD-INFO.txt` 构建。
 
 - K1 普通下载版在共用补丁之后应用 `patches/0005-k1-fastboot-eeprom-serial.patch`，将 `uboot_scmversion` 原样写入源码根目录的 `.scmversion`。执行器通过 `k1FlashVersion` 匹配此版本，从板载 EEPROM 复核板号。
-- K1 维护版先应用 `k1-nor/0001-fastboot-read-nor-as-fixed-medium.patch`，再依次应用共用补丁和 `k1-nor/0002-fastboot-disk-readback.patch`。更新维护版 FIT 后，同步修改执行器的 `k1NORFIT` 摘要。工位和执行器按 `K1DiskVersion` 和 `k1DiskVersion` 核对选盘加载器版本。
+- K1 维护版先应用 `k1-nor/0001-fastboot-read-nor-as-fixed-medium.patch`，再依次应用共用补丁和 `k1-nor/0002-fastboot-disk-readback.patch`。两个系列的制卡临时加载器都应编入 `patches/deckmedia.c`，与配套执行器一同使用。更新维护版 FIT 后，同步修改执行器的 `k1NORFIT` 摘要。工位和执行器按 `K1DiskVersion` 和 `k1DiskVersion` 核对选盘加载器版本。
 
 修改版本或摘要后重建两个平台的执行器，用 `python3 -m unittest discover -s tests -p test_install_components.py` 核对配套关系。
 

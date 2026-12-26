@@ -6,6 +6,19 @@
 
 ## [Unreleased]
 
+## [1.19.213] - 2026-12-26
+
+### Added
+
+- 开发板已进入下载模式时，在设备列表或首次使用向导点「仅接 USB 刷机」，即可用刷机线读取板载身份、预览和写入，不需要连接串口。操作前请核对实际 USB 位置和板号。
+- 支持用开发板制作启动卡和量产卡。把 SD 卡或受支持的 U 盘接到**开发板**，按[制卡说明](docs/modules/flashing.md)核对用途、介质和覆盖范围。写后回读默认关闭，可在预览前开启。制作量产卡会覆盖介质，用它启动还可能覆盖板内系统。
+- 新刷的 Debian GNOME 测试板接好 USB ADB 后，选择登录或需要先登录的图形测试，工位可通过[首次设置向导](docs/modules/case-plans.md)创建固定测试用户，供本次启动的后续用例沿用。只运行向导检查不会建号。首用户具有镜像默认的管理员身份，**仅用于隔离的临时测试环境**，交付日常使用前请重刷。
+- 支持 [MCP Tasks](docs/development/mcp-tasks.md)。兼容客户端可查看长任务进度、补充选择，断线后用原任务号继续查询。写入存储时拒绝取消，原有工具调用方式保留。
+
+### Changed
+
+- 在工位运行原 TitanX 图形用例时，使用本次新建的测试用户，核实当前桌面及系统认证提示后，可在当前步骤完成一次受保护的输入。遇到重复提示或无法核实的状态会停止。登录、用例结果、桌面退出和归还可分别核对。
+
 ## [1.19.212] - 2026-12-26
 
 ### Changed
@@ -1448,7 +1461,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.212...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.213...HEAD
+[1.19.213]: https://github.com/qianqiu-2020/decklab/compare/v1.19.212...v1.19.213
 [1.19.212]: https://github.com/qianqiu-2020/decklab/compare/v1.19.211...v1.19.212
 [1.19.211]: https://github.com/qianqiu-2020/decklab/compare/v1.19.210...v1.19.211
 [1.19.210]: https://github.com/qianqiu-2020/decklab/compare/v1.19.209...v1.19.210

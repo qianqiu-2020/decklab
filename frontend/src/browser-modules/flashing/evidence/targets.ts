@@ -40,13 +40,16 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     const port = portOf(target);
     return port ? tr('USB 端口') + ' ' + port : '';
   }
-  function targetName(target: FlashBoard, withSpeed = false) {
+  function targetName(target: FlashBoard, forPicker = false) {
     const link = target.console_link;
     const serial = target.serial ? 'SN ' + target.serial : link?.state === 'linked' && link.serial
       ? 'SN ' + link.serial + ' · ' + tr('串口已配对') : tr('序列号待识别');
-    return [target.label || target.product || tr('下载模式设备'), chipLabel(target.chip), serial,
-      target.mode === 'unknown' ? tr('模式待确认') : target.mode, portLabel(target),
-      withSpeed && target.present !== false && speedLabel(target.usb_link_speed),
+    const port = portLabel(target), label = target.label || target.product;
+    // The collapsed picker on phones clips the end of an option. Show the
+    // physical port first, even when two boards have identical product names.
+    return [forPicker && port || label || tr('下载模式设备'), chipLabel(target.chip), serial,
+      target.mode === 'unknown' ? tr('模式待确认') : target.mode, forPicker && port ? label : port,
+      forPicker && target.present !== false && speedLabel(target.usb_link_speed),
       target.present === false && tr('设备未连接，原任务待处理')].filter(Boolean).join(' · ');
   }
   function linkedSerial(target: FlashBoard) {
@@ -497,6 +500,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     function show(v: View) {
       const page = v.pageBoard;
       picker.hidden = !!page && !v.manual;
+      $('fl-usb-direct-hint').hidden = !!page || !!v.board?.serial;
       render(h(Picker, {view:v, select:options.select}), picker);
       $('fl-board-context').hidden = !page;
       render(h(Identity, {view:v}), identity);

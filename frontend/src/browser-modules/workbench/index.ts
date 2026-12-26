@@ -464,7 +464,8 @@ import {mountWorkbenchToolbar} from './toolbar';
     if (!deviceDirectory.degraded()) flashing.refreshWiring();
     wiringEntry.reload();
   }, serialIdentify, wiringEntry.watch, {
-    watch:wiringEntry.watchFirst, current:wiringEntry.current, open:key => select(key), retry:() => void pollDevices()
+    watch:wiringEntry.watchFirst, current:wiringEntry.current, open:key => select(key), retry:() => void pollDevices(),
+    flashUSB:() => flashing.open(selectedBoardStillCurrent(null), null, null, true, 'normal')
   });
   const boardControl = boardControlModule.create({
     byId: $, fetch: fetch, getView: function () { return terminalView.current; },

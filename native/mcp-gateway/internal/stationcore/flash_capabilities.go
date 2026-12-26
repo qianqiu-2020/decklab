@@ -68,6 +68,8 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 	}
 	if serial == "" && caps["eeprom_identity_supported"] == true && doc["supported"] == true {
 		reason = "board-identity-read-required"
+	} else if serial == "" && doc["mode"] == "bootrom" && doc["supported"] == true && r.owner && !flags["eeprom_identity"] && !flags["eeprom_identity_read"] {
+		reason = "board-identity-reader-unavailable"
 	}
 	maps.Copy(caps, object{
 		"board_serial": serial, "binding_revision": 1, "profile": text(p, "id"),
@@ -110,6 +112,16 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 	}
 	if !r.canFlash() {
 		return caps, nil
+	}
+	if inventory && flags["removable_media"] && (k3 || k1DiskWriteSupported(doc, flags)) {
+		caps["removable_media_supported"] = true
+		caps["removable_media_kinds"] = []string{"sd"}
+		if k3 {
+			caps["removable_media_kinds"] = []string{"sd", "usb"}
+		}
+		if media := child(doc, "removable_media"); media != nil && media["target_generation"] == row.Generation && media["board_serial"] == serial {
+			caps["removable_media"] = stationflash.Public(media)
+		}
 	}
 	if readable {
 		caps["nor_workspace_supported"] = true

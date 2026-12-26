@@ -139,8 +139,9 @@ func (w *execution) checkAccountRevision() error {
 	s := w.service
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	current, revision, err := s.loadAccount(str(w.board, "serial"))
+	current, revision, err := s.loginAccount(str(w.board, "serial"), str(w.account, "revision"))
 	if err != nil || current == nil || current["username"] != w.account["username"] ||
+		w.record["principal"] != "web" && current["allow_mcp"] != true ||
 		digest([]byte(str(w.record, "run_id")+revision)) != w.record["account_binding"] {
 		obj(w.record, "initial_user")["account_revision_confirmed"] = false
 		return problem(409, "专用账号修订已变化，请核对原运行")

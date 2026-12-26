@@ -657,7 +657,10 @@ func (r *planRun) visual(step CaseStep) error {
 			return errLoginSelection
 		}
 	}
-	linked := link.InitialUserRunID != "" || link.Release != nil || link.Handoff != "" || link.Previous != ""
+	// A single automatic login still needs a parent and step on its
+	// receipt, even though it has no previous case or next handoff.
+	autoLogin := r.review.autoSetup && step.LoginRequired()
+	linked := autoLogin || link.InitialUserRunID != "" || link.Release != nil || link.Handoff != "" || link.Previous != ""
 	if linked {
 		if !stationcases.LoginStage(step.Stage) || !receiptID.MatchString(r.id) {
 			return errors.New("桌面交接与当前计划不符")
@@ -770,8 +773,15 @@ func (r *planRun) visual(step CaseStep) error {
 			return errors.New("登录或桌面断言未通过，已停止后续步骤")
 		}
 	}
-	if link.InitialUserRunID != "" {
-		if r.review.initialBoot == "" || obj(data, "login")["boot_id"] != r.review.initialBoot || obj(data, "desktop_connection")["boot_id"] != r.review.initialBoot ||
+	if link.InitialUserRunID != "" || autoLogin {
+		boot := r.review.initialBoot
+		if link.InitialUserRunID == "" {
+			if !visualRunID.MatchString(str(obj(data, "test_setup"), "run_id")) || !verifiedUSB(obj(data, "desktop_connection")) {
+				return r.unknown(a)
+			}
+			boot = str(obj(data, "desktop_connection"), "boot_id")
+		}
+		if boot == "" || obj(data, "login")["boot_id"] != boot || obj(data, "desktop_connection")["boot_id"] != boot ||
 			!stationcases.MatchingVisualRelease(r.board.Serial, obj(data, "lease"), obj(data, "released_lease")) {
 			return r.unknown(a)
 		}

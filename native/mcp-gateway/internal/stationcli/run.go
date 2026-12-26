@@ -93,11 +93,14 @@ func (c *invocation) run(ctx context.Context, stdin io.Reader) (fields, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.usbCommand() {
+		return c.directFlash(ctx, api)
+	}
 	var a, b stationapi.Attachment
 	switch c.action {
 	case "health", "capabilities", "devices", "diagnostics":
 		return api.Get(ctx, a, "/api/"+c.action, nil)
-	case "tasks", "task", "task-request", "task-cancel", "file-fetch":
+	case "tasks", "task", "task-request", "task-cancel", "file-fetch", "flash-events":
 	default:
 		if o["device"] == "" {
 			return nil, errors.New("--device is required; run devices to find the full key")

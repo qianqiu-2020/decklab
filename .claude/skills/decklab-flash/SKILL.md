@@ -1,6 +1,6 @@
 ---
 name: decklab-flash
-description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像，或为 Bianbu、Debian 的 OTA 测试准备旧系统。适用于普通整包、URL 极速刷机、确认 USB 代次、排查任务占用和取消。仅在用户授权的板卡、磁盘和固件范围内操作。
+description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像，或为 Bianbu、Debian 的 OTA 测试准备旧系统。适用于仅接 USB 刷机、制作启动卡和量产卡、普通整包、URL 极速刷机、确认 USB 代次、排查任务占用和取消。仅在用户授权的板卡、磁盘和固件范围内操作。
 ---
 
 # DeckLab 刷机
@@ -20,6 +20,24 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 日志串口未识别时，主用户可在明确获准后按实际接线操作。先核实原板和槽位没有在途操作或占用，读取 `list_control_slots`，要求 `serial_slot_control=true`。用 `control_serial_slot` 传入当前 `revision`、串口控制器的 `controller_key` 和 `controller_connection_id`、整数 `slot`、`expected_serial` 和新 `request_id`。已绑定时核对 `serial_bindings` 唯一且 `controller_current=true`，沿用该条原板号。仅未绑定时板号填空字符串。固定接口另传该接口的 `port_connections`。接线有歧义就停止。
 
 `command="reset"` 只复位，`command="enter-download"` 只进入下载模式。控制器应答后另看启动串口或下载 USB，禁止凭槽位推断写入目标。若要核对待识别串口和原板号，可直接使用 `identify_board_at_control_slot`，已绑定的离线槽位另传原 `expected_serial`。它已包含进入下载模式的动作，无需先复位。以上操作都不写盘。
+
+## 已进入下载模式，只有刷机 USB
+
+没有串口也可以操作。不要求先建立设备档案或再次复位。用 `list_devices` 核对已有设备和占用。仅有独立下载连接时，改用下列步骤取得物理目标，不从相邻串口推断。
+
+1. 用 `list_flash_targets` 查找用户指定的物理 USB 连接。从同一条记录取 `id`、`generation` 组成 `target={"target_id":"…","target_generation":"…"}`，调用 `probe_flash_target`。多个候选或接线不明时先让操作者指明。只显示一条也不能代替核对板号。
+2. 未登记且没有可信板号时，需要工位所有人和本次读取授权。仅在 `eeprom_identity_supported=true` 时用 `read_board_eeprom(target, request_id)`。这可能运行临时加载器。只读身份不包含修改权限。普通维护授权只能处理授权范围内已经核实的板。没有所有人入口时，请所有人在网页完成本次识别，普通智能体不得改用所有人身份。
+3. 读完重新探测本次回执的 `target_id` 和 `target_generation`，比较板号并核对 USB 路径交接。后续 target 加上 `serial`。调用 `flash_capabilities(target)` 读取当前 `binding_revision`。板号空白、不符或有占用疑问就停。板内刷机从下节查盘步骤继续。入口和故障提示见网页「仅接 USB 刷机」。
+
+## 制作启动卡或量产卡
+
+只有用户明确要制作并覆盖指定介质时，才可按下列步骤操作。先确认已经把介质接到开发板，制卡将覆盖其数据。K1 支持 SD，K3 还支持独立主机口上可核实唯一序列号的 U 盘。不能用工位电脑上的盘，也不要把主机口与刷机下载口混淆。
+
+1. 要求核实后的 `target.serial` 和 `removable_media_supported=true`。用 `inspect_flash_disks(target, binding_revision, request_id, removable=true)` 单独查介质，禁止混查系统版本。等原任务完成，核对 `result.storage_inventory` 的板号和 USB 代次。移交加载器后刷新目标及能力。让操作者从 `media[]` 按类型、容量和介质标识明确选择一项。U 盘可用可选的 `usb_hint`（厂商和产品编号，可能附序列号末四位）协助人工辨认。不能用普通系统盘清单、历史缓存、盘号或尾号推断。介质变化要重新查找，换 U 盘须重新进入下载模式。
+2. 用普通上传或 `download_image` 准备单份包，等待封存和任何关联的 `preparation_task`。启动卡使用完整系统包，或与芯片匹配的 GPT 启动盘镜像（.img、.img.gz、仅含顶层单个 .img 的 ZIP 或 tar.gz）。量产卡需要带 `partition_flash.json` 和量产文件的完整包。
+3. 对核实的 USB 目标调用 `preview_flash`，传 `artifact_id`、`binding_revision`、`request_id`、`mode="boot-card"` 或 `mode="production-card"`，回读默认关闭（`verify="none"`），用户要求完整回读时选 `verify="required"`，并把同一项的 `id` 和 `media_id` 依次传入 `target_storage` 和 `media_id`。不可混用固件、普通分区选择、备份、重启或极速模式。旧组件不支持时就停。
+4. 核对 `result.plan` 的用途、板号、USB 代次、镜像摘要、介质和全部写入范围。已明确准许该次覆盖才调用 `start_flash`。核对 `verify` 与选择一致。只用原计划，制卡中途不可更改校验。取消或结果未明的介质不可用于启动。
+5. 写入任务完成后，核对 `result.media_result` 的用途、介质、板号、代次、镜像摘要，要求 `write_result=completed`，`result` 和 `media_result` 的 `written_bytes` 均等于预览总量。关闭回读时，`verify_result=not-requested` 且两处 `verified_bytes` 均为零，不可声称已校验。选 `required` 或 `if-supported` 时，要求 `verify_result=verified` 且两处验证字节数均等于总量。制卡不重启，也不证明可启动。提示操作者先取下量产介质，用它启动可能自动覆盖板内盘和固件。
 
 ## 先选板，再选盘
 

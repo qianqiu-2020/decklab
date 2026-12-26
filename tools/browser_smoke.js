@@ -29,6 +29,8 @@ const catalogue = process.argv.includes('--flash-catalogue-only') ? require('./b
 const inspectedCatalogue = process.argv.includes('--flash-inspected-catalogue-only')
   ? require('./browser_flash_catalogue').inspectedFixture() : null;
 const companionInputs = process.argv.includes('--flash-companions-only') ? require('./browser_flash_companions').fixture() : null;
+const usbBoard = process.argv.includes('--usb-board-only');
+const cardFlash = usbBoard || process.argv.includes('--usb-cards-only') ? require('./browser_usb_cards').fixture() : null;
 const partitionInputs = process.argv.includes('--flash-partitions-only') ? require('./browser_flash_partition_inputs').fixture() : null;
 const imageInputs = process.argv.includes('--flash-image-inputs-only') ? require('./browser_flash_image_inputs').fixture() : null;
 const flashTarget = process.argv.includes('--flash-target-only') ? require('./browser_flash_target').fixture() : null;
@@ -97,6 +99,7 @@ const server = http.createServer((req, res) => {
   }
   if (fileTransfer?.serve(req, res, u, json)) return;
   if (companionInputs?.serve(req, res, u, json)) return;
+  if (cardFlash?.serve(req, res, u, json)) return;
   if (partitionInputs?.serve(req, res, u, json)) return;
   if (imageInputs?.serve(req, res, u, json)) return;
   if (flashTarget?.serve(req, res, u, json)) return;
@@ -409,8 +412,12 @@ let chrome, ws;
   const evaluate=async (expression, userGesture = false)=>{const r=await rpc('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true,userGesture});if(r.exceptionDetails)throw new Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
   await rpc('Runtime.enable'); await rpc('Page.enable');
   await rpc('Emulation.setDeviceMetricsOverride',{width:1500,height:1200,deviceScaleFactor:1,mobile:false});
-  for(let n=0;n<50 && !await evaluate('document.querySelectorAll(".dev").length === 5');n++)await delay(100);
-  assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
+  if (cardFlash) {
+    for(let n=0;n<90 && !await evaluate('!!document.getElementById("b-usb-direct-flash")');n++)await delay(100);
+  } else {
+    for(let n=0;n<50 && !await evaluate('document.querySelectorAll(".dev").length === 5');n++)await delay(100);
+    assert.equal(await evaluate('document.querySelectorAll(".dev").length'),5);
+  }
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
   if (serialIdentify) {
@@ -598,6 +605,11 @@ let chrome, ws;
   }
   if (companionInputs) {
     await require('./browser_flash_companions').run({evaluate, rpc, out, mock:companionInputs, posts});
+    assert.deepEqual(errors, []);
+    return;
+  }
+  if (cardFlash) {
+    await require('./browser_usb_cards').run({evaluate, rpc, out, mock:cardFlash, posts, usbBoard});
     assert.deepEqual(errors, []);
     return;
   }

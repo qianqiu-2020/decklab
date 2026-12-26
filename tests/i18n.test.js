@@ -91,6 +91,10 @@ assert.equal(h.labelText.nodeValue, '设备');
 assert.equal(h.diffText.nodeValue, '启动 timeout');
 assert.equal(fixture('en', 'zh-CN').api.locale, 'en');
 const english = fixture('en').api;
+assert.equal(english.translate('制卡写入可能不完整。请勿使用该介质，先在刷机记录中核对原任务。（诊断 aabbcc123456）'),
+  'The write may be incomplete. Do not use this media. Check the original task in Flash history. (Diagnostic aabbcc123456)');
+assert.equal(english.translate('制卡回读校验未通过。请勿使用此介质启动或量产。'),
+  'Readback failed. Do not boot or install from this media.');
 assert.equal(english.translate('补打通用托盘 · 1 件'), 'Print a universal tray · 1 part');
 assert.match(english.translate('仅供静置试装。左前弹扣只锁抽屉，板卡未固定。'), /stationary fit checks.*holds the drawer.*board rests loose/);
 assert.match(english.translate('K1 样板未装散热器。模型中短铜柱约 6 mm，长铜柱约 13 mm。尺寸未经实测，请以实物为准。'),

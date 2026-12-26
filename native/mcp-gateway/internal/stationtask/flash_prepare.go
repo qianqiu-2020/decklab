@@ -36,6 +36,7 @@ type flashPrepareRequest struct {
 	Inventory       json.RawMessage     `json:"inventory"`
 	Observation     json.RawMessage     `json:"observation"`
 	IncludeVersions bool                `json:"include_versions"`
+	Removable       bool                `json:"removable,omitempty"`
 	Cleanup         bool                `json:"cleanup"`
 	Cancelled       bool                `json:"cancelled"`
 	Error           string              `json:"error"`
@@ -81,6 +82,7 @@ type flashPrepareDetails struct {
 	AdmittedAt      float64             `json:"reserved_at"`
 	InventoryOnly   bool                `json:"storage_inventory_only"`
 	IncludeVersions bool                `json:"include_versions"`
+	Removable       bool                `json:"removable,omitempty"`
 	Issued          bool                `json:"dispatch_issued"`
 	Write           string              `json:"write_result"`
 	Verify          string              `json:"verify_result"`
@@ -121,7 +123,7 @@ func (d flashPrepareDetails) valid(id string) bool {
 	if d.Marker != flashPrepareMarker || d.Operation != "storage-inventory" || d.Attempt != id ||
 		d.Chip != "" && d.Chip != "k1" && d.Chip != "k3" ||
 		!taskReceiptID.MatchString(d.TargetID) || !taskReceiptID.MatchString(d.Generation) ||
-		!validRegistrySerial(d.Serial) || !validFlashPrepareEndpoint(d.Endpoint) || d.AdmittedAt <= 0 || !d.InventoryOnly {
+		d.Removable && d.IncludeVersions || !validRegistrySerial(d.Serial) || !validFlashPrepareEndpoint(d.Endpoint) || d.AdmittedAt <= 0 || !d.InventoryOnly {
 		return false
 	}
 	// Older receipts predate the recorded fingerprints. Keep them readable
@@ -289,12 +291,12 @@ func acceptFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 		return flashPrepareReply{TaskID: original, Replayed: &replayed}, nil
 	}
 	if !taskReceiptID.MatchString(req.TargetID) || !taskReceiptID.MatchString(req.Generation) ||
-		!validRegistrySerial(req.Serial) || len(req.ClientID) > 80 {
+		!validRegistrySerial(req.Serial) || len(req.ClientID) > 80 || req.Removable && req.IncludeVersions {
 		return flashPrepareReply{}, flashPrepareInvalid
 	}
 	d := flashPrepareDetails{Marker: flashPrepareMarker, Operation: "storage-inventory", Serial: req.Serial, TargetID: req.TargetID,
 		Generation: req.Generation, Attempt: req.TaskID, AdmittedAt: now, InventoryOnly: true,
-		IncludeVersions: req.IncludeVersions, Cleanup: true,
+		IncludeVersions: req.IncludeVersions, Removable: req.Removable, Cleanup: true,
 		Write: "not-started", Verify: "not-started", Boot: "not-requested"}
 	probe := d.attachment(req.Proof, req.Actor, req.ClientID)
 	selected, endpoint, err := probeSelectedTarget(ctx, tx, probe)
@@ -512,6 +514,15 @@ func inventoryTarget(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, d
 		d.Chip == "k1" && (target.Mode != "loader" || target.Profile.RAMProtocol != "") {
 		return target, flashPrepareStale
 	}
+	if d.Removable {
+		if !stationflash.ValidCardInventory(req.Inventory, d.Chip, d.Serial, probe.Generation) ||
+			d.Chip == "k1" && target.Identity.LoaderVersion != stationflash.K1DiskVersion ||
+			d.Chip == "k3" && target.Profile.RAMProtocol != k3ReadyRamProtocol {
+			return target, flashPrepareInvalid
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE flash_targets SET document=json_set(document,'$.removable_media',json(?)) WHERE id=? AND generation=?`, string(req.Inventory), d.TargetID, probe.Generation)
+		return target, err
+	}
 	if d.Chip == "k1" {
 		// Publish only the checked read-only projection, in the same
 		// transaction as the task result and any BootROM handoff.
@@ -533,14 +544,15 @@ func finishFlashPrepare(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	}
 	if state == "completed" {
 		var inventory struct {
+			Removable            bool   `json:"removable"`
 			ReadOnly             bool   `json:"read_only"`
 			FullBackup           *bool  `json:"full_backup"`
 			BootPriorityEditable bool   `json:"boot_priority_editable"`
 			PrioritySource       string `json:"priority_source"`
 		}
 		if !d.Issued || !req.Cleanup || d.BootROMFingerprint != "" && d.FinalGeneration == "" ||
-			d.Chip == "k1" && !stationflash.ValidK1Inventory(req.Inventory) ||
-			json.Unmarshal(req.Inventory, &inventory) != nil ||
+			json.Unmarshal(req.Inventory, &inventory) != nil || inventory.Removable != d.Removable ||
+			d.Chip == "k1" && !inventory.Removable && !stationflash.ValidK1Inventory(req.Inventory) ||
 			!inventory.ReadOnly || inventory.FullBackup == nil || *inventory.FullBackup ||
 			inventory.BootPriorityEditable && !validBootPrioritySource(inventory.PrioritySource) {
 			return flashPrepareInvalid

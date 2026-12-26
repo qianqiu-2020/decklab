@@ -119,3 +119,30 @@ func (s *Service) Account(serial string, owner bool, change Object) (Object, err
 	}
 	return result, nil
 }
+
+// TitanX uses the same disposable identity for every desktop image. The
+// revision identifies the convention on one board, never a password file.
+// Do not persist it over a saved login for an existing installation.
+const TestUser = "bianbu"
+
+func testRevision(serial string) string {
+	return digest([]byte("titanx-first-user-v1\x00" + serial))
+}
+
+// TestAccount is the existing login preflight shape. password_saved means
+// the runner already has a credential, not that a user exists on the board.
+func TestAccount(serial string) Object {
+	return Object{"source": "titanx", "username": TestUser, "revision": testRevision(serial),
+		"password_saved": true, "allow_mcp": true}
+}
+
+func (s *Service) loginAccount(serial, revision string) (Object, string, error) {
+	if revision == testRevision(serial) {
+		a := TestAccount(serial)
+		a["password"] = TestUser
+		return a, revision, nil
+	}
+	// Prior dedicated accounts can still be selected by their own revision.
+	// Never fall back to them if a test image or its login cannot be verified.
+	return s.loadAccount(serial)
+}

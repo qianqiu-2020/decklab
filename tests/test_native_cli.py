@@ -1,4 +1,4 @@
-"""Check the native CLI against v1.19.187 requests and receipts on a private HTTP fixture."""
+"""Check the native CLI against v1.19.187 and newer USB requests on a private HTTP fixture."""
 import base64
 import hashlib
 import json
@@ -51,7 +51,31 @@ class Handler(BaseHTTPRequestHandler):
             station.received += len(chunk)
         station.calls.append([self.command, route, args])
         result = {'ok': True}
-        if route == 'devices':
+        if route == 'flash-discover':
+            result['targets'] = [station.target]
+        elif route == 'flash-capabilities' and 'target_id' in args:
+            result.update(board_serial='SN1', removable_media_supported=True)
+        elif route == 'flash-target' and not args.get('action'):
+            result.update(station.target)
+        elif 'target_id' in args and route in ('flash-target', 'task-start', 'flash-plan', 'image-download'):
+            details = dict(request_serial=args.get('serial'))
+            task = result['task'] = dict(id=TASK, kind='flash', request_id=args['request_id'], state='queued',
+                                         flash=details, flash_targets=[station.target])
+            if route == 'image-download':
+                task.pop('flash')
+                task.pop('flash_targets')
+                task.update(kind=route, targets=[dict(connection_id='image-downloads', serial='SN1')])
+            elif route == 'flash-target':
+                details['operation'] = 'eeprom-read'
+            elif route == 'flash-plan':
+                task['kind'] = 'flash-preview'
+                details['preview_intent'] = {k: args[k] for k in ('mode', 'verify', 'media_id',
+                                                                    'artifact_id', 'target_storage')}
+            elif args['kind'] == 'flash':
+                details.update(plan_id=args['plan_id'], binding_revision=args['binding_revision'])
+            else:
+                details.update(operation='storage-inventory', storage_inventory_only=True, removable=True)
+        elif route == 'devices':
             result['devices'] = BOARDS
         elif route == 'capabilities':
             result.update(station.capabilities)
@@ -149,7 +173,7 @@ class ClientParity(unittest.TestCase):
         env['NO_PROXY'] = env['no_proxy'] = '127.0.0.1'
         help_text = subprocess.check_output([GATEWAY, 'station-cli', '--help'], text=True, env=env)
         # Cover additions separately without rewriting the standalone snapshot.
-        additions = {'input-owner'}
+        additions = {'input-owner', 'flash-targets', 'flash-probe', 'flash-identify', 'flash-disks', 'flash-download'}
         if sys.platform == 'linux':
             additions.add('pty')
         self.assertEqual(set(command_set) | additions, set(re.findall(r'^  ([a-z][a-z-]*) +', help_text, re.M)))
@@ -166,6 +190,7 @@ class ClientParity(unittest.TestCase):
                     self.assertEqual(dest.read_bytes(), FILE)
                     dest.unlink()
 
+        self.check_usb_only(server, base[:2], env)
         for channel in ('', 'adb', 'serial'):
             with self.subTest(command='input-owner', channel=channel):
                 server.calls = []
@@ -197,6 +222,47 @@ class ClientParity(unittest.TestCase):
             row = page['commands'][0]
             self.assertEqual((row['request_id'], row['outcome'], row['exit_code'], row['cleanup_confirmed']),
                              (REQUEST, 'unknown', None, False))
+
+    def check_usb_only(self, server, base, env):
+        server.target = dict(target_id='3' * 24, generation='4' * 24)
+        target = dict(target_id='3' * 24, target_generation='4' * 24)
+        board = dict(target, serial='SN1')
+        read = ['--target-id', target['target_id'], '--target-generation', target['target_generation']]
+        verified = read + ['--serial', 'SN1', '--request-id', REQUEST]
+        bound = verified + ['--binding-revision', '1']
+        request = dict(board, request_id=REQUEST, actor='agent')
+        url = 'https://example.test/image.zip'
+        caps = ['GET', 'flash-capabilities', board]
+        preview = dict(request, artifact_id=ARTIFACT, target_storage='usb:1', media_id=HASH,
+                       verify='required', selections=[], binding_revision=1)
+        cases = [
+            ('flash-targets', [], [['GET', 'flash-discover', {}]]),
+            ('flash-probe', read, [['POST', 'flash-target', dict(target, actor='agent')]]),
+            ('flash-identify', read + ['--request-id', REQUEST],
+             [['POST', 'flash-target', dict(target, request_id=REQUEST, action='eeprom-read', actor='agent')]]),
+            ('flash-download', verified + ['--image-url', url, '--sha256', HASH],
+             [caps, ['POST', 'image-download', dict(request, url=url, sha256=HASH)]]),
+            ('flash-disks', bound + ['--removable'],
+             [caps, ['POST', 'task-start', dict(request, kind='nor-backup', binding_revision=1,
+                                                read_system=True, inventory_only=True, removable=True,
+                                                include_versions=False)]]),
+            ('flash-start', [TASK] + bound,
+             [caps, ['POST', 'task-start', dict(request, plan_id=TASK, binding_revision=1, kind='flash')]]),
+        ]
+        for mode in ('boot-card', 'production-card'):
+            cases.append(('flash-plan', bound + ['--mode', mode, '--artifact', ARTIFACT, '--target-storage', 'usb:1',
+                                                '--media-id', HASH, '--verify', 'required'],
+                          [caps, ['POST', 'flash-plan', dict(preview, mode=mode)]]))
+        for command, args, expected in cases:
+            with self.subTest(command=command, scope='usb', args=args):
+                server.calls = []
+                out = subprocess.run([GATEWAY, 'station-cli', *base, command, *args],
+                                     env=env, capture_output=True, timeout=10, text=True)
+                self.assertEqual(server.calls, expected)
+                self.assertEqual(out.returncode, 0, (out.stdout + out.stderr)[:500])
+                data = json.loads(out.stdout)
+                if '--request-id' in args:
+                    self.assertEqual((data['task']['id'], data['task']['request_id']), (TASK, REQUEST))
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux pseudo-terminal')
     def test_pty_stream_keeps_the_selected_connection(self):

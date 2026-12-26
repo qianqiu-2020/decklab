@@ -62,6 +62,7 @@ func publicRun(m Object) Object {
 	delete(m, "account_binding")
 	delete(m, "handoff_uid")
 	delete(m, "initial_uid")
+	delete(m, "initial_maintainer")
 	return m
 }
 
@@ -110,6 +111,9 @@ func (s *Service) History(serial, before string) (Object, error) {
 		}
 		if app := str(m, "preferred_app"); app != "" {
 			row["preferred_app"] = app
+		}
+		if setup := str(obj(m, "test_setup"), "run_id"); runPattern.MatchString(setup) {
+			row["test_setup"] = Object{"run_id": setup}
 		}
 		cases, results := rows(m["cases"]), rows(m["results"])
 		for _, k := range []string{"initial_user", "initial_user_run_id", "initial_user_desktop_exit", "desktop_transport", "desktop_connection", "chip", "project", "device_code", "release_check", "previous_boot_id", "plan_task_id", "plan_step", "previous_run_id", "session_handoff", "session_handoff_confirmed", "desktop_cleanup_confirmed", "lease_released"} {

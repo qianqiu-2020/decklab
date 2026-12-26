@@ -41,6 +41,8 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
       if (route === '/api/devices') return Promise.resolve(Response.json({
         devices:window.demoPorts, usb_serial_warnings:window.demoWarnings
       }, {status:window.demoOffline ? 503 : 200}));
+      if (route === '/api/flash-discover') return Promise.resolve(Response.json({available:true, targets:[]}));
+      if (route === '/api/image-library') return Promise.resolve(Response.json({artifacts:[], tasks:[]}));
       if (route === '/api/task-start' || route === '/api/session-send') window.inputRequests++;
       return send.call(window, url, options);
     };
@@ -98,6 +100,18 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
   await screenshot('first-demo-en-320', '.first-demo');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   await size(1280, 816);
+  await wait('!!document.querySelector("#b-first-usb-flash:enabled")');
+  await size(390, 844);
+  const flash = 'document.querySelector("#b-first-usb-flash")';
+  await screenshot('first-usb-only-390', '.wiring-body');
+  await evaluate(flash + '.click()');
+  await wait('!location.search && !document.querySelector(".wiring-dialog[open]") && !!document.querySelector("#flash-dialog[open] #fl-device")');
+  assert.equal(await evaluate('window.inputRequests'), 0);
+  await evaluate('document.querySelector("#fl-close").click()');
+  await wait('!document.querySelector("#flash-dialog[open]")');
+  await size(1280, 816);
+  await evaluate('document.querySelector("#b-first-board").click()');
+  await wait('!!document.querySelector("#b-first-usb-flash:enabled")');
   // Linux can detect an adapter even before a driver creates a serial device.
   await evaluate('window.demoWarnings = [{chip:"CH340",port:"1-2",brltty_rule:true},{chip:"FTDI FT232",port:"1-3"}]');
   await wait('document.querySelector(".first-adapters")?.innerText.includes("FTDI FT232")');
@@ -122,7 +136,7 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
   assert.doesNotMatch(await evaluate(guide), /[\u4e00-\u9fff]/);
   await screenshot('first-serial-failure-en-360', '.wiring-body');
   await evaluate('window.demoOffline = true');
-  await wait('!document.querySelector(".first-adapters, .first-ports")');
+  await wait('!document.querySelector(".first-adapters, .first-ports, #b-first-usb-flash")');
   await size(1280, 816);
   await evaluate(`DeckLabI18n.setLocale("zh-CN");
   window.demoOffline = false;
@@ -195,5 +209,5 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
   await evaluate('document.querySelector("details").open = true');
   await screenshot('first-login-help-390');
   assert.deepEqual(errors, []);
-  console.log('First run passed: isolated setup, validation, simulated port changes, console and login help.');
+  console.log('First run passed: isolated setup, USB-only entry, validation, simulated port changes, console and login help.');
 };

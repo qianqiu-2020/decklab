@@ -507,6 +507,354 @@ test('an older poll for the same task cannot undo acknowledged skip verification
   assert.match(h.get('fl-results').textContent,/用户跳过，校验未完成/);
 });
 
+test('USB identity can be followed by a card scan even when inspection reports only verify support', async () => {
+  const h=harness();
+  await openCardTarget(h,'k3',true,[{verify:true}]);
+  assert.equal(h.get('fl-target-storage').value,'');
+  assert.equal(h.get('fl-target-storage').textContent.includes('undefined'),false);
+  h.get('fl-use-boot-card').click();
+  assert.equal(h.get('fl-card-scan').disabled,false);
+});
+
+async function openCardTarget(h, chip, supported = true, storages = capabilities.storages) {
+  const rom = {target_id:'download-only', target_generation:'bootrom', serial:'', mode:'bootrom', chip,
+    present:true, usb:{port_path:[1,5]}, eeprom_identity_supported:true, eeprom_identity_write_supported:false};
+  h.api.open(rom);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target:rom, capabilities:{...rom, supported:false,
+    reason:'board-identity-read-required'}}); await drain();
+  assert.equal(h.get('fl-purpose').hidden, true);
+  h.get('fl-identity-read').click();
+  const read = h.take('/api/flash-target');
+  const loader = {...rom, mode:'loader', target_generation:'loader', serial:'TEST-MEDIA'};
+  read.resolve({task:{id:'eeprom', state:'completed', result:{...loader, operation:'eeprom-read', mac:'02:01:02:03:04:05',
+    previous_usb_endpoint:'1.5', previous_target_generation:'bootrom'}}}); await drain();
+  const caps = {...capabilities, ...loader, storages, board_serial:loader.serial, binding_revision:1,
+    storage_inventory_only:true, storage_inventory_supported:true, reset_after_supported:true,
+    ...supported && {removable_media_supported:true, removable_media_kinds:chip==='k1'?['sd']:['sd','usb']}};
+  const probe = h.take('/api/flash-target');
+  assert.equal(probe.payload.target_generation, loader.target_generation);
+  probe.resolve({target:loader, capabilities:caps}); await drain();
+  assert.equal(h.get('fl-purpose').hidden, !supported);
+  return {loader,caps};
+}
+
+function cardPreview(preview,loader,media,pkg) {
+  return {...preview.payload,board_serial:loader.serial,id:'preview',ready:true,write_layout:true,image_type:'card',artifact:pkg,
+    physical_storage:media.id,media,total_bytes:512,writes:[{storage:media.id,target:media.id,partition:'bootfs',size:512,
+      write_size:512,write_sha256:'7'.repeat(64)}]};
+}
+
+function cardCompletion(start,plan) {
+  const {target_id,target_generation,board_serial,mode,media}=plan;
+  const verified_bytes=plan.verify==='none' ? 0 : 512;
+  return {kind:'flash',id:'written',request_id:start.payload.request_id,state:'completed',
+    flash:{plan,request_serial:board_serial,target_id,target_generation},result:{write_result:'completed',verify_result:verified_bytes?'verified':'not-requested',
+      plan_id:plan.id,written_bytes:512,verified_bytes,boot_result:'not-requested',media_result:{mode,media,written_bytes:512,verified_bytes,
+        board_serial,target_generation,artifact_sha256:plan.artifact.sha256}}};
+}
+
+async function scanCards(h, chip, mode, change = {}, verify = 'none') {
+  const {loader,caps} = await openCardTarget(h,chip);
+  h.get('fl-use-'+mode).click();
+  assert.equal(h.get('flash-dialog').dataset.purpose,mode);
+  assert.equal(h.get('fl-purpose').textContent.includes('首次查找前'), chip === 'k3');
+  assert.equal(h.get('fl-confirm-options').hidden,false);
+  assert.equal(h.get('fl-verify').value,'none');
+  if(verify !== 'none'){
+    h.get('fl-verify').value=verify;
+    h.get('fl-verify').emit('change');
+  }
+  const pkg = {...artifact,name:'full-package.zip'};
+  h.get('fl-cache').click(); h.chooseImage(pkg); await drain();
+  assert.equal(h.get('fl-plan').disabled,true);
+  assert.equal(h.requests.some(r => r.url==='/api/task-start'),false);
+  h.get('fl-card-scan').click();
+  const read = h.take('/api/task-start');
+  assert.equal(read.payload.removable,true);
+  assert.equal(read.payload.read_system,true);
+  assert.equal(read.payload.inventory_only,true);
+  assert.equal(read.payload.temporary_snapshot,undefined);
+  const fresh = {...loader,target_generation:'fresh'};
+  const sd={kind:'sd',id:'mmc:0',media_id:'a'.repeat(64),sector_size:512,capacity_verified:true,size:8*1024**3};
+  const usb={...sd,kind:'usb',id:'usb:1',media_id:'b'.repeat(64),usb_hint:'1209:7abc/9Ab1'};
+  const inv={removable:true, read_only:true,full_backup:false,board_serial:loader.serial,
+    target_generation:fresh.target_generation,media:chip==='k1'?[sd]:[sd,usb],...change};
+  read.resolve({task:{id:'removable',state:'completed',kind:'flash',request_id:read.payload.request_id,
+    result:{target_generation:fresh.target_generation,storage_inventory:inv},flash:{operation:'storage-inventory',
+    target_id:loader.target_id,request_serial:loader.serial,removable:true,storage_inventory_only:true,write_result:'not-started',storage_inventory:inv}}}); await drain();
+  h.take('/api/flash-events').resolve({events:[]});
+  h.take('/api/flash-discover').resolve({targets:[fresh]}); await drain();
+  h.take('/api/flash-capabilities?target_id=').resolve({...caps,...fresh,removable_media:inv}); await drain();
+  assert.equal(h.get('fl-plan').disabled,true,'never preselect a removable disk');
+  assert.equal(h.get('fl-verify').value,verify,'finding media must preserve the card readback option');
+  return {loader:fresh,sd,usb,pkg};
+}
+
+test('finding SD cards and USB drives preserves an explicit readback selection',async () => {
+  for (const chip of ['k1','k3']) for (const verify of ['if-supported','required']) {
+    const h=harness();
+    const {sd,usb}=await scanCards(h,chip,'production-card',{},verify);
+    h.get(chip==='k1'?'fl-card-mmc-0':'fl-card-usb-1').click();
+    h.get('fl-plan').click();
+    const {payload}=h.take('/api/flash-plan');
+    assert.equal(payload.verify,verify);
+    assert.equal(payload.media_id,chip==='k1'?sd.media_id:usb.media_id);
+  }
+});
+
+test('card readback starts off and never changes saved board write options',async () => {
+  for (const chip of ['k1','k3']) {
+    const key='decklab.flash-options.v1', saved=JSON.stringify({verify:'required',reset_after:true});
+    const storage=new Map([[key,saved]]),h=harness(storage);
+    const {loader,sd,pkg}=await scanCards(h,chip,'boot-card');
+    assert.equal(h.get('fl-verify').value,'none');
+    h.get('fl-verify').value='if-supported';
+    h.get('fl-verify').emit('change');
+    h.get('fl-card-mmc-0').click();
+    assert.equal(h.get('fl-verify').value,'if-supported');
+    h.get('fl-plan').click();
+    const preview=h.take('/api/flash-plan');
+    assert.equal(preview.payload.verify,'if-supported');
+    assert.equal(preview.payload.reset_after,undefined);
+    preview.resolve({plan:{...cardPreview(preview,loader,sd,pkg),verify:'none'}}); await drain();
+    assert.ok(h.get('fl-start').disabled || h.get('flash-dialog').dataset.stage!=='review');
+    h.get('fl-use-board').click();
+    assert.equal(h.get('fl-verify').value,'required');
+    assert.equal(h.get('fl-reset-after').checked,true);
+    h.get('fl-use-production-card').click();
+    assert.equal(h.get('fl-verify').value,'none');
+    assert.equal(storage.get(key),saved);
+    assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
+  }
+});
+
+test('a USB-only BootROM target can make a boot or production card without selecting an installed disk',async () => {
+  for (const chip of ['k1','k3']) for (const mode of ['boot-card','production-card']) {
+    const h=harness(), {loader,sd,usb,pkg}=await scanCards(h,chip,mode);
+    const media=chip==='k1'?sd:usb;
+    if(chip==='k3') assert.match(h.get('fl-card-usb-1').textContent,/1209:7abc.*9Ab1/);
+    h.get('fl-card-'+media.id.replace(':','-')).click();
+    assert.equal(h.get('fl-plan').disabled,false);
+    h.get('fl-plan').click();
+    const preview=h.take('/api/flash-plan');
+    assert.deepEqual(preview.payload,{actor:'web',target_id:loader.target_id,target_generation:loader.target_generation,serial:loader.serial,
+      request_id:preview.payload.request_id,binding_revision:1,artifact_id:pkg.id,mode,media_id:media.media_id,
+      target_storage:media.id,verify:'none'});
+    const plan=cardPreview(preview,loader,media,pkg);
+    preview.resolve({plan}); await drain();
+    assert.ok(h.get('fl-preview').textContent.includes(media.media_id));
+    assert.equal(h.get('fl-preview').textContent.includes('自动覆盖板内系统'), mode==='production-card');
+    if(chip==='k3') assert.match(h.get('fl-preview').textContent,/1209:7abc.*9Ab1/);
+    assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
+    h.get('fl-start').click();
+    const start=h.take('/api/task-start');
+    assert.equal(start.payload.kind,'flash');
+    assert.equal(start.payload.plan_id,plan.id);
+    assert.equal(start.payload.retain_backup,undefined);
+    assert.equal(start.payload.temporary_snapshot,undefined);
+    start.resolve({task:cardCompletion(start,plan)});
+    await drain();
+    assert.match(h.get('fl-results').textContent,/未回读/);
+    assert.doesNotMatch(h.get('fl-results').textContent,/已回读校验|校验通过/);
+    if(chip==='k3') assert.match(h.get('fl-results').textContent,/1209:7abc.*9Ab1/);
+  }
+});
+
+test('a USB preview cannot change the inspected drive label, slot or capacity',async()=>{
+  for(const changed of [{usb_hint:'1209:7abc/0001'},{usb_hint:'1209:7abc/private-device'},{usb_hint:undefined},
+    {id:'usb:2'},{size:16*1024**3}]) {
+    const h=harness(), {loader,usb,pkg}=await scanCards(h,'k3','boot-card');
+    h.get('fl-card-usb-1').click();
+    h.get('fl-plan').click();
+    const preview=h.take('/api/flash-plan');
+    const plan=cardPreview(preview,loader,{...usb,...changed},pkg);
+    preview.resolve({plan}); await drain();
+    assert.ok(h.get('fl-start').disabled || h.get('flash-dialog').dataset.stage!=='review',JSON.stringify(changed));
+    assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
+  }
+});
+
+async function restoreUSBCard(task, loader, request, write, supported=true) {
+  const storage=new Map([['decklab-flash-task:'+loader.target_id,(write?'write/':'')+request]]);
+  const h=harness(storage);
+  // The no-device entry discovers the single target, just like a page reload.
+  h.api.open(null,null,true,'normal');
+  h.take('/api/flash-discover').resolve({targets:[{...loader,supported:true}]}); await drain();
+  const lookup=h.take('/api/task?request_id=');
+  assert.ok(lookup.url.includes(request));
+  lookup.resolve({task});await drain();
+  if(h.requests.some(row=>row.url.startsWith('/api/flash-capabilities'))) {
+    h.take('/api/flash-capabilities').resolve({...capabilities,...loader,supported:true,
+      board_serial:loader.serial,removable_media_supported:supported,removable_media_kinds:['sd','usb'],
+      removable_media:{board_serial:loader.serial,target_generation:loader.target_generation,removable:true,
+        read_only:true,full_backup:false,media:task.result?.plan?.media?[task.result.plan.media]:[]}});
+    await drain();
+  }
+  assert.equal(h.requests.some(row=>row.url==='/api/flash-plan'||row.url==='/api/task-start'),false);
+  return h;
+}
+
+test('no-UART entry resumes a lost card preview only by matching request, target and intent',async()=>{
+  const h=harness(), {loader,sd,pkg}=await scanCards(h,'k3','boot-card');
+  h.get('fl-card-mmc-0').click();h.get('fl-plan').click();
+  const preview=h.take('/api/flash-plan'),plan=cardPreview(preview,loader,sd,pkg);
+  const request=preview.payload.request_id;
+  preview.reject(new Error('lost response'));await drain();
+  const receipt={id:'preview-id',request_id:request,kind:'flash-preview',state:'completed',updated:Date.now()/1000,
+    flash:{request_serial:loader.serial,target_id:loader.target_id,target_generation:loader.target_generation,
+      request_id:request,preview_intent:preview.payload,preview_source:pkg},result:{plan}};
+  const restored=await restoreUSBCard(receipt,loader,request,false);
+  assert.equal(restored.get('fl-start').disabled,false);
+  assert.equal(restored.get('flash-dialog').dataset.purpose,'boot-card');
+  for(const mutation of [
+    r=>{r.request_id='other';},r=>{r.flash.request_id='other';},r=>{r.flash.request_serial='elsewhere';},
+    r=>{r.flash.target_generation='different';},r=>{r.flash.preview_intent.artifact_id='other';},
+    r=>{r.flash.preview_intent.media_id='c'.repeat(64);},r=>{r.flash.preview_intent.target_storage='usb:1';},
+    r=>{r.flash.preview_intent.verify='required';},r=>{r.result.plan.verify='required';},
+    r=>{r.result.plan.target_generation='old';},r=>{r.flash.preview_intent=undefined;}
+  ]) {
+    const wrong=structuredClone(receipt);mutation(wrong);
+    const bad=await restoreUSBCard(wrong,loader,request,false);
+    assert.ok(bad.get('fl-start').disabled || bad.get('flash-dialog').dataset.stage!=='review',mutation.toString());
+  }
+  const legacy=await restoreUSBCard(receipt,loader,request,false,false);
+  assert.ok(legacy.get('fl-start').disabled || legacy.get('flash-dialog').dataset.stage!=='review');
+  restored.get('fl-start').click();
+  const start=restored.take('/api/task-start');
+  assert.equal(start.payload.plan_id,plan.id);
+  const result=cardCompletion(start,plan);
+  start.reject(new Error('lost acknowledgement'));await drain();
+  const write=start.payload.request_id;
+  const complete=await restoreUSBCard(result,loader,write,true);
+  assert.match(complete.get('fl-results').textContent,/未回读/);
+  for(const mutation of [r=>{r.request_id='other';},r=>{r.flash.request_serial='other';},
+    r=>{r.flash.target_generation='different';},r=>{r.result.plan_id='wrong';}]) {
+    const wrong=structuredClone(result);mutation(wrong);
+    const bad=await restoreUSBCard(wrong,loader,write,true);
+    assert.doesNotMatch(bad.get('fl-results').textContent,/已回读校验/);
+  }
+});
+
+test('only boot cards accept plain disk images and card mode cannot mix in a firmware companion', async () => {
+  const h = harness();
+  await scanCards(h, 'k3', 'production-card');
+  const input = h.get('fl-files');
+  assert.equal(!!input.multiple, false);
+  input.files = [{name:'os.zip',size:128}, {name:'os-firmware.zip',size:128}];
+  input.emit('change'); await drain();
+  assert.match(h.get('fl-status').textContent, /制卡.*一份/);
+  assert.ok(!h.requests.some(r => r.url === '/api/artifact-create'));
+  h.get('fl-card-usb-1').click();
+  for (const suffix of ['.img', '.img.gz']) {
+    h.get('fl-cache').click();
+    h.chooseImage({...artifact,id:'disk'+suffix,name:'card'+suffix}); await drain();
+    assert.equal(h.get('fl-plan').disabled,true);
+    assert.match(h.get('fl-status').textContent, /完整镜像包/);
+  }
+  h.get('fl-use-boot-card').click();
+  assert.equal(h.get('fl-plan').disabled,true);
+  h.get('fl-card-mmc-0').click();
+  assert.equal(h.get('fl-plan').disabled,false);
+  h.get('fl-plan').click();
+  const request = h.take('/api/flash-plan').payload;
+  assert.equal(request.mode,'boot-card');
+  assert.equal(request.target_storage,'mmc:0');
+  assert.equal(request.artifact_id,'disk.img.gz');
+  assert.equal(request.firmware_artifact_id,undefined);
+});
+
+async function submitProductionCard(verify='required') {
+  const h=harness(),{loader,usb,pkg}=await scanCards(h,'k3','production-card');
+  h.get('fl-verify').value=verify;
+  h.get('fl-verify').emit('change');
+  h.get('fl-card-usb-1').click();
+  h.get('fl-plan').click();
+  const preview=h.take('/api/flash-plan'),plan=cardPreview(preview,loader,usb,pkg);
+  assert.equal(plan.verify,verify);
+  preview.resolve({plan}); await drain();
+  h.get('fl-start').click();
+  const submit=h.take('/api/task-start');
+  return {h,submit,plan,task:cardCompletion(submit,plan)};
+}
+
+test('lost card acknowledgment only recovers the matching write, never resubmits it',async () => {
+  const {h,submit,task}=await submitProductionCard();
+  submit.reject(new Error('lost receipt'));await drain();
+  for (const mismatch of [{request_serial:'OTHER'}, {target_id:'other'}, {target_generation:'old'},
+      {plan_id:'other'}, ...[{mode:'boot-card'}, {board_serial:'OTHER'}, {target_id:'other'}, {target_generation:'old'},
+      {target_storage:'mmc:0'}, {verify:'skip'}, {verify:'none'}, {verify:'if-supported'}, {total_bytes:1024}, {artifact:{...task.flash.plan.artifact,sha256:'f'.repeat(64)}}]
+        .map(fields=>({plan:{...task.flash.plan,...fields}}))]) {
+    assert.equal(h.get('fl-recover').hidden,false);
+    h.get('fl-recover').click();
+    const check=h.take('/api/task?request_id=');
+    assert.ok(check.url.includes(submit.payload.request_id));
+    check.resolve({task:{...task,flash:{...task.flash,...mismatch}}});await drain();
+    assert.doesNotMatch(h.get('fl-results').textContent,/已回读校验/);
+    assert.match(h.get('fl-status').textContent,/不匹配/);
+  }
+  h.get('fl-recover').click();
+  h.take('/api/task?request_id=').resolve({task});await drain();
+  assert.match(h.get('fl-results').textContent,/已回读校验/);
+  assert.equal(h.requests.some(r=>['/api/task-start','/api/flash-plan'].includes(r.url)),false);
+});
+
+test('card receipts keep write and verification counts separate and reject unexpected readback policies',async () => {
+  for (const verify of ['none','if-supported','required']) {
+    for (const fault of ['ok','short','wrong-verify','wrong-count','missing-count','legacy']) {
+      const {h,submit,task}=await submitProductionCard(verify);
+      const result=task.result;
+      if (fault==='short') result.media_result.written_bytes=1;
+      if (fault==='wrong-verify') result.verify_result=verify==='none'?'verified':'not-requested';
+      if (fault==='wrong-count') result.verified_bytes=verify==='none'?512:0;
+      if (fault==='missing-count') delete result.media_result.verified_bytes;
+      if (fault==='legacy') delete result.media_result.written_bytes;
+      submit.resolve({task});await drain();
+      const display=h.get('fl-results').textContent;
+      if (fault==='ok' || fault==='legacy' && verify!=='none') assert.match(display,verify==='none'?/未回读/:/已回读校验/);
+      else assert.match(display,/制卡结果待核实/);
+    }
+  }
+});
+
+test('card completion needs the reviewed medium, board, source, byte count and required readback',async () => {
+  for (const fault of [{board_serial:'OTHER'}, {target_generation:'old'}, {mode:'boot-card'}, {artifact_sha256:'0'.repeat(64)},
+    {verified_bytes:1024}, {media:{}}, null, 'skip', 'short', 'reset']) {
+    const {h,submit,task}=await submitProductionCard(),result=task.result;
+    if (!fault) delete result.media_result;
+    else if (fault==='skip') result.verify_result='skipped';
+    else if (fault==='short') result.written_bytes=1;
+    else if (fault==='reset') result.boot_result='completed';
+    else Object.assign(result.media_result,fault);
+    submit.resolve({task});await drain();
+    assert.doesNotMatch(h.get('fl-results').textContent,/已回读校验|校验通过/);
+    assert.match(h.get('fl-results').textContent,/制卡结果待核实/);
+    assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
+  }
+});
+
+test('an old executor, a stale inventory and a mismatched card never enable a write',async () => {
+  const old=harness();
+  await openCardTarget(old,'k3',false);
+  for (const bad of [{target_generation:'old'}, {board_serial:'other'}, {media:[]}, {full_backup:true}]) {
+    const h=harness();
+    await scanCards(h,'k3','boot-card',bad);
+    assert.equal(h.get('fl-plan').disabled,true);
+    assert.doesNotMatch(h.get('fl-purpose').textContent,/mmc:0/);
+  }
+  const h=harness();
+  const {loader,sd,usb}=await scanCards(h,'k3','production-card');
+  h.get('fl-card-mmc-0').click();
+  h.get('fl-plan').click();
+  const preview=h.take('/api/flash-plan');
+  preview.resolve({plan:{...preview.payload,id:'changed',board_serial:loader.serial,media:usb,
+    physical_storage:sd.id,ready:true,write_layout:true,writes:[{storage:sd.id,size:512}]}});
+  await drain();
+  assert.match(h.get('fl-status').textContent,/介质/);
+  assert.ok(h.get('fl-start').hidden || h.get('fl-start').disabled);
+  assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
+});
+
 test('full package is directly previewed without opening or submitting storage backup', async () => {
   const h=harness(),pkg={id:'full-firmware',name:'Firmware.tar.gz',size:1024};
   h.api.open({target_id:'direct-full',target_generation:'direct-generation'});
@@ -2188,7 +2536,7 @@ test('hotplug follows the selected USB connection without switching boards or di
   await tick([two, {...one, usb_link_speed:5, usb:{port_path:[2, 4]}}]);
   assert.equal(h.get('fl-device'), picker);
   assert.equal(picker.children.find(node => node.value === 'one'), option);
-  assert.match(option.textContent, /USB 端口 2\.4.*10 Gb\/s/);
+  assert.match(option.textContent, /^USB 端口 2\.4.*10 Gb\/s/);
   assert.match(h.get('fl-board').textContent, /USB 端口 2\.4/);
   assert.match(h.get('fl-usb-speed').textContent, /10 Gb\/s/);
   assert.equal(h.get('fl-usb-fast').hidden, false);

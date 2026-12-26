@@ -1,3 +1,4 @@
+import {cardLabel, cardMode, cardName, cardWarning} from './media';
 import {DeckLabFlashStorageLayout} from './storage-layout';
 
 /* Review the proposed writes and erase ranges against observed media. */
@@ -227,6 +228,22 @@ export const {mountReview} = (function (global: Window) {
       notes.map(note => h('small', {key:note}, note)));
   }
   function PlanReview({value, context, format}: {value: FlashPlan; context: ReviewContext; format: Bytes}) {
+    if (cardMode(value.mode) && value.media) {
+      const m = value.media;
+      return h(Fragment, null,
+        h('h4', {class:'fl-card-summary'}, cardLabel(value.mode) + ' · ' + cardName(m) + ' · ' + format(m.size)),
+        h('p', null, '板号 ', h('span', unlocalized, value.board_serial + '  ·  ' + m.id + '  ·  ' + m.media_id.slice(-8))),
+        h('p', {class:'fl-risk-summary'}, '将覆盖该介质的分区表和数据。不会写入板内存储或自动重启。'),
+        h('p', {class:'fl-hint'}, value.verify === 'none' ? '写入后不回读校验。' : '写入后完整回读校验。'),
+        h('p', {class:value.mode === 'production-card' ? 'fl-card-warning' : 'fl-hint'}, cardWarning(value.mode, m)),
+        h('p', {class:'fl-card-image'}, h('span', unlocalized, value.artifact?.name || ''),
+          h('span', null, '写入量', ' ', format(value.total_bytes || 0))),
+        h('details', {class:'fl-details'}, h('summary', null, '写入范围与校验摘要'),
+          h('p', unlocalized, m.media_id),
+          value.writes?.map((item, index) => h('p', {...unlocalized, key:index},
+            item.partition + ' · ' + item.offset + ' + ' + format(item.write_size || item.size || 0)
+            + ' · SHA-256 ' + item.write_sha256))));
+    }
     const scope = writeScope(value, context, format);
     const sources: Record<string, string> = {builtin:'DeckLab 内置', image:'镜像自带'};
     const source = sources[value.loader_source || ''];

@@ -310,10 +310,16 @@ func TestVisualNativeMCPSavePreflight(t *testing.T) {
 }
 
 func TestInitialUserNativeSubmission(t *testing.T) {
+	sActor := func(tc string) string {
+		if tc == "maintenance" {
+			return "decklab-mcp"
+		}
+		return "web"
+	}
 	const boot = "00000000-1111-2222-3333-444444444444"
 	rid, rev := strings.Repeat("a", 32), strings.Repeat("b", 64)
 	args := Object{"device": serial, "connection_id": generation, "run_id": rid, "revision": rev, "boot_id": boot, "login_account_revision": rev, "stage": "initial-user", "desktop_transport": "usb"}
-	for _, tc := range []string{"lost", "reboot", "connection", "rejected", "lease", "extra", "without-usb", "legacy", "missing-boot"} {
+	for _, tc := range []string{"lost", "reboot", "connection", "rejected", "lease", "extra", "without-usb", "maintenance", "ordinary", "missing-boot"} {
 		t.Run(tc, func(t *testing.T) {
 			var posts, gets atomic.Int32
 			s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
@@ -329,7 +335,7 @@ func TestInitialUserNativeSubmission(t *testing.T) {
 				}
 				if r.Method == "POST" {
 					var d Object
-					if json.NewDecoder(r.Body).Decode(&d) != nil || len(d) != 10 || d["key"] != "demo" || d["serial"] != serial || d["actor"] != "web" {
+					if json.NewDecoder(r.Body).Decode(&d) != nil || len(d) != 10 || d["key"] != "demo" || d["serial"] != serial || d["actor"] != sActor(tc) {
 						t.Error("wrong initial request")
 					}
 					for k, v := range args {
@@ -374,14 +380,17 @@ func TestInitialUserNativeSubmission(t *testing.T) {
 				input["case_id"] = "GUI-25"
 			case "without-usb":
 				delete(input, "desktop_transport")
-			case "legacy":
+			case "ordinary":
 				s.actor = "decklab-mcp"
+			case "maintenance":
+				s.actor = sActor(tc)
 				s.CaseMaintainer = true
+				wantPosts, wantGets = 1, 1
 			case "missing-boot":
 				delete(input, "boot_id")
 			}
 			result, e := s.Visual(t.Context(), "start_visual_case_run", input)
-			if (e == nil) != (tc == "lost") || e == nil && result["run_id"] != rid || posts.Load() != wantPosts || gets.Load() != wantGets {
+			if (e == nil) != (tc == "lost" || tc == "maintenance") || e == nil && result["run_id"] != rid || posts.Load() != wantPosts || gets.Load() != wantGets {
 				t.Fatalf("submission err=%v posts=%d reads=%d", e, posts.Load(), gets.Load())
 			}
 		})

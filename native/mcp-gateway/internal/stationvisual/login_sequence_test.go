@@ -117,6 +117,8 @@ func (b *testDesktop) request(ctx context.Context, path string, data Object, pos
 	task := obj(out, "task")
 	receipt := obj(obj(task, "result"), "adb_receipt")
 	switch {
+	case strings.Contains(cmd, testImageState):
+		receipt["stdout"] = setupBoot + "\nb false\n"
 	case strings.Contains(cmd, stationcases.ReadCaseEnvironment):
 		receipt["stdout"] = "debian\ngnome\nSpacemit K3\npresent\n"
 	case strings.Contains(cmd, "ListCachedUsers"):
@@ -166,9 +168,16 @@ func (b *testDesktop) request(ctx context.Context, path string, data Object, pos
 				s = strings.ReplaceAll(s, "Remote=yes", "Remote=no")
 			}
 		}
+		if b.secret == TestUser {
+			s = strings.ReplaceAll(s, "Name=demo", "Name="+TestUser)
+		}
 		receipt["stdout"] = s
 	case strings.Contains(cmd, "--after-cursor"):
-		receipt["stdout"] = `{"__CURSOR":"c2","MESSAGE":"pam_unix(gdm-password:auth): authentication failure user=demo"}`
+		username := "demo"
+		if b.secret == TestUser {
+			username = TestUser
+		}
+		receipt["stdout"] = fmt.Sprintf(`{"__CURSOR":"c2","MESSAGE":"pam_unix(gdm-password:auth): authentication failure user=%s"}`, username)
 	case strings.Contains(cmd, "SYSLOG_IDENTIFIER"):
 		receipt["stdout"] = `{"__CURSOR":"c1"}`
 	case strings.Contains(cmd, "IsInhibited"):
@@ -292,6 +301,15 @@ func TestPlanSessionHandoff(t *testing.T) {
 		{"initial-close-replaced", "L", "interrupted", 0, 1},
 		{"initial-close-read-failed", "L", "interrupted", 0, 1},
 		{"initial-desktop-suite", strings.Repeat("D", 14), "completed", 13, 1},
+		{"initial-auto-desktop", strings.Repeat("D", 14), "completed", 13, 1},
+		{"initial-auto-single", "D", "completed", 0, 1},
+		{"initial-auto-login", "RLUO", "completed", 0, 3},
+		{"initial-auto-fail", "DD", "failed", 0, 1},
+		{"initial-auto-inconclusive", "D", "failed", 0, 1},
+		{"initial-auto-uncertain-input", "D", "interrupted", 0, 0},
+		{"initial-auto-legacy", "D", "blocked", 0, 0},
+		{"initial-auto-old-catalogue", "D", "blocked", 0, 0},
+		{"initial-auto-unconfirmed", "DD", "interrupted", 1, 1},
 		{"initial-starting", "D", "completed", 0, 1},
 		{"initial-inhibited", "L", "failed", 0, 0},
 		{"initial-malformed", "L", "failed", 0, 0},
@@ -382,17 +400,25 @@ func TestPlanSessionHandoff(t *testing.T) {
 					"runnable": true, "desktop_access": "allowed", "desktop_usb_available": true, "visual_sha256": hash}}
 				plan.Steps = append(plan.Steps, stationapi.CaseStep{Kind: "visual", CaseID: fmt.Sprintf("TX-%d", id), CaseCode: code, Stage: stage, VisualSHA: hash, Catalog: str(cat, "revision"), DesktopTransport: "usb"})
 			}
-			var firstID string
+			var firstID, autoID string
 			if strings.HasPrefix(tc.name, "initial-") {
 				cat["initial_user_supported"] = tc.name != "initial-old"
 				firstID = uid()
 				f := simulate(t)
-				f.secret = b.secret
+				account = TestAccount("example-board")
+				f.secret, b.secret = TestUser, TestUser
 				runInitialFixture(t, s, f, Object{"run_id": firstID, "stage": "initial-user",
 					"connection_id": "current", "revision": cat["revision"], "login_account_revision": account["revision"],
 					"desktop_transport": "usb", "boot_id": setupBoot}, "")
-				for i := range plan.Steps {
-					plan.Steps[i].InitialUserRunID = firstID
+				if strings.HasPrefix(tc.name, "initial-auto-") {
+					autoID, firstID = firstID, ""
+					if tc.name != "initial-auto-old-catalogue" {
+						cat["test_user"] = TestUser
+					}
+				} else {
+					for i := range plan.Steps {
+						plan.Steps[i].InitialUserRunID = firstID
+					}
 				}
 			}
 			board := stationapi.Attachment{Key: "demo", Serial: "example-board", Connection: "current"}
@@ -415,6 +441,9 @@ func TestPlanSessionHandoff(t *testing.T) {
 					send(cat)
 				case "/api/visual-login-account":
 					out := Object{"revision": account["revision"], "can_start_login": tc.name != "denied"}
+					if autoID != "" && tc.name != "initial-auto-legacy" {
+						out["source"], out["username"], out["password_saved"] = "titanx", TestUser, true
+					}
 					if firstID != "" {
 						if r.URL.Query().Get("initial_user_run_id") != firstID {
 							t.Fatal("missing origin")
@@ -456,6 +485,15 @@ func TestPlanSessionHandoff(t *testing.T) {
 							if e := captureLocalCheck(ctx, d, chats, turn, req["case_id"] == local[2]["id"] && tc.name != "missing-input"); e != nil {
 								return nil, e
 							}
+							switch tc.name {
+							case "initial-auto-fail":
+								return Object{"verdict": "FAIL", "answer": "模拟断言失败"}, nil
+							case "initial-auto-inconclusive":
+								return Object{"verdict": "INCONCLUSIVE", "answer": "模拟证据不足"}, nil
+							case "initial-auto-uncertain-input":
+								d.InputUnconfirmed = true
+								return Object{"verdict": "INCONCLUSIVE", "answer": "模拟输入回执丢失"}, nil
+							}
 							return Object{"verdict": "PASS", "answer": "已核实桌面"}, nil
 						}}, nil
 					}
@@ -477,6 +515,9 @@ func TestPlanSessionHandoff(t *testing.T) {
 					}
 					if tc.name == "initial-return" {
 						obj(run, "released_lease")["generation"] = posts
+					}
+					if tc.name == "initial-auto-unconfirmed" {
+						delete(run, "initial_user_desktop_exit")
 					}
 					if tc.name == "disagree" {
 						run["session_handoff_confirmed"] = false
@@ -535,13 +576,24 @@ func TestPlanSessionHandoff(t *testing.T) {
 					t.Fatal("an uncertain close or empty check must not permit continuation")
 				}
 			}
-			if tc.name == "initial-starting" && b.readiness != 2 || firstID == "" && b.readiness != 0 {
+			if tc.name == "initial-starting" && b.readiness != 2 || firstID == "" && autoID == "" && b.readiness != 0 {
 				t.Fatal("unexpected number of readiness checks", b.readiness)
 			}
 			if b.readiness != 0 && b.logouts == 0 {
 				if len(runs) != 1 || stationcases.VerifiedInitialExit(obj(runs[0], "initial_user_desktop_exit")) {
 					t.Fatal("cannot confirm logout without a safe handoff")
 				}
+			}
+			if tc.name == "initial-auto-fail" || tc.name == "initial-auto-inconclusive" {
+				want := strings.ToUpper(strings.TrimPrefix(tc.name, "initial-auto-"))
+				if posts != 1 || runs[0]["team_verdict"] != want || runs[0]["session_handoff_confirmed"] == true ||
+					!stationcases.VerifiedInitialExit(obj(runs[0], "initial_user_desktop_exit")) || runs[0]["lease_released"] != true {
+					t.Fatal("failure must end the disposable session and preserve the original verdict")
+				}
+			}
+			if tc.name == "initial-auto-uncertain-input" && (posts != 1 || runs[0]["lease_released"] == true ||
+				stationcases.VerifiedInitialExit(obj(runs[0], "initial_user_desktop_exit"))) {
+				t.Fatal("unknown input cannot trigger a logout or release")
 			}
 			if tc.name == "missing-input" {
 				if posts != 2 || len(runs) != 2 || rows(runs[1]["results"])[1]["verdict"] != "INCONCLUSIVE" || runs[1]["session_handoff_confirmed"] != false || runs[1]["desktop_cleanup_confirmed"] != true || runs[1]["lease_released"] != true {
@@ -561,10 +613,11 @@ func TestPlanSessionHandoff(t *testing.T) {
 				if err != nil || saved["run_id"] != r["run_id"] || saved["plan_task_id"] != r["plan_task_id"] ||
 					integer(saved["plan_step"]) != i+1 || str(saved, "initial_user_run_id") != firstID ||
 					integer(obj(saved, "lease")["generation"]) != i+2 ||
-					firstID != "" && !stationcases.MatchingVisualRelease("example-board", obj(saved, "lease"), obj(saved, "released_lease")) ||
+					(firstID != "" || autoID != "") && !stationcases.MatchingVisualRelease("example-board", obj(saved, "lease"), obj(saved, "released_lease")) ||
+					str(obj(saved, "test_setup"), "run_id") != autoID ||
 					i > 0 && obj(saved, "lease")["id"] == obj(runs[i-1], "lease")["id"] ||
 					has(saved, "previous_run_id") != (i > 0) || i > 0 && saved["previous_run_id"] != runs[i-1]["run_id"] ||
-					has(saved, "initial_user_desktop_exit") != (firstID != "" && i == len(runs)-1) ||
+					has(saved, "initial_user_desktop_exit") != ((firstID != "" || autoID != "") && i == len(runs)-1) ||
 					!maps.Equal(obj(saved, "initial_user_desktop_exit"), obj(r, "initial_user_desktop_exit")) {
 					t.Fatal("incomplete archived handoff", i, err)
 				}
@@ -574,7 +627,7 @@ func TestPlanSessionHandoff(t *testing.T) {
 						t.Fatal("incorrect initial user binding")
 					}
 				}
-				wantExit := firstID != "" && i == len(runs)-1
+				wantExit := (firstID != "" || autoID != "") && i == len(runs)-1
 				if has(r, "initial_user_desktop_exit") != wantExit || wantExit != stationcases.VerifiedInitialExit(obj(r, "initial_user_desktop_exit")) {
 					t.Fatal("wrong terminal cleanup")
 				}

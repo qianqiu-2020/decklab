@@ -5,7 +5,7 @@ import type {FlashWorkspaceFlow} from './workspace';
 
 /* Native file and text inputs keep their drafts while the workspace polls tasks and USB. */
 export interface FlashImageInputView {
-  flow: FlashWorkspaceFlow; source?: string; sourceLocked: boolean; directoryLocked: boolean; directoryHidden?: boolean; uploading: boolean;
+  flow: FlashWorkspaceFlow; cardMode?: FlashCardMode; source?: string; sourceLocked: boolean; directoryLocked: boolean; directoryHidden?: boolean; uploading: boolean;
   retry: boolean; downloading: boolean; cancelPending: boolean; clearable: boolean; clearLocked: boolean;
   verifyLocked: boolean; resetLocked: boolean; requiredSupported: boolean; verifyTitle: string;
   artifactLocked: boolean; workspaceVisible: boolean; workspaceLocked: boolean;
@@ -49,7 +49,7 @@ export const {mountImageInputs} = (function (browser: Window) {
     const locked = view.sourceLocked, upload = tr('上传镜像文件');
     return h(Fragment, null,
       h('button', {id:'fl-local', type:'button', disabled:locked, onClick:() => { if (!locked) options.byId('fl-files').click(); }}, upload),
-      h('input', {id:'fl-files', type:'file', multiple:view.flow === 'normal', accept:view.flow === 'ram' ? '.tar.gz,.tgz,.tar,.zip' : '',
+      h('input', {id:'fl-files', type:'file', multiple:view.flow === 'normal' && !view.cardMode, accept:view.flow === 'ram' ? '.tar.gz,.tgz,.tar,.zip' : '',
         hidden:true, disabled:locked, 'aria-label':upload, onChange:(e: Event) => { if (!locked) options.upload(e.currentTarget as HTMLInputElement); }}),
       h('button', {id:'fl-store', type:'button', disabled:locked, onClick:() => { if (!locked) options.store(false); }}, tr('镜像商店')),
       h('button', {id:'fl-cache', type:'button', disabled:locked, onClick:() => { if (!locked) options.store(true); }}, tr('已下载')),
@@ -112,7 +112,7 @@ export const {mountImageInputs} = (function (browser: Window) {
           if (!view.verifyLocked) changeVerify(event.currentTarget.value);
         }},
       (Object.keys(verifyChoices) as Verify[]).map(value => h('option', {key:value, value, disabled:value === 'required' && !view.requiredSupported}, tr(verifyChoices[value]))))),
-      h('label', null, h('input', {id:'fl-reset-after', type:'checkbox', checked:resetAfter, disabled:view.resetLocked,
+      h('label', {hidden:!!view.cardMode}, h('input', {id:'fl-reset-after', type:'checkbox', checked:resetAfter, disabled:view.resetLocked,
         onChange:event => { if (!view.resetLocked) changeReset(event.currentTarget.checked); }}), tr('刷完自动复位')));
   }
   const writeModes = {full:'整包刷写', partitions:'指定分区'};
@@ -208,7 +208,13 @@ export const {mountImageInputs} = (function (browser: Window) {
     }
     function changeVerify(value: string) {
       if (!verifySupported(value)) return;
-      verify = defaults.verify = value;
+      verify = value;
+      // Card previews are independent of the saved board flash preferences.
+      if (view.cardMode) {
+        options.writeOption(true);
+        return;
+      }
+      defaults.verify = value;
       saveWriteDefaults(true);
     }
     function changeReset(value: boolean) {

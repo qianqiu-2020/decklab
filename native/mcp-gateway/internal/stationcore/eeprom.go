@@ -176,7 +176,11 @@ func (s *Station) startEEPROM(r request) (int, object, error) {
 }
 
 func (s *Station) beginEEPROM(ctx context.Context, row flashRow, q stationtask.FlashPrepare) (*eepromAttempt, error) {
-	if s.config.Flash == nil || !s.flashFeatures(ctx)["eeprom_identity"] {
+	features := s.flashFeatures(ctx)
+	// Read-only executors can identify an explicitly selected download port.
+	// A read capability must never enable writes or change slot pairing.
+	directRead := q.EEPROMOperation == "eeprom-read" && q.ParentTaskID == "" && features["eeprom_identity_read"]
+	if s.config.Flash == nil || !features["eeprom_identity"] && !directRead {
 		return nil, problem(409, "请安装支持板载身份维护的刷机执行器")
 	}
 	doc, e := usbDoc(row)

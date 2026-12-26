@@ -26,3 +26,9 @@ U-Boot proper uses LOGGING.config with info on the console by default and debug
 available through log level 7.
 The K3 FSBL is built separately from the U-Boot revision recorded in
 k3/SOURCE-OFFER.txt. Its SPL log level is 3 and its size is 460800 bytes.
+Removable media command: patches/deckmedia.c
+Command SHA-256: 4724f2d9001ab5d9d3509fa55f213619a37054f77afb31009b76ab45f12a4209
+Copy to cmd/deckmedia.c in the temporary U-Boot source and append
+obj-y += deckmedia.o
+to cmd/Makefile before building u-boot.bin. This command is not in
+the separate RAM startup loader or the firmware installed on boards.

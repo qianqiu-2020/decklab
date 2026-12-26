@@ -27,6 +27,7 @@ export interface FirstBoards {
   watch:(notify:(snapshot:FirstSnapshot) => void) => () => void;
   current:(port:FirstPort) => boolean;
   open:(key:string) => void;
+  flashUSB:() => void;
   retry:() => void;
 }
 
@@ -133,6 +134,10 @@ export function FirstBoard({state, actions}:{state:WiringState; actions:WiringAc
         h('button', {type:'button', onClick:actions.guideRefreshConsole}, '刷新设备列表')),
     ports.length > 0 && h(PortList, {ports, state, actions}),
     warnings.length > 0 && h(AdapterWarnings, {rows:warnings}),
+    ready && h('div', {className:'first-usb-flash'},
+      h('span', null, '板卡已进下载模式？只接刷机线就能刷写或制卡。'),
+      h('button', {id:'b-first-usb-flash', type:'button', className:available.length ? '' : 'pri', 'aria-haspopup':'dialog',
+        disabled:!canOpenPort(state), onClick:actions.guideOpenFlash}, '仅接 USB 刷机')),
     ready && h(Help, {connected:!!available.length}),
     ready && !ports.length && !warnings.length && h(DemoHelp, null));
 }

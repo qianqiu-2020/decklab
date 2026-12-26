@@ -238,6 +238,9 @@ func (x *ext) children(n node) []node {
 		}
 		b = b[length:]
 	}
+	if len(b) > 0 {
+		x.fs.incompleteDirectory = true
+	}
 	x.dirs[n.number] = rows
 	return rows
 }

@@ -1,3 +1,4 @@
+import {cardLabel, cardMode, cardName, cardWarning, unconfirmedCardTask} from './media';
 /* Flash task records and protocol history for all three flashing workflows. */
 import {sshRestoreText} from '../../tasks/ssh-restore';
 
@@ -205,12 +206,22 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
       ['EC 更新', result.ec_result || details.ec_result], ['写入结果', result.write_result || details.write_result],
       ['校验结果', result.verify_result || details.verify_result], ['启动结果', result.boot_result || details.boot_result],
     ];
+    if (unconfirmedCardTask(task)) return h(Fragment, null, h('dt', null, '制卡结果待核实'),
+      h('dd', {'data-result':'unconfirmed'}, '请在刷机记录中核对原任务和介质，确认前请勿使用。'));
+    const card = task.state === 'completed' && task.kind === 'flash' ? result.media_result : undefined;
     const written = result.media_written || details.media_written || {};
     const components = result.component_results || details.component_results;
     const part = (title:string, item?:FlashComponentReceipt) => item && h(Fragment,null,
       h('dt',null,title), h('dd',{'data-result':item.write_result},reportedOutcome(item.write_result),
         item.verify_result && ' · '+reportedOutcome(item.verify_result)));
     return h(Fragment, null,
+      card?.media && cardMode(card.mode) ? h(Fragment, null,
+        h('dt', null, cardLabel(card.mode)), h('dd', null, cardName(card.media) + ' · ' + format(card.media.size),
+          h('span', {'data-i18n-ignore':''}, ' · ' + card.media.id + ' · ' + card.media.media_id.slice(-8))),
+        h('dt', null, '写入量'), h('dd', null, format(result.written_bytes ?? 0)),
+        h('dt', null, '回读校验'), h('dd', null, result.verify_result === 'not-requested' ? '未回读' :
+          h(Fragment, null, '已回读校验', ' · ', format(card.verified_bytes))),
+        h('dt', null, '启动提示'), h('dd', null, cardWarning(card.mode, card.media))) : null,
       result.layout_source === 'builtin' ? h(Fragment, null, h('dt', null, '分区表来源'), h('dd', null, 'DeckLab 内置分区表')) : null,
       task.kind === 'ram-boot' && result.handoff === 'acknowledged' ? h(Fragment, null,
         h('dt', null, '内存启动'), h('dd', null, '临时加载器已确认启动命令，请在串口确认系统和根文件系统。')) : null,

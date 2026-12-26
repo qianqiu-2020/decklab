@@ -1,3 +1,4 @@
+import {matchesCardRequest} from './media';
 import {confirmAttempt} from '../../tasks/recovery';
 import type {FlashRecoveryBinding} from './workspace';
 
@@ -11,7 +12,7 @@ export const {createTaskObservation} = (function (browser: Window) {
   type Task = FlashTaskReceipt;
   interface Event {event?: string; partition?: string; usb_link_speed?: number}
   interface EventPage {events?: Event[]; next_after?: number; has_more?: boolean; truncated_before?: boolean}
-  interface View {board: Board | null; task: Task | null; preview: Task | null; sequence: number; busy: boolean;
+  interface View {board: Board | null; plan?: FlashPlanReceipt | null; task: Task | null; preview: Task | null; sequence: number; busy: boolean;
     flow: Flow; open: boolean; hasCapabilities: boolean; requestId: string}
   interface Options {
     view(): View;
@@ -223,7 +224,8 @@ export const {createTaskObservation} = (function (browser: Window) {
         const {task} = await options.request<{task?: Task}>('/api/task?request_id=' + encodeURIComponent(requestId) + options.query(board));
         if (!current()) return;
         const echoed = [task?.request_id, task?.flash?.request_id].filter(Boolean);
-        if (!task?.id || task.kind !== 'flash' || !echoed.length || echoed.some(value => value !== requestId))
+        if (!task?.id || task.kind !== 'flash' || !echoed.length || echoed.some(value => value !== requestId)
+            || !matchesCardRequest(task, options.view().plan, requestId))
           throw new Error(options.translate('任务响应与请求不匹配'));
         options.adoptOriginal();
         observe(task, board, sequence);

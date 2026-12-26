@@ -86,7 +86,7 @@ func (f *simulation) request(ctx context.Context, path string, d Object, post bo
 		return Object{"task": Object{"state": "completed", "request_id": d["request_id"], "kind": "desktop-input", "id": uid(), "outcome": "acknowledged"}}, nil
 	case "/api/task-start":
 		command := str(d, "command")
-		if d["kind"] != "adb-command" || strings.Contains(command, f.secret) {
+		if d["kind"] != "adb-command" || f.secret != TestUser && strings.Contains(command, f.secret) {
 			return nil, problem(409, "unexpected operation")
 		}
 		session := "Id=g1\nClass=greeter\nType=wayland\nActive=yes\nRemote=yes\n"
@@ -264,12 +264,13 @@ func TestVisualNativeDeterministicLogin(t *testing.T) {
 	s := fixture(t, Object{"id": "LOGIN", "title": "登录桌面", "steps": "登录", "assertion": "GNOME 桌面可用", "desktop": "interact", "session": "login", "login_action": "sign-in"})
 	f := simulate(t)
 	board := testBoard()
-	if _, e := s.Account(str(board, "serial"), true, Object{"action": "save", "username": "demo", "password": f.secret}); e != nil {
-		t.Fatal(e)
+	account, err := s.Account(str(board, "serial"), true, Object{"action": "save", "username": "demo", "password": f.secret})
+	if err != nil {
+		t.Fatal(err)
 	}
 	catalog, _ := s.Catalogue()
 	id := uid()
-	request := Object{"revision": catalog["revision"], "run_id": id, "stage": "login"}
+	request := Object{"revision": catalog["revision"], "run_id": id, "stage": "login", "login_account_revision": account["revision"]}
 	_, e := s.Start(request, "web", board, true, f.bind, nil)
 	wantStatus(t, e, 403)
 	if _, e = s.Start(request, "web", board, false, f.bind, nil); e != nil {

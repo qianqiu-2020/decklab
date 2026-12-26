@@ -148,6 +148,9 @@ func payloadKey(d Document) [3]string {
 // payload. true with an empty family invalidates an older system hint.
 // Firmware and unrelated partition writes leave it untouched.
 func WrittenSystem(record Document) (string, bool) {
+	if CardMode(str(sub(record, "intent"), "mode")) || sub(record, "executor_plan")["image_type"] == "card" {
+		return "", false
+	}
 	writes, _ := sub(record, "executor_plan")["writes"].([]any)
 	selected := make(map[[3]string]bool)
 	replaced := false

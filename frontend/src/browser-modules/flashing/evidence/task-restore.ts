@@ -1,3 +1,4 @@
+import {cardOrigin, isCardTask, matchesCardRequest} from './media';
 import {k1VerifiedDisk} from './storage-inventory';
 
 /* Restore observation and confirmation from the original flash task receipts. */
@@ -104,17 +105,21 @@ export const {createTaskRestore, createRecoveryNavigation} = (function (browser:
           '/api/task?request_id=' + encodeURIComponent(requestId) + options.query(target));
         if (!options.current(target, sequence)) return true;
         const task = reply.task;
-        if (!task) throw new Error(options.translate('任务响应与请求不匹配'));
+        const card = !!task && isCardTask(task);
+        if (!task || card && (!cardOrigin(task, target, requestId)
+            || (awaitingReceipt ? task.kind !== 'flash' || !matchesCardRequest(task, task.flash?.plan, requestId)
+              : task.kind !== 'flash-preview')))
+          throw new Error(options.translate('任务响应与请求不匹配'));
         if (streamPreparation(task) && (retainedTask(task) || preparedStream(task, target))) {
           options.observe(task, target, sequence);
           return true;
         }
-        if ((!fresh || retainedTask(task)) && task.kind === 'flash-preview'
+        if ((!fresh || card || retainedTask(task)) && task.kind === 'flash-preview'
             && (running(task) || task.updated !== undefined && Date.now() / 1000 - task.updated < 600)) {
           await options.resumePreview(task, target, sequence, requestId);
           return true;
         }
-        if ((retainedTask(task) || !fresh && awaitingReceipt) && dispatchedKinds.includes(task.kind)) {
+        if ((retainedTask(task) || (!fresh || card) && awaitingReceipt) && dispatchedKinds.includes(task.kind)) {
           options.observe(task, target, sequence);
           return true;
         }
@@ -154,7 +159,7 @@ export const {createTaskRestore, createRecoveryNavigation} = (function (browser:
           return true;
         }
         // A failed refresh on the same attachment supersedes its older snapshot.
-        const receipt = tasks.find(task => task.flash?.operation === 'storage-inventory'
+        const receipt = tasks.find(task => task.flash?.operation === 'storage-inventory' && !task.flash.removable && !task.flash.storage_inventory?.removable
           && task.flash.target_id === target.target_id && task.result?.target_generation === target.target_generation);
         if (receipt?.state === 'completed' && Array.isArray(receipt.flash?.storage_inventory?.storages))
           target.fastInventoryReceipt = receipt;

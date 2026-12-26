@@ -1,3 +1,5 @@
+import {cardMode, cardOrigin, isCardTask, matchesCardPlan, selectedMedium} from './media';
+
 /* Validate the write scope and bind prepared previews to the verified USB loader. */
 export const {planPreview} = (function (browser: Window) {
   type Draft = FlashDraftReceipt;
@@ -20,7 +22,7 @@ export const {planPreview} = (function (browser: Window) {
   }
   type Capabilities = FlashCapabilities;
   type CapabilitiesReply = FlashTargetProbe;
-  type Review = {action: 'request'; mode: string; preparing: boolean} | {action: 'resume'; mode?: string};
+  type Review = {action: 'request'; mode: string; verify?: string; preparing: boolean} | {action: 'resume'; mode?: string};
   const changed = '原 USB 刷机连接已变化，请重新检测设备并提交刷机。';
 
   function createPreviewRequest(client: Client, selected: Target, query: string, requestId: string | undefined,
@@ -96,6 +98,10 @@ export const {planPreview} = (function (browser: Window) {
       throw new Error('刷机准备计划包含存储写入，不能执行。');
     const id = value.id || value.plan_id || result.plan_id;
     const mode = review.mode || value.mode;
+    if (cardMode(mode) || cardMode(value.mode) || value.media || value.media_id) {
+      if (mode !== value.mode || !matchesCardPlan(value, selected, selected.card)
+          || review.action === 'request' && (!selected.card || value.verify !== review.verify)) throw new Error('制卡介质或 USB 连接已变化，请重新查找并预览。');
+    }
     // Older live-inspection plans have an explicit empty partition scope and may omit preparation flags.
     const partitionPreparation = mode === 'partitions' && value.write_layout !== true
       && Array.isArray(value.writes) && value.writes.length === 0;
@@ -213,16 +219,30 @@ export const {planPreview} = (function (browser: Window) {
       }
       const native = details?.bootrom_preview === true;
       const intent = details?.preview_intent || {};
+      const card = isCardTask(task);
+      if (card && (!cardMode(intent.mode) || !cardOrigin(task, selected, original) || native))
+        throw new Error(changed);
       if (continuing || native || details?.preview_intent || details?.preview_source || details?.preview_firmware)
         options.restoreDraft(intent, details?.preview_source, details?.preview_firmware);
-      if (!options.hasCapabilities() && !native) {
+      if (card || !options.hasCapabilities() && !native) {
         const reply = await readCapabilities(selected);
         if (!options.current(selected, sequence)) return;
-        options.useCapabilities(reply.capabilities || reply);
+        const caps = reply.capabilities || reply;
+        if (card) {
+          const live = selectedMedium(selected, caps);
+          if (caps.target_id !== selected.target_id || caps.target_generation !== selected.target_generation
+              || caps.board_serial !== selected.serial || !caps.supported || !selected.card || !live || live.id !== intent.target_storage)
+            throw new Error('制卡介质或 USB 连接已变化，请重新查找并预览。');
+          selected.card.inspected = {...live};
+        }
+        options.useCapabilities(caps);
       }
       const result = await pending.watch(task);
       if (!result || !options.current(selected, sequence)) return;
       if (native && !await adopt(result, pending.receipt(), selected, sequence, original || '')) return;
+      if (card && (result.plan?.artifact_id !== intent.artifact_id || result.plan?.target_storage !== intent.target_storage
+          || result.plan?.media_id !== intent.media_id || result.plan?.mode !== intent.mode || result.plan?.verify !== intent.verify)
+          || !card && cardMode(result.plan?.mode)) throw new Error(changed);
       const plan = show(result, selected, intent.mode);
       if (!native && continuing && options.needsDevicePreparation(plan, intent.mode)) await options.prepareForReview(plan);
     }

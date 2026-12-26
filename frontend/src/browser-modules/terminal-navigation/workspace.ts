@@ -102,7 +102,11 @@ function icon(name: string) {
 
 function FlashLaunchers({discover, open}: {discover: boolean; open(flow: FlashFlow, discover: boolean): void}) {
   const menuId = discover ? 'home-flash-menu' : 'flash-menu';
+  const direct = h('button', {id:discover ? 'b-usb-direct-flash' : 'b-device-usb-flash', type:'button',
+    'aria-haspopup':'dialog', title:'从下载模式设备中选择，无需连接串口', onClick:() => open('normal', true)},
+    icon('device-usb'), '仅接 USB 刷机');
   return h(Fragment, null,
+    discover && direct,
     h('button', {id:discover ? 'b-home-flash-menu' : 'b-device-flash-menu', type:'button', class:'menu-trigger',
       popovertarget:menuId, 'aria-controls':menuId, 'aria-expanded':'false'}, icon('tools'), '刷机与启动'),
     h('div', {id:menuId, class:'action-menu', popover:'auto', 'aria-label':'刷机与启动',
@@ -112,7 +116,7 @@ function FlashLaunchers({discover, open}: {discover: boolean; open(flow: FlashFl
       }}, flashTools.map(tool =>
       h('button', {key:tool.flow, id:discover ? tool.home : tool.board, type:'button',
         onClick:() => open(tool.flow, discover)}, icon(tool.icon),
-        discover && 'homeLabel' in tool ? tool.homeLabel : tool.label))));
+        discover && 'homeLabel' in tool ? tool.homeLabel : tool.label)), !discover && direct));
 }
 
 function DevicePaneButton({collapsed, toggle}: {collapsed: boolean; toggle(): void}) {

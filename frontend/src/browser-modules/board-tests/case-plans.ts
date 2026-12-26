@@ -1,4 +1,5 @@
 import {recentUser,confirmedOrigin} from './initial-user';
+import {testUserNotice} from './visual-login';
 import {icon} from './case-components';
 import {requestID,type Target} from './station-runs';
 import {taskError,type createClient} from '../tasks/client';
@@ -31,7 +32,7 @@ interface Options {
 }
 interface Check {board:Target; preview?:Preview; error?:string}
 type Panel='template'|'add'|'json'|'review'|'policy'|'';
-interface Graphical {id:string; title:string; session:string; camera_test_card?:boolean}
+interface Graphical {id:string; title:string; session:string; login_action?:string; camera_test_card?:boolean}
 interface Catalog extends ReleaseCatalogue {cases:Graphical[]}
 
 function identity({key,serial,connection_id}:Target) {return {key,serial,connection_id};}
@@ -89,9 +90,11 @@ export function createPlans(o:Options) {
   let template:TemplateDraft|undefined,checks:ReleaseCheck[]=[];
   let cases:Case[]=[], visual:Catalog|undefined, images:Image[]=[];
   let origin:{board:Target;id?:string;use:boolean}|undefined;
+  const testSuite=()=>!!visual?.test_user && ['login','desktop','local-desktop'].includes(form.suite);
+  const templateForm=()=>testSuite() ? {...form,usb:true} : form;
   function eligibleOrigin() {
     return origin && selected.length===1 && sameBoard(origin.board,selected[0]) &&
-      (form.check===pinyin.id || form.usb && (form.suite==='login'||form.suite==='desktop')) ? origin : undefined;
+      (form.check===pinyin.id || templateForm().usb && (form.suite==='login'||form.suite==='desktop')) ? origin : undefined;
   }
   const titles=new Map<string,string>();
   const title=(s:Step)=>titles.get(s.case_id || s.artifact_id || '') || stepName(s);
@@ -402,7 +405,7 @@ export function createPlans(o:Options) {
     const gen=++generation,board=selected[0];
     pending=true;message='正在逐项核对编号、项目和内容版本…';paint();
     try {
-      const cat=visual,options=releaseRequest(form,cases,cat),extra=form.check===pinyin.id;
+      const cat=visual,options=releaseRequest(templateForm(),cases,cat),extra=form.check===pinyin.id;
       const result=await request<TemplateResponse>('/api/case-plans',{...identity(board),action:'template',template:options});
       if (gen!==generation || !o.visible('plan')) return;
       const current=()=>selected.length===1 && sameBoard(selected[0],board) && o.boards().some(b=>sameBoard(b,board));
@@ -438,7 +441,7 @@ export function createPlans(o:Options) {
     const ready=visual?.debian_release_template===true && checks.length;
     const choices=checks.filter(c=>c.mode===(form.suite==='smoke'?'titanx':form.suite) &&
       (graphical(form.suite)||form.suite==='smoke'));
-    const group=k1Group(form,visual),setup=group && form.suite==='setup',interactive=group && !setup;
+    const group=k1Group(templateForm(),visual),setup=group && form.suite==='setup',interactive=group && !setup;
     const extra=hasPinyin(form,visual), binding=eligibleOrigin();
     const options=choices.filter(c=>!setup || c.id!=='GUI-01').map(c=>[c.id,c.title+(group?' · 仅限本板项目':'')]);
     if (setup) options.unshift(['setup-all','完整首次设置检查 · 4 项，含交互']);
@@ -459,19 +462,20 @@ export function createPlans(o:Options) {
               form.rounds=Math.min(500,Math.max(1,Math.floor(e.currentTarget.valueAsNumber || 1)));
               e.currentTarget.value=String(form.rounds);
             }})),
-          graphical(form.suite) && form.suite!=='local-desktop' && chooser('桌面通路',[['usb','仅 USB'],['default','沿用桌面设置']],form.usb?'usb':'default',v=>{form.usb=v==='usb';form.check='';},''),
+          graphical(form.suite) && !testSuite() && form.suite!=='local-desktop' && chooser('桌面通路',[['usb','仅 USB'],['default','沿用桌面设置']],form.usb?'usb':'default',v=>{form.usb=v==='usb';form.check='';},''),
           chooser('候选核版 · 板端 ADB',scripts.map(c=>[c.id,c.name+' · v'+c.revision]),form.verify,v=>form.verify=v,'仅核对 Debian 系统标识')),
         binding && h('label',{class:'plan-board'},h('input',{type:'checkbox',checked:binding.use,disabled:pending,
           onChange:()=>{binding.use=!binding.use;paint();}}),
           h('div',null,h('strong',null,'沿用本板刚创建的首用户'),h('small',null,binding.id ?
             '核对同一启动和专用账号，组末正常注销并确认退出。' :
             '上次选择的用户暂时无法核实。请从图形执行记录重新选择，或取消勾选后按普通流程执行。'))),
-        !binding && selected.length===1 && visual?.initial_user_supported && (form.check===pinyin.id ||
+        !binding?.use && visual?.test_user && (testSuite() || form.check===pinyin.id) && h('p',{class:'log-note'},testUserNotice(visual.test_user)),
+        !binding && !visual?.test_user && selected.length===1 && visual?.initial_user_supported && (form.check===pinyin.id ||
           form.usb && ['login','desktop'].includes(form.suite)) && h('p',{class:'log-note'},
           '要沿用首用户，请在本板的图形执行记录中打开建号记录，选择“沿用此用户”。'),
-        form.suite==='local-desktop' && h('p',null,'本机补充检查仅使用 USB 桌面，需要已配置的专用账号。'),
+        form.suite==='local-desktop' && h('p',null,'本机补充检查仅使用 USB 桌面。'),
         setup && h('p',null,'K1 可通过 USB 使用 K3 项目的首屏观察或完整四项。完整检查会操作辅助功能菜单和语言搜索框。'),
-        interactive && h('p',null,'K1 复用 K3 项目时请选择完整检查。需要专用账号和 USB 桌面，开始前请退出已有图形会话。'),
+        interactive && h('p',null,'K1 复用 K3 项目时请选择完整检查。请连接 USB，开始前退出已有图形会话。'),
         extra && form.check===pinyin.id && h('p',null,'系统检查后用专用账号登录，再按原顺序执行 K3 项目的 10 步拼音检查。'),
         !form.verify && h('p',{class:'plan-warn'},'未选核版脚本，无法核对具体候选镜像、固件和包清单。'),
         selected.length!==1 && h('small',null,'请先选择一块已识别板卡。'),
@@ -502,7 +506,11 @@ export function createPlans(o:Options) {
         },available.length ? '选择已保存的用例' : '暂无用例'),
         chooser('DeckLab AI · 远程桌面',(visual?.cases||[]).filter(c=>!c.camera_test_card).map(c=>[c.id,stageName(c.session)+' · '+c.title]),'',id=>{
           const item=visual?.cases.find(c=>c.id===id);
-          if (visual && item) add({kind:'visual',case_id:id,stage:item.session,catalogue_revision:visual.revision},item.title);
+          if (!visual || !item) return;
+          const prepare=item.session==='desktop' && visual.test_user && visual.desktop_usb_supported &&
+            visual.cases.filter(c=>c.session==='login' && c.login_action==='sign-in').length===1;
+          add({kind:'visual',case_id:id,catalogue_revision:visual.revision,stage:prepare?'login-desktop':item.session,
+            ...(prepare && {desktop_transport:'usb' as const})},item.title);
         },visual?.cases?.length ? '选择定义和桌面阶段' : '暂无定义'),
         !composition && chooser('USB 刷写 · 已准备的镜像',images.map(f=>[f.id,f.name]),'',id=>{
           if (id) add({kind:'flash',artifact_id:id,verify:'required'},images.find(f=>f.id===id)?.name);
@@ -537,6 +545,7 @@ export function createPlans(o:Options) {
       h('small',null,'仅在确认命令未发出时重试或换路。命令失败、预期不符或回执不明都会停止此板后续步骤。'));
   }
   function config(i:number,s:Step){
+    const testLogin=!s.initial_user_run_id && (s.stage==='team-login' || s.stage?.endsWith('login-desktop')) && visual?.test_user;
     const group=plan.team_batches?.find(g=>g.includes(i+1));
     const joined=joinPrevious(plan,i+1);
     if (group) return h('section',{class:'plan-step-config'},
@@ -581,9 +590,10 @@ export function createPlans(o:Options) {
           s.stage.replace(/^team-/,''),v=>{
             s.stage=(s.stage?.startsWith('team-') ? 'team-' : '')+v;
             if (!usbDesktopStage(s.stage)) delete s.desktop_transport;
+            else if (visual?.test_user) s.desktop_transport='usb';
             change();
           },''),
-        s.kind==='visual' && usbDesktopStage(s.stage) && chooser('桌面通路',[['usb','仅使用已核实的 USB']],s.desktop_transport||'',v=>{
+        s.kind==='visual' && !testLogin && usbDesktopStage(s.stage) && chooser('桌面通路',[['usb','仅使用已核实的 USB']],s.desktop_transport||'',v=>{
           if (v==='usb') s.desktop_transport=v;
           else delete s.desktop_transport;
           change();
@@ -591,6 +601,7 @@ export function createPlans(o:Options) {
       s.kind==='flash' && h('small',{class:'plan-warn'},'整包写入会覆盖目标磁盘。执行时按原接线进入刷机模式，校对 USB、物理盘与写入范围，完成后复位。'),
       s.kind==='shell' && h('small',null,'每条命令独立执行，请把依赖同一 Shell 环境的操作写在同一条命令里。'),
       s.kind==='visual' && h('small',null,'由 DeckLab AI 在板卡远程桌面执行，阶段为',stageName(s.stage),'。',
+        testLogin ? testUserNotice(testLogin) :
         s.desktop_transport==='usb' && '仅此步骤通过 USB 连接，无法核实时停止，不改保存的设置。'),
       s.kind==='titanx' && h('small',null,'平台保留原调度、通路与结果回传。项目决定计划归属，板卡由左侧选择。'),
       editable(s) && s.kind!=='check' && s.kind!=='shell' && h('strong',null,'以下设置仅用于操作系统检查'),

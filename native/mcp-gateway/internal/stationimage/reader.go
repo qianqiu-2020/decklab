@@ -193,11 +193,12 @@ type node struct {
 	dir          bool
 }
 type filesystem struct {
-	kind, label, uuid string
-	lookup            func(string) (node, bool)
-	children          func(node) []node
-	data              func(node, int64) []byte
-	bad               bool
+	kind, label, uuid   string
+	lookup              func(string) (node, bool)
+	children            func(node) []node
+	data                func(node, int64) []byte
+	bad                 bool
+	incompleteDirectory bool
 }
 
 func (f *filesystem) list(dir string) []node {

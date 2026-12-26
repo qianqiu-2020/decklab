@@ -15,6 +15,8 @@ On the workstation, open the [local setup page](http://127.0.0.1:8898/setup) if 
 
 If setup switches to a verified HTTPS domain, check the address. With one-time filling enabled, click **Sign in and continue** and save the password for that domain if your browser offers to. A browser can store passwords for the local address and the domain separately. Choose **Continue without saving** to skip this step.
 
+**No serial cable?** If the board is in download mode, connect the USB data cable to its flashing port. On Windows, install the USB flashing driver first. In the setup guide or the device list, choose **Flash via USB only**. [Select the USB port and check the board serial](../modules/flashing.md) before flashing or creating media. For media creation, connect the SD card or supported USB drive to the board.
+
 ## Find your port
 
 1. Connect the board’s **UART** or **Debug** port to the workstation, then power the board. A charge-only cable or a flashing port may carry no serial output.

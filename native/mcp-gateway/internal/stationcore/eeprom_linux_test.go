@@ -279,7 +279,7 @@ func (sim *usbReaderFixture) executor(t *testing.T) stationflash.Execute {
 				t.Error("unexpected profile request")
 			}
 			path := text(child(q, "boot_materials", "uboot"), "path")
-			if strings.Contains(path, "usb2") != (sim.family == "k3" && !sim.preferUSB3) {
+			if (filepath.Base(filepath.Dir(path)) == "usb2") != (sim.family == "k3" && !sim.preferUSB3) {
 				t.Error("unexpected loader")
 			}
 			p := preparedLoader(q)

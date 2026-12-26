@@ -24,3 +24,9 @@ Build u-boot.bin with CONFIGURATION.txt and use u-boot-nodtb.bin for
 temporary-uboot.bin in FIT-SOURCE.txt. Reuse the reference FIT members:
 opensbi.bin SHA-256 f3ca8088994d39c013f911557d37867bf6e8db9e8488c3dae238fac250a425cb
 temporary-muse-pi-pro.dtb SHA-256 cd05389056edd7f3fc57515fac4431c170158498590c8be9f833ada8437a87ca
+Removable media command: ../patches/deckmedia.c
+Command SHA-256: 4724f2d9001ab5d9d3509fa55f213619a37054f77afb31009b76ab45f12a4209
+Copy to cmd/deckmedia.c in the temporary U-Boot source and append
+obj-y += deckmedia.o
+to cmd/Makefile before building u-boot.bin. This command is not in
+the separate RAM startup loader or the firmware installed on boards.

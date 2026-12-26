@@ -386,13 +386,13 @@ class Wizard:
         self.click(start)
 
     def zone(self):
-        # On an offline ordinary image the required map has no city.
-        # Use only the existing image zone in the verified single-screen
-        # layout. An incomplete search or a highlighted result is not a
-        # selected zone. No geolocation or personal settings are changed.
-        require(command('timedatectl', 'show', '-p', 'Timezone', '--value') == 'Asia/Shanghai')
+        # A fresh offline image can have UTC but no city selected. Keep
+        # any valid selection. Only fill the wizard's mandatory blank map.
+        current = command('timedatectl', 'show', '-p', 'Timezone', '--value')
         next_button, = [p for p in self.buttons if p.get_name() in ('Next', '前进(N)')]
-        if not self.states(next_button, 'SENSITIVE'):
+        if self.states(next_button, 'SENSITIVE'):
+            return
+        if current in ('Etc/UTC', 'UTC', 'Asia/Shanghai'):
             entry, = self.entries
             require(entry.get_character_count() == 0 and self.size == (1280, 800))
             frame = self.frame.get_extents(self.at.CoordType.WINDOW)
@@ -401,7 +401,7 @@ class Wizard:
                      if p.get_role_name() == 'grouping' and 'Component' in p.get_interfaces()]
             area, = [a for a in areas if a.width == 802 and 380 <= a.height <= 430
                      and a.x == 111 and 295 <= a.y <= 345]
-            # Coordinates of the current zone on GNOME's map, relative to
+            # Coordinates of Shanghai on GNOME's map, relative to
             # the widget, never an arbitrary pointer target from the API.
             self.check()
             signal('timezone', x=128 + area.x + round(.804 * area.width),

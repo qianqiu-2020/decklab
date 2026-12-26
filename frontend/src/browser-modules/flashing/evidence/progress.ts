@@ -1,3 +1,4 @@
+import {unconfirmedCardTask} from './media';
 import {flashPhaseLabels} from './phase-labels';
 
 /* Read-only projections of a flash task, its archive stream and its preparation stages. */
@@ -297,10 +298,12 @@ export const {mountProgress} = (function (browser: Window) {
 
       showExecution(true);
       const stateLabels: Record<string, string> = {completed:'已完成', failed:'失败', cancelled:'已取消', interrupted:'已中断'};
+      const unconfirmed = unconfirmedCardTask(task);
       const title = view.builtinLayout ? translate('等待确认分区表')
-        : translate('执行结果') + ' · ' + translate(stateLabels[task.state] || task.state);
+        : unconfirmed ? translate('制卡结果待核实') : translate('执行结果') + ' · ' + translate(stateLabels[task.state] || task.state);
       if (view.builtinLayout) byId('flash-dialog').dataset.taskState = 'awaiting-layout';
-      const finishedWrite = task.kind === 'flash' && task.state === 'completed';
+      if (unconfirmed) byId('flash-dialog').dataset.taskState = 'unconfirmed';
+      const finishedWrite = task.kind === 'flash' && task.state === 'completed' && !unconfirmed;
       let text = task.progress?.phase ? execution.text : '';
       if (finishedWrite) {
         const written = task.result?.written_bytes ?? flash?.written_bytes, payload = task.result?.payload_bytes;

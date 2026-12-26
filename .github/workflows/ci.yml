@@ -304,6 +304,10 @@ jobs:
         run: DECKLAB_BROWSER_ARTIFACTS=dist/flash-image-input-browser node tools/browser_smoke.js --flash-image-inputs-only
       - name: Read disks for URL flashing and choose manual slots in Chromium
         run: DECKLAB_BROWSER_ARTIFACTS=dist/flash-fast-source-browser node tools/browser_smoke.js --fast-source-only
+      - name: Flash a board and prepare removable media without a serial connection
+        run: |
+          DECKLAB_BROWSER_ARTIFACTS=dist/flash-usb-board-browser node tools/browser_smoke.js --usb-board-only
+          DECKLAB_BROWSER_ARTIFACTS=dist/flash-usb-cards-browser node tools/browser_smoke.js --usb-cards-only
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -317,6 +321,8 @@ jobs:
             dist/inspected-catalogue-browser/
             dist/flash-image-input-browser/
             dist/flash-fast-source-browser/
+            dist/flash-usb-board-browser/
+            dist/flash-usb-cards-browser/
           if-no-files-found: ignore
   browser_station:
     runs-on: ubuntu-latest

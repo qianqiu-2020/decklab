@@ -38,7 +38,7 @@ export interface ReplayAgent {
 const {h, render:mount, Fragment, createRef} = window.preact;
 
 type VisualCase = visualRuns.VisualCase;
-interface VisualCatalog {initial_user_supported?:boolean; desktop_usb_supported?: boolean; pinyin_input_supported?: boolean; cases: VisualCase[]; revision: string; can_edit?: boolean}
+interface VisualCatalog {test_user?:string; initial_user_supported?:boolean; desktop_usb_supported?: boolean; pinyin_input_supported?: boolean; cases: VisualCase[]; revision: string; can_edit?: boolean}
 const maxVisualPairs = 16;
 interface EditorPair {key: number; command: string; expected: string}
 type VisualEditorAction = 'draft' | 'save';
@@ -114,6 +114,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
   let historyRequest = 0, catalogRequest = 0;
   const login = visualLogin.create({
     request:(path, body) => requestJSON(path, body),
+    testUser:() => visualCatalog?.test_user,
     selectedScope() {
       if (!usesLogin() || !selected?.connectionId) return undefined;
       const generation = sequence;
@@ -135,8 +136,9 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     if (session === 'setup') return 'team-setup';
     return loginFirst ? 'team-login-desktop' : 'team-desktop';
   }
+  const testLogin = () => !!visualCatalog?.test_user && (!!loginFirst || usesLogin());
   const usbOption = () => !!teamChoice() && !scopedVisual() && visualCatalog?.desktop_usb_supported && usbDesktopStage(teamStage());
-  const desktopChoice = () => usbOption() && usbDesktop ? {desktop_transport:'usb' as const} : {};
+  const desktopChoice = () => usbOption() && (usbDesktop || testLogin()) ? {desktop_transport:'usb' as const} : {};
   const usesLogin = () => visualStage === 'login' || combinedVisual() || teamProfile()?.session === 'login';
   function offersLogin(item?: VisualCase) {
     return (item?.session === 'desktop' || !!teamChoice() && teamStage().endsWith('desktop')) && !scopedVisual() &&
@@ -144,15 +146,19 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
   }
   async function chooseLoginFirst(enabled: boolean) {
     if (!enabled) usbDesktop = false;
-    const choice = loginFirst = enabled ? {status:'正在核对本板专用账号…'} : null;
+    const choice = loginFirst = enabled ? {status:'正在核对本板测试用户…'} : null;
     renderVisualControls();
     if (!choice) return;
     try {
       const account = await requestJSON<visualLogin.Account>('/api/visual-login-account?' + new URLSearchParams(scope()));
       if (choice !== loginFirst) return;
-      if (account.password_saved && account.can_edit !== false && account.revision) {
+      if (!visualLogin.matchesTestUser(account, visualCatalog?.test_user)) {
+        choice.status = '测试账号已变化，请刷新目录后重试。';
+      } else if (account.password_saved && account.can_edit !== false && account.revision) {
         loginFirst.revision = account.revision;
-        choice.status = '将登录 GNOME 或恢复该账号已锁定的远程桌面，再按所选用例的权限执行。';
+        choice.status = account.source === 'titanx'
+          ? '通过 USB 登录 ' + account.username + '。仅在 Debian GNOME 首次设置中创建管理员。已手动安装的系统会停止。'
+          : '将登录 GNOME 或恢复该账号已锁定的远程桌面，再按所选用例的权限执行。';
       } else {
         choice.status = '请先在「登录与锁屏」保存本板的专用登录账号。';
       }
@@ -205,6 +211,12 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     if (selected.serial && usesLogin()) void login.load();
     else login.clearPassword();
   }
+  function defaultLogin() {
+    const item = visualSelection().find(row => row.id === visualCaseId);
+    if (visualCatalog?.test_user && selected?.connectionId && !visualRunBusy() && offersLogin(item)) {
+      void chooseLoginFirst(true);
+    }
+  }
   function previewSelection() {
     preferredApp = '';
     if (visualFocus !== visualLatest) stopRunRead(visualFocus);
@@ -213,6 +225,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     definitionOpen = true;
     usbDesktop = false;
     loginFirst = null;
+    defaultLogin();
     launchHost.parentElement?.scrollTo({top:0});
     paintVisual();
     revealChoice(listHost);
@@ -355,16 +368,16 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
         ? '需要主访问身份或板卡维护权限才能在本地运行团队图形用例。'
         : missingPinyin() && visualCatalog ? pinyinUnavailable
         : profileId() && visualCatalog && !teamProfile() ? '本机缺少用例所需的内置执行环境，请核对前置条件和工位版本。'
-        : teamStage() === 'team-login' ? '按本机受保护的登录步骤执行。请核对专用账号和本轮操作。'
+        : teamStage() === 'team-login' ? '按本机登录步骤执行，结果保存在本机。'
         : 'DeckLab 将按下方定义执行 1 轮，共 ' + team.steps.length + ' 步。结果保存在本机，不创建 TitanX 计划。'),
-      usbOption() && h('div', {class:'visual-login-first'},
+      !testLogin() && usbOption() && h('div', {class:'visual-login-first'},
         h('label', {class:'ft-check'}, h('input', {id:'board-tests-visual-usb', type:'checkbox', checked:usbDesktop,
           disabled:visualBusy, onChange:event => {usbDesktop=event.currentTarget.checked;}}), '仅使用已核实的 USB 桌面'),
         h('p', {class:'log-note'}, '仅用于本次运行或加入计划的这一步。USB 不可用时停止，保留原连接设置。')),
       !unassigned && offersLogin(item) && h('div', {class:'visual-login-first'},
         h('label', {class:'ft-check'}, h('input', {id:'board-tests-visual-login-first', type:'checkbox', checked:!!loginFirst || !!runningLogin,
           disabled:visualBusy || !connected, onChange:event => { void chooseLoginFirst(event.currentTarget.checked); }}),
-          '先用本板专用账号登录'),
+          visualCatalog?.test_user ? '自动准备并登录测试用户' : '先用本板专用账号登录'),
         !runningLogin && h('p', {role:'status'}, loginFirst?.status || '未勾选时，请先登录桌面。'))), launchHost);
     mount(h('div', {class:'case-side-actions', role:'group', 'aria-label':'管理图形用例'},
       h('button', {type:'button', id:'board-tests-visual-create', hidden:scopedVisual() || reviewing || !canEdit(), disabled:visualSavePending,
@@ -400,15 +413,18 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
         previous && !reviewing ? previous.problem || (previous.data ? '本板另有图形用例在运行，请查看运行记录。' : '正在核对本板上次运行的状态…')
           : hideArchive ? '' : visualStatus),
       run?.stage==='initial-user' && visualFocus && initialSelection(visualFocus),
+      run?.test_setup?.run_id && h('button',{type:'button',onClick:()=>pickVisualRun(run.test_setup!.run_id!)},'查看首用户记录'),
       managementAction && h('a', {href:'/manage'}, managementAction),
       h('div', {class:'case-receipt-actions', hidden:hideArchive},
       h('button', {type:'button', id:'board-tests-visual-archive', hidden:!visualArchive || scopedVisual(), onClick:openVisualArchive},
         visualArchive?.live ? '查看实时步骤' : '查看会话归档'),
-      visualCopyId && (run?.stage==='initial-user' || run?.initial_user_run_id
+      visualCopyId && (run?.stage==='initial-user' || run?.initial_user_run_id || run?.test_setup?.run_id
         ? h('details',null,h('summary',null,'核对运行编号'),
             h('p',null,'运行 ',h('code',{id:'board-tests-visual-run-id','data-i18n-ignore':''},visualCopyId)),
             run.plan_task_id && h('p',null,'计划 ',h('code',null,run.plan_task_id)),
-            run.initial_user_run_id && h('p',null,'建号 ',h('code',null,run.initial_user_run_id)),
+            (run.initial_user_run_id || run.test_setup?.run_id) && h('p',null,'建号 ',h('code',null,run.initial_user_run_id || run.test_setup?.run_id)),
+            run.test_setup && run.login?.desktop_handoff && h('p',null,'桌面会话 ',h('code',null,run.login.desktop_handoff.session)),
+            run.test_setup && run.visual_sha256 && h('p',null,'用例摘要 ',h('code',null,run.visual_sha256)),
             run.desktop_connection?.boot_id && h('p',null,'启动 ',h('code',null,run.desktop_connection.boot_id)))
         : h('code', {id:'board-tests-visual-run-id', 'data-i18n-ignore':''}, visualCopyId)),
       h('button', {type:'button', id:'board-tests-visual-copy-run', value:visualCopyId,
@@ -434,6 +450,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       populateVisual(preferred);
       if (creating && !visualEditor && newDesktop()) return;
       if (selected.serial && usesLogin()) await login.load();
+      else if (!creating) defaultLogin();
     } catch (error) {
       if (current(gen) && visualView() && request === catalogRequest) {
         const failure = taskError(error);
@@ -693,21 +710,25 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     visualCopyId = runId;
     if (visualFocus) {
       let stage = '';
-      if (running && (run.stage === 'post-setup' || run.stage === 'login-desktop' || run.stage === 'team-login-desktop')) {
+      if (running && run.test_setup && !run.login) {
+        stage = '正在准备测试用户';
+      } else if (running && (run.stage === 'post-setup' || run.stage === 'login-desktop' || run.stage === 'team-login-desktop')) {
         if (run.login?.desktop_handoff) stage = '桌面用例';
         else if (!run.agent_runtime && !run.current_case) stage = '正在检查视觉模型';
         else stage = run.stage === 'post-setup' ? '登录与锁屏' : '正在登录';
       }
-      visualStatus = visualFocus.problem || (run ? [states[run.state], stage,
+      visualStatus = visualFocus.problem || (run ? [
+        run.state === 'completed' && run.team_case && run.test_setup ? '' : states[run.state], stage,
         visualRuns.appDescription(run),
-        desktopEvidence(run.desktop_transport,run.desktop_connection,run.stage!=='initial-user' && !run.initial_user_run_id),
-        run.plan_task_id && (run.initial_user_run_id ? '计划第 ' : '计划 '+run.plan_task_id+' · 第 ')+run.plan_step+' 步',
-        run.login?.desktop_handoff && (run.login.resumed ? '已恢复专用会话 ' : '专用会话 ')+run.login.desktop_handoff.session,
+        desktopEvidence(run.test_setup && run.desktop_connection?.transport ? undefined : run.desktop_transport,
+          run.desktop_connection,run.stage!=='initial-user' && !run.initial_user_run_id && !run.test_setup),
+        run.plan_task_id && (run.initial_user_run_id || run.test_setup?.run_id ? '计划第 ' : '计划 '+run.plan_task_id+' · 第 ')+run.plan_step+' 步',
+        !run.test_setup && run.login?.desktop_handoff && (run.login.resumed ? '已恢复专用会话 ' : '专用会话 ')+run.login.desktop_handoff.session,
         run.plan_task_id && cleanupText(run),
         run.initial_user_run_id && '沿用本次首用户',
-        run.initial_user_desktop_exit && (run.initial_user_desktop_exit.empty_confirmed &&
+        !running && run.initial_user_desktop_exit && (run.initial_user_desktop_exit.empty_confirmed &&
           ['logged_out','already_empty'].includes(run.initial_user_desktop_exit.state) ?
-          '已核实组末无用户桌面' : '组末桌面退出未确认，请核对原会话'),
+          '已核实组末无用户桌面' : '桌面退出未确认，请核对原会话'),
         running && run.media?.state === 'preparing' ? '正在准备媒体样例' : '',
         visualRuns.progress(run, running),
         !run.plan_task_id && run.desktop_cleanup_confirmed === false ? '请核对桌面会话是否已关闭' : '',
@@ -823,11 +844,12 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     const request = {...scope(), run_id:id, revision:visualCatalog.revision, camera_test_card:visualCamera,
       ...(team || {stage:loginFirst ? 'login-desktop' : visualStage, case_id:visualCaseId || null}),
       ...(requestedApp && {preferred_app:requestedApp}),
-      ...(team?.stage === 'team-login' ? {login_account_revision:login.revision()} : loginFirst && {login_account_revision:loginFirst.revision})};
+      ...(team?.stage === 'team-login' || visualCatalog.test_user && usesLogin()
+        ? {login_account_revision:login.revision()} : loginFirst && {login_account_revision:loginFirst.revision})};
     definitionOpen = false;
     launchHost.parentElement?.scrollTo({top:0});
     usbDesktop = false;
-    loginFirst = null;
+    if (!visualCatalog.test_user) loginFirst = null;
     managementAction = '';
     stopVisualReads();
     const observation: VisualObservation = {id, team, requestedApp, busy:true, starting:true};

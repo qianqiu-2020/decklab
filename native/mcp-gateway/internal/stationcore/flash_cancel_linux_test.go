@@ -177,6 +177,8 @@ func TestStorageWriteAfterFinalCheck(t *testing.T) {
 		write bool
 	}{
 		{"execute", nil, true},
+		{"media-execute", nil, true},
+		{"media-preview", nil, false},
 		{"stream-flash", nil, true},
 		{"boot-priority", nil, true},
 		{"calibrate", object{"measure_write": true}, true},

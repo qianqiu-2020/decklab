@@ -30,6 +30,7 @@ export interface ReleaseCatalogue {
   debian_release_k1_pinyin?:boolean;
   pinyin_input_supported?:boolean;
   initial_user_supported?:boolean;
+  test_user?:string;
   release_checks?:ReleaseCheck[];
 }
 export interface TemplateForm {chip:string;suite:string;rounds:number;verify:string;check:string;usb:boolean}

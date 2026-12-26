@@ -18,7 +18,7 @@ export const {createPreviewSubmission, needsDevicePreparation} = (function (brow
   interface Selection {storage: string; partition: string; artifact_id?: string}
   interface Firmware {skip_ec?: boolean; firmware_table?: string; firmware_artifact_id?: string; loader_source?: string}
   interface Fields {
-    artifactId: string; mode: FlashImageMode; verify: string; reset: boolean; disk: string; norOnly: boolean;
+    card?: {mode: FlashCardMode; selected?: string}; artifactId: string; mode: FlashImageMode; verify: string; reset: boolean; disk: string; norOnly: boolean;
   }
   interface View {
     board: Target | null; page: Target | null; capabilities: Capabilities | null; sequence: number; flow: string;
@@ -46,7 +46,7 @@ export const {createPreviewSubmission, needsDevicePreparation} = (function (brow
     remember(board: Target, id: string): unknown;
     request(board: Target, sequence: number, id: string, message: string): PreviewRequest;
     readyToWait(message: string): void;
-    normalize(result: Result, options: {action: 'request'; mode: string; preparing: boolean}, target: Target): Plan;
+    normalize(result: Result, options: {action: 'request'; mode: string; verify?: string; preparing: boolean}, target: Target): Plan;
     adoptLoader(result: Result, task: Task | null, target: Target, sequence: number, id: string): Promise<boolean>;
     showPrepared(result: Result, target: Target): void;
     inspection(value: Inspection): void;
@@ -97,15 +97,19 @@ export const {createPreviewSubmission, needsDevicePreparation} = (function (brow
       }
       const {board, capabilities, sequence} = view;
       if (!board || !capabilities || !enabled(view)) return;
-      const fields = options.fields(), nativeBootrom = capabilities.bootrom_preview_supported === true;
-      const preparing = view.preparing && !nativeBootrom;
-      const selections = preparing || fields.mode === 'full' ? [] : options.choose();
+      const fields = options.fields(), nativeBootrom = !fields.card && capabilities.bootrom_preview_supported === true;
+      if (fields.card && (!fields.card.selected || !fields.disk)) { options.status('请选择制卡介质'); return; }
+      const preparing = !fields.card && view.preparing && !nativeBootrom;
+      const selections = preparing || fields.card || fields.mode === 'full' ? [] : options.choose();
       if (selections.some(item => !item.artifact_id)) {
         options.status('请选择至少一个分区及其载荷。');
         return;
       }
       const id = options.requestId(), current = () => options.current(board, sequence);
-      const payload = {...options.scope(board), artifact_id:fields.artifactId, mode:fields.mode, selections,
+      const payload = fields.card ? {...options.scope(board), artifact_id:fields.artifactId, mode:fields.card.mode,
+        binding_revision:capabilities.binding_revision, media_id:fields.card.selected, verify:fields.verify,
+        target_storage:fields.disk, request_id:id}
+        : {...options.scope(board), artifact_id:fields.artifactId, mode:fields.mode, selections,
         binding_revision:capabilities.binding_revision, verify:fields.verify,
         reset_after:!!capabilities.reset_after_supported && fields.reset,
         ...(fields.mode === 'full' && !fields.norOnly && fields.disk ? {target_storage:fields.disk} : {}),
@@ -122,7 +126,8 @@ export const {createPreviewSubmission, needsDevicePreparation} = (function (brow
             options.showPrepared(result, board);
           return;
         }
-        const value = options.normalize(result, {action:'request', mode:fields.mode, preparing}, board);
+        const value = options.normalize(result, {action:'request', mode:fields.card?.mode || fields.mode, preparing,
+          ...(fields.card ? {verify:fields.verify} : {})}, board);
         if (result.inspection && Array.isArray(result.inspection.storages)) options.inspection(result.inspection);
         options.accept(value);
         if (needsDevicePreparation(value, fields.mode)) {

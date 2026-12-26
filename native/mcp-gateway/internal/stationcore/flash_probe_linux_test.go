@@ -21,7 +21,7 @@ func testUSB(address int, serial string) object {
 	usb := object{"port_path": []int{1, 2, 3}, "vendor_id": 0x361c, "product_id": 0x1001, "usb_address": address}
 	b := object{"device": usb, "mode": "loader", "usb_link_speed": 3}
 	if serial != "" {
-		maps.Copy(b, object{"profile": object{"id": "auto-spacemit-gpt-v1", "chip_family": "k3", "storages": []any{object{"id": "active", "layout_source": "spacemit-gpt", "size_getvar": "__decklab_gpt_capacity"}}},
+		maps.Copy(b, object{"profile": object{"id": "auto-spacemit-gpt-v1", "chip_family": "k3", "storages": []any{object{"id": "active", "label": "Active storage", "layout_source": "spacemit-gpt", "size_getvar": "__decklab_gpt_capacity", "sector_size": 512, "partitions": []any{}}}},
 			"identity": object{"serialno": serial, "eeprom-serial": serial}, "serial": serial, "serial_source": "eeprom", "strong_serial": true, "supported": true, "inspection": object{"storages": []any{object{"verify": true}}}})
 	}
 	return b

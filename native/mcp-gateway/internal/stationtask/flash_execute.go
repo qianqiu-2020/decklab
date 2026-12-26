@@ -68,6 +68,7 @@ type flashExecutePlan struct {
 		Verify        string `json:"verify"`
 		Mode          string `json:"mode"`
 		TargetStorage string `json:"target_storage"`
+		MediaID       string `json:"media_id"`
 		ResetAfter    bool   `json:"reset_after"`
 		Selections    []struct {
 			Artifact  string `json:"artifact_id"`
@@ -76,6 +77,12 @@ type flashExecutePlan struct {
 		} `json:"selections"`
 	} `json:"intent"`
 	ExecutorPlan struct {
+		ImageType  string          `json:"image_type"`
+		Media      json.RawMessage `json:"media"`
+		TotalBytes int64           `json:"total_bytes"`
+		Artifact   struct {
+			SHA256 string `json:"sha256"`
+		} `json:"artifact"`
 		Ready       *bool             `json:"ready"`
 		Review      bool              `json:"confirm_after_prepare"`
 		WriteLayout *bool             `json:"write_layout"`
@@ -204,7 +211,7 @@ func readyFlashPlan(ctx context.Context, tx *sql.Tx, d *flashExecuteBinding, req
 	}
 	// A storage workspace seals its own plan through execute-selection-plan.
 	// Outside a workspace, a completed preview task must seal the plan.
-	if (plan.ExecutorPlan.Review || requester != "web") && !d.SelectionWorkspace {
+	if (plan.ExecutorPlan.Review || requester != "web" || plan.Intent.MediaID != "") && !d.SelectionWorkspace {
 		var sealedByPreview bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM flash_details f JOIN tasks t ON t.id=f.task_id
 			WHERE t.kind='flash-preview' AND t.state='completed' AND t.actor=?
@@ -216,7 +223,7 @@ func readyFlashPlan(ctx context.Context, tx *sql.Tx, d *flashExecuteBinding, req
 			return plan, nil, flashExecuteStale
 		}
 	}
-	if plan.Intent.Mode != "full" && plan.Intent.Mode != "partitions" ||
+	if !plan.validMode(ctx, tx, []byte(raw)) ||
 		(plan.Intent.Mode == "partitions") != (len(plan.Intent.Selections) != 0) ||
 		len(plan.Intent.Selections) > 128 ||
 		plan.Intent.Firmware != "" && (plan.Intent.Mode != "full" || plan.Intent.Firmware == plan.Intent.Artifact) ||
@@ -379,6 +386,12 @@ func acceptFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	}
 	if raw, ok := details["temporary_snapshot"]; ok && string(raw) != "false" && string(raw) != "true" {
 		return flashPrepareReply{}, flashExecuteInvalid
+	}
+	if plan.Intent.MediaID != "" {
+		if retainBackup || string(details["temporary_snapshot"]) == "true" {
+			return flashPrepareReply{}, flashExecuteInvalid
+		}
+		details["requested_media"] = plan.cardReceipt()
 	}
 	if retainBackup && plan.Workspace == "" {
 		return flashPrepareReply{}, flashExecuteStale
@@ -648,7 +661,7 @@ func finishFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	details map[string]json.RawMessage, state string, now float64) error {
 	outcome := "not-issued"
 	result := make(map[string]json.RawMessage)
-	const resultKeys = "ok plan_id plan_digest write_result ec_result verify_result boot_result written_bytes verified_bytes readback_bytes verification_scope component_results system_os ssh_key_restore"
+	const resultKeys = "ok plan_id plan_digest write_result ec_result verify_result boot_result written_bytes verified_bytes readback_bytes verification_scope component_results system_os ssh_key_restore media_result"
 	if !mergeFlashExecuteFields(req.Result, result, resultKeys+" recovery_required") {
 		return flashExecuteInvalid
 	}
@@ -666,7 +679,7 @@ func finishFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	verify := flashExecuteDetailsString(result, "verify_result")
 	if state == "completed" {
 		skipped := verify == "skipped" && string(details["verify_skip_requested"]) == "true"
-		if !d.Issued || !req.Cleanup || write != "completed" || string(result["ok"]) != "true" ||
+		if !matchesCardResult(details["requested_media"], flashExecuteDetailsString(details, "requested_verification"), result) || !d.Issued || !req.Cleanup || write != "completed" || string(result["ok"]) != "true" ||
 			verify == "skipped" && !skipped ||
 			flashExecuteDetailsString(details, "requested_verification") == "required" && verify != "verified" && !skipped {
 			return flashExecuteStale
@@ -793,7 +806,7 @@ func skipFlashExecuteVerification(ctx context.Context, tx *sql.Tx, req flashPrep
 		d.Attempt).Scan(&phase); err != nil {
 		return err
 	}
-	if string(details["can_skip_verification"]) != "true" ||
+	if len(details["requested_media"]) != 0 || string(details["can_skip_verification"]) != "true" ||
 		!slices.Contains([]string{"verifying", "verifying-system", "verifying-nor"}, phase.String) {
 		return flashExecuteStale
 	}

@@ -29,6 +29,10 @@ class ComponentTests(unittest.TestCase):
         self.assertIn(b'invalid Fastboot buffer range\0', maintenance)
         self.assertIn(b'mmc%d blocks: %llu x %lu\n\0', maintenance)
         self.assertNotIn(disk_version, ordinary)
+        self.assertIn(b'deckmedia\0', maintenance)
+        self.assertNotIn(b'deckmedia\0', ordinary)
+        for desc in [kit / 'BUILD-INFO.txt', kit / 'k1-nor/BUILD-INFO.txt']:
+            self.assertIn(digest(kit / 'patches/deckmedia.c'), desc.read_text())
         probe = b'__decklab_raw_disk_partition_table_probe__'
         for loader in (k1['uboot'], k1['nor']['uboot']):
             image = kit / loader['file']
@@ -44,6 +48,9 @@ class ComponentTests(unittest.TestCase):
                 data = binary.read_bytes()
                 self.assertTrue(version in data and query in data)
                 self.assertTrue(disk_version in data and b'k1_disk_write' in data)
+                for feature in (b'eeprom_identity_read', b'removable_media', b'media-inventory',
+                                b'media-plan', b'media-execute', b'deckmedia scan'):
+                    self.assertTrue(feature in data, feature)
                 self.assertTrue(probe in data)
                 self.assertTrue(k1['nor']['uboot']['sha256'].encode('ascii') in data)
 
@@ -95,7 +102,7 @@ class ComponentTests(unittest.TestCase):
             root = self.bundle(directory).parent
             executor = root / 'decklab-flash'
             run.return_value.stdout = b'{"ram_boot":true,"ram_boot_k1":true}'
-            with self.assertRaisesRegex(ValueError, 'eeprom_identity, k1_disk_inventory, k1_disk_write, k1_stream_nor, k3_usb_speed, ram_boot_k3_stock, stream_flash_v2'):
+            with self.assertRaisesRegex(ValueError, 'eeprom_identity, k1_disk_inventory, k1_disk_write, k1_stream_nor, k3_usb_speed, ram_boot_k3_stock, removable_media, stream_flash_v2'):
                 verify_internal_flash_executor(executor, 'linux-amd64', root)
             self.assertEqual(run.call_args.args[0], [str(executor.resolve()), '--capabilities'])
 

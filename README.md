@@ -21,6 +21,8 @@ DeckLab is a browser workbench for OS and BSP development. Connect your boards t
 2. Open **DeckLab** on that computer (or run `decklab-open` on Ubuntu). Set the administrator password in the [local workbench](http://127.0.0.1:8898/). Connect the board’s UART or Debug port and power the board. Choose **Open serial** in **View serial logs**. You can read output before identifying the board. [First-use checklist and troubleshooting](docs/operations/first-run.en.md)
 3. Verify the board's identity and give it a memorable name. After the next reboot, open [History logs](docs/operations/log-operations.md#boot-records) to read the output or select **Compare boots** to see what changed.
 
+**Only have a flashing cable?** Put the board in download mode, connect the USB data cable and choose **Flash via USB only** in setup or the device list. Select the physical USB port and verify the board serial before [flashing the board or creating boot or installation media](docs/modules/flashing.md).
+
 One workstation is enough. The installer includes the web interface and CLI. Browsers and MCP clients can connect from other machines. For a shared lab, an optional [resource center](docs/modules/fleet.md) allocates boards across workstations for a set time.
 
 ## Ask an agent to investigate a failed boot

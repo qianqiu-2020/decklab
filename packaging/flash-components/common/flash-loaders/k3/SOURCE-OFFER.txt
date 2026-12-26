@@ -9,7 +9,8 @@ For the shared USB 2.0 and USB 3.0 download image u-boot.itb, run
 tools/build_ram_loaders.py with the unmodified base revision
 c3b2fd89a30d6c70582198a88057655f707affff, GCC 15.2.0, the FSBL above
 and SOURCE_DATE_EPOCH=1795145228. The script applies patches 0002, 0003 and 0004
-listed in ../BUILD-INFO.txt, selects M-mode, disables SMP and uses
+listed in ../BUILD-INFO.txt, includes ../patches/deckmedia.c for SD and
+USB host storage, selects M-mode, disables SMP and uses
 board/spacemit/k3/configs/uboot_fdt.its unchanged. See ../LOGGING.config
 and ../CONFIGURATION.txt for the logging profile and final configuration.
 The firmware for Linux RAM boot is separate. Its OpenSBI license remains

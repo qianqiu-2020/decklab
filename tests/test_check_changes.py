@@ -8,6 +8,20 @@ from tools import check_changes as checks
 
 
 class FocusedChecks(unittest.TestCase):
+    def test_flash_component_changes_cover_commands_loaders_and_distribution(self):
+        root = Path(__file__).resolve().parents[1]
+        for changed in ('tests/fixtures/deckmedia_mock.c', 'tools/build_ram_loaders.py',
+                        'packaging/flash-components/removable-media/common/card_device.go',
+                        'packaging/flash-components/linux-amd64/decklab-flash'):
+            with self.subTest(changed=changed):
+                commands, other = checks.plan(root, {changed})
+                self.assertEqual(other, [])
+                self.assertEqual({cmd[-1] for cmd in commands}, {
+                    'test_flash_loaders.py', 'test_install_components.py', 'test_prepared_loaders.py',
+                    'test_removable_loader.py', 'test_check_flash_release.py', 'test_package_docs.py'})
+                for cmd in commands:
+                    self.assertTrue((root / 'tests' / cmd[-1]).is_file())
+
     def test_includes_both_sides_of_staged_moves_edits_and_new_files(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -43,7 +57,25 @@ class FocusedChecks(unittest.TestCase):
             ])
             for extra in ('/registry-slice.sum', '/internal/removed/gone.go'):
                 expanded, _ = checks.plan(root, paths | {module + extra})
-                self.assertEqual(expanded[1], (*commands[1][:-1], './...'))
+                self.assertEqual(expanded[1:], [
+                    (*commands[1][:-1], flag + checks.CONNECTION_TESTS, './...')
+                    for flag in ('-skip=', '-run=')
+                ])
+
+    def test_station_core_keeps_both_ci_groups_and_the_original_timeout(self):
+        commands, other = checks.plan(checks.ROOT, {
+            'native/mcp-gateway/internal/stationcore/flash_cards.go',
+            'native/mcp-gateway/internal/stationflash/media.go',
+        })
+        self.assertEqual(other, [])
+        self.assertEqual([c for c in commands if c[0] == 'go'], [
+            ('go', '-C', 'native/mcp-gateway', 'test', '-p=1', *checks.STATION,
+             flag + checks.CONNECTION_TESTS, './internal/stationcore', './internal/stationflash')
+            for flag in ('-skip=', '-run=')
+        ])
+        self.assertIn("-timeout=15m", checks.STATION)
+        self.assertIn("CONNECTION_TESTS: '" + checks.CONNECTION_TESTS + "'",
+                      (checks.ROOT / '.github/workflows/ci.yml').read_text())
 
     def test_frontend_and_packaging_are_deduplicated_and_unknown_paths_are_reported(self):
         commands, other = checks.plan(checks.ROOT, {

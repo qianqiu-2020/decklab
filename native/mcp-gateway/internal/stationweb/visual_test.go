@@ -13,6 +13,7 @@ import (
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationagent"
 	"decklab/mcp-gateway/internal/stationowner"
+	"decklab/mcp-gateway/internal/stationvisual"
 )
 
 func TestVisualNativeWebAuthorization(t *testing.T) {
@@ -67,7 +68,9 @@ func TestVisualNativeWebAuthorization(t *testing.T) {
 	}
 	api(owner, path, p, 409)
 	view := api(maintainer, get, nil, 200)
-	if view["username"] != "demo" || view["revision"] != saved["revision"] || view["password"] != nil || view["allow_mcp"] != true || view["can_edit"] == false {
+	legacy := agentObject(view["saved_account"])
+	if view["username"] != stationvisual.TestUser || view["revision"] == saved["revision"] || view["password"] != nil || view["allow_mcp"] != true ||
+		legacy["username"] != "demo" || legacy["revision"] != saved["revision"] || legacy["password"] != nil || legacy["allow_mcp"] != true || legacy["can_edit"] == false {
 		t.Fatal("incorrect maintainer account summary")
 	}
 	p["expected_revision"] = saved["revision"]

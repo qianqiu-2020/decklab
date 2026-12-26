@@ -23,13 +23,17 @@ func invalidIntent(msg string) error { return &Failure{Status: 400, Message: msg
 
 func IsPhysicalDisk(storage string) bool { return physicalDisk.MatchString(storage) }
 
-// DefaultVerification applies only to fresh full-image previews. Partition
+// DefaultVerification applies to new full-image and card previews. Partition
 // and recovery workflows retain their own verification requirements.
 func DefaultVerification(mode, partitionPolicy string) string {
-	if mode == "full" {
+	if mode == "full" || CardMode(mode) {
 		return "none"
 	}
 	return partitionPolicy
+}
+
+func ValidVerification(policy string) bool {
+	return policy == "none" || policy == "if-supported" || policy == "required"
 }
 
 // Intent normalizes the shared, untrusted part of preview and selection.
@@ -41,7 +45,13 @@ func Intent(in Document) (Document, error) {
 	}
 	mode := option(in, "mode", "full")
 	verify := option(in, "verify", DefaultVerification(mode, "if-supported"))
-	if mode != "full" && mode != "partitions" || verify != "if-supported" && verify != "none" && verify != "required" {
+	if CardMode(mode) {
+		return cardIntent(in, id, mode, verify)
+	}
+	if _, ok := in["media_id"]; ok {
+		return nil, invalidIntent("普通刷机不接受制卡介质。")
+	}
+	if mode != "full" && mode != "partitions" || !ValidVerification(verify) {
 		return nil, invalidIntent("invalid flash mode or verification policy")
 	}
 	target := str(in, "target_storage")

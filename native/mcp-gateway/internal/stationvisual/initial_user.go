@@ -85,7 +85,8 @@ func initialUserComplete(run Object) bool {
 	result := obj(run, "initial_user")
 	connected := obj(run, "desktop_connection")
 	boot := str(run, "boot_id")
-	return run["state"] == "completed" && run["error"] == nil && run["principal"] == "web" &&
+	authorized := run["principal"] == "web" || str(run, "principal") != "" && run["initial_maintainer"] == true
+	return run["state"] == "completed" && run["error"] == nil && authorized &&
 		run["stage"] == "initial-user" && !has(run, "external_lease") &&
 		run["desktop_transport"] == "usb" && connected["provider"] == "rdp" && connected["transport"] == "usb" &&
 		bootPattern.MatchString(boot) && connected["boot_id"] == boot && result["boot_id"] == boot &&

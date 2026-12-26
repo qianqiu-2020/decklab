@@ -14,8 +14,25 @@ type command struct {
 
 var loginOS = option{"--login-os", "text", false, "", "bianbu debian ubuntu buildroot", "select a login profile for this Linux serial identification only"}
 
+func usbOptions(opts ...option) []option {
+	return append([]option{
+		{"--target-id", "text", false, "", "", "USB target ID from flash-targets (instead of --device)"},
+		{"--target-generation", "text", false, "", "", "generation for this exact USB attachment"},
+		{"--serial", "text", false, "", "", "expected board serial, required for USB upload, preview and write"},
+	}, opts...)
+}
+
+var usbRequest = option{"--request-id", "text", true, "", "", "stable request ID; check task-request before retrying"}
+
 var commands = map[string]command{
-	"": {"Operate a DeckLab station. Select a device with --device before the command.", []option{{"--url", "text", false, "http://127.0.0.1:8898", "", ""},
+	"flash-targets":  {"list USB download targets without a UART; the owner must identify unknown boards in the Web UI or use owner credentials and --actor web", []option{}},
+	"flash-probe":    {"inspect one selected USB download target", usbOptions()},
+	"flash-identify": {"read board identity via a temporary loader without a UART (unknown boards require the Web owner)", usbOptions(usbRequest)},
+	"flash-download": {"download and seal an image URL for this USB target", usbOptions(usbRequest, option{"--image-url", "text", true, "", "", "source URL"}, option{"--sha256", "text", false, "", "", "trusted archive SHA-256"})},
+	"flash-disks": {"inspect system disks or separately find removable card targets", usbOptions(usbRequest,
+		option{"--binding-revision", "nonnegative", true, "", "", "current revision from flash-capabilities"},
+		option{"--removable", "flag", false, "", "", "only list SD cards and supported USB drives on the board"})},
+	"": {"Operate a DeckLab station. Use --device for a registered device or flash-targets for USB without a UART.", []option{{"--url", "text", false, "http://127.0.0.1:8898", "", ""},
 		{"--http-timeout", "positive_timeout", false, "180", "", ""},
 		{"--token", "text", false, "", "", "access token; defaults to DECKLAB_TOKEN"},
 		{"--device", "text", false, "", "", "device label (key), immutable board serial, or port:<alias>"},
@@ -27,18 +44,23 @@ var commands = map[string]command{
 	"capabilities":       {"show supported protocol features without accessing boards", []option{}},
 	"diagnostics":        {"export a sanitized platform summary without logs or credentials", []option{}},
 	"hardware":           {"list configured board hardware actions without executing them", []option{}},
-	"flash-capabilities": {"inspect configured flashing capabilities without resetting the board", []option{}},
-	"flash-upload":       {"stage an image with size/SHA-256 verification; does not flash", []option{{"--local", "text", true, "", "", "local image or flashing package"}}},
-	"flash-plan": {"preview exact image/partition writes; does not reset or flash", []option{{"--artifact", "text", false, "", "", "sealed image artifact returned by flash-upload"},
-		{"--mode", "text", false, "full", "full partitions", ""},
+	"flash-capabilities": {"inspect configured flashing capabilities without resetting the board", usbOptions()},
+	"flash-upload":       {"stage an image with size/SHA-256 verification; does not flash", usbOptions(option{"--local", "text", true, "", "", "local image or flashing package"})},
+	"flash-plan": {"preview exact image/partition writes; does not reset or flash", append(usbOptions(), []option{{"--artifact", "text", false, "", "", "sealed image artifact returned by flash-upload"},
+		{"--mode", "text", false, "full", "full partitions boot-card production-card", ""},
 		{"--partition", "partition", false, "", "", "explicit storage/partition and sealed payload; omit to prepare partition selection"},
-		{"--verify", "text", false, "", "none required if-supported", "full images default to none, partitions to if-supported"},
-		{"--target-storage", "text", false, "", "", "explicit storage ID for a complete disk image"}}},
-	"flash-start": {"start one previewed flash; assumes download mode is ready", []option{{"plan_id", "text", true, "", "", ""},
+		{"--verify", "text", false, "", "none required if-supported", "full images and cards default to none, partitions to if-supported"},
+		{"--target-storage", "text", false, "", "", "explicit storage ID for a complete disk image"},
+		{"--media-id", "text", false, "", "", "media_id from flash-disks --removable for card modes"},
+		{"--firmware-artifact", "text", false, "", "", "separate sealed NOR firmware for a full USB-target preview"},
+		{"--firmware-table", "text", false, "", "", "NOR table in the system archive for a full USB-target preview"},
+		{"--binding-revision", "nonnegative", false, "", "", "required for a USB preview"},
+		{"--request-id", "text", false, "", "", "required for a USB preview"}}...)},
+	"flash-start": {"start one previewed flash; assumes download mode is ready", append(usbOptions(), []option{{"plan_id", "text", true, "", "", ""},
 		{"--binding-revision", "nonnegative", true, "", "", ""},
-		{"--request-id", "text", true, "", "", "stable submission ID; reuse only for this exact plan after a lost response"}}},
-	"flash-events": {"read bounded flash events after a saved cursor", []option{{"id", "text", true, "", "", "flash task ID"},
-		{"--after", "nonnegative", false, "0", "", ""}}},
+		{"--request-id", "text", true, "", "", "stable submission ID; query task-request after a lost response"}}...)},
+	"flash-events": {"read bounded flash events after a saved cursor", usbOptions(option{"id", "text", true, "", "", "flash task ID"},
+		option{"--after", "nonnegative", false, "0", "", ""})},
 	"flash-selection": {"preview selected partitions in an awaiting-selection task", []option{{"id", "text", true, "", "", "original flash task ID"},
 		{"--layout-digest", "text", true, "", "", "actual layout digest returned by the task"},
 		{"--partition", "partition", true, "", "", ""}}},

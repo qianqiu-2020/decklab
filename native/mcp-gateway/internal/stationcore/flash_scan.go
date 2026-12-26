@@ -262,8 +262,8 @@ func flashOptions(r request, t object, features map[string]bool) {
 	usb := child(t, "usb")
 	known := text(t, "serial") != ""
 	present := t["present"] == true && usb["usb_address"] != nil
-	eeprom := r.canReadEEPROM(text(t, "serial"), child(t, "serial_evidence"), child(t, "console_link")) && present && usb["vendor_id"] == json.Number("13852") && features["eeprom_identity"]
-	t["eeprom_identity_supported"], t["eeprom_identity_write_supported"] = eeprom, r.owner && eeprom
+	eeprom := r.canReadEEPROM(text(t, "serial"), child(t, "serial_evidence"), child(t, "console_link")) && present && usb["vendor_id"] == json.Number("13852") && (features["eeprom_identity"] || features["eeprom_identity_read"])
+	t["eeprom_identity_supported"], t["eeprom_identity_write_supported"] = eeprom, r.owner && eeprom && features["eeprom_identity"]
 	t["custom_fastboot_sequence"] = (r.owner || r.flashMaintainer && known) && present && features["custom_fastboot_sequence"] && usb["vendor_id"] != nil && usb["product_id"] != nil
 	t["stream_flash_extended"], t["k3_usb_speed_supported"] = features["stream_flash_v2"], features["k3_usb_speed"]
 }

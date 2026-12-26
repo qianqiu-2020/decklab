@@ -1725,9 +1725,36 @@ local executor is installed. Enter download mode before submitting; this flow
 does not operate reset pins. UART is optional and its connection generation is
 not the flash target. Other connection-bound operations keep their existing guards.
 
+#### USB-only identification and removable media
+
+1. Select a physical entry from `GET /api/flash-discover` after the board has entered download mode. Send its `id` and `generation` as `target_id` and `target_generation` to `POST /api/flash-target`. An owner can identify an unknown board without a UART if the target advertises `eeprom_identity_supported`. POST the pair with `action="eeprom-read"` and a distinct `request_id`. No EEPROM write is needed. Editing also requires `eeprom_identity_write_supported` and owner permission. The loader may move to a different USB path.
+2. For accepted jobs, poll `GET /api/task?id=…` until terminal. On a lost response look up the original `request_id` with the same actor. Re-probe the target pair from the read result and compare the board serial. Use the current pair plus `serial` for subsequent operations and for `GET /api/flash-capabilities`. Use the returned `binding_revision`. A controller reset or serial connection is unnecessary. No operation may fall back to a nearby UART.
+3. For a removable SD card or USB drive inserted **into the board**, require `removable_media_supported=true`. Check `removable_media_kinds` (K1 SD, K3 SD or USB with a separate host port). POST the following read-only request to `/api/task-start`. The legacy `kind` selects the existing inventory worker. This does not create a NOR backup. Do not include system version inspection.
+
+```json
+{"kind":"nor-backup","inventory_only":true,"read_system":true,"removable":true,
+ "target_id":"0123456789abcdef01234567","target_generation":"89abcdef0123456789abcdef",
+ "serial":"BOARD-1","binding_revision":1,"request_id":"media-scan-01"}
+```
+
+4. Check the resulting generation and serial again. Select an exact entry in `result.storage_inventory.media[]` by its `id` and `media_id` after reviewing `kind`, `size` in bytes, `capacity_verified` and `sector_size=512`. For USB drives, the optional display hint `usb_hint` contains `VID:PID` and may append `/` and the last four serial characters. Do not send this hint as a parameter or use it as the identifier. The same inventory is exposed separately under `removable_media` in capabilities. An empty or missing list does not select any medium. For a staged local upload or a fully downloaded and prepared URL, POST to `/api/flash-plan` with the **actual** identifiers, for example
+
+```json
+{"target_id":"0123456789abcdef01234567","target_generation":"89abcdef0123456789abcdef",
+ "serial":"BOARD-1","binding_revision":1,"request_id":"media-preview-01",
+ "artifact_id":"abcdef0123456789abcdef01","mode":"boot-card","verify":"none",
+ "target_storage":"mmc:0","media_id":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+```
+
+5. Choose `boot-card` for a compatible system package or a complete boot disk image. Choose `production-card` for a package with the production FAT32 recipe. See [media and package requirements](../modules/flashing.md#用板卡制作-sd-卡或-u-盘). Readback is optional and defaults to `verify="none"` in both modes. For a full readback request `verify="required"` in the preview. Current card writers also verify all writes with `if-supported`. These modes forbid system/firmware combinations, individual partition selections, a reboot, backup options, streaming and changing verification during a write. Older components must reject these modes. Never infer a removable medium from a system-disk entry, even when its storage ID is identical.
+6. Check `result.plan.ready`, `mode`, `media`, `target_storage`, `board_serial`, generation, artifact SHA-256, `verify`, `writes` and `total_bytes`. Only after explicit overwrite confirmation, POST `kind="flash"` to `/api/task-start` with the current pair, serial, binding revision, `plan_id` from this preview and a new `request_id`. Use `GET /api/flash-events` and the original task to follow progress. Cancellation may leave a partially written disk. A medium or attachment change requires a new inventory and preview.
+7. A successful card task carries `result.media_result` with `mode`, `media`, `board_serial`, `target_generation`, `artifact_sha256`, `written_bytes` and `verified_bytes`. Match these to the plan and require `write_result="completed"` and both written counts equal to `total_bytes`. For `none`, require `verify_result="not-requested"` and both verified counts equal to zero. For readback, require `verify_result="verified"` and both verified counts equal to `total_bytes`. `boot_result="not-requested"` records that no reboot was requested. Remove production media before restarting. Booting from it can overwrite internal storage.
+
+#### Flash routes
+
 | Method and route | Parameters / behavior |
 | --- | --- |
-| GET `/api/flash-discover` | Human-only USB download-device discovery; returns candidate target IDs and observed target generations, without resetting or writing storage |
+| GET `/api/flash-discover` | USB download-device discovery within the caller's scope. Returns candidate target IDs and observed target generations, without resetting or writing storage |
 | POST `/api/flash-stream` | Fast media write for a detected K1/K3 target. Accepts `target_id`, `target_generation`, `url` (`.tar.gz`, `.tgz`, `.tar` or `.zip`), `system_storage`, `reset_after`, `memory_budget`, and `request_id`. Set `media` to a list containing `system`, `nor`, or both. The default is `["system"]`. The executor uses the package's corresponding GPT and MTD tables. `system_storage` can identify an explicit device such as `usb:0` and is ignored for NOR-only writes. On K1 and K3, `stream_nor_supported=true` permits NOR alone or both media from one archive. For separate OS and firmware archives use a full preview with `firmware_artifact_id`. For system writes on K1 with `k1_disk_write`, supply a verified disk ID such as `mmc:2` or omit it when the only disk has verified capacity. `result.media_written` reports the actual devices and byte ranges. ZIP requires HTTP Range. Optional `verify_archive: true` resolves a repository digest, or an explicit `sha256` pins the expected digest. Whole-archive verification completes during the same write pass, before any requested reset. Returns a durable `flash` task with `operation: stream` |
 | POST `/api/flash-stream` with `prepare_only` | For a verified K1 or K3 BootROM target advertising `stream_prepare_only`, submit the fast media options with `prepare_only: true` and the current `binding_revision`. The `stream-prepare` task starts a temporary RAM loader, rechecks the board and reads storage information without writing. If `stream_active_only` is true, use `media: ["system"]` and omit `system_storage` or use `active`. For system media K1 records a read-only physical list in `flash.storage_inventory`. With `k1_disk_write`, verify that `result.stream_preparation.system_storage` matches the selected physical disk. A list alone cannot identify the legacy active disk. Review `result.stream_preparation` and explicitly confirm a separate request with a fresh `request_id`, the returned `target_generation`, serial and sealed options, and `prepared_stream_from` set to the preparation task ID. K1 rechecks the list before dispatch for system media. NOR alone requires no disk inventory. Recover a lost reply by looking up the original request ID |
 | POST `/api/flash-stream` with `builtin_layout_from` | Retry a legacy tar fast flash whose `flash.builtin_layout.choices` lists layouts for all media selected from the same image. Submit the original task ID, the same `target_id` and `target_generation`, and a fresh `request_id`. Set `builtin_layout_sha256` to a listed choice, or omit it to use `recommended_sha256` when available. The retry inherits the image URL, selected media, target disk, and reset behavior. A successful retry reports `layout_source: builtin` and `verify_result: pinned-archive` |
@@ -1740,7 +1767,7 @@ partition bytes in `progress.stream.write`. The write sample includes
 | GET `/api/flash-capabilities` | `key`, expected `serial`; configured execution location, supported modes and ready artifacts. With `resolve_target=1`, refresh USB presence and return `automatic_target` for the uniquely identified download target of this board. No reset, USB identity probe or storage write |
 | POST `/api/image-prepare` | Prepare a controller-cached image without a connected board. An owner can select a cached image. Single-board and all-device maintainers can prepare artifacts owned by their current grant. The `image-prepare` task reports extraction, payload checks and filesystem metadata. |
 | POST `/api/image-workspace` | Owner access to controller images. `directories` lists local sources. `import` with `path` and `request_id` queues a directory or an archive. Keep the original archive in place and unchanged. The station verifies and references it without making a second copy. For RAM boot, `import-archive` accepts only archives and skips flash preparation (`result.preparation_task` is null). Use `result.artifact.id` for subsequent operations. After a lost reply, call `import-status` with the original path and request ID. Add `archive_only=true` to this lookup if the original action was `import-archive`. |
-| POST `/api/flash-plan` | Supply `artifact_id`, `mode` (`full` or `partitions`), `binding_revision`, `verify`, and optional `reset_after`, `selections` or `target_storage`. Full mode can include `firmware_artifact_id` for an accompanying package or `firmware_table` for a NOR table in the main archive. A BootROM preview can take `loader_source` from the target capabilities. Go stations require owner access, `target_id`, `target_generation` and a stable `request_id`. The response is HTTP 202 with a durable `flash-preview` task. Poll the original `/api/task` for `result.plan` or cancel via `/api/task-cancel`. Identical submissions return the original task. Changed input with the same ID is rejected. Legacy fixed board bindings use `key` and `serial`, and can return a synchronous plan when the request ID is omitted |
+| POST `/api/flash-plan` | Supply `artifact_id`, `mode` (`full`, `partitions`, `boot-card` or `production-card`), `binding_revision`, `verify`, and optional `reset_after`, `selections` or `target_storage`. Full mode can include `firmware_artifact_id` for an accompanying package or `firmware_table` for a NOR table in the main archive. A BootROM preview can take `loader_source` from the target capabilities. Go stations require owner access, `target_id`, `target_generation` and a stable `request_id`. The response is HTTP 202 with a durable `flash-preview` task. Poll the original `/api/task` for `result.plan` or cancel via `/api/task-cancel`. Identical submissions return the original task. Changed input with the same ID is rejected. Legacy fixed board bindings use `key` and `serial`, and can return a synchronous plan when the request ID is omitted |
 | GET `/api/flash-events` | Task `id` and nonnegative `after` event cursor. Optional `serial` or `target_id` filters the recorded task. Returns bounded events and flash details under the task's original access scope. Set `include_task=1` to include `task_id`, `state`, `outcome` and `error` from the same receipt. Continue with `after=next_after` and check `truncated_before` for gaps. |
 | POST `/api/flash-selection` | For the same task in `awaiting-selection`, `id`, `layout_digest` and `selections` with `preview=true` return a preview; optional boolean `reset_after` is sealed with this preview; a storage workspace can also choose `verify=none|if-supported|required`; submit its `plan_id` and unique `request_id` to continue |
 | POST `/api/flash-recovery` | Human-only recovery receipt: `key`, `serial`, task `id`, expected `attempt_id`, nonempty `reason` and `confirm_stopped=true`; releases recovery resources after the operator verifies the original executor stopped |
@@ -2201,16 +2228,26 @@ Send the board `key` and current `connection_id`, the catalogue `revision`,
 the `stage` (`setup`, `desktop`, `login`, `login-desktop`, or `post-setup`), and a new lowercase hexadecimal
 32-character `run_id`. Omit `case_id` to select the entire stage except for `login-desktop`.
 
-For a new Debian GNOME installation, the owner can explicitly request a
-separate `stage="initial-user"` run after checking the welcome page. Check
+For disposable Debian GNOME images, the catalogue exposes `test_user` to
+the owner and board maintainers. Start a login or login-and-desktop run
+with the matching board's login account revision. The runner checks the
+current boot over USB. It reuses a verified setup on this boot or runs the
+system wizard once if no users exist. A previously installed account alone
+does not qualify, even with the same name. Read `test_setup.run_id` with
+the original run endpoint to inspect creation independently of the test.
+The first user has the administrator role granted by the image. Keep
+these images isolated and reimage them before everyday use.
+
+To create the user separately after the four setup checks, the owner or
+a maintainer can request `stage="initial-user"`. Check
 `initial_user_supported` on the catalogue and `can_start_initial_user` on the
 selected board's login account. Include the current board key, connection,
 catalogue revision and fresh run ID as above, plus `desktop_transport="usb"`,
 `boot_id` (the current lowercase UUID) and `login_account_revision`. Do not
 include a case, account details, input text or a lease. This operation uses
-the board's initial setup wizard and the previously saved test account.
-The image grants its first user administrator privileges. Granting login
-access alone does not authorize this operation.
+the board's initial setup wizard and the station's fixed test profile.
+Running the setup checks alone never creates a user. Ordinary device
+grants and the device assistant cannot start this stage.
 
 Retrieve the same run even if the connection closes. A true
 `initial_user.submission_started` means that the wizard could have saved
@@ -2317,11 +2354,19 @@ screen only.
 The Web process reads saved result images and completed execution records even when
 the Agent runner is unavailable. The runner remains responsible for confirming live execution state.
 
-`GET /api/visual-login-account?key=…&connection_id=…` returns the configured
-test username, `password_saved`, `allow_mcp` and `revision` for the selected board.
-The owner can query this GET with `initial_setup_boot_id` to recover
+`GET /api/visual-login-account?key=…&connection_id=…` returns the effective
+test username, `password_saved`, `allow_mcp` and `revision`. With
+`source="titanx"`, the fixed credentials are available to the runner.
+This does not establish that the target account exists. If configured,
+the legacy account summary and its separate revision appear under
+`saved_account`. Credentials are never returned.
+Before the checks, read `can_start_login` and `can_start_initial_user`
+without a boot ID. Both must be true. After the checks the owner or a
+board maintainer must query again with `initial_setup_boot_id` to recover
 `initial_setup_run_id` for the same boot. If that ID is present, look it
-up before doing anything else. For reuse, the owner or an authorized
+up and do not submit a new request. Require the matching boot ID, empty
+`initial_setup_run_id`, unchanged revision and explicit `can_start_initial_user=true`
+before creation. For reuse, the owner or an authorized
 maintainer can instead query with `initial_user_run_id` to confirm the
 account binding and read `initial_user_boot_id`. Both selectors are
 read-only and mutually exclusive. Require the matching selector to be
@@ -2330,21 +2375,26 @@ echoed. An older station may ignore unknown query fields.
 `POST /api/visual-login-account` takes the same board identity fields.
 Use `action="save"` with `username`, `password` and optional `allow_mcp`.
 An empty password reuses the saved password when the username matches.
-Use `action="remove"` to remove the account. Only the primary access
-credential can manage this configuration. Use HTTPS or the control host's
+Use `action="remove"` to remove the account. The owner and authorized
+board maintainers can manage this configuration. Use HTTPS or the control host's
 loopback interface when supplying a new password.
-Supply `expected_revision` from the last read when saving or removing an account.
+Supply the saved account's `expected_revision` when saving or removing.
+When the GET response uses `source="titanx"`, use `saved_account.revision`
+or the empty string if absent. Changing this configuration leaves the
+automatic test profile unchanged.
 The empty revision identifies an unconfigured account. The station returns HTTP 409
 when the account has changed. Older clients can still use `expected_username` when
 removing a previously read account.
 
 For `stage="login"` the local executor verifies the USB-bound GNOME System
-Login endpoint, uses the saved account and checks actual session and GDM
-state. The run retains screenshots and operation receipts. It keeps the
-password local to the board input path. The device assistant and device MCP
-grants can launch this stage when the owner enables `allow_mcp` for the board.
+Login endpoint, signs in and checks actual session and GDM state. Inside
+an interactive desktop step on that same test session, the station can
+handle one verified GNOME Shell system password prompt. It obtains a new
+frame and continues the original test. Authentication alone never passes
+a case. The password is kept out of the model, regular input and replay.
+Legacy grants can still use the configured account with `allow_mcp`.
 
-The primary user can send `stage="login-desktop"` with one desktop `case_id`
+The owner or a board maintainer can send `stage="login-desktop"` with one desktop `case_id`
 and `login_account_revision` from the current board's account response.
 The station runs just the catalogue's single `sign-in` action and that case
 under one reservation and RDP session. The dedicated account can be signed out
@@ -2371,8 +2421,9 @@ The run records an identity error when a readback fails or the values change.
 
 The matching MCP tools are `list_visual_cases`, `start_visual_case_run`,
 and `get_visual_case_run`. On an already signed-in desktop the owner
-can select `team-desktop` through MCP. The single-case login variants
-require the Web workflow. [Authoring and replay](../modules/mcp.md#让开发者的-ai-编写调试和运行用例)
+can select `team-desktop` through MCP. Both Web and MCP support
+`login-desktop` and `team-login-desktop` with the current account revision.
+[Authoring and replay](../modules/mcp.md#让开发者的-ai-编写调试和运行用例)
 covers editing, version checks and original screenshots.
 
 ## Web sharing and Agent grants
@@ -2673,7 +2724,7 @@ or cleanup closes the native connection. Summaries omit keys, text and images.
 
 Managed external devices query the **original console**, not DeckLab, at `GET /api/ops/v1/devices`; activity updates go to that console's `/api/ops/v1/devices/<device>/reservations/<lease>`. These are integration dependencies, not additional DeckLab public routes. See [desktop configuration and reservation boundaries](../modules/remote-desktop.md).
 
-主访问身份和持有效网页分享会话的浏览器可以对 `POST /api/flash-target` 提交 `action=eeprom-read`。单板维护授权可读取已经核实属于该板的 USB 目标。仅主访问身份可以提交 `action=eeprom-save`。两种操作均通过 `target_id` 和 `target_generation` 指定物理下载连接，`request_id` 用于幂等。接口返回 202 和任务，可从 `GET /api/task?id=…` 查询。保存还需提供同一连接的已完成读取任务 `read_id`、`field`（`serial` 或 `mac`）和 `value`。K3 从 BootROM 单独读取时优先尝试 USB 3.0，保留仅 USB 2.0 设置和端口例外。若 USB 路径变化，成功回执的 `previous_usb_endpoint` 和 `previous_target_generation` 标明原端口及代次。核对原连接和板号后，使用返回的 `usb` 和 `target_generation` 继续操作。保存尝试后需重新读取才能再次修改。
+主访问身份可以识别仅接 USB 的未知下载目标。已授权的维护者和持板卡维护权限的网页分享会话只能读取范围内已核实的目标。支持只读识别的执行器不一定支持修改。读取时对 `POST /api/flash-target` 提交 `action=eeprom-read`。单板维护授权可读取已经核实属于该板的 USB 目标。仅主访问身份可以提交 `action=eeprom-save`。两种操作均通过 `target_id` 和 `target_generation` 指定物理下载连接，`request_id` 用于幂等。接口返回 202 和任务，可从 `GET /api/task?id=…` 查询。保存还需提供同一连接的已完成读取任务 `read_id`、`field`（`serial` 或 `mac`）和 `value`。K3 从 BootROM 单独读取时优先尝试 USB 3.0，保留仅 USB 2.0 设置和端口例外。若 USB 路径变化，成功回执的 `previous_usb_endpoint` 和 `previous_target_generation` 标明原端口及代次。核对原连接和板号后，使用返回的 `usb` 和 `target_generation` 继续操作。保存尝试后需重新读取才能再次修改。
 
 Go 工位可在同一路由管理自定义 Fastboot。`sequence-list` 读取工位命令库。`sequence-save` 接收 `name` 和 `script`，编辑时另传 `id` 和 `revision`。`sequence-delete` 接收 `id` 和 `revision`。执行器声明 `custom_fastboot_sequence` 时，主访问身份可用 `sequence-run` 提交 `id`、`revision`、`target_id`、`target_generation` 和唯一的 `request_id`。接口返回 202 和 `flash.operation=fastboot-sequence` 的任务记录。`GET /api/flash-events` 读取 `sequence-step` 记录。出现提交超时，应按原 `request_id` 和 USB 目标查询。命令格式见[自定义 Fastboot](../modules/flashing.md#自定义-fastboot)。
 

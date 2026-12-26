@@ -7,7 +7,7 @@ export const {createPackageSource} = (function (browser: Window) {
 
   type Flow = 'normal' | 'fast' | 'ram';
   interface Board {
-    key?: string; serial?: string; connection_id?: string; target_id?: string; target_generation?: string; generation?: string;
+    card?: FlashBoard['card']; key?: string; serial?: string; connection_id?: string; target_id?: string; target_generation?: string; generation?: string;
   }
   type Artifact = FlashImageArtifact;
   type ImageName = Pick<Artifact, 'name'>;
@@ -174,6 +174,7 @@ export const {createPackageSource} = (function (browser: Window) {
       if (!view.hasCapabilities) return status(options.waitingStatus());
       const disk = options.diskStatus(artifact);
       if (disk) return status(disk);
+      if (view.board?.card) return status('已选择制卡镜像。准备完成后请预览并核对介质。');
       if (!view.canPlan && !view.imageReady) return status('镜像准备完成后可预览写入范围。');
       if (!view.canPlan && !view.awaitingSelection) return status('镜像已选择；当前设备尚不能预览：' + options.capabilityReason(), true);
       status('已选择控制机缓存中的镜像；请核对写入范围并预览。');
@@ -182,11 +183,11 @@ export const {createPackageSource} = (function (browser: Window) {
     function chooseSource(filter?: Pick<NonNullable<Parameters<FlashImageStoreOpen>[1]>, 'source'>) {
       const selected = options.view(), {board, sequence, task} = selected;
       if (!board || !selected.open || !selected.canPick) return;
-      const connection = JSON.stringify(attachment(board)), inInventory = task?.flash?.operation === 'storage-inventory';
+      const purpose = board.card?.mode, connection = JSON.stringify(attachment(board)), inInventory = task?.flash?.operation === 'storage-inventory';
       options.openStore?.(item => {
         const current = options.view(), inventoryCompleted = inInventory && !current.task;
         if (!options.current(board, sequence) || selected.workspace !== current.workspace || selected.epoch !== current.epoch
-            || selected.flow !== current.flow || !current.open || !current.canPick
+            || purpose !== current.board?.card?.mode || selected.flow !== current.flow || !current.open || !current.canPick
             || !inventoryCompleted && (current.task?.id !== task?.id || connection !== JSON.stringify(attachment(current.board))))
           throw new Error('当前设备或任务状态已变化，请重新选择。');
         const artifact = requireFlashImageArtifact(item);
@@ -198,7 +199,7 @@ export const {createPackageSource} = (function (browser: Window) {
         if (after.selecting && isPackage(artifact)) { options.fullMode(); return inspect(); }
         showChoice(artifact, after);
       }, {...filter, serial:board.serial || '', ramBoot:selected.flow === 'ram',
-        openFastbootSequence:selected.flow === 'normal' ? options.openFastbootSequence : undefined});
+        openFastbootSequence:selected.flow === 'normal' && !purpose ? options.openFastbootSequence : undefined});
     }
 
     async function useNormalFlash() {
