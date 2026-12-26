@@ -142,8 +142,14 @@ func (s *Station) identifyBatch(r request) (object, error) {
 }
 
 func (b *identificationBatch) check() error {
-	if e := b.ctx.Err(); e != nil {
-		return e
+	// requestCancellation holds jobs.mu from the journal update through
+	// stop(). A slow writer must not let the next slot issue a command
+	// while cancellation is pending. Release the lock before any I/O.
+	b.s.jobs.mu.Lock()
+	err := b.ctx.Err()
+	b.s.jobs.mu.Unlock()
+	if err != nil {
+		return err
 	}
 	if b.s.degrading() {
 		return stationtask.ErrRegistryLost

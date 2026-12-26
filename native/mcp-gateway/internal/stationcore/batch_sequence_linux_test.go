@@ -19,7 +19,7 @@ import (
 )
 
 func TestBatchTwoPass(t *testing.T) {
-	for _, mode := range []string{"restore", "collision", "late", "cancel"} {
+	for _, mode := range []string{"restore", "collision", "late", "cancel", "slow-cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			f := pendingStation(t)
 			ports := []testPort{f.v, virtualPort(t, f.s.config.Directory, "peer")}
@@ -131,10 +131,29 @@ func TestBatchTwoPass(t *testing.T) {
 				if task["state"] != "queued" && task["state"] != "running" {
 					break
 				}
-				if mode == "cancel" && !cancelled {
+				if (mode == "cancel" || mode == "slow-cancel") && !cancelled {
 					progress := child(task, "progress")
 					rows, _ := progress["slots"].([]any)
 					if len(rows) > 0 && child(rows[0].(object), "restore")["verification"] == "waiting" {
+						if mode == "slow-cancel" {
+							// Only the cancellation should have to wait for the writer.
+							// Let the second slot publish its progress before taking it.
+							if progress["slot"] != float64(1) {
+								time.Sleep(25 * time.Millisecond)
+								continue
+							}
+							db, err := openFixtureRegistry(f.s)
+							if err != nil {
+								t.Fatal(err)
+							}
+							defer db.Close()
+							tx, err := db.Begin()
+							if err != nil {
+								t.Fatal(err)
+							}
+							// Span the two-second interval between reset commands.
+							time.AfterFunc(2300*time.Millisecond, func() { _ = tx.Rollback() })
+						}
 						f.call(t, "task-cancel", object{"id": id}, 200)
 						cancelled = true
 					}
@@ -156,7 +175,7 @@ func TestBatchTwoPass(t *testing.T) {
 				pass = len(resets) == 0 && first["status"] == "conflict" && second["status"] == "conflict" && f.a.serial() == ""
 			case "late":
 				pass = first["status"] == "bound" && second["status"] == "failed" && second["code"] == "echo-from-other-uart" && len(resets) == 1
-			case "cancel":
+			case "cancel", "slow-cancel":
 				pass = cancelled && task["state"] == "cancelled" && len(resets) == 1 && child(first, "restore")["verification"] == "cancelled" && child(first, "restore")["result"] == "reset"
 			}
 			if !pass {
