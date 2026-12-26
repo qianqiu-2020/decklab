@@ -37,7 +37,7 @@ func TestFlashBundlePublishesNORReadback(t *testing.T) {
 	}
 	sum := fingerprint(string(nor))
 	var calls atomic.Int32
-	params := f.diskSetup(t, func(_ context.Context, op string, q object, _ stationflash.EventSink) (object, error) {
+	params := f.diskSetup(t, func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
 		if op == "execute" {
 			step := calls.Add(1)
 			profile, plan := child(q, "profile"), child(q, "plan")
@@ -46,6 +46,12 @@ func TestFlashBundlePublishesNORReadback(t *testing.T) {
 			}
 			result := object{"ok": true, "write_result": "completed", "verify_result": "verified"}
 			if step == 2 {
+				// The journal may still say "verifying-nor". The system
+				// executor has already started and must be protected again.
+				reply, err := f.s.cancelTask(request{ctx: ctx, actor: "web", data: object{"id": q["task_id"]}})
+				if err == nil || reply["code"] != "unsafe-task-cancel" {
+					t.Error("stale readback progress allowed cancellation of the next write")
+				}
 				if q["reset_after"] != true || plan["physical_storage"] != "scsi:0" {
 					t.Error("expected system disk and final reset")
 				}
@@ -55,6 +61,9 @@ func TestFlashBundlePublishesNORReadback(t *testing.T) {
 			}
 			if step != 1 || q["reset_after"] == true || profile["ram_loader_protocol"] != stationflash.K3RAM || profile["nor_fill_tail"] != true {
 				t.Error("expected checked K3 firmware first")
+			}
+			if err := event(object{"event": "phase", "phase": "verifying-nor"}); err != nil {
+				return nil, err
 			}
 			id := text(q, "task_id")
 			path := filepath.Join(text(q, "workspace"), "nor-"+id+"-"+id+"-after.bin")

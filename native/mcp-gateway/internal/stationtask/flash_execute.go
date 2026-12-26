@@ -288,6 +288,40 @@ func findFlashExecuteRequest(ctx context.Context, tx *sql.Tx, req flashPrepareRe
 	return &id, nil
 }
 
+// A plan can stop after saving its intent but before the child is admitted
+// or issued. Check in each transaction, never during an issued write. The
+// request prefix only locates a plan. Its private checkpoint must match.
+func checkCasePlanFlash(ctx context.Context, tx *sql.Tx, actor, request string, d flashExecuteBinding) error {
+	parts := strings.Split(request, "-")
+	if len(parts) != 3 || parts[0] != "case" || !taskReceiptID.MatchString(parts[1]) {
+		return nil
+	}
+	var state string
+	var cancelled bool
+	err := tx.QueryRowContext(ctx, `SELECT p.state,p.cancel_requested
+		FROM tasks p JOIN task_board_targets b ON b.task_id=p.id
+		WHERE p.id=? AND p.actor=? AND p.kind='case-plan' AND b.serial=?
+		AND json_extract(p.result,'$.report[#-1].plan_id')=?
+		AND json_extract(p.result,'$.report[#-1].target_id')=?
+		AND json_extract(p.result,'$.report[#-1].target_generation')=?
+		AND json_extract(p.result,'$.report[#-1].attempts[#-1].channel')='flash'
+		AND json_extract(p.result,'$.report[#-1].attempts[#-1].request_id')=?`,
+		parts[1], actor, d.Serial, d.PlanID, d.TargetID, d.Generation, request).Scan(&state, &cancelled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if cancelled {
+		return &QueueFailure{409, "task cancelled"}
+	}
+	if state != "running" {
+		return flashExecuteStale
+	}
+	return nil
+}
+
 func acceptFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareRequest, now float64) (flashPrepareReply, error) {
 	original, err := findFlashExecuteRequest(ctx, tx, req)
 	if err != nil {
@@ -305,6 +339,9 @@ func acceptFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareRequest
 	d := flashExecuteBinding{Marker: flashExecuteMarker, Attempt: req.TaskID, Serial: req.Serial,
 		TargetID: req.TargetID, Generation: req.Generation, PlanID: req.PlanID, PlanDigest: req.PlanDigest,
 		Revision: req.BindingRevision, AdmittedAt: now, Cleanup: true}
+	if err := checkCasePlanFlash(ctx, tx, req.Actor, req.RequestID, d); err != nil {
+		return flashPrepareReply{}, err
+	}
 	attachment := d.attachment(req, req.ClientID)
 	d.Endpoint, d.USBFingerprint, err = flashExecuteTarget(ctx, tx, attachment)
 	if err != nil {
@@ -557,6 +594,14 @@ func issueFlashExecute(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	details map[string]json.RawMessage, client string, now float64) error {
 	if d.Issued || d.WorkspaceBootROM && !d.LoaderObserved {
 		return flashExecuteStale
+	}
+	// The worker only carries its task ID. Use the admission's request ID.
+	var request string
+	if err := tx.QueryRowContext(ctx, "SELECT request_id FROM flash_requests WHERE task_id=? AND actor=?", d.Attempt, req.Actor).Scan(&request); err != nil {
+		return err
+	}
+	if err := checkCasePlanFlash(ctx, tx, req.Actor, request, d); err != nil {
+		return err
 	}
 	if err := checkFlashExecuteAttachment(ctx, tx, req, d, client, now); err != nil {
 		return err

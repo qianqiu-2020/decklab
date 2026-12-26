@@ -23,6 +23,17 @@ DeckLab 在工位通过 Streamable HTTP 提供 Model Context Protocol（MCP，�
 跨机器的分享和 MCP 配置默认使用工位已启动的 HTTPS 入口。反向代理部署时，管理员在「系统配置 → 访问与共享 → 网页登录 → 工位对外地址」保存代理的 HTTPS 地址，网页会在所有分享入口使用该地址。本机 MCP 连接仍可选择本机 HTTP 地址。可信客户端需要主访问工具时，使用文中的「主访问工具」配置。
 Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访问这个地址。
 
+### 跟踪长时间操作
+
+工位的同一个 `/mcp` 地址支持 [MCP Tasks 扩展](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks)。服务端按每次请求声明的能力和工具参数选择响应形式。工具名、参数、授权范围和可见工具不变。用 [Codex 或 Claude Code 配置示例](../development/mcp-task-clients.md#客户端配置示例)连接，先查看 `list_devices`，再用带原 `connection_id`、`wait_seconds=5` 的 `read_terminal` 验证等待。不会向串口写入。
+
+- 请求声明了 2026-07-28 和 `io.modelcontextprotocol/tasks` 时，耗时操作可返回 `resultType="task"`。由 MCP 客户端按 `pollIntervalMs` 调用 `tasks/get`。运行时看 `statusMessage`。完成时检查内层工具结果的 `isError`、摘要和设备回执。客户端断开不会取消任务。
+- 协议 `taskId` 只交给 `tasks/get`、`tasks/update`、`tasks/cancel`。续查要用同一份有效授权。下文 `get_task`、`get_flash_events` 和 `cancel_task` 参数中的 `task_id` 是采集器的原始任务号，可从最终结果的 `task.id` 或 `receipt.arguments.task_id` 取得。提交响应丢失时用原 `request_id` 查回执，勿重发写入。
+- 未声明扩展、普通查询、部分批量提交或需要手工确认的旧流程继续返回原工具结果。遇到 `input_required`，先在原存储工作区预览并核对计划。只在用户明确授权后确认写入。只读检查结束可拒绝或取消。
+- 取消确认表示工位已处理请求。请继续跟踪原任务，直到确认停止。关键写入期间可能拒绝取消，收到 `unsafe-task-cancel` 后保持供电并核对回执。取消 `get_task`、`read_terminal` 或 `get_flash_events` 的等待只停止该次等待。
+
+详见[工具清单与生命周期](../development/mcp-tasks.md)、[完整 JSON-RPC 示例](../development/mcp-task-rpc.md)和[各客户端实测范围](../development/mcp-task-clients.md)。
+
 ### 让开发者的 AI 编写、调试和运行用例
 
 先用 `tools/list` 核对权限。涉及实板时，调用 `list_devices` 核对板号和当前连接。只编写定义时无需板卡。

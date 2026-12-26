@@ -35,6 +35,30 @@ func terminalInput(data object, limit int) (string, bool) {
 	return string(raw), true
 }
 
+// Exclude an input that has already passed its lease check until the
+// registry has committed the flash hold. An unbound USB target is fenced
+// across all boards, matching checkOperationHolds. Never wait for a PTY.
+func (s *Station) reserveFlashInput(serial string) (func(), error) {
+	var locked []*attachment
+	release := func() {
+		for _, a := range locked {
+			a.remoteInput.Unlock()
+		}
+	}
+	views, _ := s.views()
+	for _, v := range views {
+		if v.a == nil || serial != "" && v.serial() != serial {
+			continue
+		}
+		if !v.a.remoteInput.TryLock() {
+			release()
+			return nil, problem(423, "terminal input busy")
+		}
+		locked = append(locked, v.a)
+	}
+	return release, nil
+}
+
 func (s *Station) shellControl(r request, v view) (object, error) {
 	sid := text(r.data, "sid")
 	if sid == "" || sid == "serial" {
@@ -55,8 +79,10 @@ func (s *Station) shellControl(r request, v view) (object, error) {
 			return nil, e
 		}
 		q := stationtask.LeaseRequest{Action: "check", Actor: r.actor, ClientID: r.client, Serial: v.serial(), Proof: proof}
-		if h := v.shell(sid); h != nil && proof == nil && v.a != nil {
-			q.Channel, q.ConnectionID = h.kind, v.connection()
+		if h := v.shell(sid); h != nil && v.a != nil && (proof == nil || r.path == "session-send") {
+			if proof == nil {
+				q.Channel, q.ConnectionID = h.kind, v.connection()
+			}
 			if !v.a.remoteInput.TryRLock() {
 				return nil, problem(423, "terminal input busy")
 			}
@@ -64,6 +90,11 @@ func (s *Station) shellControl(r request, v view) (object, error) {
 		}
 		if _, e = s.registry.Lease(r.ctx, q); e != nil {
 			return nil, e
+		}
+		if r.path == "session-send" {
+			if e = s.checkRemoteInput(r.ctx, v); e != nil {
+				return nil, e
+			}
 		}
 	}
 	if r.path == "session-result" {
@@ -252,8 +283,17 @@ func (h *shell) feedbackAllowed() bool {
 	if _, e := h.s.registry.Lease(ctx, stationtask.LeaseRequest{Action: "check", Serial: h.v.serial(), Channel: h.kind, ConnectionID: h.v.connection(), Actor: "service"}); e != nil {
 		return false
 	}
-	_, e := h.s.registry.Lease(ctx, stationtask.LeaseRequest{Action: "serial-access", Actor: "service", Serial: h.v.serial(), ConnectionID: h.v.connection(), UARTPath: h.v.a.port.Key})
-	return e == nil
+	return h.s.checkRemoteInput(ctx, h.v) == nil
+}
+
+// The same registry check covers pending slot work, board operations
+// and recovery holds for terminal feedback and explicit input alike.
+func (s *Station) checkRemoteInput(ctx context.Context, v view) error {
+	if v.a == nil {
+		return problem(409, "terminal connection changed")
+	}
+	_, err := s.registry.Lease(ctx, stationtask.LeaseRequest{Action: "serial-access", Actor: "service", Serial: v.serial(), ConnectionID: v.connection(), UARTPath: v.a.port.Key})
+	return err
 }
 func remoteSID(sid string) bool {
 	return strings.HasPrefix(sid, "ssh") || strings.HasPrefix(sid, "adb")

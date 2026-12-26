@@ -268,11 +268,20 @@ func TestFileTaskCopy(t *testing.T) {
 
 type interruptFileChannel struct {
 	*localFileChannel
-	sent chan struct{}
+	sent        chan struct{}
+	loseCleanup bool
 }
 
 func (ch *interruptFileChannel) Run(ctx context.Context, script string, in io.Reader, out, stderr io.Writer) (int, error) {
 	if in == nil {
+		select {
+		case <-ch.sent:
+			if ch.loseCleanup {
+				ch.calls.Add(1)
+				return -1, errors.New("simulated disconnect during cleanup")
+			}
+		default:
+		}
 		return ch.localFileChannel.Run(ctx, script, in, out, stderr)
 	}
 	ch.calls.Add(1)
@@ -281,8 +290,14 @@ func (ch *interruptFileChannel) Run(ctx context.Context, script string, in io.Re
 	return -1, ctx.Err()
 }
 func TestFileTaskCancellation(t *testing.T) {
+	t.Run("confirmed", func(t *testing.T) { fileTaskCancellation(t, false) })
+	t.Run("unconfirmed", func(t *testing.T) { fileTaskCancellation(t, true) })
+}
+
+func fileTaskCancellation(t *testing.T, loseCleanup bool) {
+	t.Helper()
 	f := apiStation(t, false)
-	ch := &interruptFileChannel{f.fileClient(t, ""), make(chan struct{})}
+	ch := &interruptFileChannel{f.fileClient(t, ""), make(chan struct{}), loseCleanup}
 	f.s.config.ADB.Prepare = func(context.Context, stationadb.Device) (stationadb.Channel, error) { return ch, nil }
 	path := filepath.Join(t.TempDir(), "dest")
 	a := f.stageFile(t, []byte("do not publish"))
@@ -298,7 +313,13 @@ func TestFileTaskCancellation(t *testing.T) {
 	if !strings.HasPrefix(text(row, "state"), "cancel") || text(row["progress"].(object)["transfer"].(object), "failed_side") != "destination" {
 		t.Fatal(row["state"], row["error"], row["progress"])
 	}
-	if items, e := os.ReadDir(filepath.Dir(path)); e != nil || len(items) != 0 {
+	if (child(row, "result")["cleanup_confirmed"] == false) != loseCleanup {
+		t.Fatalf("missing or incorrect staging cleanup evidence: %v", row)
+	}
+	if _, e := os.Stat(path); !errors.Is(e, os.ErrNotExist) {
+		t.Fatalf("published cancelled upload: %v", e)
+	}
+	if items, e := os.ReadDir(filepath.Dir(path)); e != nil || (len(items) > 0) != loseCleanup {
 		t.Fatalf("partial upload: %d %v", len(items), e)
 	}
 	if id != f.submitFile(t, m) || ch.calls.Load() != 3 || ch.closed.Load() != 3 {

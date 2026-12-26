@@ -6,13 +6,16 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/stationflash"
 )
 
@@ -56,8 +59,83 @@ func (f *apiFixture) waitingWorkspace(t *testing.T, id string) object {
 	t.Fatal("storage workspace did not become ready")
 	return nil
 }
+
+// Use the MCP adapter through Web and the collector. Only USB and the
+// executor are simulated. A preview can change progress on the same task.
+func (f *apiFixture) confirmMCPWorkspace(t *testing.T, target, file object, readSystem bool) {
+	t.Helper()
+	_, web, secret, _ := taskWeb(t, f)
+	api, err := stationapi.Local(web.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := api.Session("Bearer "+secret, "web", "mcpc-0123456789abcdef")
+	ctx := t.Context()
+	start, err := s.Flash(ctx, "read_device_storage", object{
+		"target": target, "request_id": randomID(), "binding_revision": 1, "read_system": readSystem, "temporary_snapshot": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := text(child(start, "task"), "id")
+	f.waitingWorkspace(t, id)
+	read := func() object {
+		t.Helper()
+		reply, err := s.GetTask(ctx, stationapi.Attachment{}, object{"task_id": id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return child(reply, "task")
+	}
+	task := read()
+	requests := stationapi.MCPTaskInput(task)
+	if len(requests) != 1 {
+		t.Fatal("missing storage selection form")
+	}
+	var key string
+	for name := range requests {
+		key = name
+	}
+	content := object{"approved": true, "plan_id": randomID(), "retain_backup": true}
+	answers := object{key: object{"action": "accept", "content": content}}
+	var rejected *stationapi.Failure
+	if cancel, err := s.UpdateMCPTaskInput(ctx, task, answers); cancel || !errors.As(err, &rejected) || rejected.Status != 409 {
+		t.Fatal("expected a conflict for a plan that was never previewed", err)
+	}
+	flash := child(task, "flash")
+	if generation := text(flash, "prepared_target_generation"); generation != "" {
+		target["target_generation"] = generation
+	}
+	preview, err := s.Flash(ctx, "preview_flash_selection", object{
+		"target": target, "task_id": id, "layout_digest": child(flash, "inspection")["layout_digest"], "verify": "required",
+		"selections": []object{{"storage": "active", "partition": "opensbi", "artifact_id": file["id"]}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task = read()
+	if stationapi.MCPTaskInput(task)[key] == nil {
+		t.Fatal("preview lost the pending form")
+	}
+	content["plan_id"] = child(preview, "plan")["plan_id"]
+	if cancel, err := s.UpdateMCPTaskInput(ctx, task, answers); cancel || err != nil {
+		t.Fatal("failed to confirm reviewed selection", err)
+	}
+	task = read()
+	proof := child(child(task, "flash"), "selection_request")
+	if stationapi.MCPTaskInput(task) != nil || proof["request_id"] != key || proof["plan_id"] != content["plan_id"] || proof["retain_backup"] != true {
+		t.Fatal("missing confirmation receipt")
+	}
+	if cancel, err := s.UpdateMCPTaskInput(ctx, task, answers); cancel || err != nil {
+		t.Fatal("did not ignore a duplicate answer", err)
+	}
+	if task = f.waitJob(t, id); task["state"] != "completed" || task["outcome"] != "verified" {
+		t.Fatalf("workspace: %v %v", task["state"], task["error"])
+	}
+}
+
 func TestStorageWorkspace(t *testing.T) {
-	for _, kind := range []string{"confirm", "cancel", "layout", "snapshot", "uncertain-preview"} {
+	for _, kind := range []string{"confirm", "mcp", "cancel", "layout", "snapshot", "uncertain-preview"} {
 		t.Run(kind, func(t *testing.T) {
 			f := apiStation(t, false)
 			var snapshots, writes atomic.Int32
@@ -97,6 +175,14 @@ func TestStorageWorkspace(t *testing.T) {
 			})
 			delete(m, "inventory_only")
 			m["temporary_snapshot"] = true
+			if kind == "mcp" {
+				target := object{"target_id": m["target_id"], "target_generation": m["target_generation"], "serial": m["serial"]}
+				f.confirmMCPWorkspace(t, target, f.stageNamed(t, "part.img", []byte("sealed")), true)
+				if writes.Load() != 1 || snapshots.Load() != 1 {
+					t.Fatal("storage operation repeated")
+				}
+				return
+			}
 			id := text(child(f.call(t, "task-start", m, 202), "task"), "id")
 			if kind == "snapshot" {
 				if task := f.waitJob(t, id); task["state"] != "failed" || writes.Load() != 0 {
@@ -168,8 +254,9 @@ func TestStorageWorkspace(t *testing.T) {
 // Simulate the durable BootROM association of a controlled download.
 // All preparation and inspection happens on an isolated database and USB fake.
 func TestStorageHandoff(t *testing.T) {
-	for _, family := range []string{"k1", "k3"} {
-		t.Run(family, func(t *testing.T) {
+	for _, name := range []string{"k1", "k3", "k1-mcp", "k3-mcp"} {
+		t.Run(name, func(t *testing.T) {
+			family, mcp := strings.CutSuffix(name, "-mcp")
 			f := apiStation(t, false)
 			f.s.config.Loaders = loaderFixture(t)
 			file := f.stageNamed(t, "firmware.bin", []byte("sealed"))
@@ -230,6 +317,12 @@ func TestStorageHandoff(t *testing.T) {
 				t.Fatal(e)
 			}
 			req := usbParams(d)
+			if mcp {
+				req["serial"] = "BOARD-1"
+				f.confirmMCPWorkspace(t, req, file, false)
+				f.waitCacheClean(t)
+				return
+			}
 			maps.Copy(req, object{"serial": "BOARD-1", "kind": "nor-backup", "request_id": randomID(), "binding_revision": 1})
 			task := child(f.call(t, "task-start", req, 202), "task")
 			id := text(task, "id")

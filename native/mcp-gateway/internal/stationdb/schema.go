@@ -183,6 +183,8 @@ var grants = layout{application: 0x444c4147, root: "grants", revisions: [][]stri
 		`CREATE TABLE IF NOT EXISTS administrator_sessions (token_hash TEXT PRIMARY KEY, password_proof TEXT NOT NULL, expires INTEGER NOT NULL)`,
 	},
 }, additions: []string{
+	`CREATE TABLE IF NOT EXISTS mcp_tasks (id TEXT PRIMARY KEY, actor TEXT NOT NULL, tool TEXT NOT NULL, replay TEXT UNIQUE, created INTEGER NOT NULL, updated INTEGER NOT NULL, expires INTEGER NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL, receipts TEXT NOT NULL, sealed BLOB)`,
+	`CREATE INDEX IF NOT EXISTS mcp_tasks_expiry ON mcp_tasks(expires)`,
 	`CREATE TABLE IF NOT EXISTS case_debug_grants (grant_id TEXT PRIMARY KEY, case_code TEXT NOT NULL, pc_script_sha256 TEXT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS fleet_maintenance_redemptions (nonce TEXT PRIMARY KEY, grant_id TEXT NOT NULL UNIQUE, node_id TEXT NOT NULL, purpose TEXT NOT NULL, ticket_expires INTEGER NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS fleet_maintenance_allocations (grant_id TEXT PRIMARY KEY, allocation_id TEXT NOT NULL, resource_id TEXT NOT NULL, connection_id TEXT NOT NULL)`,
@@ -191,6 +193,7 @@ var grants = layout{application: 0x444c4147, root: "grants", revisions: [][]stri
 	"actor_revocations":             "actor generation updated",
 	"collaborators":                 "id token_hash name role delegate created expires revoked",
 	"administrator_sessions":        "token_hash password_proof expires",
+	"mcp_tasks":                     "id actor tool replay created updated expires status message receipts sealed",
 	"case_debug_grants":             "grant_id case_code pc_script_sha256",
 	"fleet_maintenance_redemptions": "nonce grant_id node_id purpose ticket_expires",
 	"fleet_maintenance_allocations": "grant_id allocation_id resource_id connection_id",

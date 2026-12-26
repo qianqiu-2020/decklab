@@ -174,3 +174,35 @@ func TestMCPDiagnosticsRejections(t *testing.T) {
 		t.Fatal("unexpected fields or frequency in MCP diagnostics")
 	}
 }
+
+func TestMCPTaskDiagnostics(t *testing.T) {
+	var output bytes.Buffer
+	d := mcpDiagnostics{now: func() time.Time { return time.Unix(100, 0) }, logger: log.New(&output, "", 0)}
+	s := fixture(t, nil, func(c *Config) {
+		c.MCP = func(http.ResponseWriter, *http.Request, Caller) { t.Fatal("unexpected dispatch") }
+	})
+	grant := issue(t, s, "device", "maintainer")
+	const meta = `"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}`
+	for _, tc := range []struct {
+		method, param string
+		status        int
+	}{
+		{"tasks/get", `"taskId":"private-handle"`, 400}, // missing Mcp-Name
+		{"subscriptions/listen", `"notifications":{"taskIds":["private-handle"]}`, 404},
+	} {
+		body := `{"jsonrpc":"2.0","id":"private-id","method":"` + tc.method + `","params":{` + meta + "," + tc.param + "}}"
+		r := bearer(request("/mcp", body), grant)
+		r.Header.Set("Mcp-Protocol-Version", "2026-07-28")
+		r.Header.Set("Mcp-Method", tc.method)
+		w := httptest.NewRecorder()
+		s.handleMCP(w, r, &d)
+		if w.Code != tc.status || len(s.mcpSlots) != 0 {
+			t.Fatalf("%s rejection = %d or slot leak", tc.method, w.Code)
+		}
+	}
+	want := "MCP proxy rejected method=tasks/get caller=grant status=400 seconds=0.000 skipped=0\n" +
+		"MCP proxy listen-rejected method=subscriptions/listen caller=grant status=404 seconds=0.000 skipped=0\n"
+	if output.String() != want {
+		t.Fatal("task diagnostics must report actual HTTP status without request data")
+	}
+}

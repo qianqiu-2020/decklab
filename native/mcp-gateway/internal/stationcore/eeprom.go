@@ -172,7 +172,7 @@ func (s *Station) startEEPROM(r request) (int, object, error) {
 		accept.WorkerCapacity = &cap
 		return flashAccepted(a.admit(j.s, r.ctx, accept))
 	}
-	return j.launchFlash(q.TaskID)
+	return j.launchFlash(q.TaskID, q.Serial)
 }
 
 func (s *Station) beginEEPROM(ctx context.Context, row flashRow, q stationtask.FlashPrepare) (*eepromAttempt, error) {

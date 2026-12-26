@@ -150,7 +150,13 @@ type StopFunc func(context.Context, Grant) (StopReceipt, error)
 func (s *Store) Reconcile(ctx context.Context, stop StopFunc, wake <-chan struct{}) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	var sweep time.Time
 	for ctx.Err() == nil {
+		if now := s.now(); !now.Before(sweep) {
+			if s.MCPTasks().Expire(ctx, now) == nil {
+				sweep = now.Add(time.Minute)
+			}
+		}
 		pending, err := s.Pending(ctx)
 		if err == nil {
 			for _, g := range pending {

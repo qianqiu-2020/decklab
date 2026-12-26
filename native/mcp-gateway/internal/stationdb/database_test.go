@@ -282,6 +282,7 @@ func checkSchema(t *testing.T, db *sql.DB, want, upgradedGroup string) {
 	defer rows.Close()
 	h := sha256.New()
 	var foundCancellations, foundPorts, foundCaseDebugGrants, foundDefinitions bool
+	var foundMCPTasks, foundMCPExpiry bool
 	for rows.Next() {
 		var kind, name, ddl string
 		if err = rows.Scan(&kind, &name, &ddl); err != nil {
@@ -290,6 +291,20 @@ func checkSchema(t *testing.T, db *sql.DB, want, upgradedGroup string) {
 		normalized := strings.Join(strings.Fields(strings.ToLower(ddl)), " ")
 		// Preserve every historical digest. Verify new additive tables
 		// separately on both fresh upgrades and reopens of current files.
+		if name == "mcp_tasks" {
+			if kind != "table" || normalized != "create table mcp_tasks (id text primary key, actor text not null, tool text not null, replay text unique, created integer not null, updated integer not null, expires integer not null, status text not null, message text not null, receipts text not null, sealed blob)" {
+				t.Fatal(ddl)
+			}
+			foundMCPTasks = true
+			continue
+		}
+		if name == "mcp_tasks_expiry" {
+			if kind != "index" || normalized != "create index mcp_tasks_expiry on mcp_tasks(expires)" {
+				t.Fatal(ddl)
+			}
+			foundMCPExpiry = true
+			continue
+		}
 		if name == "board_case_definitions" {
 			if kind != "table" || normalized != "create table board_case_definitions ( case_id text primary key references board_test_cases(id) on delete cascade, revision integer not null, prerequisite text not null, steps text not null)" {
 				t.Fatal(ddl)
@@ -325,6 +340,9 @@ func checkSchema(t *testing.T, db *sql.DB, want, upgradedGroup string) {
 	}
 	if wantGrants := upgradedGroup == "access"; foundCaseDebugGrants != wantGrants {
 		t.Fatalf("case_debug_grants present=%t, wanted %t", foundCaseDebugGrants, wantGrants)
+	}
+	if access := upgradedGroup == "access"; foundMCPTasks != access || foundMCPExpiry != access {
+		t.Fatalf("mcp_tasks present=%t, mcp_tasks_expiry present=%t, wanted both %t", foundMCPTasks, foundMCPExpiry, access)
 	}
 	withExtensions := upgradedGroup == "boards" || upgradedGroup == "audit"
 	if foundDefinitions != withExtensions {

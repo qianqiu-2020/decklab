@@ -225,7 +225,7 @@ func (s *Station) startSequence(r request, owner string) (int, object, error) {
 		}
 		return err
 	}
-	return j.launchFlash(q.TaskID)
+	return j.launchFlash(q.TaskID, q.Serial)
 }
 
 func (run *sequenceRun) execute(j *job, plan stationtask.FlashSequence, issue stationtask.FlashProbe) error {

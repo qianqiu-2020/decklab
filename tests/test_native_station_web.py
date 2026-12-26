@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import socket
 import sqlite3
 import ssl
@@ -56,32 +57,71 @@ def web_certificate(root):
     return cert, key
 
 
+def standalone_settings(root):
+    cert, key = web_certificate(root)
+    password = secrets.token_urlsafe(32)
+    settings = {'version': 1, 'environment': {'AUTH_TOKEN': password}, 'documents': {}}
+    with (root / 'web-settings.json').open('x') as out:
+        os.fchmod(out.fileno(), 0o600)
+        json.dump(settings, out)
+    return cert, key, password
+
+
+def station_request(ready, trust, password):
+    url = 'https://127.0.0.1:%d' % ready['port']
+
+    def request(path, payload=None, token=password, *, byte_range=None, headers=None):
+        data = None if payload is None else json.dumps(payload).encode()
+        req = Request(url + path, data, headers={
+            'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token,
+            'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-11-25',
+            **(headers or {})})
+        if byte_range:
+            req.add_header('Range', byte_range)
+        with urlopen(req, timeout=25, context=trust) as resp:
+            if resp.headers.get_content_type() == 'application/octet-stream':
+                return resp.status, resp.headers, resp.read()
+            return json.load(resp)
+
+    return request
+
+
+def task_rpc(request, method, *, form=False, expected_error=None, **params):
+    version = '2026-07-28'
+    capabilities = {'extensions': {'io.modelcontextprotocol/tasks': {}}}
+    if form:
+        capabilities['elicitation'] = {'form': {}}
+    meta = {'io.modelcontextprotocol/protocolVersion': version,
+            'io.modelcontextprotocol/clientInfo': {'name': 'fixture', 'version': '1'},
+            'io.modelcontextprotocol/clientCapabilities': capabilities}
+    payload = dict(jsonrpc='2.0', id=1, method=method, params=dict(params, _meta=meta))
+    headers = {'MCP-Protocol-Version': version, 'Mcp-Method': method,
+               'Mcp-Name': params.get('name') or params['taskId']}
+    try:
+        packet = request('/mcp', payload, headers=headers)
+    except HTTPError as response:
+        with response:
+            if expected_error is None:
+                raise
+            packet = json.load(response)
+    if expected_error is not None:
+        if packet.get('error', {}).get('code') != expected_error:
+            raise AssertionError((method, packet.get('error', {}).get('code')))
+        return packet['error']
+    if 'error' in packet:
+        raise AssertionError((method, packet['error'].get('code')))
+    return packet['result']
+
+
 @contextmanager
 def standalone(fixture):
     with tempfile.TemporaryDirectory(prefix='native-web-') as directory:
         root = Path(directory)
-        cert, key = web_certificate(root)
+        cert, key, password = standalone_settings(root)
         trust = ssl.create_default_context(cafile=str(cert))
-        password = secrets.token_urlsafe(32)
-        settings = {'version': 1, 'environment': {'AUTH_TOKEN':password}, 'documents': {}}
-        with (root / 'web-settings.json').open('x') as out:
-            os.fchmod(out.fileno(), 0o600)
-            json.dump(settings, out)
         with fixture(root):
             with web_process(BINARY, root, tls=('--tls-cert', cert, '--tls-key', key)) as (process, ready):
-                url = 'https://127.0.0.1:%d' % ready['port']
-
-                def request(path, payload=None, token=password, *, byte_range=None):
-                    data = None if payload is None else json.dumps(payload).encode()
-                    req = Request(url + path, data, headers={
-                        'Content-Type':'application/json', 'Authorization':'Bearer ' + token,
-                        'Accept':'application/json, text/event-stream', 'MCP-Protocol-Version':'2025-11-25'})
-                    if byte_range:
-                        req.add_header('Range', byte_range)
-                    with urlopen(req, timeout=25, context=trust) as resp:
-                        if resp.headers.get_content_type() == 'application/octet-stream':
-                            return resp.status, resp.headers, resp.read()
-                        return json.load(resp)
+                request = station_request(ready, trust, password)
 
                 def rpc(name, /, *, _bearer=password, **args):
                     result = request('/mcp', {'jsonrpc':'2.0', 'id':1, 'method':'tools/call',
@@ -146,11 +186,11 @@ def registry(root):
 
 
 @contextmanager
-def native_process(test, root, directory, *extra):
+def native_process(test, root, directory, *extra, crash=False):
     env = {k:v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
     # Do not invoke a system adb from a developer's PATH during discovery.
     helpers = root / 'fixture-tools'
-    helpers.mkdir()
+    helpers.mkdir(exist_ok=True)
     adb = helpers / 'adb'
     adb.write_text('#!/bin/sh\n[ "$*" = "devices -l" ] || exit 1\necho "List of devices attached"\n')
     adb.chmod(0o700)
@@ -162,14 +202,18 @@ def native_process(test, root, directory, *extra):
             test.assertEqual((root / 'decklab.sock').stat().st_mode & 0o777, 0o660)
             yield
         finally:
-            collector.terminate()
+            if crash:
+                collector.kill()
+            else:
+                collector.terminate()
             try:
                 collector.wait(8)
             except subprocess.TimeoutExpired:
                 collector.kill()
                 collector.wait()
-    test.assertEqual(collector.returncode, 0)
-    test.assertFalse((root / 'decklab.sock').exists())
+    test.assertEqual(collector.returncode, -signal.SIGKILL if crash else 0)
+    if not crash:
+        test.assertFalse((root / 'decklab.sock').exists())
 
 
 @unittest.skipUnless(BINARY and sys.platform == 'linux', 'requires native gateway and Unix sockets')
@@ -631,6 +675,131 @@ class NativeWebTests(unittest.TestCase):
             self.assertNotIn('port_candidate', pending)
             self.assertFalse(select.select([ports[2][0]], [], [], 0.1)[0])
             self.assertFalse(request('/api/tasks')['tasks'])
+
+    def test_mcp_tasks_restore_after_web_restart(self):
+        import re
+        import select
+
+        master, slave = serial_pty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        serial = 'BOARD-MCP'
+        request_id = secrets.token_hex(12)
+
+        def rpc(web, method, **params):
+            return task_rpc(station_request(web, trust, password), method, **params)
+
+        def call(web, name, **arguments):
+            result = rpc(web, 'tools/call', name=name, arguments=arguments)
+            self.assertFalse(result.get('isError'), result)
+            return result
+
+        def wait(web, task_id, state):
+            for _ in range(150):
+                snapshot = rpc(web, 'tasks/get', taskId=task_id)
+                if snapshot['status'] != 'working':
+                    break
+                time.sleep(.04)
+            self.assertEqual(snapshot['status'], state, snapshot)
+            return snapshot
+
+        with tempfile.TemporaryDirectory(prefix='native-tasks-') as folder:
+            root = Path(folder)
+            cert, key, password = standalone_settings(root)
+            tls = ('--tls-cert', cert, '--tls-key', key)
+            trust = ssl.create_default_context(cafile=str(cert))
+            ports = seed_terminal(root, serial, 'fixture-mcp', slave, 'mcp')
+            with native_process(self, root, ports):
+                with web_process(BINARY, root, tls=tls) as (_, web):
+                    row, = call(web, 'list_devices')['structuredContent']['devices']
+                    target = dict(device=serial, connection_id=row['connection_id'])
+                    call(web, 'claim_board', device=serial, channel='serial', ttl=60)
+                    args = dict(target, channel='serial', command='echo done', timeout=30, request_id=request_id)
+                    created = call(web, 'execute_session_command', **args)
+                    self.assertEqual((created['resultType'], created['status']), ('task', 'working'))
+                    task_id = created['taskId']
+                    self.assertTrue(select.select([master], [], [], 3)[0])
+                    self.assertEqual(os.read(master, 4096), b'\r')
+                    os.write(master, b'root@fixture:~# ')
+                    self.assertTrue(select.select([master], [], [], 3)[0])
+                    wire = os.read(master, 4096)
+                    frame = re.search(rb"__SD_B_' '([0-9a-f]{24})__", wire)[1]
+                    rc = re.search(rb"__DECKLAB_SERIAL_RC_' '([0-9a-f]{24})__", wire)[1]
+                    self.assertEqual(rpc(web, 'tasks/get', taskId=task_id)['status'], 'working')
+                # Only the collector is alive when the simulated board responds.
+                os.write(master, b'__SD_B_' + frame + b'__\r\ndone\r\n__DECKLAB_SERIAL_RC_' + rc +
+                         b'__:0\r\n\r\n__SD_E_' + frame + b'__\r\n# ')
+                with web_process(BINARY, root, tls=tls) as (process, web):
+                    final = wait(web, task_id, 'completed')['result']
+                    self.assertFalse(final.get('isError'), final)
+                    task = final['structuredContent']['task']
+                    receipt = call(web, 'get_task', request_id=request_id)['structuredContent']['task']
+                    self.assertEqual(task['id'], receipt['id'])
+                    self.assertEqual(receipt['result']['serial_receipt']['stdout'], 'done')
+                    self.assertEqual(call(web, 'execute_session_command', **args)['taskId'], task_id)
+                    self.assertFalse(select.select([master], [], [], .1)[0])
+                    # The persisted Task must never double as proof of the old input lease.
+                    release = rpc(web, 'tools/call', name='release_board',
+                                  arguments=dict(device=serial, channel='serial'))
+                    self.assertTrue(release['isError'])
+                    self.assertIn('lease-proof-unavailable', release['content'][0]['text'])
+                    offset = call(web, 'read_terminal', **target)['structuredContent']['off']
+                    watch = call(web, 'read_terminal', offset=offset, wait_seconds=5, **target)['taskId']
+                    pending = rpc(web, 'tasks/get', taskId=watch)
+                    self.assertEqual(pending['status'], 'working', pending)
+                    rpc(web, 'tasks/cancel', taskId=watch)
+                    wait(web, watch, 'cancelled')
+                    # Crash a Web-only worker. Never recreate the read on recovery.
+                    lost = call(web, 'read_terminal', offset=offset, wait_seconds=5, **target)['taskId']
+                    self.assertEqual(rpc(web, 'tasks/get', taskId=lost)['status'], 'working')
+                    process.kill()
+                    process.wait(5)
+                with web_process(BINARY, root, tls=tls) as (_, web):
+                    failed = wait(web, lost, 'failed')
+                    self.assertEqual(failed['error']['code'], -32603)
+                    self.assertEqual(rpc(web, 'tasks/get', taskId=lost), failed)
+                    wait(web, watch, 'cancelled')
+                    self.assertEqual(rpc(web, 'tasks/get', taskId=task_id)['result'], final)
+
+    def test_mcp_tasks_interrupted_collector_does_not_replay(self):
+        import select
+
+        master, slave = serial_pty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        serial = 'BOARD-INTERRUPTED'
+        with tempfile.TemporaryDirectory(prefix='interrupted-tasks-') as folder:
+            root = Path(folder)
+            cert, key, password = standalone_settings(root)
+            tls = ('--tls-cert', cert, '--tls-key', key)
+            trust = ssl.create_default_context(cafile=str(cert))
+            ports = seed_terminal(root, serial, 'fixture-interrupted', slave, 'interrupted')
+            with native_process(self, root, ports, crash=True), web_process(BINARY, root, tls=tls) as (_, ready):
+                request = station_request(ready, trust, password)
+                row, = request('/api/devices')['devices']
+                task_rpc(request, 'tools/call', name='claim_board',
+                         arguments=dict(device=serial, channel='serial', ttl=60))
+                args = dict(device=serial, connection_id=row['connection_id'], channel='serial',
+                            command='echo interrupted', timeout=30, request_id=secrets.token_hex(12))
+                creation = dict(name='execute_session_command', arguments=args)
+                task_id = task_rpc(request, 'tools/call', **creation)['taskId']
+                self.assertTrue(select.select([master], [], [], 3)[0])
+                self.assertEqual(os.read(master, 4096), b'\r')
+                os.write(master, b'root@fixture:~# ')
+                self.assertTrue(select.select([master], [], [], 3)[0])
+                self.assertIn(b'__DECKLAB_SERIAL_RC_', os.read(master, 4096))
+                self.assertEqual(task_rpc(request, 'tasks/get', taskId=task_id)['status'], 'working')
+                # No exit receipt. First stop Web, then kill only this temporary collector.
+            with native_process(self, root, ports), web_process(BINARY, root, tls=tls) as (_, ready):
+                request = station_request(ready, trust, password)
+                state = task_rpc(request, 'tasks/get', taskId=task_id)
+                self.assertEqual(state['status'], 'completed', state)
+                self.assertTrue(state['result']['isError'])
+                task = state['result']['structuredContent']['task']
+                self.assertEqual((task['state'], task['outcome']), ('interrupted', 'unknown'))
+                self.assertEqual(task_rpc(request, 'tools/call', **creation)['taskId'], task_id)
+                self.assertEqual(task_rpc(request, 'tasks/get', taskId=task_id), state)
+                self.assertFalse(select.select([master], [], [], .2)[0])
 
     def test_private_collector_and_web_share_the_same_terminal_and_lease(self):
         import re
@@ -1407,6 +1576,10 @@ if sys.argv[1] == 'execute':
     with (root / 'executions').open('a') as record:
         record.write('1')
     print(json.dumps(dict(event='progress',phase='writing',done=6,total=6)),flush=True)
+    for _ in range(400):
+        if not (root / 'hold-write').exists():
+            break
+        time.sleep(.025)
     verified = 'not-requested'
     if q['plan']['verify'] == 'required':
         print(json.dumps(dict(event='progress',phase='verifying',done=1,total=6)),flush=True)
@@ -1483,6 +1656,86 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             binding = json.dumps([origin, 'station/0', slot], sort_keys=True).encode()
             self.assertEqual(wiring, dict(name=slot['name'], number=0, revision=hashlib.sha256(binding).hexdigest()))
             yield request, rpc, serial, device, wiring, presses, entity, download, base
+
+    def test_mcp_tasks_storage_selection(self):
+        # All USB, UART and control endpoints are the fixture's local scripts.
+        with self.wired_station() as (request, rpc, serial, device, wiring, presses, _, _, base):
+            target = rpc('reboot_to_bootrom', device=serial, request_id=secrets.token_hex(12),
+                         wait_seconds=6)['flash_target']
+            caps = rpc('flash_capabilities', target=target)
+            args = dict(target=target, binding_revision=caps['binding_revision'], request_id=secrets.token_hex(12),
+                        temporary_snapshot=True, read_system=False)
+            creation = dict(name='read_device_storage', arguments=args)
+            created = task_rpc(request, 'tools/call', form=True, **creation)
+            self.assertEqual(created['resultType'], 'task', created)
+            task_id = created['taskId']
+
+            def query(method='tasks/get', **params):
+                return task_rpc(request, method, form=True, taskId=task_id, **params)
+
+            def observe(status, phase=''):
+                for _ in range(150):
+                    state = query()
+                    if state['status'] == status and phase in state.get('statusMessage', ''):
+                        return state
+                    if state['status'] in ('completed', 'failed', 'cancelled'):
+                        break
+                    time.sleep(.04)
+                self.fail((status, phase, state['status'], state.get('statusMessage')))
+
+            prompt = observe('input_required')
+            key, = prompt['inputRequests']
+            self.assertEqual(prompt['inputRequests'][key]['method'], 'elicitation/create')
+            receipt = rpc('get_task', request_id=args['request_id'])['task']
+            workspace = receipt['id']
+            image = rpc('create_flash_artifact', target=target, task_id=workspace,
+                        name='prepared.img', size=6)['artifact']['id']
+            request('/api/artifact-append', dict(id=image, offset=0, data_b64='YWJjZGVm'))
+            rpc('seal_artifact', artifact_id=image)
+            plan = rpc('preview_flash_selection', target=target, task_id=workspace,
+                       layout_digest=receipt['flash']['nor_before']['layout_digest'], artifact_id=image,
+                       selections=[], mode='full', verify='required')['plan']
+            self.assertIn(key, observe('input_required')['inputRequests'])
+            self.assertFalse((base / 'executions').exists())
+            answer = {key: dict(action='accept', content=dict(plan_id=plan['plan_id'], approved=True))}
+            marker = base / 'hold-write'
+            marker.touch()
+            try:
+                for _ in range(2):
+                    self.assertEqual(query('tasks/update', inputResponses=answer)['resultType'], 'complete')
+                progress = observe('working', '写入')
+                self.assertNotIn('result', progress)
+                refused = query('tasks/cancel', expected_error=-32603)
+                self.assertEqual(refused['data']['code'], 'unsafe-task-cancel')
+                self.assertEqual(query()['status'], 'working')
+                with self.assertRaises(HTTPError) as denied:
+                    request('/api/task-start', dict(kind='hardware-reset', serial=serial,
+                            connection_id=device['connection_id'], request_id=secrets.token_hex(12),
+                            wiring_revision=wiring['revision']))
+                with denied.exception as response:
+                    self.assertEqual(response.code, 423)
+                self.assertEqual(len(presses), 1)
+            finally:
+                marker.unlink()
+            final = observe('completed')['result']
+            self.assertFalse(final.get('isError'), final)
+            self.assertEqual(final['structuredContent']['task']['id'], workspace)
+            original = rpc('get_task', task_id=workspace)['task']
+            self.assertEqual(original['result']['plan_digest'], plan['digest'])
+            self.assertEqual(original['result']['verify_result'], 'verified')
+            self.assertEqual(task_rpc(request, 'tools/call', form=True, **creation)['taskId'], task_id)
+            self.assertEqual((base / 'executions').read_text(), '1')
+
+            # A fresh workspace must not accept the previous plan's answer.
+            args['request_id'] = secrets.token_hex(12)
+            task_id = task_rpc(request, 'tools/call', form=True, **creation)['taskId']
+            new_key, = observe('input_required')['inputRequests']
+            self.assertNotEqual(key, new_key)
+            query('tasks/update', inputResponses=answer)
+            self.assertIn(new_key, observe('input_required')['inputRequests'])
+            query('tasks/update', inputResponses={new_key: dict(action='decline')})
+            observe('cancelled')
+            self.assertEqual((base / 'executions').read_text(), '1')
 
     def test_native_board_control_on_reviewed_wiring(self):
         with self.wired_station() as (request, rpc, serial, device, wiring, presses, entity, download, base):

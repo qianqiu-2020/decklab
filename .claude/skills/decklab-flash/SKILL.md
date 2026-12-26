@@ -9,6 +9,8 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 
 每项新操作用唯一的 `request_id`，由 8 至 100 个 ASCII 字母、数字、下划线或短横线组成。**响应丢失只按原请求号查 `get_task`，不要重发。** 下文的 `result` 和 `flash` 均为完整回执中 `task` 下的字段。
 
+若客户端收到 MCP Tasks 的 `resultType="task"`，由客户端用原授权和 `taskId` 跟踪 `tasks/get`，核对最终工具的 `isError` 和设备回执。协议 `taskId` 不能传给 `get_task`。收到 `input_required` 时，先用原工作区任务号预览，获准后只确认核对过的 `plan_id`。只读操作结束时拒绝或取消。若收到 `unsafe-task-cancel`，关键写入还在进行，保持供电并等待原回执。
+
 若 `list_devices` 或 `read_terminal` 返回 `serial_conflict`，串口可能无法打开或丢失输出。先协调关闭其他串口程序，检查权限并核对新连接。不能仅凭缺少回显重发命令、复位或重刷。
 
 串口重连后，即使 `port_candidate.reconnect_ms` 在 2 秒以内，也要重新核对板号和当前连接。原板名称只帮助查历史。

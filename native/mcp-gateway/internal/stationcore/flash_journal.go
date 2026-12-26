@@ -39,9 +39,14 @@ func (s *Station) acceptedFlash(r request, id string) (int, object, error) {
 	doc["ok"] = true
 	return 202, doc, nil
 }
-func (j *job) launchFlash(id string) (int, object, error) {
+func (j *job) launchFlash(id, serial string) (int, object, error) {
 	r := j.r
+	release, e := j.s.reserveFlashInput(serial)
+	if e != nil {
+		return 0, nil, e
+	}
 	actual, e := j.launch()
+	release()
 	if e != nil {
 		if j.s.registry.Lost() {
 			return 503, object{"task_id": id, "request_id": r.data["request_id"]}, problem(503, "USB task outcome unknown; query the original request")
@@ -71,13 +76,49 @@ func flashDocument(data any, limit int) (json.RawMessage, error) {
 	return b, nil
 }
 
-// Cancellation can arrive while the executor is waiting for a re-enumeration
-// and producing no events. Wait for cleanup even if a checkpoint fails.
-func (j *job) flashCall(op string, payload object, limit time.Duration, check func() error, event stationflash.EventSink) (object, error) {
-	keep := op == "boot-priority" || op == "ram-boot" && child(payload, "ram_boot")["files"] != nil
-	return j.flashWork(limit, check, keep, func(ctx context.Context) (object, error) { return j.s.flashRun(ctx, op, payload, event) })
+// Streaming interleaves reads and writes. A Fastboot segment can contain
+// multiple commands with no intervening checkpoint. Protect the entire
+// invocation in either case, including when the executor emits no progress.
+func writesStorage(op string, payload object) bool {
+	switch op {
+	case "execute", "stream-flash", "boot-priority":
+		return true
+	case "eeprom-identity":
+		return payload["field"] != nil
+	case "calibrate":
+		return payload["measure_write"] == true
+	case "fastboot-sequence":
+		steps, ok := payload["steps"].([]object)
+		if !ok {
+			return true
+		}
+		for _, step := range steps {
+			if step["download"] == nil && stationflash.CommandWrites(text(step, "command")) != "none" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
+func (j *job) flashCall(op string, payload object, limit time.Duration, check func() error, event stationflash.EventSink) (object, error) {
+	keep := op == "execute" || op == "stream-flash" || op == "boot-priority" || op == "ram-boot" && child(payload, "ram_boot")["files"] != nil
+	return j.flashWork(limit, check, keep, func(ctx context.Context) (object, error) {
+		if writesStorage(op, payload) {
+			if err := j.beginStorageWrite(); err != nil {
+				return nil, err
+			}
+			defer j.endStorageWrite()
+		}
+		if op == "execute" {
+			ctx = j.verify.Context(ctx)
+		}
+		return j.s.flashRun(ctx, op, payload, event)
+	})
+}
+
+// Cancellation can arrive while the executor is waiting for a re-enumeration
+// and producing no events. Wait for cleanup even if a checkpoint fails.
 func (j *job) flashWork(limit time.Duration, check func() error, keepReceipt bool, run func(context.Context) (object, error)) (object, error) {
 	if e := check(); e != nil {
 		return nil, e

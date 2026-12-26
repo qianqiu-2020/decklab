@@ -245,6 +245,12 @@ func (s *Station) submitHardware(r request) (object, error) {
 	if e != nil {
 		return nil, e
 	}
+	if kind == "hardware-flash" && v.a != nil {
+		if !v.a.remoteInput.TryLock() {
+			return nil, problem(423, "terminal input busy")
+		}
+		defer v.a.remoteInput.Unlock()
+	}
 	id, e = j.launch()
 	if e != nil {
 		if blocker := stationtask.BlockingTask(e); blocker != "" {
@@ -316,6 +322,9 @@ func (j *job) runCheckedHardware(slotCheck checkControl) error {
 	if e := j.stage("preparing-board-controller"); e != nil {
 		return e
 	}
+	if h.action == "flash" {
+		defer j.endStorageWrite()
+	}
 	event := func(name string) error {
 		receipt := child(state, "control")
 		switch name {
@@ -330,6 +339,13 @@ func (j *job) runCheckedHardware(slotCheck checkControl) error {
 					return e
 				}
 				if e := check(); e != nil {
+					return e
+				}
+			}
+			// A legacy hardware-flash helper has no separate readback or
+			// safe-stop signal after dispatch.
+			if h.action == "flash" {
+				if e := j.beginStorageWrite(); e != nil {
 					return e
 				}
 			}

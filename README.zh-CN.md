@@ -31,6 +31,10 @@ DeckLab 是给 OS 和 BSP 开发者用的工作台。板子接到 Windows 或 Ub
 
 默认授权范围是 **全部设备**。提示词里的板名帮 AI 选目标，真正的访问限制由[授权范围和角色](docs/modules/agent-access.md)决定。复制的配置含访问凭据，请勿公开。
 
+### 跟踪耗时操作
+
+支持 [MCP Tasks](docs/development/mcp-tasks.md) 的客户端可以在同一个 `/mcp` 入口跟踪刷机、测试计划和终端等待。客户端断开后工位继续执行。重新连接时用原授权和 `taskId` 核对结果，避免重复写入。普通客户端继续收到原工具回执。参见 [Codex 和 Claude Code 配置](docs/development/mcp-task-clients.md#客户端配置示例)。
+
 ## 继续使用
 
 [串口与 SSH](docs/modules/serial-and-ssh.md) · [板控接线](docs/modules/hardware-control.md) · [刷机](docs/modules/flashing.md) · [内存启动](docs/modules/ram-boot.md) · [ADB](docs/modules/adb.md) · [远程桌面](docs/modules/remote-desktop.md)

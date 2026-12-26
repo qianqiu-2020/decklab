@@ -36,8 +36,9 @@ type transferAdmission struct {
 
 type transferTransition struct {
 	desktopTransition
-	Progress json.RawMessage  `json:"progress"`
-	Proof    *boardLeaseProof `json:"proof,omitempty"`
+	Progress       json.RawMessage  `json:"progress"`
+	Proof          *boardLeaseProof `json:"proof,omitempty"`
+	CleanupUnknown bool             `json:"cleanup_unknown,omitempty"`
 }
 
 // The same legacy journal side table holds transfer and other board dispatch
@@ -214,7 +215,7 @@ func transferTargets(ctx context.Context, tx *sql.Tx, taskID string) ([]transfer
 func changeTransfer(ctx context.Context, conn *sql.Conn, req transferTransition) (bool, error) {
 	if !taskReceiptID.MatchString(req.TaskID) || len(req.Error) > 2048 ||
 		(req.Event != "issue" && req.Proof != nil) ||
-		(req.Event != "fail" && (req.Error != "" || req.Cancelled || req.Entered)) ||
+		(req.Event != "fail" && (req.Error != "" || req.Cancelled || req.Entered || req.CleanupUnknown)) ||
 		(req.Event != "complete" && req.Result != nil) || (req.Event != "update" && (req.Progress != nil || req.Outcome != "")) ||
 		(req.Event == "update" && !(req.Outcome == "verified" && req.Progress == nil || req.Outcome == "" && req.Progress != nil)) {
 		return false, errTransferTransition
@@ -326,6 +327,11 @@ func changeTransfer(ctx context.Context, conn *sql.Conn, req transferTransition)
 				return true, nil
 			}
 		case "fail":
+			if req.CleanupUnknown {
+				// A stopped worker does not prove the peer removed its
+				// staging files. Keep this distinct from cancel_requested.
+				result["cleanup_confirmed"] = json.RawMessage("false")
+			}
 			plan, err := decide(row)
 			if err != nil {
 				return false, err

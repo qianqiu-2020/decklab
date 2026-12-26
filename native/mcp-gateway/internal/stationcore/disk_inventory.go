@@ -178,7 +178,7 @@ func (a *diskAttempt) launch(s *Station, r request, run func(*job) error) (int, 
 		}
 		return flashAccepted(s.registry.Prepare(r.ctx, q))
 	}
-	return j.launchFlash(a.q.TaskID)
+	return j.launchFlash(a.q.TaskID, a.q.Serial)
 }
 func (a *diskAttempt) record(action string) stationtask.FlashPrepare {
 	if a.storage && (action == "handoff" || action == "loader-observation") {

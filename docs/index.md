@@ -27,6 +27,7 @@
 
 ## 接口、开发与发布
 
+- [MCP Tasks 架构和工具策略](development/mcp-tasks.md)、[JSON-RPC 报文](development/mcp-task-rpc.md)和[客户端配置与实测](development/mcp-task-clients.md)说明长任务的接入与复测。
 - [环境变量参考](reference/environment.md)和 [HTTP API](reference/http-api.md)列出当前接口。
 - [刷机性能](reference/flash-performance.md)、[文件传输性能](reference/transfer-performance.md)及[板卡身份观测](reference/device-identity-observations.md)保留测试条件和结果。
 - [完整包构建](development/complete-build.md)、[Windows 依赖审查](development/windows-native-notices.md)和[Windows 重建与旧版库替换](development/windows-rebuild.md)说明依赖与交付材料。

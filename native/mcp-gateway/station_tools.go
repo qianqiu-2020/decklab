@@ -92,6 +92,28 @@ var boardQueries = map[string]boardQuery{
 
 var callerID = regexp.MustCompile(`^mcpc-[0-9a-f]{16}$`)
 
+func stationSession(server *stationapi.Server, h http.Header, name string) (*stationapi.Session, *mcp.CallToolResult) {
+	caller := h.Get("X-DeckLab-MCP-Caller")
+	actor := "decklab-mcp"
+	if h.Get("X-DeckLab-MCP-Owner") == "1" {
+		actor = "web"
+	} else if h.Get("X-DeckLab-MCP-Grant-Scope") == stationaccess.CaseMCP {
+		if !stationaccess.CaseTool(name) {
+			return nil, toolError("Case definition grant required for this operation")
+		}
+		actor = stationaccess.CaseMCP
+	} else if h.Get("X-DeckLab-MCP-Grant-Scope") == stationaccess.CaseDebugMCP {
+		if !stationaccess.CaseDebugTool(name) {
+			return nil, toolError("Tool unavailable for a case debugger")
+		}
+		actor = stationaccess.CaseDebugMCP
+	}
+	session := server.Session(h.Get("Authorization"), actor, caller)
+	scope := h.Get("X-DeckLab-MCP-Grant-Scope")
+	session.CaseMaintainer = scope == "all:maintainer" || scope == "device:maintainer"
+	return session, nil
+}
+
 // Return nil only for operations not yet routed to this adapter or a parent
 // without caller markers. A dispatched request always returns a final result.
 func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, name string, raw json.RawMessage) *mcp.CallToolResult {
@@ -99,23 +121,10 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 	if !callerID.MatchString(caller) {
 		return nil
 	}
-	actor := "decklab-mcp"
-	if h.Get("X-DeckLab-MCP-Owner") == "1" {
-		actor = "web"
-	} else if h.Get("X-DeckLab-MCP-Grant-Scope") == stationaccess.CaseMCP {
-		if !stationaccess.CaseTool(name) {
-			return toolError("Case definition grant required for this operation")
-		}
-		actor = stationaccess.CaseMCP
-	} else if h.Get("X-DeckLab-MCP-Grant-Scope") == stationaccess.CaseDebugMCP {
-		if !stationaccess.CaseDebugTool(name) {
-			return toolError("Tool unavailable for a case debugger")
-		}
-		actor = stationaccess.CaseDebugMCP
+	session, denied := stationSession(server, h, name)
+	if denied != nil {
+		return denied
 	}
-	session := server.Session(h.Get("Authorization"), actor, caller)
-	scope := h.Get("X-DeckLab-MCP-Grant-Scope")
-	session.CaseMaintainer = scope == "all:maintainer" || scope == "device:maintainer"
 	var data stationapi.Object
 	var err error
 	if read := boardQueries[name]; read != nil {
@@ -275,7 +284,7 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 			}
 		}
 	case "get_usb_diagnostics":
-		if actor != "web" {
+		if h.Get("X-DeckLab-MCP-Owner") != "1" {
 			return toolError("forbidden: Owner credential required")
 		}
 		args, e := stationapi.Decode(raw)

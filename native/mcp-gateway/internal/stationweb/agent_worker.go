@@ -59,6 +59,9 @@ func ConfigureAgent(cfg *Config, o AgentOptions) error {
 	return nil
 }
 func (s *Server) CloseAgent() {
+	if s.cfg.CloseMCP != nil {
+		s.cfg.CloseMCP()
+	}
 	if s.cfg.Agent.turns != nil {
 		s.cfg.Agent.turns.Close()
 	}

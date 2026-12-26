@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"decklab/mcp-gateway/internal/mcptasks"
 	"decklab/mcp-gateway/internal/stationaccess"
 )
 
@@ -44,7 +45,7 @@ func (d *mcpDiagnostics) note(status int, method string, owner, grant bool, star
 	switch status {
 	case 429:
 		event, window = "busy", &d.busy
-	case 200, 202:
+	case 200, 202, 404:
 		event, window = "listen-rejected", &d.listen
 	}
 	d.mu.Lock()
@@ -60,7 +61,7 @@ func (d *mcpDiagnostics) note(status int, method string, owner, grant bool, star
 
 	// Never log arbitrary headers, request IDs, tool names or arguments.
 	if !one(method, "initialize", "server/discover", "notifications/initialized", "subscriptions/listen", "ping",
-		"tools/list", "tools/call", "prompts/list", "prompts/get", "resources/list", "resources/templates/list", "resources/read") {
+		"tools/list", "tools/call", "tasks/get", "tasks/cancel", "tasks/update", "prompts/list", "prompts/get", "resources/list", "resources/templates/list", "resources/read") {
 		method = "other"
 	}
 	caller := "unknown"
@@ -158,14 +159,24 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request, d *mcpDiagnos
 			return
 		}
 	}
+	if !mcptasks.CheckHeaders(w, r, request) {
+		d.note(http.StatusBadRequest, method, owner, p.grant != nil, started)
+		return
+	}
 	if method == "subscriptions/listen" && r.Method == "POST" {
 		if !has(request, "id") {
 			d.note(202, method, owner, p.grant != nil, started)
 			w.WriteHeader(202)
 			return
 		}
-		d.note(200, method, owner, p.grant != nil, started)
-		reply(w, 200, object{"jsonrpc": "2.0", "id": request["id"], "error": object{"code": -32601, "data": object{"code": "subscriptions-unsupported"}, "message": "DeckLab 工位不提供服务端通知订阅，工具目录在网关启动后固定。请继续调用 tools/list。"}})
+		status := http.StatusOK
+		params, _ := request["params"].(object)
+		notifications, _ := params["notifications"].(object)
+		if has(notifications, "taskIds") && r.Header.Get("Mcp-Protocol-Version") == "2026-07-28" {
+			status = http.StatusNotFound
+		}
+		d.note(status, method, owner, p.grant != nil, started)
+		reply(w, status, object{"jsonrpc": "2.0", "id": request["id"], "error": object{"code": -32601, "data": object{"code": "subscriptions-unsupported"}, "message": "DeckLab 工位不提供服务端通知订阅，工具目录在网关启动后固定。请继续调用 tools/list。"}})
 		return
 	}
 	budget := time.Minute
@@ -180,8 +191,9 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request, d *mcpDiagnos
 	req := r.Clone(ctx)
 	req.Header = http.Header{}
 	for _, key := range []string{"Authorization", "Content-Type", "Accept", "MCP-Protocol-Version", "Mcp-Session-Id", "Last-Event-ID", "Mcp-Method", "Mcp-Name"} {
-		if value := r.Header.Get(key); value != "" {
-			req.Header.Set(key, value)
+		// The SDK must see duplicate protocol headers to reject ambiguity.
+		for _, value := range r.Header.Values(key) {
+			req.Header.Add(key, value)
 		}
 	}
 	req.Body = io.NopCloser(bytes.NewReader(b))
@@ -198,7 +210,14 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request, d *mcpDiagnos
 		}
 		req.Header.Set("X-DeckLab-MCP-Grant-Scope", caller.Scope)
 	}
-	if method == "tools/call" {
+	if one(method, "tools/call", "tasks/get", "tasks/cancel", "tasks/update") {
+		// Rebuild the stable task principal from this request's grant.
+		// The connection marker below rotates at every Web restart.
+		subject := p.actor
+		if owner {
+			subject = "web"
+		}
+		req.Header.Set("X-DeckLab-MCP-Principal", subject)
 		req.Header.Set("X-DeckLab-MCP-Caller", "mcpc-"+sign(s.marker, token)[:16])
 	}
 	if !s.current(r, p) {

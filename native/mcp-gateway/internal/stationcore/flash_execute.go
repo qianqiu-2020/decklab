@@ -189,8 +189,15 @@ func (w *writeAttempt) event(j *job, component string) stationflash.EventSink {
 				p[k] = m[k]
 			}
 		}
-		if p["phase"] == "writing" {
+		switch p["phase"] {
+		case "writing":
 			w.progress.Measure(p, time.Now())
+		case "verifying", "verifying-system", "verifying-nor":
+			// Ordinary readback follows the component write. The next
+			// component, if any, crosses a fresh dispatch boundary.
+			if w.profile["ram_loader_protocol"] != stationflash.K1NOR {
+				j.endStorageWrite()
+			}
 		}
 		delete(p, "event")
 		q := w.record("progress")
@@ -204,9 +211,7 @@ func (w *writeAttempt) event(j *job, component string) stationflash.EventSink {
 }
 func (w *writeAttempt) call(j *job, req object, component string) (object, error) {
 	w.progress = stationflash.NewWriteProgress(child(w.recorded, "executor_plan"))
-	result, e := j.flashWork(time.Hour, func() error { return w.check(j) }, true, func(ctx context.Context) (object, error) {
-		return j.s.flashRun(j.verify.Context(ctx), "execute", req, w.event(j, component))
-	})
+	result, e := j.flashCall("execute", req, time.Hour, func() error { return w.check(j) }, w.event(j, component))
 	if e != nil {
 		var failed *stationflash.Failure
 		if errors.As(e, &failed) {

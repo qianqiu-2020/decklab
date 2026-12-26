@@ -101,7 +101,9 @@ func nativeCatalog(file string) (catalog, error) {
 
 func nativeWeb(cfg stationweb.Config, c catalog) (*stationweb.Server, error) {
 	var handler http.Handler
+	var tasks *stationTasks
 	if len(c.Tools) > 0 {
+		cfg.CloseMCP = func() { tasks.close() }
 		cfg.MCP = func(w http.ResponseWriter, r *http.Request, caller stationweb.Caller) {
 			// The public origin was checked by the same authenticated Web handler.
 			// The SDK sees a private authority, for local dispatch.
@@ -114,6 +116,8 @@ func nativeWeb(cfg stationweb.Config, c catalog) (*stationweb.Server, error) {
 		return s, e
 	}
 	c.api = stationapi.InProcess(s)
+	tasks = newStationTasks(c, cfg.Store.MCPTasks())
+	c.tasks = tasks
 	handler, e = serveCatalog(c)
 	if e != nil {
 		return nil, e

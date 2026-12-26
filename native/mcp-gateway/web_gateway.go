@@ -13,6 +13,7 @@ import (
 
 	"decklab/mcp-gateway/internal/hostnetwork"
 	"decklab/mcp-gateway/internal/logscan"
+	"decklab/mcp-gateway/internal/mcptasks"
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/visualframe"
@@ -21,9 +22,15 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+type taskBridge interface {
+	mcptasks.Handler
+	begin(context.Context, http.Header, string, json.RawMessage, stationapi.Object, bool) *mcp.CallToolResult
+}
+
 type catalog struct {
 	StationURL     string `json:"stationURL"`
 	api            *stationapi.Server
+	tasks          taskBridge
 	Instructions   string              `json:"instructions"`
 	OwnerTools     []string            `json:"ownerTools"`
 	ToolExclusions map[string][]string `json:"toolExclusions"`
@@ -78,29 +85,41 @@ func bridgeHandler(tool *mcp.Tool, c *catalog) (mcp.ToolHandler, error) {
 		if req.Extra == nil || req.Extra.Header.Get("Authorization") == "" {
 			return toolError("Missing request credential"), nil
 		}
+		structuredOnly := req.Params.Meta["io.decklab/structuredOnly"] == true
+		if c.tasks != nil && mcptasks.Enabled(ctx) {
+			fields, _ := instance.(stationapi.Object)
+			if result := c.tasks.begin(ctx, req.Extra.Header, tool.Name, args, fields, structuredOnly); result != nil {
+				return result, nil
+			}
+		}
 		if tool.Name == "list_devices" || tool.Name == "get_capabilities" {
 			return stationQuery(ctx, c.api, req.Extra.Header, tool.Name, args), nil
 		}
 		if c.api != nil {
 			if result := stationTool(ctx, c.api, req.Extra.Header, tool.Name, args); result != nil {
-				// Only the consuming client can opt out of the duplicate JSON
-				// text. Keep errors, non-JSON content and the output schema.
-				switch tool.Name {
-				case "get_task", "list_tasks", "get_team_test_round", "get_flash_events":
-					if req.Params.Meta["io.decklab/structuredOnly"] == true && !result.IsError && len(result.Content) == 1 {
-						raw, ok := result.StructuredContent.(json.RawMessage)
-						text, isText := result.Content[0].(*mcp.TextContent)
-						if ok && isText && text.Text == string(raw) {
-							result.Content = []mcp.Content{}
-						}
-					}
-				}
-				return result, nil
+				return toolPresentation(tool.Name, result, structuredOnly), nil
 			}
 		}
 		return toolError("Tool unavailable for this credential"), nil
 	}, nil
 }
+
+// Only the consuming client can opt out of the duplicate JSON text. Keep
+// errors, non-JSON content and the output schema on both execution paths.
+func toolPresentation(name string, result *mcp.CallToolResult, structuredOnly bool) *mcp.CallToolResult {
+	switch name {
+	case "get_task", "list_tasks", "get_team_test_round", "get_flash_events":
+		if result != nil && structuredOnly && !result.IsError && len(result.Content) == 1 {
+			raw, ok := result.StructuredContent.(json.RawMessage)
+			text, isText := result.Content[0].(*mcp.TextContent)
+			if ok && isText && text.Text == string(raw) {
+				result.Content = []mcp.Content{}
+			}
+		}
+	}
+	return result
+}
+
 func serveCatalog(c catalog) (http.Handler, error) {
 	if len(c.Tools) == 0 || c.api == nil || c.StationURL != "" {
 		return nil, errors.New("invalid station tool catalog")
@@ -141,6 +160,17 @@ func serveCatalog(c catalog) (http.Handler, error) {
 	for scope, excluded := range c.ToolExclusions {
 		if scope != "owner" && len(excluded) > 0 {
 			serversByGrant[scope] = newServer(scope)
+		}
+	}
+	if c.tasks != nil {
+		servers := []*mcp.Server{owner, scoped, authors, debuggers}
+		for _, server := range serversByGrant {
+			servers = append(servers, server)
+		}
+		for _, server := range servers {
+			if err := mcptasks.Register(server, c.tasks); err != nil {
+				return nil, err
+			}
 		}
 	}
 	restricted := make(map[string]bool)

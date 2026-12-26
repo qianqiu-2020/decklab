@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"math"
@@ -28,6 +29,8 @@ type filePlan struct {
 	artifact            string
 	overwrite           bool
 }
+
+var errTransferCleanupUnknown = errors.New("暂存文件清理未确认")
 
 func (s *Station) submitTransfer(r request) (object, error) {
 	m := r.data
@@ -239,6 +242,9 @@ func (p *filePlan) run(j *job) (err error) {
 	}
 	result, e := p.execute(j, strings.TrimPrefix(j.kind, "file-"), func(doc object) error { return j.transferEvent("update", doc) })
 	if e != nil {
+		if p.cleanupUnknown {
+			return errors.Join(e, errTransferCleanupUnknown)
+		}
 		return e
 	}
 	return j.transferEvent("complete", result)

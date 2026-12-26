@@ -62,6 +62,7 @@ type job struct {
 	target               view
 	ctx                  context.Context
 	stop                 context.CancelFunc
+	writingStorage       bool // guarded by s.jobs.mu
 	id, kind             string
 	admission            stationtask.Admission
 	run                  func(*job) error
@@ -86,12 +87,42 @@ func (p *jobPool) abortActor(actor string) {
 		}
 	}
 }
-func (p *jobPool) cancel(id string) {
+
+var unsafeTaskCancel = problem(409, "设备写入已派发，无法安全取消。请继续查询原任务，勿重复写入。")
+
+// A progress event can lag the physical write. Serialize the dispatch
+// boundary with both the durable cancellation and its context signal.
+// Never hold the pool lock while running or waiting for the executor.
+func (j *job) beginStorageWrite() error {
+	p := &j.s.jobs
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if j := p.active[id]; j != nil {
+	if err := j.ctx.Err(); err != nil {
+		return err
+	}
+	j.writingStorage = true
+	return nil
+}
+
+func (j *job) endStorageWrite() {
+	j.s.jobs.mu.Lock()
+	j.writingStorage = false
+	j.s.jobs.mu.Unlock()
+}
+
+func (s *Station) requestCancellation(r request, id string) error {
+	p := &s.jobs
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	j := p.active[id]
+	if j != nil && j.writingStorage {
+		return unsafeTaskCancel
+	}
+	changed, err := s.registry.Queue(r.ctx, stationtask.QueueRequest{Operation: "cancel", TaskID: id, Requester: r.actor})
+	if err == nil && changed && j != nil {
 		j.stop()
 	}
+	return err
 }
 
 type operation struct {
@@ -117,6 +148,23 @@ func (a *attachment) status() object {
 	}
 	return object{"id": op.id, "kind": op.kind, "actor": op.actor, "connection_id": a.id, "started": float64(op.start.UnixNano()) / 1e9, "remaining": max(0, (op.timeout - time.Since(op.start)).Seconds()), "cancelled": op.ctx.Err() != nil}
 }
+
+func (p *jobPool) stopOperation(a *attachment, op *operation) error {
+	// An exclusive serial helper also exposes the terminal stop button.
+	// It must observe the same dispatch boundary as task-cancel.
+	if op.kind == "hardware-flash" {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		for _, j := range p.active {
+			if j.kind == op.kind && j.target.a == a && j.writingStorage {
+				return unsafeTaskCancel
+			}
+		}
+	}
+	op.stop()
+	return nil
+}
+
 func (s *Station) cancelOperation(r request) (object, error) {
 	v, e := r.target(s)
 	if e != nil {
@@ -132,7 +180,9 @@ func (s *Station) cancelOperation(r request) (object, error) {
 	if op.actor != r.actor && r.actor != "web" {
 		return nil, problem(403, "operation belongs to another actor")
 	}
-	op.stop()
+	if e = s.jobs.stopOperation(v.a, op); e != nil {
+		return object{"code": "unsafe-task-cancel"}, e
+	}
 	if v.serial() != "" {
 		_, e = s.registry.Terminal(r.ctx, stationtask.TerminalRequest{Action: "event", Event: r.path, Actor: r.actor, Serial: v.serial(), Detail: op.id})
 	}
@@ -452,8 +502,10 @@ func (s *Station) cancelTask(r request) (object, error) {
 	if task.CommandSessionID != "" && task.State != "running" && task.State != "queued" {
 		return current, nil
 	}
-	changed, e := s.registry.Queue(r.ctx, stationtask.QueueRequest{Operation: "cancel", TaskID: id, Requester: r.actor})
-	if e != nil {
+	if e = s.requestCancellation(r, id); e != nil {
+		if errors.Is(e, unsafeTaskCancel) {
+			return object{"code": "unsafe-task-cancel"}, e
+		}
 		// The command may have finished and been archived between the read
 		// and cancellation. Re-read that ID, never the next active command.
 		var failure *stationtask.QueueFailure
@@ -461,9 +513,6 @@ func (s *Station) cancelTask(r request) (object, error) {
 			return s.readJob(r, id)
 		}
 		return nil, e
-	}
-	if changed {
-		s.jobs.cancel(id)
 	}
 	return s.readJob(r, id)
 }
@@ -513,6 +562,7 @@ func (j *job) execute() {
 	if j.transfer != nil {
 		var failure stationtask.TransferTransition
 		failure.Event, failure.TaskID, failure.Entered, failure.Cancelled, failure.Error = "fail", j.id, true, q.Cancelled, q.Error
+		failure.CleanupUnknown = errors.Is(err, errTransferCleanupUnknown)
 		_, e = j.s.registry.ChangeTransfer(durable, failure)
 	} else {
 		j.configure(&q)

@@ -1,15 +1,72 @@
 package stationflash
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+// Both child processes inherit stdout. The reader cannot see EOF while
+// either is alive, even if the root worker has already been reaped.
+func TestExecutorCancelProcessTree(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := func(mode string) *exec.Cmd {
+		return exec.Command(exe, "-test.run=^TestExecutorCancelProcessTree$", "--", mode)
+	}
+	if i := slices.Index(os.Args, "--"); i >= 0 && len(os.Args) == i+2 {
+		switch os.Args[i+1] {
+		case "worker":
+			child := worker("descendant")
+			child.Stdout = os.Stdout
+			if child.Run() != nil {
+				os.Exit(1)
+			}
+			os.Exit(0)
+		case "descendant":
+			fmt.Println("ready")
+			time.Sleep(10 * time.Second)
+			os.Exit(1)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var stopped time.Time
+	var drained bool
+	_, err = runProgram(ctx, worker("worker"), func(r io.Reader) (Document, error) {
+		lines := bufio.NewScanner(r)
+		if !lines.Scan() || lines.Text() != "ready" {
+			return nil, errors.New("descendant not started")
+		}
+		stopped = time.Now()
+		cancel()
+		drained = !lines.Scan() && lines.Err() == nil
+		return nil, lines.Err()
+	})
+	if stopped.IsZero() || !drained || time.Since(stopped) > 3*time.Second {
+		t.Fatalf("cancellation did not drain the whole process tree: %v", err)
+	}
+	if !errors.Is(err, context.Canceled) {
+		// A Linux container without a reaper can leave the orphan as
+		// a zombie. In that case the resource must stay reserved.
+		var failure *Failure
+		if runtime.GOOS != "linux" || !errors.As(err, &failure) || !failure.CleanupUnknown {
+			t.Fatalf("unconfirmed stop: %v", err)
+		}
+	}
+}
 
 func TestFlashExecutorRejectsBadStreams(t *testing.T) {
 	result := `{"event":"result","result":{}}` + "\n"

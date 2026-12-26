@@ -40,6 +40,7 @@ type Config struct {
 	RequireLogin                        bool
 	ShareSeconds                        int64
 	MCP                                 func(http.ResponseWriter, *http.Request, Caller)
+	CloseMCP                            func()
 	Language                            string
 	internalImageCatalog                bool
 	HTTPS                               map[string]any

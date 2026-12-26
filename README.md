@@ -31,6 +31,10 @@ On the device page, open **AI access**. To let an agent read logs for just this 
 
 The default scope is **All boards**. The board name in the prompt guides the agent. The [grant scope and role](docs/modules/agent-access.md) enforce access. Keep the credentials in the copied configuration private.
 
+### Follow long-running operations
+
+A client that advertises [MCP Tasks](docs/development/mcp-tasks.md) can follow a flash, a test plan or a terminal wait on the same `/mcp` endpoint. The station keeps working if the client disconnects. Reconnect with the same grant and `taskId` to check the result before retrying a write. Other clients keep their existing tool responses. See [Codex and Claude Code settings](docs/development/mcp-task-clients.md#客户端配置示例).
+
 ## Explore further
 
 [Serial and SSH](docs/modules/serial-and-ssh.md) · [Controller wiring](docs/modules/hardware-control.md) · [Flashing](docs/modules/flashing.md) · [RAM boot](docs/modules/ram-boot.md) · [ADB](docs/modules/adb.md) · [Remote desktop](docs/modules/remote-desktop.md)

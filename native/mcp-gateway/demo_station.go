@@ -104,6 +104,7 @@ func serveDemo(parent context.Context, root string, port int, mcpEnabled bool, o
 	if e != nil {
 		return e
 	}
+	defer web.CloseAgent()
 	server := &http.Server{Handler: http.HandlerFunc(web.ServeDemo), BaseContext: func(net.Listener) context.Context { return ctx }, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 65536}
 	done := make(chan struct{})
 	go func() { web.Reconcile(ctx); close(done) }()

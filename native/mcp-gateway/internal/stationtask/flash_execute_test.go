@@ -257,6 +257,95 @@ func TestFlashExecuteNeverIssuesStaleAndCancelledPlans(t *testing.T) {
 	}
 }
 
+func TestFlashExecuteCasePlanCancellation(t *testing.T) {
+	for _, stop := range []string{"before-accept", "before-issue", "runner-lost", "after-issue", "other-actor", "other-request", "other-plan", "other-board"} {
+		t.Run(stop, func(t *testing.T) {
+			db, req, artifact := flashExecuteFixture(t)
+			ctx := t.Context()
+			parent := strings.Repeat("8", 24)
+			req.RequestID = "case-" + parent + "-3"
+			actor, request, plan, serial := req.Actor, req.RequestID, req.PlanID, req.Serial
+			switch stop {
+			case "other-actor":
+				actor = "shared-agent/1234567890abcdef"
+			case "other-request":
+				request = "case-" + parent + "-4"
+			case "other-plan":
+				plan = strings.Repeat("7", 24)
+			case "other-board":
+				serial = "SN-EXAMPLE-2"
+			}
+			exec := func(stmt string, args ...any) {
+				t.Helper()
+				if _, err := db.ExecContext(ctx, stmt, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result := fmt.Sprintf(`{"_task_outcome":"issued","report":[{"kind":"flash","state":"running",
+				"target_id":%q,"target_generation":%q,"plan_id":%q,
+				"attempts":[{"channel":"flash","request_id":%q,"status":"submitting"}]}]}`, req.TargetID, req.Generation, plan, request)
+			if serial != req.Serial {
+				exec("INSERT INTO boards VALUES(?)", serial)
+			}
+			exec(`INSERT INTO tasks VALUES(?,'case-plan',?,'','running','{}',?,'',1,1,0)`, parent, actor, result)
+			exec("INSERT INTO task_board_targets VALUES(?,?)", parent, serial)
+			cancel := func() {
+				t.Helper()
+				changed, err := Schedule(ctx, db, QueueRequest{Operation: "cancel", Requester: actor, TaskID: parent})
+				if err != nil || !changed {
+					t.Fatalf("could not request parent cancellation: %v", err)
+				}
+			}
+			if stop == "before-accept" {
+				cancel()
+				_, err := flashPrepareJournal(ctx, db, req)
+				checkManualRecoveryFailure(t, err, 409, "task cancelled")
+				return
+			}
+			if _, err := flashPrepareJournal(ctx, db, req); err != nil {
+				t.Fatal(err)
+			}
+			exec("UPDATE transfer_artifacts SET state='claimed',task_id=? WHERE id=?", req.TaskID, artifact)
+			switch stop {
+			case "runner-lost":
+				exec("UPDATE tasks SET state='interrupted' WHERE id=?", parent)
+			case "after-issue":
+			default:
+				cancel()
+			}
+			// Like diskAttempt.record, the issue call carries only the task ID and actor.
+			issue := flashPrepareRequest{Action: "execute-issue", TaskID: req.TaskID, Actor: req.Actor, Proof: req.Proof, Generation: req.Generation}
+			_, err := flashPrepareJournal(ctx, db, issue)
+			want := "issued"
+			if stop == "before-issue" || stop == "runner-lost" {
+				want = "not-issued"
+				detail := "task cancelled"
+				if stop == "runner-lost" {
+					detail = flashExecuteStale.Detail
+				}
+				checkManualRecoveryFailure(t, err, 409, detail)
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if stop == "after-issue" {
+				cancel()
+				issue.Action = "execute-check"
+				if _, err := flashPrepareJournal(ctx, db, issue); err != nil {
+					t.Fatalf("parent cancellation interrupted a dispatched write: %v", err)
+				}
+			}
+			var outcome string
+			if err := db.QueryRowContext(ctx, "SELECT json_extract(result,'$._task_outcome') FROM tasks WHERE id=?", req.TaskID).Scan(&outcome); err != nil || outcome != want {
+				t.Fatalf("got outcome %q, want %q: %v", outcome, want, err)
+			}
+			reply, err := flashPrepareJournal(ctx, db, req)
+			if err != nil || reply.Replayed == nil || !*reply.Replayed || reply.TaskID == nil || *reply.TaskID != req.TaskID {
+				t.Fatalf("could not recover original admission after parent stopped: %+v %v", reply, err)
+			}
+		})
+	}
+}
+
 func TestFlashExecuteRestartKeepsOriginalUSBAndArtifactUntilRecovery(t *testing.T) {
 	for _, dispatched := range []bool{false, true} {
 		t.Run(fmt.Sprint(dispatched), func(t *testing.T) {

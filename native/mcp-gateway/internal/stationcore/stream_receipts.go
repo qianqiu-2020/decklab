@@ -166,9 +166,7 @@ func (a *diskAttempt) stream(j *job, payload object, inspectSystem bool) error {
 		}
 	}
 	if e == nil {
-		result, e = j.flashWork(4*time.Hour, func() error { return a.check(j) }, true, func(ctx context.Context) (object, error) {
-			return j.s.flashRun(ctx, "stream-flash", payload, p.event)
-		})
+		result, e = j.flashCall("stream-flash", payload, 4*time.Hour, func() error { return a.check(j) }, p.event)
 	}
 	if e == nil {
 		media, specified := payload["media"].([]string)

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationapi"
@@ -18,7 +19,7 @@ import (
 // simulated executor. No process starts an ADB server or enumerates host USB.
 func TestCasePlanFlash(t *testing.T) {
 	for _, family := range []string{"k3", "k1"} {
-		for _, mode := range []string{"system", "paired", "bootrom", "bootrom-paired", "system-error", "no-reset", "changed", "uncertain", "old",
+		for _, mode := range []string{"system", "paired", "bootrom", "bootrom-paired", "system-error", "no-reset", "changed", "uncertain", "old", "cancel-during-write",
 			"skip-system", "skip-paired", "skip-bootrom-paired", "skip-selected", "skip-receipt", "ec-selected", "ec-not-applicable"} {
 			t.Run(family+"/"+mode, func(t *testing.T) {
 				f := apiStation(t, false)
@@ -53,6 +54,7 @@ func TestCasePlanFlash(t *testing.T) {
 					skip && mode != "skip-system" || strings.HasPrefix(mode, "ec-")
 				f.s.config.Loaders = loaderFixture(t)
 				var writes atomic.Int32
+				writing, resume := make(chan struct{}), make(chan struct{})
 				f.s.config.FlashFlags = func(context.Context) map[string]bool {
 					return map[string]bool{"k1_disk_inventory": true, "k1_disk_write": mode != "old", "custom_fastboot_sequence": true, "eeprom_identity": true}
 				}
@@ -155,6 +157,14 @@ func TestCasePlanFlash(t *testing.T) {
 						}
 						return value, e
 					case "execute":
+						if mode == "cancel-during-write" {
+							close(writing)
+							select {
+							case <-ctx.Done():
+								return nil, ctx.Err()
+							case <-resume:
+							}
+						}
 						disk := storage
 						if writes.Add(1) == 1 && paired {
 							disk = ""
@@ -239,6 +249,22 @@ func TestCasePlanFlash(t *testing.T) {
 				control.readWire(t, id, "fastboot 0\n")
 				armed.Store(true)
 				control.v.feed(t, "ok: fastboot 0\r\n")
+				if mode == "cancel-during-write" {
+					select {
+					case <-writing:
+					case <-time.After(8 * time.Second):
+						t.Fatalf("write not dispatched: %v", f.call(t, "task?id="+id, nil, 200))
+					}
+					func() {
+						defer close(resume)
+						task := child(f.call(t, "task-cancel", object{"id": id}, 200), "task")
+						if task["state"] != "running" || task["cancel_requested"] != true {
+							t.Fatalf("parent reported cancellation before child cleanup: %v", task)
+						}
+						active := child(f.call(t, "task?request_id=case-"+id+"-3", nil, 200), "task")
+						f.checkWriteProtected(t, text(active, "id"))
+					}()
+				}
 				reply, e := s.GetTask(t.Context(), board, object{"task_id": id, "until": "terminal", "wait_seconds": json.Number("10")})
 				if e != nil {
 					t.Fatal(e)
@@ -256,6 +282,13 @@ func TestCasePlanFlash(t *testing.T) {
 					success = false
 				}
 				report, _ := child(parent, "result")["report"].([]any)
+				if mode == "cancel-during-write" {
+					if parent["state"] != "cancelled" || writes.Load() != 1 || command.count.Load() != 0 ||
+						len(report) == 0 || report[0].(object)["write_result"] != "completed" {
+						t.Fatalf("plan cancellation lost the write receipt or ran a later command: %v", parent)
+					}
+					return
+				}
 				if success {
 					if len(report) != 2 || command.count.Load() != 1 || child(parent, "progress")["degraded"] != true ||
 						report[1].(object)["os_id"] != "sample" {
