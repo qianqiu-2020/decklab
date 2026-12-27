@@ -1,5 +1,6 @@
 """Validate and copy a reviewed native desktop SDK without loading its libraries."""
 import argparse
+from hashlib import sha256
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -21,6 +22,19 @@ SOURCES = ('native/freerdp/CMakeLists.txt', 'native/freerdp/decklab_rdp.c',
            'native/freerdp/decklab_rdp.h')
 FIELDS = {'schema', 'platform', 'abi', 'wrapper', 'source_files', 'sources', 'notices', 'files'}
 
+# The v1.19.214 ABI 1 SDKs predate only the optional start-timeout
+# diagnostic. Pin both the entire old inventory and the current source
+# revision. Any further wrapper change requires a fresh SDK review.
+TIMEOUT_SOURCES = {
+    'native/freerdp/CMakeLists.txt': '4e83fdb38dd9d0db7bb41c572d14226c98abafab5cb194e09e7eb285861dd30d',
+    'native/freerdp/decklab_rdp.c': '959b19b4ee1788ac09ff98dd5909d65e716063e7a06cd33af1c76140703d970c',
+    'native/freerdp/decklab_rdp.h': '6ff5080f82a2a106fe9e4885dd410c22bcbf42f4f59d2ced24ef886b70a70976',
+}
+PRE_TIMEOUT_MANIFESTS = {
+    'linux-amd64': '3a61d21d7ecd0083f4746d583b95337fa9b0fa8d92d47a872d8c95173cdb66c2',
+    'windows-amd64': '42d07ddd4ebcc8df1892864306e6561535991a018dbb4a7c72b1032787fbd393',
+}
+
 
 def relative_path(value):
     path = PurePosixPath(value)
@@ -30,11 +44,15 @@ def relative_path(value):
     return path
 
 
-def read_json(path):
+def read_metadata(path):
     raw = regular(path).read_bytes()
     if len(raw) > 512 * 1024:
         raise ValueError('desktop runtime JSON exceeds size limit')
-    return json.loads(raw)
+    return raw
+
+
+def read_json(path):
+    return json.loads(read_metadata(path))
 
 
 def reviewed_sources():
@@ -91,14 +109,16 @@ def validate(source, platform, *, reject_build_roots=()):
     source = Path(source)
     if source.is_symlink() or not source.is_dir():
         raise ValueError('desktop runtime must be a regular directory')
-    manifest = read_json(source / MANIFEST)
+    raw = read_metadata(source / MANIFEST)
+    manifest = json.loads(raw)
     if (not isinstance(manifest, dict) or set(manifest) != FIELDS
             or type(manifest['schema']) is not int or manifest['schema'] != 1
             or type(manifest['abi']) is not int or manifest['abi'] != 1
             or manifest['platform'] != platform or manifest['wrapper'] != WRAPPERS[platform]):
         raise ValueError('desktop runtime schema, platform, ABI or wrapper mismatch')
     sources = {name: digest(regular(ROOT / name)) for name in source_paths(platform)}
-    if manifest['source_files'] != sources:
+    compatible = sources == TIMEOUT_SOURCES and sha256(raw).hexdigest() == PRE_TIMEOUT_MANIFESTS.get(platform)
+    if manifest['source_files'] != sources and not compatible:
         raise ValueError('desktop wrapper source differs from this checkout; rebuild the SDK')
     if manifest['sources'] != reviewed_sources():
         raise ValueError('desktop upstream sources differ from the reviewed inputs')

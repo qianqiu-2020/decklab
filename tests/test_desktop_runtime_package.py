@@ -71,6 +71,34 @@ class DesktopRuntimePackageTests(unittest.TestCase):
             manifest['files'] = files
         (source / runtime.MANIFEST).write_text(json.dumps(manifest))
 
+    def test_older_abi_requires_an_exact_manifest_and_unchanged_reviewed_sources(self):
+        for platform in ('linux-amd64', 'windows-amd64'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                repository, source, manifest = self.fixture(root, platform)
+                current = manifest['source_files'].copy()
+                manifest['source_files'][runtime.SOURCES[-1]] = 'a' * 64
+                self.save(source, manifest)
+                pin = runtime.digest(source / runtime.MANIFEST)
+                with (mock.patch.object(runtime, 'ROOT', repository),
+                      mock.patch.object(runtime, 'TIMEOUT_SOURCES', current),
+                      mock.patch.object(runtime, 'PRE_TIMEOUT_MANIFESTS', {platform: pin})):
+                    self.assertEqual(runtime.validate(source, platform), manifest)
+                    with mock.patch.object(runtime, 'PRE_TIMEOUT_MANIFESTS', {'other': pin}):
+                        with self.assertRaisesRegex(ValueError, 'wrapper source'):
+                            runtime.validate(source, platform)
+                    (source / manifest['wrapper']).write_bytes(b'changed')
+                    with self.assertRaises(ValueError):
+                        runtime.validate(source, platform)
+                    self.save(source, manifest, rehash=True)
+                    with self.assertRaisesRegex(ValueError, 'wrapper source'):
+                        runtime.validate(source, platform)
+                    fresh_pin = runtime.digest(source / runtime.MANIFEST)
+                    (repository / runtime.SOURCES[-1]).write_text('next wrapper revision')
+                    with mock.patch.dict(runtime.PRE_TIMEOUT_MANIFESTS, {platform: fresh_pin}):
+                        with self.assertRaisesRegex(ValueError, 'wrapper source'):
+                            runtime.validate(source, platform)
+
     def test_publish_exact_files_without_loading(self):
         for platform in runtime.WRAPPERS:
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
