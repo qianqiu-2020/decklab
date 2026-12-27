@@ -17,7 +17,6 @@ from zipfile import BadZipFile, ZipFile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools import build_macos, bundle_manifest, macos_cases, macos_flash, release_notes
 from tools.build_native_gateway import macho_header
-from tools.publish_release import internal_changelog
 from tools.release_inputs import __version__, updates
 from tools.release_inputs.request_json import load_object
 from tools.verify_release import fingerprint
@@ -30,7 +29,7 @@ CHANGELOG_DIGEST = 'changelog_sha256'
 
 
 def installer_name(version):
-    return f'decklab-{version}-macos-arm64-complete.zip'
+    return updates.package_name('darwin', version)
 
 
 def valid_digest(value):
@@ -106,7 +105,17 @@ def channel_fingerprint(archive, inventory, source):
         return sha256(b'\0'.join((marker, config, ca))).hexdigest()
 
 
-def check_archive(path, source):
+def community_package(archive, inventory):
+    record = load_object(archive_file(archive, 'installation.json', MAX_MANIFEST))
+    if (record.get('version') != __version__ or record.get('platform') != PLATFORM
+            or record.get('profile') != 'macos-complete' or record.get('offline_updates') is not True
+            or record.get('titanx_worker') is not False
+            or archive_file(archive, updates.EDITION_FILE, 128) != b'community\n'
+            or inventory.keys() & (macos_cases.TEAM | macos_cases.WORKER | build_macos.PRIVATE_DEFAULTS)):
+        raise ValueError('Expected a standalone macOS community package without team resources')
+
+
+def check_archive(path, source, *, community=False):
     info = path.lstat()
     if (path.name != installer_name(__version__) or not stat.S_ISREG(info.st_mode)
             or not 0 < info.st_size <= updates.MAX_PACKAGE):
@@ -119,11 +128,19 @@ def check_archive(path, source):
             manifest = archive_inventory(archive)
             inventory = manifest['files']
             required = {'index.html', 'static/app.js', 'mcp-catalog.json', build_macos.DESKTOP}
-            if not required <= inventory.keys() or not macos_cases.WORKER <= inventory.keys():
+            if not community:
+                required.update(macos_cases.WORKER)
+            if not required <= inventory.keys():
                 raise ValueError('Missing macOS complete package resources')
-            identity = channel_fingerprint(archive, inventory, source)
+            if community:
+                community_package(archive, inventory)
+                identity = None
+            else:
+                identity = channel_fingerprint(archive, inventory, source)
             programs = ['decklab', 'terminal-worker/decklab-terminal-worker', macos_flash.PROGRAM,
-                        build_macos.DESKTOP, macos_cases.RUNNER, *macos_cases.PROGRAMS]
+                        build_macos.DESKTOP, macos_cases.RUNNER]
+            if not community:
+                programs.extend(macos_cases.PROGRAMS)
             if macos_flash.IMPORTER in inventory:
                 if inventory[macos_flash.IMPORTER]['sha256'] != macos_flash.importer_digest(PLATFORM):
                     raise ValueError('Unexpected macOS image importer')
@@ -133,8 +150,11 @@ def check_archive(path, source):
                     if not macho_header(program.read(64), PLATFORM, 2):
                         raise ValueError(f'Expected an Apple silicon executable: {name}')
             pins = load_object((macos_flash.COMPONENTS / 'macos/manifest.json').read_bytes())
-            if inventory[macos_flash.PROGRAM]['sha256'] != pins['internal_executors'][PLATFORM]:
-                raise ValueError('macOS flash executor differs from the reviewed internal input')
+            expected = (pins['targets'][PLATFORM]['decklab-flash'] if community
+                        else pins['internal_executors'][PLATFORM])
+            if inventory[macos_flash.PROGRAM]['sha256'] != expected:
+                edition = 'community' if community else 'internal'
+                raise ValueError(f'macOS flash executor differs from the reviewed {edition} input')
         build_macos.verify_archive(stream, manifest)
         stream.seek(0)
         asset = fingerprint(stream)
@@ -143,6 +163,39 @@ def check_archive(path, source):
                 or (before.st_mtime_ns, before.st_ctime_ns) != (after.st_mtime_ns, after.st_ctime_ns)):
             raise ValueError('macOS archive changed while verifying')
     return {'name': path.name, **asset}, identity
+
+
+def inspect_pair(directories, version, config, reference):
+    if version != __version__:
+        raise ValueError('Mac packages must be checked with the matching checkout')
+    channel = updates.packaged_update_channel(config)
+    if not channel:
+        raise ValueError('Missing internal update configuration')
+    source = channel['nexus_base'] + '/macos'
+    assets, files = {}, {}
+    for edition in ('community', 'internal'):
+        archive = directories[edition] / installer_name(version)
+        assets[edition], identity = check_archive(archive, source, community=edition == 'community')
+        with ZipFile(archive) as bundle:
+            files[edition] = archive_inventory(bundle)['files']
+            if edition == 'internal':
+                expected_ca = (config / updates.NEXUS_CA_FILE).read_bytes() if channel['nexus_ca'] else b''
+                ca = (archive_file(bundle, updates.NEXUS_CA_FILE, 128 << 10)
+                      if updates.NEXUS_CA_FILE in files[edition] else b'')
+                if ca != expected_ca:
+                    raise ValueError('Mac and workstation update CA differ')
+    # Native executables and all shared resources must match. Never make an
+    # exception for a whole directory, even if it usually carries private data.
+    private = macos_cases.TEAM | macos_cases.WORKER | build_macos.PRIVATE_DEFAULTS
+    different = {'installation.json', updates.EDITION_FILE, macos_flash.PROGRAM, 'flash-third-party/BUILD-INFO.txt'}
+    public, team = files['community'], files['internal']
+    if public.keys() - team.keys() or team.keys() - public.keys() - private:
+        raise ValueError('Unexpected difference in macOS package files')
+    if any(public[name] != team[name] for name in public.keys() - different):
+        raise ValueError('Shared macOS package contents differ')
+    if any(public.get(name, {}).get('sha256') != digest for name, digest in reference.items()):
+        raise ValueError('Mac workstation resources differ from the reviewed public source')
+    return assets, identity
 
 
 def check_previous(previous, current):
@@ -165,6 +218,14 @@ def check_previous(previous, current):
         raise ValueError('Channel already has a newer release or a different manifest of this version')
 
 
+def release_record(asset, identity, version, notes, history):
+    current = {'schema': 1, 'edition': 'internal', 'version': version, 'notes': notes.strip(),
+               'packages': {'darwin': asset}, 'channel_sha256': identity}
+    if history is not None:
+        current[CHANGELOG_DIGEST] = sha256(history).hexdigest()
+    return current
+
+
 def process(args):
     source = updates.nexus_update_base(args.source)
     # The shared URL checker normalizes the directory. Parse the port too,
@@ -178,12 +239,10 @@ def process(args):
     if args.changelog:
         raw = read_file(args.changelog).decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
         release_notes.extract(raw, __version__)
+        from tools.publish_release import internal_changelog
         history = internal_changelog(__version__, raw)
     asset, identity = check_archive(args.archive, source)
-    current = {'schema': 1, 'edition': 'internal', 'version': __version__, 'notes': notes,
-               'packages': {'darwin': asset}, 'channel_sha256': identity}
-    if history is not None:
-        current[CHANGELOG_DIGEST] = sha256(history).hexdigest()
+    current = release_record(asset, identity, __version__, notes, history)
     if args.previous:
         check_previous(load_object(read_file(args.previous, MAX_MANIFEST)), current)
     body = (json.dumps(current, ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode('utf-8')

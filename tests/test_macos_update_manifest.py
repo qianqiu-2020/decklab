@@ -33,7 +33,8 @@ class MacUpdateManifestTests(unittest.TestCase):
         private = self.root / 'pinned' / 'macos'
         private.mkdir(parents=True)
         (private / 'manifest.json').write_text(json.dumps(
-            {'internal_executors': {'darwin-arm64': sha256(MACHO).hexdigest()}}), encoding='utf-8')
+            {'targets': {'darwin-arm64': {'decklab-flash': sha256(MACHO + b'public').hexdigest()}},
+             'internal_executors': {'darwin-arm64': sha256(MACHO).hexdigest()}}), encoding='utf-8')
         pins = patch.object(macos_flash, 'COMPONENTS', private.parent)
         pins.start()
         self.addCleanup(pins.stop)
@@ -76,6 +77,36 @@ class MacUpdateManifestTests(unittest.TestCase):
 
     def write_baseline(self, document):
         self.baseline.write_text(json.dumps(document), encoding='utf-8')
+
+    def test_release_pair_separates_channels_and_checks_shared_executables(self):
+        cfg = self.root / 'config'
+        cfg.mkdir()
+        updates.write_packaged_update_channel(cfg, SOURCE, None)
+        folders = {edition: self.root / edition for edition in ('community', 'internal')}
+        for directory in folders.values():
+            directory.mkdir()
+        name = self.archive.name
+        self.archive = folders['internal'] / name
+        with patch(__name__ + '.SOURCE', SOURCE + '/macos'):
+            self.bundle()
+        private = self.archive.read_bytes()
+        self.archive = folders['community'] / name
+        self.bundle(internal=False, online=False, executor=MACHO + b'public')
+        assets, identity = plan.inspect_pair(folders, __version__, cfg, {})
+        self.assertEqual(assets['internal']['sha256'], sha256(private).hexdigest())
+        self.assertNotEqual(assets['internal'], assets['community'])
+        self.assertTrue(plan.valid_digest(identity))
+        with self.assertRaisesRegex(ValueError, 'reviewed public source'):
+            plan.inspect_pair(folders, __version__, cfg, {'static/app.js': '0' * 64})
+        self.bundle(internal=False, online=False, executor=MACHO + b'public', program=MACHO + b'other')
+        with self.assertRaisesRegex(ValueError, 'Shared macOS'):
+            plan.inspect_pair(folders, __version__, cfg, {})
+        self.bundle(internal=False, online=False)
+        with self.assertRaisesRegex(ValueError, 'reviewed community'):
+            plan.inspect_pair(folders, __version__, cfg, {})
+        self.archive.write_bytes(private)
+        with self.assertRaisesRegex(ValueError, 'community package'):
+            plan.inspect_pair(folders, __version__, cfg, {})
 
     def test_independent_plan_with_exact_archive_and_idempotent_verify(self):
         self.bundle()

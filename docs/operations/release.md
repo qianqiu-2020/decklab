@@ -42,6 +42,8 @@ python3 tools/publish_release.py "$VERSION" --commit "$CORE_COMMIT" \
 
 正式执行时，工具核对提交已进入 GitHub 的 `main`，推送并回读注解标签，上传 Nexus 版本附件并核对 SHA-256，从同一提交的 `CHANGELOG.md` 生成并回读版本目录下的 `changelog.json`，再核对或创建 GitHub 草稿，公开并设为 Latest，最后更新 Nexus 的 `latest.json`。加 `--verify-github-downloads` 可从 GitHub 下载复核。检查回执中的版本、提交、附件和 `both_current` 结果。资源中心是否已部署另行确认。
 
+发布 Apple 芯片 Mac 完整包时，先确认两个渠道的组件分发授权及签名状态。在各自的候选目录放入同名的 `decklab-<版本>-macos-arm64-complete.zip`，候选校验和正式发布都加 `--include-macos`。社区版随 GitHub 附件发布。内部版使用[独立的 Mac 更新目录](macos-private-update.md)，其地址为原更新目录下的 `macos/`，沿用同一 CA。单独运行 `check_release_editions.py` 时传 `--macos-config` 指向内部工位配置目录，发布后用该报告作为 `check_published_editions.py --candidates` 的输入核对两个 ZIP。
+
 若中断，先查两端当前记录。用同一提交和成品重跑可复用已核对的附件。同名附件内容不同或渠道已指向更新版本时，先查明原因。
 
 ## 发布 Kubernetes 中心
@@ -79,7 +81,7 @@ git tag -a "v$VERSION" "$CORE_COMMIT" -m "DeckLab $VERSION"
 git push github "v$VERSION"
 ```
 
-标签工作流取同一提交通过验收的完整安装包、Windows 安装回执和两种板控驱动，再构建资源中心，生成 `SHA256SUMS.txt` 并校验草稿。若工件过期，重新运行该提交的主分支工作流。轻量工位和可选桌面组件单独验证。下载草稿全部附件后执行以下检查。
+标签工作流取同一提交通过验收的完整安装包、Windows 安装回执和两种板控驱动，再构建资源中心，生成 `SHA256SUMS.txt` 并校验草稿。若工件过期，重新运行该提交的主分支工作流。轻量工位和可选桌面组件单独验证。如果同时发布 Mac 完整包，等标签工作流结束，核对草稿提交和已有附件，再把已验收的社区版 ZIP 加入草稿及下载说明。保留原校验清单中的所有条目，加入该 ZIP 的 SHA-256 后更新草稿中的 `SHA256SUMS.txt`。不要覆盖已发布附件。下载草稿全部附件后执行以下检查。
 
 ```sh
 python3 tools/verify_release.py /path/to/draft-assets --version "$VERSION" \

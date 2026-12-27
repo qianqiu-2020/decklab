@@ -2,12 +2,40 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tools import publish_release as release
 
 
 class PublishReleaseTests(unittest.TestCase):
+    def test_mac_channel_may_only_advance_from_the_checked_manifest(self):
+        version = '1.2.4'
+        server = Mock()
+        files = {}
+        server.read.side_effect = lambda path: (files.get(path), {'etag': 'old'})
+        asset = dict(name=release.updates.package_name('darwin', version), size=12, sha256='a' * 64)
+        mac = dict(asset=asset, channel_sha256='c' * 64)
+
+        def prepare():
+            return release.prepare_macos(server, version, mac, 'notes', b'{}')
+
+        prefix, staged, (data, before, condition) = prepare()
+        self.assertIsNone(before)
+        self.assertEqual(condition, {'If-None-Match': '*'})
+        self.assertEqual(prefix, 'macos/v1.2.4/')
+        self.assertEqual(json.loads(data)['packages'], {'darwin': asset})
+        files.update({path: value for path, (value, _) in staged.items()})
+        files['macos/latest.json'] = data
+        self.assertEqual(prepare()[2], (data, data, {'If-Match': 'old'}))
+        files['macos/latest.json'] = b'{}'
+        with self.assertRaises(ValueError):
+            prepare()
+        files.clear()
+        files[prefix + 'release.json'] = b'{}'
+        with self.assertRaises(ValueError):
+            prepare()
+        server.put.assert_not_called()
+
     def test_versioned_changes_are_bounded_and_exclude_unreleased_content(self):
         body = '## [1.2.4] - 2026-01-02\n\n### Fixed\n\n- 示例\n\n## [1.2.3] - 2026-01-01\n\n- Earlier'
         raw = '## [Unreleased]\n\n- Later\n\n' + body + '\n\n[1.2.3]: https://example.test/old\n'

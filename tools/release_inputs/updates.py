@@ -115,7 +115,8 @@ def packaged_update_channel(directory=None):
 
 def package_name(platform_id, version):
     return {'linux': f'decklab_{version}_amd64.deb',
-            'windows': f'decklab-{version}-windows-x64-setup.exe'}.get(platform_id)
+            'windows': f'decklab-{version}-windows-x64-setup.exe',
+            'darwin': f'decklab-{version}-macos-arm64-complete.zip'}.get(platform_id)
 
 
 def component_name(kind, version):

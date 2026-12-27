@@ -598,6 +598,11 @@ def inspect_release(directory, version, require_components=False, require_center
             aliases[alias] = component_name(role, version)
     component_dirs = {}
     extra_files = []
+    from tools.macos_update_manifest import check_archive, installer_name
+    mac = directory / installer_name(version)
+    if mac.exists() or mac.is_symlink():
+        check_archive(mac, None, community=True)
+        extra_files.append(mac.name)
     from tools.ubuntu_offline import inspect_ubuntu_offline, offline_names
     offline = offline_names(version)
     if any((directory / offline[role]).exists() for role in ('manifest', 'installer', 'apt')):

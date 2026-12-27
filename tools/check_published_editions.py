@@ -151,6 +151,12 @@ def read_release(url, opener, base=None, requested=None):
             if center.get('name') in center_names:
                 assets['center'] = {key: center[key] for key in ('name', 'size', 'sha256')}
         else:
+            name = updates.package_name('darwin', version)
+            if any(a.get('name') == name for a in data['assets']):
+                mac = updates.github_release_asset(data, version, name)
+                if not mac:
+                    raise ValueError('Invalid Apple silicon attachment')
+                assets['darwin'] = {key: mac[key] for key in ('name', 'size', 'sha256')}
             matches = [a for a in data['assets'] if a.get('name') in center_names]
             if len(matches) > 1:
                 raise ValueError('more than one published resource center archive')
@@ -367,6 +373,10 @@ def read_candidate(path, version):
     complete = {'linux', 'windows', 'center'}
     for edition in ('community', 'internal'):
         names = set(report['assets'][edition])
+        if edition == 'community' and 'macos_internal' in report:
+            if 'darwin' not in names:
+                raise ValueError('Missing community Mac package')
+            names.remove('darwin')
         names.difference_update(OPTIONAL_COMPONENTS)
         names.difference_update(OFFLINE_ASSETS.values())
         if edition == 'internal':
@@ -380,9 +390,41 @@ def read_candidate(path, version):
     if shared_ubuntu_offline_differences(report['assets']):
         raise ValueError('Candidate report must contain complete Ubuntu offline kits with matching shared assets')
     pair = {'assets': report['assets'], 'public_commit': commit, 'sha256': sha256(raw).hexdigest()}
+    if 'macos_internal' in report:
+        mac = report['macos_internal']
+        if not re.fullmatch('[0-9a-f]{64}', mac['channel_sha256']):
+            raise ValueError('Invalid macOS channel identity')
+        for asset in (mac['asset'], report['assets']['community']['darwin']):
+            if (asset['name'] != updates.package_name('darwin', version)
+                    or not re.fullmatch('[0-9a-f]{64}', asset['sha256'])
+                    or type(asset['size']) is not int or not 0 < asset['size'] <= updates.MAX_PACKAGE):
+                raise ValueError('Invalid macOS candidate')
+        if mac['asset']['sha256'] == report['assets']['community']['darwin']['sha256']:
+            raise ValueError('Mac packages must use their own edition')
+        pair['macos_internal'] = mac
     if 'embedded_titanx' in report:
         pair['embedded_titanx'] = report['embedded_titanx']
     return pair
+
+
+def audit_macos(base, opener, version, expected, downloads):
+    prefix = f'{base}/macos/v{version}/'
+    try:
+        latest = read_metadata(base + '/macos/latest.json', opener)
+        target = read_metadata(prefix + 'release.json', opener)
+        if (latest != target or target['version'] != version or target['edition'] != 'internal'
+                or type(target['schema']) is not int or target['schema'] != 1
+                or target['packages'] != {'darwin': expected['asset']}
+                or target['channel_sha256'] != expected['channel_sha256']):
+            return {'status': 'artifact_mismatch'}
+        result = {'status': 'verified', 'asset': expected['asset']}
+        if downloads:
+            result['download'] = verify_downloads(target['packages'], opener, prefix)['darwin']
+            if result['download']['status'] != 'verified':
+                result['status'] = 'download_verification_failed'
+        return result
+    except (KeyError, TypeError, OSError, HTTPException, ValueError) as exc:
+        return {'status': 'check_failed', 'error': type(exc).__name__}
 
 
 def main():
@@ -416,6 +458,11 @@ def main():
         failure = {'status': 'request_error', 'error': type(exc).__name__, 'stage': 'installed_config'}
         channels['internal'] = {'latest': failure, 'requested': failure}
     report = summarize(channels, args.version)
+    if 'macos_internal' in candidate and report['result'] == 'both_current':
+        mac = audit_macos(base, opener, args.version, candidate['macos_internal'], args.verify_downloads)
+        report['macos_internal'] = mac
+        if mac['status'] != 'verified':
+            report['result'] = mac['status']
     report['compared_to_local_assets'] = args.candidates is not None
     report['download_verification_requested'] = args.verify_downloads
     if candidate:

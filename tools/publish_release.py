@@ -229,6 +229,26 @@ def checked_assets(directory, assets):
             raise ValueError('Attachment changed after verification: ' + name)
 
 
+def prepare_macos(nexus, version, candidate, notes, history):
+    from tools.macos_update_manifest import check_previous, release_record
+    manifest = release_record(candidate['asset'], candidate['channel_sha256'], version, notes, history)
+    body = (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode()
+    latest, headers = nexus.read('macos/latest.json')
+    if latest is not None:
+        check_previous(json.loads(latest), manifest)
+        if latest != body and not headers.get('etag'):
+            raise ValueError('Mac channel does not provide a version for conditional update')
+    prefix = f'macos/v{version}/'
+    files = {}
+    for name, content in [('release.json', body), ('changelog.json', history)]:
+        before, _ = nexus.read(prefix + name)
+        if before is not None and before != content:
+            raise ValueError('Mac channel already has a different ' + name)
+        files[prefix + name] = (content, before)
+    condition = {'If-None-Match': '*'} if latest is None else {'If-Match': headers.get('etag')}
+    return prefix, files, (body, latest, condition)
+
+
 def publish(args, pair, commit, notes, history, temporary):
     tag = 'v' + args.version
     community, internal = (pair['assets'][edition] for edition in ('community', 'internal'))
@@ -236,6 +256,10 @@ def publish(args, pair, commit, notes, history, temporary):
     checked_assets(args.internal, internal)
     internal_data = internal_manifest(args.version, internal, notes)
     nexus = Nexus(args.internal_config)
+    mac = pair.get('macos_internal')
+    if mac:
+        checked_assets(args.internal, {'darwin': mac['asset']})
+        prefix, mac_files, mac_latest = prepare_macos(nexus, args.version, mac, notes, history)
     latest, latest_headers = nexus.read('latest.json')
     if latest:
         previous = json.loads(latest)
@@ -282,6 +306,11 @@ def publish(args, pair, commit, notes, history, temporary):
                                args.internal / row['name']) for row in internal.values()]
         for future in futures:
             future.result()
+    if mac:
+        asset = mac['asset']
+        nexus.verify_asset(prefix + asset['name'], asset, args.internal / asset['name'])
+        for path, (body, before) in mac_files.items():
+            nexus.write_manifest(path, body, before, {'If-None-Match': '*'})
     nexus.write_manifest(history_path, history, recorded_history, {'If-None-Match': '*'})
     nexus.write_manifest(relative, internal_data, recorded, {'If-None-Match': '*'})
     print('Nexus versioned files and SHA-256 verified', flush=True)
@@ -289,9 +318,10 @@ def publish(args, pair, commit, notes, history, temporary):
     if not existing:
         notes_file = temporary / 'release-notes.md'
         downloads = f'{updates.PROJECT}/releases/download/{tag}'
+        apple = f' · [macOS Apple silicon]({downloads}/{community["darwin"]["name"]})' if mac else ''
         notes_file.write_text(
             f'## Install DeckLab\n\n[Windows x64]({downloads}/{community["windows"]["name"]}) · '
-            f'[Ubuntu amd64]({downloads}/{community["linux"]["name"]})\n\n'
+            f'[Ubuntu amd64]({downloads}/{community["linux"]["name"]}){apple}\n\n'
             f'[Resource center for Linux amd64]({downloads}/{community["center"]["name"]})\n\n{notes}',
             encoding='utf-8')
         created = gh('release', 'create', tag, '--verify-tag', '--draft', '--title', f'DeckLab {tag}',
@@ -312,6 +342,12 @@ def publish(args, pair, commit, notes, history, temporary):
     condition = ({'If-Match': latest_headers['etag']} if 'etag' in latest_headers else
                  {'If-None-Match': '*'} if latest is None else None)
     nexus.write_manifest('latest.json', internal_data, now, condition)
+    if mac:
+        current, _ = nexus.read('macos/latest.json')
+        if current not in mac_latest[:2]:
+            raise ValueError('Mac channel changed while publishing')
+        if current != mac_latest[0]:
+            nexus.write_manifest('macos/latest.json', *mac_latest)
     return {'github': formal['html_url'], 'nexus_manifest_sha256': sha256(internal_data).hexdigest()}
 
 
@@ -324,6 +360,8 @@ def main():
     parser.add_argument('--commit', default='HEAD')
     parser.add_argument('--community-windows-checkout-crlf', action='store_true')
     parser.add_argument('--xterm-go-source', type=Path)
+    parser.add_argument('--include-macos', action='store_true',
+                        help='include the reviewed Apple silicon ZIPs on GitHub and the separate Mac update channel')
     parser.add_argument('--verify-github-downloads', action='store_true')
     parser.add_argument('--receipt', required=True, type=Path, help='write the release and readback report here')
     parser.add_argument('--publish', action='store_true', help='publish after checking both candidate directories')
@@ -343,6 +381,8 @@ def main():
                        '--public-source', str(ROOT), '--public-commit', commit,
                        '--community', str(args.community.resolve()), '--internal', str(args.internal.resolve()),
                        '--require-go-terminal', '--require-modbus-driver', '--require-esphome-board-driver']
+            if args.include_macos:
+                command += ['--macos-config', str(args.internal_config.resolve())]
             if args.community_windows_checkout_crlf:
                 command.append('--community-windows-checkout-crlf')
             if args.xterm_go_source:

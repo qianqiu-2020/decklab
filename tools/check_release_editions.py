@@ -520,6 +520,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', required=True)
     parser.add_argument('--public-source', type=Path, required=True, help='reviewed community release checkout')
+    parser.add_argument('--macos-config', type=Path, help='also check the Mac pair against this update configuration')
     parser.add_argument('--public-commit', default='HEAD', help='commit or ref in the public source checkout')
     parser.add_argument('--internal-build-record', type=Path, action='append', default=[],
                         help='existing private build-input record to fingerprint locally (repeatable)')
@@ -598,6 +599,11 @@ def main():
             report['windows_offline'] = inspect_paired_windows_offline(
                 windows_offline_directories, args.version, candidates, **windows_offline_checks,
                 terminal_sources=terminal, windows_terminal_manifest=args.windows_terminal_manifest)
+        if args.macos_config:
+            from tools.macos_update_manifest import inspect_pair
+            mac, identity = inspect_pair(directories, args.version, args.macos_config, reference)
+            report['assets']['community']['darwin'] = mac['community']
+            report['macos_internal'] = {'asset': mac['internal'], 'channel_sha256': identity}
         report['internal_build_records'] = []
         for path in args.internal_build_record:
             with path.open('rb') as record:

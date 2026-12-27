@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from tools.release_inputs import updates
-from tools.check_published_editions import audit_channel, main, read_candidate, read_release, summarize
+from tools.check_published_editions import audit_channel, audit_macos, main, read_candidate, read_release, summarize
 from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
 
 
@@ -34,6 +34,33 @@ class PublishedEditionTests(unittest.TestCase):
             {'name': item['name'], 'size': item['size'], 'state': 'uploaded', 'digest': 'sha256:' + item['sha256'],
              'browser_download_url': f'{updates.PROJECT}/releases/download/v{self.version}/' + item['name']}
             for item in (*assets.values(), *aliases)]}
+
+    def test_macos_zip_and_independent_channel_are_both_verified(self):
+        name = updates.package_name('darwin', self.version)
+        assets = self.metadata()['packages']
+        release = self.public_release_with_aliases(assets)
+        item = dict(name=name, size=3, sha256=hashlib.sha256(b'zip').hexdigest())
+        release['assets'].append(dict(name=name, state='uploaded', size=3, digest='sha256:' + item['sha256'],
+                                      browser_download_url=f'{updates.PROJECT}/releases/download/v{self.version}/{name}'))
+        result = read_release('latest', lambda _: self.response(release))
+        self.assertEqual(result['assets']['darwin'], item)
+        release['assets'].append(release['assets'][-1])
+        self.assertEqual(read_release('latest', lambda _: self.response(release))['status'], 'invalid_metadata')
+        current = dict(self.metadata(), packages={'darwin': item}, channel_sha256='a' * 64)
+        expected = dict(asset=item, channel_sha256=current['channel_sha256'])
+        prefix = self.base + '/macos/'
+        sources = {prefix + 'latest.json': current, prefix + 'v1.2.3/release.json': current}
+        payload = prefix + 'v1.2.3/' + name
+
+        def check(content):
+            def opener(url):
+                return io.BytesIO(content) if url == payload else self.response(sources[url])
+            return audit_macos(self.base, opener, self.version, expected, True)['status']
+
+        self.assertEqual(check(b'zip'), 'verified')
+        self.assertEqual(check(b'bad'), 'download_verification_failed')
+        sources[prefix + 'latest.json'] = self.metadata()
+        self.assertEqual(check(b'zip'), 'artifact_mismatch')
 
     def test_real_update_urls_and_digests_required_for_public_assets(self):
         assets = [{'name': item['name'], 'state': 'uploaded', 'digest': 'sha256:' + item['sha256'],
@@ -420,6 +447,25 @@ class PublishedEditionTests(unittest.TestCase):
                 read_candidate(path, self.version)
             with self.assertRaisesRegex(ValueError, 'requested version'):
                 read_candidate(path, '2.0.0')
+
+    def test_mac_candidates_must_be_paired_and_distinct(self):
+        assets = {role: {} for role in ('linux', 'windows', 'center')}
+        mac = dict(name=updates.package_name('darwin', self.version), size=12, sha256='a' * 64)
+        report = dict(schema=1, version=self.version, application_matches=True, public_commit=self.commit,
+                      assets={'community': assets, 'internal': assets.copy()},
+                      macos_internal=dict(asset=mac, channel_sha256='b' * 64))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'report.json'
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, 'Missing community Mac'):
+                read_candidate(path, self.version)
+            assets['darwin'] = mac
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, 'own edition'):
+                read_candidate(path, self.version)
+            assets['darwin'] = dict(mac, sha256='c' * 64)
+            path.write_text(json.dumps(report))
+            self.assertEqual(read_candidate(path, self.version)['macos_internal']['asset'], mac)
 
     def test_complete_candidates_require_a_full_set_of_optional_profiles(self):
         report = {'schema': 1, 'version': self.version, 'application_matches': True, 'public_commit': self.commit}
