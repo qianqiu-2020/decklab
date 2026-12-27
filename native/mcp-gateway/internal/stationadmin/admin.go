@@ -21,6 +21,7 @@ import (
 	"decklab/mcp-gateway/internal/stationcore"
 	"decklab/mcp-gateway/internal/stationdb"
 	"decklab/mcp-gateway/internal/stationowner"
+	"decklab/mcp-gateway/internal/stationpath"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationuart"
 )
@@ -144,6 +145,9 @@ func Run(ctx context.Context, args []string, out io.Writer) error {
 }
 func launchBase() (string, error) {
 	path := os.Getenv("DECKLAB_BASE")
+	if path == "" && runtime.GOOS == "darwin" {
+		return stationpath.UserData()
+	}
 	if path == "" {
 		exe, e := os.Executable()
 		if e != nil {

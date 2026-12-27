@@ -10,22 +10,23 @@ Install DeckLab on the computer connected to the board. This computer is the **w
 | --- | --- |
 | Windows x64 | Run the full installer under your usual account. For serial logs you can skip the flashing driver and container software. Open **DeckLab** from Start. |
 | Ubuntu amd64 | In the download directory, type `sudo apt install ./decklab_`, press Tab to complete the file name and check the version before installing. If the browser stays closed, open **DeckLab** from the application menu or run `decklab-open` as your usual user. |
+| [macOS preview](install-macos.md) | On a Mac with Apple silicon, extract the ARM64 ZIP and run `./decklab start --open` in the `DeckLab` folder. Leave Terminal open while collecting. For USB flashing, select the `-usb-preview.zip` build. Remote desktop is unavailable. |
 
 On the workstation, open the [local setup page](http://127.0.0.1:8898/setup) if needed. Set and save an administrator password of 12–256 characters. This password controls the DeckLab website. The board, SSH and remote desktop use their own accounts.
 
 If setup switches to a verified HTTPS domain, check the address. With one-time filling enabled, click **Sign in and continue** and save the password for that domain if your browser offers to. A browser can store passwords for the local address and the domain separately. Choose **Continue without saving** to skip this step.
 
-**No serial cable?** If the board is in download mode, connect the USB data cable to its flashing port. On Windows, install the USB flashing driver first. In the setup guide or the device list, choose **Flash via USB only**. [Select the USB port and check the board serial](../modules/flashing.md) before flashing or creating media. For media creation, connect the SD card or supported USB drive to the board.
+**Using only a USB cable on Windows, Ubuntu or the macOS USB preview?** If the board is in download mode, connect the USB data cable to its flashing port. On Windows, install the USB flashing driver first. In the setup guide or the device list, choose **Flash via USB only**. [Select the USB port and check the board serial](../modules/flashing.md) before flashing or creating media. For media creation, connect the SD card or supported USB drive to the board.
 
 ## Find your port
 
 1. Connect the board’s **UART** or **Debug** port to the workstation, then power the board. A charge-only cable or a flashing port may carry no serial output.
-2. In **View serial logs**, find the port, such as `COM8` or `/dev/ttyUSB0`. Leave the guide open while connecting the cable. If other ports are already present, choose **Show only new ports** to narrow the list.
+2. In **View serial logs**, find the port, such as `COM8`, `/dev/ttyUSB0` or `/dev/cu.usbserial-1`. Leave the guide open while connecting the cable. If other ports are already present, choose **Show only new ports** to narrow the list.
 3. Choose **Open serial**. Boot messages or a login prompt confirm the connection. You can read the output even before the board is identified. If you closed the guide, select the port in the device list.
 
 | What you see | What to check |
 | --- | --- |
-| No ports | Look in Windows Device Manager under Ports, or check for `/dev/ttyUSB*` and `/dev/ttyACM*` on Linux. If the adapter is missing, check the data cable and driver. |
+| No ports | Check `/dev/cu.*` on macOS, Ports in Windows Device Manager, or `/dev/ttyUSB*` and `/dev/ttyACM*` on Linux. If the adapter is missing, check the data cable and driver. |
 | Busy or access denied | Close your own connection in any other serial program. Check port permissions on the workstation. DeckLab retries automatically. |
 | No output, or garbled text | Check **History logs** and the board’s baud rate. A board that has finished booting may be quiet until its next normal start. |
 | Another computer cannot open DeckLab | Use the workstation’s actual HTTPS address. The address `127.0.0.1` always points to the computer running the browser. Check the workstation’s network settings and firewall. |

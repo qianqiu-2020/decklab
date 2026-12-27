@@ -48,8 +48,8 @@ export const labels: Record<string, string> = {
   LOG_RETENTION_KEEP_MARKED: '跳过已标记日志',
   TRANSFER_MAX_FILES: '缓存文件数上限', TRANSFER_MAX_FILE_BYTES: '单文件上限', TRANSFER_MAX_TOTAL_BYTES: '文件缓存总额度',
   TRANSFER_MIN_FREE_BYTES: '暂存保留空闲', TRANSFER_IDLE_SECONDS: '未完成上传超时（秒）', TRANSFER_RETENTION_SECONDS: '暂存保留时间（秒）',
-  BASE: '运行数据目录', STATIC: '页面资源目录', SOCKET: '采集器通信路径（Linux）', HANDOFF: '重启接续文件',
-  BY_PATH: '串口发现目录（Linux）', RESCUE_BIN: 'USB 恢复工具', AGENT_TOKENS_FILE: 'Agent 令牌文件',
+  BASE: '运行数据目录', STATIC: '页面资源目录', SOCKET: '采集器通信路径（Linux 和 macOS）', HANDOFF: '重启接续文件',
+  BY_PATH: '串口发现目录（Linux 和 macOS）', RESCUE_BIN: 'USB 恢复工具', AGENT_TOKENS_FILE: 'Agent 令牌文件',
   PROFILES: '板卡配置文件', HARDWARE: '硬件动作文件', FLASH: '刷机配置文件', FLASH_EXECUTOR: '自动刷机执行器'
 };
 export const docs: Record<string, string> = {profiles: '板卡配置与分配', hardware: '硬件动作', flash: '刷机绑定', desktop: '图形接入', agent_tokens: '固定 Agent 令牌'};
@@ -75,7 +75,7 @@ export const placeholders: Record<string, string> = {
   IMAGE_INTERNAL_DOWNLOAD:'https://repo.example.test/repository/image/',
 };
 export const fieldHelp: Record<string, string> = {
-  SERIAL_EXCLUDE_PORTS:'填写传感器等外设使用的端口，如 COM1,COM8 或 /dev/ttyUSB0。应用后整个工位停止采集这些端口，移除条目可恢复。端口号被复用时仍会排除。',
+  SERIAL_EXCLUDE_PORTS:'填写传感器等外设使用的端口，如 COM1,COM8、/dev/ttyUSB0 或 /dev/cu.usbserial-1。应用后整个工位停止采集这些端口，移除条目可恢复。端口号被复用时仍会排除。',
   IMAGE_RAPIDGZIP:'仅加速本地 .tar.gz 镜像的首次导入，默认关闭。可用内存不足 3 GiB 或加速器忙时使用 pgzip。URL 刷机不受影响。',
   IMAGE_INTERNAL_BROWSE:'填写 Nexus 根地址即可使用 image 仓库。组织镜像支持自签证书。',
   IMAGE_INTERNAL_DOWNLOAD:'仅自定义浏览目录时填写。',

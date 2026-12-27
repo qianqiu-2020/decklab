@@ -42,7 +42,7 @@ func serialUSBPath(dev, byPath string) string {
 		}
 		return ""
 	}
-	if !strings.HasPrefix(dev, "/dev/") {
+	if runtime.GOOS != "linux" || !strings.HasPrefix(dev, "/dev/") {
 		return ""
 	}
 	p, e := filepath.EvalSymlinks(filepath.Join("/sys/class/tty", filepath.Base(dev), "device"))

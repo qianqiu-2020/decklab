@@ -30,7 +30,7 @@ func (s *Station) reconnect(r request) (int, object, error) {
 		return 403, nil, problem(403, "只有主访问身份可以重连串口")
 	}
 	if runtime.GOOS != "linux" {
-		d := rebindResult("not-issued", "Windows 不支持 Linux USB 自愈", false)
+		d := rebindResult("not-issued", "当前系统不支持 Linux USB 自愈", false)
 		delete(d, "status")
 		return 200, d, nil
 	}

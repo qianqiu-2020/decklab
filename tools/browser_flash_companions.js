@@ -118,7 +118,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
   }
   if (await evaluate("!!document.getElementById('b-home-flash-menu')")) await click('b-home-flash-menu');
   await click('b-flash-discover');
-  await wait(el('fl-device')+'.value==="fixture-port" && !'+el('fl-device')+'.disabled');
+  await wait(el('fl-device')+'?.value==="fixture-port" && !'+el('fl-device')+'.disabled');
   await change('fl-artifact',system.id);
   const embedded='table:'+tableName;
   await until(async()=>(await state()).options.includes(embedded),'prepared OS exposes SPI NOR table');

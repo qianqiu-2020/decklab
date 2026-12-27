@@ -1133,11 +1133,19 @@ no path is recorded. A directory poll only reads host information. A fresh
 USB path by board serial.
 
 `GET /api/usb-topology` is available to the owner. It reads the USB tree on
-the Linux or Windows collector and returns `available`, `buses` and `recorded`.
+the Linux, Windows or macOS collector and returns `available`, `buses` and `recorded`.
+On macOS, `platform` is `darwin`. The collector reads the I/O Registry on demand.
+It reports `hub` even when the port count is unknown. A recognised serial adapter
+can report `serial_state` as `no_callout` (no matching serial client), `unbound`
+(a serial client with no live collector binding) or `connected`. Only `bindings`
+can associate a current serial connection with a board. A missing `serial_state`
+means no serial information was recognised. An empty bus with `available: true`
+is distinct from a failed registry read. Both Mac preview packages support this
+view without opening a port. Neither offers throughput sampling.
 On Windows, `platform` is `windows` and each bus represents a root hub.
 Bus entries contain nested `children`. USB device entries include their
-physical path, enumeration number, current enumeration `instance`, drivers, speed and current DeckLab
-`bindings`. Connections that need a fresh verification appear in `recorded`.
+physical path and current DeckLab `bindings`. Enumeration number, enumeration
+`instance`, drivers and speed are included when available. Connections that need a fresh verification appear in `recorded`.
 The optional `port_protocols` map gives the known signaling class by USB port
 path. Values 12, 480, and 5000 denote full speed, high speed, and SuperSpeed or
 higher. The device's negotiated `speed_mbps` is reported separately.
@@ -1146,7 +1154,7 @@ It includes network interfaces on each group, estimated downstream hub ports
 when consistent across companion branches, and directly attached managed serial
 ports.
 The `slots` array on a paired hub contains the relative port, its companion USB
-paths and the occupied device path, if any. Opening the owner topology can
+paths and the occupied device path, if any. On Linux and Windows, opening the owner topology can
 read board identity over currently available ADB sessions. An enumerated
 ADB interface can report `adb_state` without a verified board binding.
 

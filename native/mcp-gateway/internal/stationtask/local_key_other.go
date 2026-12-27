@@ -1,4 +1,4 @@
-//go:build decklab_registry_slice && !linux
+//go:build decklab_registry_slice && !linux && !darwin
 
 package stationtask
 

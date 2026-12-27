@@ -18,7 +18,7 @@ import (
 var (
 	speedPort = regexp.MustCompile(`^[0-9]{1,3}(\.[0-9]{1,3})*$`)
 	comPort   = regexp.MustCompile(`(?i)^COM[1-9][0-9]{0,7}$`)
-	linuxPort = regexp.MustCompile(`^/dev/(tty[A-Za-z0-9._-]+|serial/by-path/[A-Za-z0-9_][A-Za-z0-9_.:+-]*)$`)
+	unixPort  = regexp.MustCompile(`^/dev/(tty[A-Za-z0-9._-]+|cu\.[A-Za-z0-9_.+-]+|serial/by-path/[A-Za-z0-9_][A-Za-z0-9_.:+-]*)$`)
 	agentName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$`)
 	boardUSB  = regexp.MustCompile(`^[1-9][0-9]*-[1-9][0-9]*(\.[1-9][0-9]*)*$`)
 	boardUART = regexp.MustCompile(`^/dev/ttyS[0-9]{1,3}$`)
@@ -62,8 +62,8 @@ func SerialExclusions(value string) ([]string, error) {
 		switch {
 		case comPort.MatchString(port):
 			port = strings.ToUpper(port)
-		case !linuxPort.MatchString(port) || len(filepath.Base(port)) > 255:
-			return nil, invalid("请填写完整串口名，如 COM3 或 /dev/ttyUSB0，多个端口用逗号分隔")
+		case !unixPort.MatchString(port) || len(filepath.Base(port)) > 255:
+			return nil, invalid("请填写完整串口名，如 COM3、/dev/ttyUSB0 或 /dev/cu.usbserial-1，多个端口用逗号分隔")
 		}
 		if !slices.Contains(ports, port) {
 			ports = append(ports, port)

@@ -10,7 +10,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
-GO_MODULES = {'native/mcp-gateway', 'native/fleet-center', 'native/desktop-worker'}
+GO_MODULES = {'native/mcp-gateway', 'native/fleet-center', 'native/desktop-worker', 'native/macusb'}
 STATION = ('-timeout=15m', '-tags', 'decklab_registry_slice', '-modfile=registry-slice.mod')
 # Same complementary filters as the native station CI. Real terminal tests and
 # the flash/task integration tests together can exceed one package timeout.
@@ -40,7 +40,12 @@ def plan(root, paths):
         module = '/'.join(path.parts[:2])
         if module in GO_MODULES and path.suffix in ('.go', '.mod', '.sum', '.c', '.h'):
             packages = modules.setdefault(module, set())
-            if path.suffix in ('.mod', '.sum') or not any((root / path.parent).glob('*.go')):
+            if module == 'native/macusb' and 'testdata' in path.parts:
+                # The C fixture is an input to a subprocess test, outside Go's test cache.
+                packages.add('.')
+                if path.suffix == '.go':
+                    packages.add('./' + path.parent.relative_to(module).as_posix())
+            elif path.suffix in ('.mod', '.sum') or not any((root / path.parent).glob('*.go')):
                 packages.add('./...')
             else:
                 package = path.parent.relative_to(module).as_posix()
@@ -71,6 +76,12 @@ def plan(root, paths):
                 'tests/fixtures/deckmedia_mock.c', 'tools/build_ram_loaders.py', 'tools/package_flash_loaders.py')):
             suites.update(('test_flash_loaders.py', 'test_install_components.py', 'test_prepared_loaders.py',
                            'test_removable_loader.py', 'test_check_flash_release.py', 'test_package_docs.py'))
+            if name.startswith('packaging/flash-components/macos/'):
+                suites.add('test_macos.py')
+                modules.setdefault('native/macusb', set()).add('.')
+        elif name in ('tools/build_macos.py', 'tools/macos_flash.py', 'tools/check_macos.py',
+                      'tools/check_macos_usb.py'):
+            suites.add('test_macos.py')
         elif name == 'tools/check_native_install.py':
             suites.add('test_native_install.py')
         elif name.startswith('tools/') and path.suffix == '.py':
@@ -93,8 +104,10 @@ def plan(root, paths):
     for module, packages in sorted(modules.items()):
         targets = ['./...'] if './...' in packages else sorted(packages)
         options = STATION if module == 'native/mcp-gateway' else ()
+        if module == 'native/macusb':
+            options = ('-count=1',)
         base = ('go', '-C', module, 'test', '-p=1', *options)
-        if options and ('./internal/stationcore' in targets or './...' in targets):
+        if module == 'native/mcp-gateway' and ('./internal/stationcore' in targets or './...' in targets):
             commands.append((*base, '-skip=' + CONNECTION_TESTS, *targets))
             commands.append((*base, '-run=' + CONNECTION_TESTS, *targets))
         else:

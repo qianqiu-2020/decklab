@@ -1,3 +1,5 @@
+//go:build linux || darwin
+
 package stationuart
 
 import (
@@ -11,14 +13,13 @@ import (
 
 const RelayAvailable = true
 
-type linuxRelay struct {
+type unixRelay struct {
 	reader *Capture
-	writer int
 	req    CaptureRequest
 }
 
 func OpenRelay(req CaptureRequest, _ time.Duration) (RelayPort, error) {
-	port, err := openLinuxRelay(req)
+	port, err := openUnixRelay(req)
 	if err != nil {
 		return nil, err
 	}
@@ -35,35 +36,32 @@ func OpenControlPort(path string, baud int, _ time.Duration) (ControlPort, error
 		return nil, ErrRelayUnsupported
 	}
 	req.Identity = identity
-	port, err := openLinuxRelay(req)
+	port, err := openUnixRelay(req)
 	if err != nil {
 		return nil, err
 	}
 	return port, nil
 }
 
-func openLinuxRelay(req CaptureRequest) (*linuxRelay, error) {
-	if _, supported := uartBaud[req.Baud]; !supported {
+func openUnixRelay(req CaptureRequest) (*unixRelay, error) {
+	if _, supported := captureBaud(req.Baud); !supported {
 		return nil, ErrRelayUnsupported
 	}
 	reader, err := openUART(req, true)
 	if err != nil {
 		return nil, err
 	}
-	writer, err := unix.Open(req.Path, unix.O_WRONLY|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err != nil {
-		reader.Close()
-		return nil, err
+	if reader.writer < 0 {
+		reader.writer, err = openWriter(req)
+		if err != nil {
+			reader.Close()
+			return nil, err
+		}
 	}
-	if err := checkUARTIdentity(writer, req.Identity); err != nil {
-		_ = unix.Close(writer)
-		reader.Close()
-		return nil, err
-	}
-	return &linuxRelay{reader: reader, writer: writer, req: req}, nil
+	return &unixRelay{reader: reader, req: req}, nil
 }
 
-func (port *linuxRelay) Exchange(ctx context.Context, frame [8]byte) error {
+func (port *unixRelay) Exchange(ctx context.Context, frame [8]byte) error {
 	return exchangeRelay(ctx, frame, func(data []byte) (int, error) {
 		return port.Write(ctx, data)
 	}, func(data []byte) (int, error) {
@@ -71,7 +69,7 @@ func (port *linuxRelay) Exchange(ctx context.Context, frame [8]byte) error {
 	})
 }
 
-func (port *linuxRelay) Write(ctx context.Context, data []byte) (int, error) {
+func (port *unixRelay) Write(ctx context.Context, data []byte) (int, error) {
 	var current unix.Stat_t
 	if err := unix.Stat(port.req.Path, &current); err != nil {
 		return 0, err
@@ -80,10 +78,10 @@ func (port *linuxRelay) Write(ctx context.Context, data []byte) (int, error) {
 		port.req.Identity != [3]uint64{uint64(current.Dev), current.Ino, uint64(current.Rdev)} {
 		return 0, errors.New("继电器端口已重新枚举")
 	}
-	return relayIO(ctx, port.writer, unix.POLLOUT, unix.Write, data)
+	return relayIO(ctx, port.reader.writer, unix.POLLOUT, unix.Write, data)
 }
 
-func (port *linuxRelay) Read(ctx context.Context, data []byte) (int, error) {
+func (port *unixRelay) Read(ctx context.Context, data []byte) (int, error) {
 	return relayIO(ctx, port.reader.fd, unix.POLLIN, unix.Read, data)
 }
 
@@ -93,7 +91,7 @@ func relayIO(ctx context.Context, fd int, event int16, transfer func(int, []byte
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		ready, err := unix.Poll(poll, 50)
+		ready, err := pollUART(poll, 50)
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
@@ -120,7 +118,6 @@ func relayIO(ctx context.Context, fd int, event int16, transfer func(int, []byte
 	}
 }
 
-func (port *linuxRelay) Close() {
-	_ = unix.Close(port.writer)
+func (port *unixRelay) Close() {
 	port.reader.Close()
 }

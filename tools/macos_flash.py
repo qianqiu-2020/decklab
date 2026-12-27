@@ -1,0 +1,73 @@
+"""Stage reviewed macOS USB inputs. Never fetch components or execute a target binary."""
+import json
+from pathlib import Path
+import shutil
+
+from tools import build_native_gateway, install_components, package_flash_loaders
+
+
+COMPONENTS = Path(__file__).resolve().parents[1] / 'packaging/flash-components'
+PROGRAM = 'flash/decklab-flash'
+LIBRARY = 'flash/libusb-1.0.dylib'
+NOTICES = 'flash-third-party'
+LOADERS = 'flash-loaders'
+
+
+def checked_copy(source, destination, sha256):
+    install_components.regular(source)
+    if not 0 < source.stat().st_size <= 32 * 1024 ** 2:
+        raise ValueError('Invalid macOS component size for ' + source.name)
+    shutil.copyfile(source, destination)
+    if install_components.digest(destination) != sha256:
+        raise ValueError('Unexpected macOS component digest for ' + source.name)
+
+
+def publish(source, root, platform):
+    source = Path(source)
+    inputs = json.loads((COMPONENTS / 'macos/manifest.json').read_bytes())
+    if inputs['version'] != 1 or platform not in inputs['targets']:
+        raise ValueError('Unsupported macOS USB component set')
+    pins = inputs['targets'][platform]
+    for directory in (source, source / platform, source / 'notices'):
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError('Missing or redirected macOS USB input directory')
+    (root / 'flash').mkdir()
+    for relative, filetype in ((PROGRAM, 2), (LIBRARY, 6)):
+        # MH_EXECUTE and MH_DYLIB must be for the target host, including cross-builds.
+        name = Path(relative).name
+        target = root / relative
+        checked_copy(source / platform / name, target, pins[name])
+        with target.open('rb') as stream:
+            if not build_native_gateway.macho_header(stream.read(64), platform, filetype):
+                raise ValueError('Incorrect macOS USB component type or CPU for ' + name)
+    (root / PROGRAM).chmod(0o755)
+
+    # These loaders, their source offers and the platform-independent notices
+    # are the same pinned inputs used in the community workstation packages.
+    common = json.loads((COMPONENTS / 'linux-amd64/manifest.json').read_bytes())
+    loaders = COMPONENTS / 'common' / LOADERS
+    if install_components.tree_inventory(loaders) != common['loaders']['files']:
+        raise ValueError('Unexpected macOS RAM loader inventory')
+    document = package_flash_loaders.publish(loaders, root / LOADERS)
+    if set(document['families']) != {'k1', 'k3'}:
+        raise ValueError('Missing macOS RAM loader family')
+
+    notes = root / NOTICES
+    notes.mkdir()
+    for name, record in common['notices']['files'].items():
+        if name not in ('BUILD-INFO.txt', 'libusb-SOURCE.txt'):
+            checked_copy(source / 'notices' / name, notes / name, record['sha256'])
+    libusb = inputs['libusb']
+    archive = Path(libusb['source']).name
+    checked_copy(source / archive, notes / archive, libusb['sha256'])
+    (notes / 'libusb-SOURCE.txt').write_text(
+        'libusb 1.0.30, LGPL-2.1-or-later, dynamically linked. See libusb-COPYING.txt.\n'
+        f'Upstream source included: {libusb["source"]}\nSHA-256: {libusb["sha256"]}\n'
+        f'Homebrew {pins["bottle"]} bottle SHA-256: {pins["bottle_sha256"]}\n'
+        f'Unmodified lib/libusb-1.0.0.dylib installed as {LIBRARY}.\n'
+        f'SHA-256: {pins["libusb-1.0.dylib"]}\n', encoding='utf-8')
+    (notes / 'BUILD-INFO.txt').write_text(
+        f'DeckLab flash executor, {platform}, Go 1.26.12, CGO_ENABLED=0\n'
+        'go build -mod=readonly -trimpath -buildvcs=false -tags remote -ldflags="-s -w"\n'
+        f'SHA-256: {pins["decklab-flash"]}\n'
+        'See PRIVATE-COMPONENT.txt and the accompanying dependency licenses.\n', encoding='utf-8')

@@ -1,0 +1,64 @@
+//go:build decklab_registry_slice
+
+package stationweb
+
+import (
+	"net/http"
+	"testing"
+)
+
+func TestMacAccessKeepsSerialSetup(t *testing.T) {
+	s := fixture(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }, nil)
+	for _, platform := range []string{"darwin", "linux", "windows"} {
+		for _, demo := range []bool{false, true} {
+			for _, owner := range []bool{false, true} {
+				access := object{
+					"board_recovery_authorized": owner, "maintainer_recovery_authorized": owner,
+					"usb_topology_enabled": owner, "desktop_preview_enabled": owner, "desktop_quick_connect_enabled": owner,
+				}
+				s.applyPlatformAccess(t.Context(), access, platform, demo)
+				mac := platform == "darwin"
+				if access["board_recovery_authorized"] != (owner && !demo) ||
+					access["maintainer_recovery_authorized"] != (owner && !demo) ||
+					access["usb_topology_enabled"] != (owner && (!mac || demo)) ||
+					access["desktop_preview_enabled"] != (owner && !mac && !demo) ||
+					access["desktop_quick_connect_enabled"] != (owner && !mac && !demo) ||
+					(access["flashing_enabled"] == false) != (mac && !demo) {
+					t.Fatal(platform, demo, owner, access)
+				}
+			}
+		}
+	}
+}
+
+func TestMacUSBAccessFollowsCollector(t *testing.T) {
+	var enabled, topology any
+	calls := 0
+	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != "GET" || r.URL.Path != "/api/capabilities" || r.Header.Get("X-DeckLab-Owner") != "" {
+			t.Error("unexpected discovery", r)
+		}
+		reply(w, 200, object{"features": object{"flashing": enabled, "usb_topology": topology}})
+	}, nil)
+	for _, enabled = range []any{true, false, "true", nil} {
+		out := object{"board_recovery_authorized": false}
+		s.applyPlatformAccess(t.Context(), out, "darwin", false)
+		if out["flashing_enabled"] != (enabled == true) || out["usb_topology_enabled"] != false ||
+			out["board_recovery_authorized"] != false || out["desktop_preview_enabled"] != false {
+			t.Fatal(enabled, out)
+		}
+	}
+	for _, topology = range []any{true, false, "true", nil} {
+		for _, owner := range []bool{true, false} {
+			out := object{"usb_topology_enabled": owner}
+			s.applyPlatformAccess(t.Context(), out, "darwin", false)
+			if out["usb_topology_enabled"] != (owner && topology == true) || out["flashing_enabled"] != false {
+				t.Fatal("topology requires the owner and explicit support, independent of flashing", owner, topology, out)
+			}
+		}
+	}
+	if calls != 12 {
+		t.Fatal("stale capability result", calls)
+	}
+}

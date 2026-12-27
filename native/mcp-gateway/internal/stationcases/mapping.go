@@ -107,7 +107,7 @@ func LocalPaths(base string) Workbench {
 }
 
 func Paths(base string) Workbench {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		return LocalPaths(base)
 	}
 	return Workbench{Base: base, GUI: "/var/lib/decklab-workbench"}

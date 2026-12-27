@@ -127,6 +127,12 @@ goflash source is included. DeckLab's Apache-2.0 license does not apply to that
 component or grant additional rights to its source or binaries. Its component
 notices and dependency licenses remain in the distribution.
 
+The optional macOS USB preview loads libusb 1.0.30 (LGPL-2.1-or-later) from
+`flash/libusb-1.0.dylib`. The library is a separate, replaceable file. Its
+unmodified source archive, license and the Homebrew bottle digests are in
+`flash-third-party/` alongside the Go dependency notices. Building a macOS
+archive that contains goflash requires a separately authorized input.
+
 The K1 and K3 flash and RAM startup loader directories contain their build records,
 the U-Boot GPL-2.0 license in `flash-loaders/COPYING.txt`, and written offers in
 `SOURCE-OFFER.txt` for the exact corresponding U-Boot and SPL sources. Any third

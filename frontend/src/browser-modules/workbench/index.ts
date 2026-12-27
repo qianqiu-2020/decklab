@@ -85,7 +85,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   });
   let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false, desktopQuickConnect = false;
   let stationCases = false, caseManager = false, caseOwner = false;
-  let fastbootSequenceAuthorized = false;
+  let fastbootSequenceAuthorized = false, flashingEnabled = true;
   // Board maintainers recover holds on their boards; owner-only controls keep boardRecoveryAuthorized.
   let maintainerRecoveryAuthorized = false;
   const canRecoverHolds = () => boardRecoveryAuthorized || maintainerRecoveryAuthorized;
@@ -112,7 +112,18 @@ import {mountWorkbenchToolbar} from './toolbar';
       refreshToolbar();
     }
     maintainerRecoveryAuthorized = result.maintainer_recovery_authorized === true;
-    wiringEntry.authorize(recovery);
+    // Older stations omit this field. An explicit false suppresses even the
+    // USB-only shortcuts, which can otherwise open without a selected board.
+    const canFlash = result.flashing_enabled !== false;
+    if (flashingEnabled !== canFlash) {
+      flashingEnabled = canFlash;
+      flashing.setEnabled(canFlash);
+      workspace.setFlashing(canFlash);
+      deviceDirectory.setFlashing(canFlash);
+    }
+    const canViewTopology = result.usb_topology_enabled === true;
+    $('b-usb-topology').hidden = !canViewTopology;
+    wiringEntry.authorize(recovery, canFlash, canViewTopology);
     serialIdentify.authorize(recovery);
     batchInput.authorize(recovery || result.collaborator?.role === 'operator' || result.collaborator?.role === 'maintainer');
     const preview = result.desktop_preview_enabled === true;
@@ -129,7 +140,6 @@ import {mountWorkbenchToolbar} from './toolbar';
         else terminalSessions.renderControls(view);
       }
     }
-    $('b-usb-topology').hidden = result.usb_topology_enabled !== true;
     if (recovery !== boardRecoveryAuthorized || preview !== desktopPreviewAuthorized) {
       boardRecoveryAuthorized = recovery;
       boardHeading.refreshAccess();
@@ -294,7 +304,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     copyText: copyText, copySel: function (ctx) { terminalClipboard.copySelection(ctx); },
     updateInputOwner: inputMode.fromStream
   });
-  bindUsbTopology($, fetch, select);
+  const openTopology = bindUsbTopology($, fetch, select);
   const isCurrent = terminalView.isCurrent;
   const serialInputOwner = sessionModules.serialInput.create({
     current: function () { return terminalView.current; }, isCurrent: isCurrent,
@@ -465,7 +475,10 @@ import {mountWorkbenchToolbar} from './toolbar';
     wiringEntry.reload();
   }, serialIdentify, wiringEntry.watch, {
     watch:wiringEntry.watchFirst, current:wiringEntry.current, open:key => select(key), retry:() => void pollDevices(),
-    flashUSB:() => flashing.open(selectedBoardStillCurrent(null), null, null, true, 'normal')
+    openUSB:view => {
+      if (view === 'topology') openTopology();
+      else if (view === 'flashing') flashing.open(selectedBoardStillCurrent(null), null, null, true, 'normal');
+    }
   });
   const boardControl = boardControlModule.create({
     byId: $, fetch: fetch, getView: function () { return terminalView.current; },

@@ -20,6 +20,8 @@ interface UsbNode {
   usb_id?: string;
   product?: string;
   hub_ports?: number;
+  hub?: boolean;
+  serial_state?: 'no_callout' | 'unbound' | 'connected';
   adb_state?: string;
   billboard?: boolean;
   drivers?: string[];
@@ -42,15 +44,16 @@ interface UsbGroup {
   downstream_ports?: number;
   slots?: HubSlot[];
 }
+type UsbPlatform = 'linux' | 'windows' | 'darwin';
 interface UsbSnapshot {
   available: true;
-  platform?: 'linux' | 'windows';
+  platform?: UsbPlatform;
   buses: UsbBus[];
   physical?: UsbGroup[];
   recorded?: RecordedBinding[];
   port_protocols?: Record<string, number>;
 }
-type UsbReply = UsbSnapshot | {available: false; platform?: 'linux' | 'windows'; reason?: string; error?: string};
+type UsbReply = UsbSnapshot | {available: false; platform?: UsbPlatform; reason?: string; error?: string};
 interface UsbRate {
   instance: string;
   supported?: boolean;
@@ -62,7 +65,7 @@ interface NodeOptions {detail?: boolean; port?: number; hidePath?: boolean; reco
 interface PhysicalLinks {cards: Child[]; unpaired: Child[]; revealUnpaired: boolean}
 interface TopologyLayout {session: number; physical?: PhysicalLinks; bus?: Child}
 interface TopologyControls {
-  ready: boolean; reading: boolean; windows: boolean; showBus: boolean; managed: boolean; measuring: boolean;
+  ready: boolean; reading: boolean; platform?: UsbPlatform; showBus: boolean; managed: boolean; measuring: boolean;
   status: string; throughputStatus: string;
 }
 interface TopologyActions {
@@ -93,7 +96,8 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
       h('header', {class:'board-tests-head'},
         h('h2', {id:'usb-topology-title'}, 'USB 拓扑'),
         h('div', {class:'usb-topology-actions'},
-          h('button', {id:'usb-throughput-toggle', type:'button', disabled:!state.ready,
+          h('button', {id:'usb-throughput-toggle', type:'button', hidden:!state.platform || state.platform === 'darwin',
+            disabled:!state.ready || state.platform === 'darwin',
             'aria-pressed':String(state.measuring), onClick:actions.measure}, '实时测速'),
           h('button', {id:'usb-topology-refresh', type:'button', disabled:state.reading, onClick:actions.load}, '刷新'),
           h('button', {id:'usb-topology-close', type:'button', onClick:actions.close}, '关闭'))),
@@ -103,13 +107,16 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
             'aria-controls':'usb-topology-physical', onClick:() => actions.showBus(false)}, '物理接线'),
           h('button', {id:'usb-topology-linux-view', type:'button', 'aria-pressed':String(state.showBus),
             'aria-controls':'usb-topology-tree', onClick:() => actions.showBus(true)},
-          state.windows ? 'Windows USB 树' : 'Linux 总线（lsusb -t）')),
+          state.platform === 'darwin' ? 'macOS USB 树' : state.platform === 'windows' ? 'Windows USB 树'
+            : state.platform === 'linux' ? 'Linux 总线（lsusb -t）' : 'USB 树')),
         h('label', {class:'usb-topology-filter'}, h('input', {id:'usb-topology-managed', type:'checkbox', checked:state.managed,
           onChange:(event) => actions.filter(event.currentTarget.checked)}), '只看 DeckLab 相关分支')),
-        h('p', {id:'usb-topology-status', role:'status'}, state.status),
+        h('p', {id:'usb-topology-status', role:'status'}, state.status,
+          state.platform === 'darwin' && !state.ready && !state.reading && h('span', null, ' ', '请点「刷新」重试。')),
         h('p', {id:'usb-throughput-status', role:'status', hidden:!state.throughputStatus}, state.throughputStatus),
         h('details', {class:'usb-topology-path-help'},
           h('summary', null, '怎么看 USB 路径'),
+          state.platform === 'darwin' && h('p', null, 'USB-C 编号表示 Mac 的插口。同一插口的 USB 2 和 USB 3 路径可能不同。'),
           h('p', null, '例如 3-4.4.1 是从总线 3 的主机 4 号口出发，再走一级集线器的 4 号口和下一级集线器的 1 号口。'),
           h('p', null, '集线器也是 USB 设备。设备地址由主机临时分配，重新枚举时可能变化。')),
         h(TopologyPanels, {layout})));
@@ -131,7 +138,8 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
   function draw() {
     mount(h(LiveRates.Provider, {value:measuring ? rates : false},
       h(HighlightedBoard.Provider, {value:hoveredBoard || focusedBoard},
-        h(TopologyShell, {state:{ready:!!data?.available, reading:!!topologyRequest, windows:data?.platform === 'windows',
+        h(TopologyShell, {state:{ready:!!data?.available, reading:!!topologyRequest,
+          platform:data ? data.platform || 'linux' : undefined,
           showBus, managed:onlyManaged, measuring, status, throughputStatus}, actions:controls, layout}))), dialog);
   }
   function bytesPerSecond(bytes: number) {
@@ -230,6 +238,19 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     const label = states[state] || (node.bindings.some(row => row.kind === 'adb') ? '' : 'ADB 板号待核实');
     return label ? h('small', null, label) : null;
   }
+  function macStatus(snapshot: UsbSnapshot) {
+    if (snapshot.platform !== 'darwin') return '';
+    const roots = snapshot.buses.flatMap(bus => bus.children);
+    if (!roots.length) return 'macOS 未列出 USB 设备。请解锁 Mac 后重新连接，在提示时允许配件连接，再刷新。';
+    const hasSerial = (node: UsbNode): boolean => !!node.serial_state || node.children.some(hasSerial);
+    return roots.some(node => node.hub) && !roots.some(hasSerial)
+      ? '已发现 USB 集线器，未发现串口。请检查集线器与串口转换器之间的连接。' : '';
+  }
+  function serialStatus(node: UsbNode) {
+    if (node.serial_state === 'no_callout') return h('small', null, '已发现串口转换器，macOS 尚未列出串口。请核对芯片型号和驱动。');
+    if (node.serial_state === 'unbound') return h('small', null, 'macOS 已列出串口，工位尚未采集。请检查串口目录和占用情况。');
+    return null;
+  }
   function linkRate(speed?: number | null, title?: string, override?: string) {
     const rate = usbRate(translate, speed, title, override);
     return h('small', {...raw, class:'usb-topology-link-speed', 'data-speed-tier':rate.tier, title:rate.title}, rate.text);
@@ -282,6 +303,7 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
   function nodeDetails(node: UsbNode) {
     const driverNames: Record<string, string> = {btusb:'蓝牙驱动', uas:'USB 存储驱动'};
     return h(Fragment, null,
+      node.hub && !node.hub_ports ? h('small', null, '集线器') : null,
       node.hub_ports ? h('small', raw, translate('集线器') + ' · ' + node.hub_ports + ' ' + translate('个下游端口')) : null,
       Number.isInteger(node.device_number) ? h('small', {...raw,
         title:translate('由主机为本次连接分配，重新枚举时可能变化。')}, translate('设备地址') + ' ' + node.device_number) : null,
@@ -296,10 +318,11 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
       hidePath ? null : nodePath(node.path),
       linkRate(node.speed_mbps, '当前协商速率', node.speed_label), portProtocol(rate), speedHint(node, rate),
       detail && node.connector ? h('small', raw, connectorName(node.connector)) : null,
-      detail || !node.bindings.length ? h('strong', {...(node.billboard ? {} : raw),
+      detail || !node.bindings.length || data?.platform === 'darwin' ? h('strong', {...(node.billboard ? {} : raw),
         title:node.billboard ? translate('扩展坞报告的备用模式信息，例如 DisplayPort。') : undefined},
         node.billboard ? 'USB-C 模式提示' : node.product || node.usb_id) : null,
-      detail ? nodeDetails(node) : null,
+      data?.platform === 'darwin' && node.product && node.usb_id ? h('code', raw, node.usb_id) : null,
+      detail ? nodeDetails(node) : null, serialStatus(node),
       (node.network || []).map(name => h('code', {...raw, key:name}, name)),
       node.bindings.map(row => binding(row)), historyAt(recordedPaths), adbStatus(node), throughput(node));
   }
@@ -346,7 +369,7 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     // Older collectors could omit standalone hubs and direct board connections.
     const independent = snapshot.buses.flatMap(bus => bus.children.flatMap((node): UsbGroup[] => {
       if (placed.has(node.path)) return [];
-      if (node.hub_ports) return [{kind:'hub', paths:[node.path]}];
+      if (node.hub_ports || node.hub) return [{kind:'hub', paths:[node.path]}];
       if (node.bindings.some(row => row.kind === 'serial')) return [{kind:'direct_serial', paths:[node.path]}];
       return node.bindings.length || recordedPaths.has(node.path) ? [{kind:'direct_usb', paths:[node.path]}] : [];
     }));
@@ -388,12 +411,12 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
           speeds.map(node => h(Fragment, {key:node.path}, linkRate(node.speed_mbps, '上联速率', node.speed_label)))) : null,
         group.slots && group.connector ? h('code', raw, paths) : null);
       const body = group.slots ? physicalPorts(branches, new Map(group.slots.map(slot => [slot.paths[0], slot])), byPath)
-        : direct ? nodeLine('li', branches[0], {hidePath:true}) : visibleBranches.map(node => branch(node));
+        : direct ? nodeLine('li', branches[0], {hidePath:snapshot.platform !== 'darwin' || !group.connector}) : visibleBranches.map(node => branch(node));
       return [h('li', {key:branches[0].path, class:'usb-topology-card', 'data-tone':groupTones.get(branches[0].path)},
         head, h('ul', {class:'usb-topology-card-body'}, body))];
     });
     const unpaired = roots.filter(node => !placed.has(node.path) && (!onlyManaged || managed(node)));
-    if (!cards.length && !unpaired.length) {
+    if (!cards.length && !unpaired.length && (onlyManaged || snapshot.platform !== 'darwin')) {
       cards.push(h('li', {key:'empty'}, onlyManaged ? '暂无已标记的 USB 分支。' : '暂无已连接的 USB 设备。'));
     }
     return {cards, unpaired:unpaired.map(node => branch(node)), revealUnpaired:!cards.length && !!unpaired.length};
@@ -473,8 +496,8 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
       if (reading.signal.aborted || !dialog.open) return;
       if (!response.ok) throw new Error(('error' in result && result.error) || '读取 USB 拓扑失败。');
       data = result;
-      status = result.available ? '' : result.reason || '';
-      if (!result.available) stopThroughput();
+      status = result.available ? macStatus(result) : result.reason || '';
+      if (!result.available || result.platform === 'darwin') stopThroughput();
       paint();
     } catch (error) {
       if (reading.signal.aborted || !dialog.open) return;
@@ -499,7 +522,7 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
   }
   function measure() {
     if (measuring) { stopThroughput(); draw(); return; }
-    if (!data?.available || !dialog.open) return;
+    if (!data?.available || data.platform === 'darwin' || !dialog.open) return;
     measuring = true;
     throughputStatus = '';
     draw();
@@ -510,8 +533,9 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     filter(value) { onlyManaged = value; paint(); },
     close:closeDialog, load, measure,
   };
-  byId('b-usb-topology').addEventListener('click', () => {
-    if (dialog.open) return;
+  const launcher = byId('b-usb-topology');
+  function open() {
+    if (launcher.hidden || dialog.open) return;
     resetRequests();
     data = null;
     showBus = false;
@@ -519,6 +543,8 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     paint();
     dialog.showModal();
     void load();
-  });
+  }
+  launcher.addEventListener('click', open);
   dialog.addEventListener('close', () => { if (!dialog.open) resetRequests(); });
+  return open;
 }

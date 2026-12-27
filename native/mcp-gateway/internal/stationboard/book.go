@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -27,6 +28,15 @@ func readManifest(path string) ([]byte, error) {
 func PortKey(port string) string {
 	if com.MatchString(port) {
 		return strings.ToUpper(port)
+	}
+	if runtime.GOOS == "darwin" {
+		if real, err := filepath.EvalSymlinks(port); err == nil {
+			port = real
+		}
+		// The two device nodes have different rdev numbers but share a UART.
+		if suffix, ok := strings.CutPrefix(port, "/dev/tty."); ok {
+			port = "/dev/cu." + suffix
+		}
 	}
 	if key := characterKey(port); key != "" {
 		return key

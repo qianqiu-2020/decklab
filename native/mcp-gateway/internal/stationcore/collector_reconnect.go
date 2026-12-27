@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"time"
 
@@ -78,12 +80,55 @@ const briefInterruption = 2 * time.Second
 type reconnectWatch map[string]watchedReader
 
 type watchedReader struct {
-	port    stationuart.Port
-	until   time.Time
-	missing bool
+	port      stationuart.Port
+	until     time.Time
+	missing   bool
+	retrySame bool
 }
 
-func (w reconnectWatch) changed(found []stationuart.Port, windows bool) bool {
+func (a *attachment) notifyLoss(watch watchedReader) {
+	select {
+	case a.readerLost <- watch:
+	default: // the normal scan is always available
+	}
+}
+
+// On macOS a callout can disappear before the driver reports a hangup.
+// Check the raw snapshot before filtering or stopping any readers. An
+// excluded port, paused capture or deliberate stop is not a disconnect.
+func (s *Station) missingCallouts(found []stationuart.Port) map[string]time.Time {
+	now := time.Now()
+	missing := make(map[string]time.Time, len(s.ports))
+	for key, a := range s.ports {
+		if !a.stopping.Load() {
+			missing[key] = now
+		}
+	}
+	for _, p := range found {
+		delete(missing, p.Key)
+	}
+	for key := range missing {
+		_, err := os.Stat(filepath.Join(s.config.Directory, key))
+		if !errors.Is(err, os.ErrNotExist) || s.ports[key].capturePaused() {
+			delete(missing, key)
+		}
+	}
+	return missing
+}
+
+func (a *attachment) watchAfterFailure(platform string) watchedReader {
+	// A Mac can recycle all devfs identifiers between polls. Allow one early
+	// scan after a working reader fails, but require an observed change if
+	// a freshly opened, silent driver immediately fails again.
+	age := float64(a.readFailedAt.UnixNano())/1e9 - a.started
+	return watchedReader{
+		port: a.port, until: a.readFailedAt.Add(briefInterruption),
+		retrySame: platform == "darwin" && (a.bytes.Load() > 0 || age >= briefInterruption.Seconds()),
+	}
+}
+
+func (w reconnectWatch) changed(found []stationuart.Port, platform string) bool {
+	reusable := platform == "windows" || platform == "darwin"
 	changed := false
 	for key, watch := range w {
 		seen := false
@@ -92,15 +137,16 @@ func (w reconnectWatch) changed(found []stationuart.Port, windows bool) bool {
 				continue
 			}
 			seen = true
-			if p.Identity != [3]uint64{} && (p.Identity != watch.port.Identity || windows && (watch.missing || p.Device != watch.port.Device)) {
+			if p.Identity != [3]uint64{} && (p.Identity != watch.port.Identity || watch.retrySame ||
+				reusable && (watch.missing || p.Device != watch.port.Device)) {
 				delete(w, key)
 				changed = true
 			}
 			break
 		}
-		// Windows can return with both the adapter fingerprint and COM
-		// number unchanged. Have Scan observe each edge exactly once.
-		if windows && !seen && !watch.missing {
+		// Both the name and fingerprint may be reused. Let Scan observe
+		// the disappearance once, even if both will be identical on return.
+		if reusable && !seen && !watch.missing {
 			watch.missing = true
 			w[key] = watch
 			changed = true
@@ -122,9 +168,9 @@ func (w reconnectWatch) wait(ctx context.Context, s *Station, tick <-chan time.T
 			return
 		case <-tick:
 			return
-		case p := <-s.readerLost:
-			if p.Identity != [3]uint64{} && p.Key != "" {
-				w[p.Key] = watchedReader{port: p, until: time.Now().Add(briefInterruption)}
+		case watch := <-s.readerLost:
+			if p := watch.port; p.Identity != [3]uint64{} && p.Key != "" {
+				w[p.Key] = watch
 			}
 		case now := <-retry:
 			retry = nil
@@ -140,7 +186,7 @@ func (w reconnectWatch) wait(ctx context.Context, s *Station, tick <-chan time.T
 				continue
 			}
 			found, err := stationuart.Discover(s.config.Directory, keys)
-			if err == nil && w.changed(found, runtime.GOOS == "windows") {
+			if err == nil && w.changed(found, runtime.GOOS) {
 				return
 			}
 		}
@@ -177,26 +223,40 @@ func (d detachedPort) replacedBy(p stationuart.Port, now time.Time) bool {
 	return now.Before(d.until) && d.identity != [3]uint64{} && p.Identity != [3]uint64{} && d.identity != p.Identity
 }
 
-func (d detachedPort) canResume(p stationuart.Port, now time.Time, windows bool) bool {
-	if d.confirmed == nil || d.confirmed.record.LastPath != p.Key || d.briefReconnect(now).elapsedMS == 0 {
+func (d detachedPort) canResume(p stationuart.Port, now time.Time, platform string) bool {
+	if d.confirmed == nil || d.confirmed.record.LastPath != p.Key || d.briefReconnect(now).elapsedMS == 0 ||
+		d.identity == [3]uint64{} || p.Identity == [3]uint64{} {
 		return false
 	}
-	// Linux fingerprints the tty device node, which is replaced on re-enumeration.
-	// Windows fingerprints the adapter itself, even when it gets a new COM number.
-	if windows {
-		return !transientCOM.MatchString(p.Key) && d.identity != [3]uint64{} && d.identity == p.Identity
+	switch platform {
+	case "windows":
+		// Windows fingerprints the adapter even if the COM number changes.
+		return !transientCOM.MatchString(p.Key) && d.identity == p.Identity
+	case "darwin":
+		// The same callout name (or configured slot) is the anchor. A new
+		// device node may have either the same or a different fingerprint.
+		return true
+	default:
+		return d.replacedBy(p, now)
 	}
-	return d.replacedBy(p, now)
 }
 
 // Called under scan after the reader and its last writer have released the line.
-func (s *Station) rememberReader(a *attachment, observed stationuart.Port) {
-	if a.port.Identity != [3]uint64{} && a.port != observed && a.portID == "" && a.controller == nil &&
+func (s *Station) rememberReader(a *attachment, observed stationuart.Port, missingSince time.Time) {
+	lost := a.readFailedAt
+	if !missingSince.IsZero() && (lost.IsZero() || missingSince.Before(lost)) {
+		lost = missingSince
+		a.notifyLoss(watchedReader{port: a.port, until: lost.Add(briefInterruption), missing: true})
+	}
+	// Darwin may return with an identical node. Treat that read failure as
+	// a brief interruption only, never as a long-lived same-instance retry.
+	darwinLoss := runtime.GOOS == "darwin" && !lost.IsZero()
+	if a.port.Identity != [3]uint64{} && (a.port != observed || darwinLoss) && a.portID == "" && a.controller == nil &&
 		a.port.Key != "" && !(runtime.GOOS == "windows" && transientCOM.MatchString(a.port.Key)) {
 		if s.detached == nil {
 			s.detached = make(map[string]detachedPort)
 		}
-		d := detachedPort{identity: a.port.Identity, until: time.Now().Add(2 * time.Minute), lost: a.readFailedAt}
+		d := detachedPort{identity: a.port.Identity, until: time.Now().Add(2 * time.Minute), lost: lost}
 		if !d.lost.IsZero() {
 			events := view{a: a}.captureEvents()
 			if n := len(events); n > 0 && events[n-1].Event == "serial-reader-disconnected" {
@@ -213,7 +273,7 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port) {
 		}
 		s.detached[a.port.Key] = d
 	}
-	if a.readFailedAt.IsZero() || a.port != observed || a.board == nil ||
+	if darwinLoss || a.readFailedAt.IsZero() || a.port != observed || a.board == nil ||
 		text(a.board.info, "identity_status") != "confirmed" || a.lastIdentity.Load() != nil ||
 		time.Now().Before(a.armedUntil) || s.boards[a.serial()] != a.board || s.degrading() {
 		return
@@ -230,7 +290,10 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port) {
 // Only an observed connection can select a board profile before opening.
 // Last-path history and stale handoff records remain display hints.
 func (s *Station) readerBoard(ctx context.Context, p stationuart.Port, old detachedPort) (*board, *priorConnection, func() bool, error) {
-	if p.Identity == [3]uint64{} || runtime.GOOS == "windows" && transientCOM.MatchString(p.Key) {
+	// A Mac may resume only a measured disconnect in this collector.
+	// Recycled devfs numbers alone cannot establish continuity on startup.
+	if p.Identity == [3]uint64{} || runtime.GOOS == "darwin" && old.confirmed == nil ||
+		runtime.GOOS == "windows" && transientCOM.MatchString(p.Key) {
 		return nil, nil, nil, nil
 	}
 	if s.degrading() {
@@ -244,7 +307,7 @@ func (s *Station) readerBoard(ctx context.Context, p stationuart.Port, old detac
 		// Restore the board profile and archive only. The previous terminal,
 		// its prompt, input owner and in-flight commands belong to the old ID.
 		v = priorConnection{Serial: old.confirmed.record.Serial}
-		eligible = func() bool { return old.canResume(p, time.Now(), runtime.GOOS == "windows") }
+		eligible = func() bool { return old.canResume(p, time.Now(), runtime.GOOS) }
 		ok = eligible() && s.boards[v.Serial] == old.confirmed
 		if ok {
 			_, controller := stationuart.ControllerCandidate(p.Device)

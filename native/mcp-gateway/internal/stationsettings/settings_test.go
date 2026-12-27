@@ -301,3 +301,16 @@ func TestRetiredTeamSettingsAreInert(t *testing.T) {
 		}
 	}
 }
+
+func TestMacSerialExclusions(t *testing.T) {
+	value := "/dev/cu.usbserial-A, /dev/cu.SLAB_USBtoUART，/dev/cu.usbserial-A, com1, /dev/ttyUSB0"
+	got, err := stationsettings.SerialExclusions(value)
+	if err != nil || !slices.Equal(got, []string{"/dev/cu.usbserial-A", "/dev/cu.SLAB_USBtoUART", "COM1", "/dev/ttyUSB0"}) {
+		t.Fatal(got, err)
+	}
+	for _, port := range []string{"cu.usbmodem", "/dev/cu.", "/dev/cu.*", "/dev/cu.usb/../null", "/dev/cu.usb modem"} {
+		if _, err := stationsettings.SerialExclusions(port); err == nil {
+			t.Errorf("accepted malformed port %q", port)
+		}
+	}
+}

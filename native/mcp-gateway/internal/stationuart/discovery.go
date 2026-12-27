@@ -144,7 +144,7 @@ func resolve(req request) (response, error) {
 	var err error
 	switch req.Mode {
 	case "linux-snapshot":
-		result.Ports, err = linuxSnapshot(req.Directory, req.Preferred)
+		result.Ports, err = localSnapshot(req.Directory, req.Preferred)
 	case "linux-usb":
 		var observation linuxUSBInventory
 		observation, err = linuxUSB(req.Directory)
@@ -154,7 +154,7 @@ func resolve(req request) (response, error) {
 		ports, err = linuxDownloadPorts(req.Directory, req.USBPort)
 		result.DownloadPorts = &ports
 	case "linux-match":
-		result.Matches, err = linuxMatch(req.Directory, req.Key, req.Identity)
+		result.Matches, err = localMatch(req.Directory, req.Key, req.Identity)
 	case "windows-usb":
 		var observation windowsUSBInventory
 		observation, err = windowsUSB(req.USBProtocols)

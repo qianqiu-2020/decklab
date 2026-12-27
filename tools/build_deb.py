@@ -80,8 +80,8 @@ def collector_build_id(root=ROOT, *, terminal_worker_manifest=None, fresh_board_
     sources = [root / 'packaging/decklab-collector.service']
     sources.extend(root / name for name in (*SCRIPTS, 'static/root-ssh-policy.sh') if (root / name).is_file())
     gateway = root / 'native/mcp-gateway'
-    sources.extend(gateway / name for name in ('main.go', 'collector_config.go', 'collector_station_linux.go')
-                   if (gateway / name).is_file())
+    entrypoints = ('main.go', 'collector_config.go', 'collector_station_unix.go', 'collector_station_linux.go')
+    sources.extend(gateway / name for name in entrypoints if (gateway / name).is_file())
     if gateway_inventory is None:
         # Also support source-only diagnostics and older extracted packages.
         sources.extend(gateway / name for name in ('go.mod', 'go.sum', *REGISTRY_MODULE_FILES)

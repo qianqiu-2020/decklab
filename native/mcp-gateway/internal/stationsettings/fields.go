@@ -62,7 +62,10 @@ var (
 
 func startup(base string) map[string]string {
 	values := map[string]string{"BASE": base, "STATIC": base}
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "darwin" {
+		values["BY_PATH"] = "/dev"
+		values["RESCUE_BIN"] = ""
+	} else if runtime.GOOS == "windows" {
 		values["BY_PATH"] = "Windows COM"
 		values["RESCUE_BIN"] = ""
 	} else if exe, err := os.Executable(); err == nil {

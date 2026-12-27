@@ -322,3 +322,52 @@ func TestGuardedBytewisePTYStopsBeforeFirstDeniedByte(t *testing.T) {
 		t.Fatal("writer changed host tty settings", e)
 	}
 }
+
+// Exercise the retained descriptor strategy on a Linux PTY too. Only the
+// ownership ioctl and baud setup need a real Darwin kernel.
+func TestCaptureRetainedWriter(t *testing.T) {
+	master, capture, req := guardedWritePTY(t)
+	var err error
+	capture.writer, err = openWriter(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guardedWriteFDs(t, req.Identity, 1, 1)
+	before, err := unix.IoctlGetTermios(capture.fd, tcGet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	denied := errors.New("revoked")
+	guards := WriteGuards{
+		BeforeOpen: func(context.Context) error { return nil },
+		BeforeWrite: func(_ context.Context, written int) error {
+			if written != 0 {
+				return denied
+			}
+			return nil
+		},
+		Bytewise: true,
+	}
+	if n, err := capture.write(t.Context(), req, []byte("ab"), guards); n != 1 || !errors.Is(err, denied) {
+		t.Fatal(n, err)
+	}
+	if data := readGuardedWritePTY(t, master, 1); string(data) != "a" {
+		t.Fatal(data)
+	}
+	_, replacement := newTestPTY(t)
+	wrongPath := req
+	wrongPath.Path = replacement.Path
+	for _, stale := range []CaptureRequest{wrongPath, replacement} {
+		if n, err := capture.write(t.Context(), stale, []byte("x"), guards); n != 0 || err == nil {
+			t.Fatal("accepted stale descriptor or path", n, err)
+		}
+	}
+	guards.BeforeOpen = func(context.Context) error { return denied }
+	if n, err := capture.write(t.Context(), req, []byte("c"), guards); n != 0 || !errors.Is(err, denied) {
+		t.Fatal(n, err)
+	}
+	guardedWriteFDs(t, req.Identity, 1, 1)
+	if after, err := unix.IoctlGetTermios(capture.fd, tcGet); err != nil || *before != *after {
+		t.Fatal("writing reconfigured the reader", err)
+	}
+}

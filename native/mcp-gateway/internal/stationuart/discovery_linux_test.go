@@ -21,11 +21,11 @@ func TestLinuxSnapshotKeepsAliasesAndDetectsReplacement(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "regular"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ports, err := linuxSnapshot(root, []string{"z-previous"})
+	ports, err := localSnapshot(root, []string{"z-previous"})
 	if err != nil || len(ports) != 2 || ports[0].Key != "z-previous" || ports[0].Device != "/dev/null" {
 		t.Fatalf("snapshot = %v, %v", ports, err)
 	}
-	matched, err := linuxMatch(root, ports[0].Key, ports[0].Identity)
+	matched, err := localMatch(root, ports[0].Key, ports[0].Identity)
 	if err != nil || !matched {
 		t.Fatalf("existing attachment = %t, %v", matched, err)
 	}
@@ -33,7 +33,7 @@ func TestLinuxSnapshotKeepsAliasesAndDetectsReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	link("z-previous", "/dev/zero")
-	if matched, err := linuxMatch(root, ports[0].Key, ports[0].Identity); err != nil || matched {
+	if matched, err := localMatch(root, ports[0].Key, ports[0].Identity); err != nil || matched {
 		t.Fatalf("replacement attachment = %t, %v", matched, err)
 	}
 }

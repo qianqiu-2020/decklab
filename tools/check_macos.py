@@ -1,0 +1,352 @@
+#!/usr/bin/env python3
+"""Exercise an unpacked macOS preview with private PTYs and no physical devices."""
+import argparse
+import errno
+import fcntl
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import select
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import build_opener, HTTPCookieProcessor, HTTPSHandler, ProxyHandler, Request
+
+
+@contextmanager
+def station(argv, env):
+    with subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as proc:
+        try:
+            if not select.select([proc.stdout], [], [], 30)[0]:
+                raise TimeoutError('Station readiness timeout')
+            ready = re.search(rb'http://127\.0\.0\.1:\d+/', proc.stdout.readline(1024))
+            if not ready:
+                raise RuntimeError('Missing loopback URL')
+            yield ready.group().decode().rstrip('/'), proc.pid
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            try:
+                status = proc.wait(20)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise
+        if status:
+            raise RuntimeError(f'Station exited with status {status}')
+
+
+@contextmanager
+def terminal(directory):
+    master, slave = os.openpty()
+    try:
+        device = os.ttyname(slave)
+        os.close(slave)
+        pending = directory.parent / '.next'
+        pending.symlink_to(device)
+        pending.replace(directory / 'fixture')
+        yield master
+    finally:
+        os.close(master)
+
+
+def retry(read, valid, description):
+    deadline = time.monotonic() + 20
+    while True:
+        value = read()
+        if valid(value):
+            return value
+        if time.monotonic() >= deadline:
+            raise TimeoutError(description)
+        time.sleep(0.1)
+
+
+def check_owner(path, pid):
+    # Inspect the collector without opening another reader. A read/write
+    # descriptor would also violate the one reader + write-only rule.
+    if sys.platform == 'darwin':
+        report = subprocess.check_output(
+            ['/usr/sbin/lsof', '-nP', '-a', '-p', str(pid), '-F0fa', '--', str(path.resolve(strict=True))],
+            timeout=10)
+        modes = re.findall(rb'\x00a([^\x00]*)\x00', report)
+        if sorted(modes) != [b'r', b'w']:
+            raise RuntimeError('Expected one read-only and one write-only serial descriptor')
+    # Darwin PTYs can accept another open even after TIOCEXCL. The
+    # collector's advisory lock must still exclude a cooperating client.
+    try:
+        probe = os.open(path, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    except OSError as error:
+        if error.errno != errno.EBUSY:
+            raise
+        return
+    try:
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return
+    finally:
+        os.close(probe)
+    raise RuntimeError('The active PTY accepted a second exclusive lock')
+
+
+def identify_fixture(api, master, target):
+    """Reply to the normal identification task on a private PTY. Never run its command."""
+    def receive(ending):
+        data = bytearray()
+        end = time.monotonic() + 10
+        while not data.endswith(ending):
+            remaining = end - time.monotonic()
+            if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+                raise TimeoutError('Missing identification frame')
+            chunk = os.read(master, 4096)
+            if not chunk or len(data) > 65536:
+                raise RuntimeError('Invalid identification frame')
+            data.extend(chunk)
+        return bytes(data)
+
+    request = {key: target[key] for key in ('client_id', 'key', 'connection_id')}
+    task = api('/api/task-start', dict(request, kind='identify', request_id=secrets.token_hex(16)))['task']
+    if receive(b'\r') != b'\r':
+        raise RuntimeError('Unexpected identification prompt')
+    os.write(master, b'\r\nroot@fixture:~# ')
+    wire = receive(b'"$__decklab_command"\r')
+    match = re.search(rb"'__SD_CHECK_' '([0-9a-f]{24}__)'", wire)
+    if not match:
+        raise RuntimeError('Missing identification marker')
+    nonce = match[1]
+    payload = b''.join(line.split(b"'", 1)[1][:-1] for line in wire.split(b'\r')[:-2])
+    if nonce not in payload or b'HOST=' not in payload:
+        raise RuntimeError('Unexpected identification request')
+    os.write(master, b'\r\n__SD_CHECK_' + nonce + b':' + payload + b'\r\n# ')
+    receive(b'unset __decklab_command\r')
+    os.write(master, b'\r\n__SD_B_' + nonce + b'\r\nHOST=fixture\r\nSERIAL=BOARD-A\r\nMODEL=fixture'
+                     b'\r\nSSHD=inactive\r\n__SD_E_' + nonce + b'\r\n# ')
+    result = retry(lambda: api('/api/task?id=' + task['id'])['task'],
+                   lambda t: t['state'] in ('failed', 'completed', 'cancelled'), 'Identification timeout')
+    if result['state'] != 'completed':
+        raise RuntimeError('Could not identify the private PTY')
+
+
+def check_usb_topology(api, operator):
+    # Read the registry only. No USB scan, board probe or second UART opener.
+    diagnostics = dict(jsonrpc='2.0', id=3, method='tools/call',
+                       params={'name': 'get_usb_diagnostics', 'arguments': {'view': 'topology'}})
+    access = dict(jsonrpc='2.0', id=4, method='tools/call',
+                  params={'name': 'get_workbench_access', 'arguments': {}})
+    for credentials, expected in (({}, True), ({'auth': operator}, False)):
+        actions = api('/mcp', access, secure=True, **credentials)['result']['structuredContent']['workbench_actions']
+        if (actions.get('usb_topology') is not expected
+                or api('/api/access', **credentials).get('usb_topology_enabled') is not expected):
+            raise RuntimeError('USB topology access differs between Web and MCP')
+    web = api('/api/usb-topology')
+    mcp = api('/mcp', diagnostics, secure=True)['result']['structuredContent']
+    for view in (web, mcp):
+        if (view.get('platform') != 'darwin' or view.get('available') is not True or not view.get('buses')
+                or not isinstance(view.get('physical'), list) or view.get('recorded') != []):
+            raise RuntimeError('Missing macOS USB topology')
+        pending = list(view['buses'])
+        while pending:
+            node = pending.pop()
+            if node.get('bindings') or 'IORegistryEntryChildren' in node or 'USB Serial Number' in node:
+                raise RuntimeError('Private PTY joined physical USB or raw registry data escaped')
+            pending.extend(node['children'])
+    if api('/api/usb-throughput').get('available') is not False:
+        raise RuntimeError('Unexpected support for macOS throughput')
+    try:
+        api('/api/usb-topology', auth=operator)
+    except HTTPError as error:
+        with error:
+            if error.code != 403:
+                raise
+    else:
+        raise RuntimeError('Operator could read owner USB topology')
+    reply = api('/mcp', diagnostics, operator, secure=True)
+    if not reply.get('error') and reply.get('result', {}).get('isError') is not True:
+        raise RuntimeError('Operator received owner USB diagnostics')
+    print('OK: macOS USB tree via HTTP and MCP, owner scope, private PTY separate')
+
+
+def check(root, directory, *, usb_fixture=None):
+    base = directory / 'Station Data'
+    ports = directory / 'ports'
+    ports.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
+    token = secrets.token_urlsafe(32)
+    env.update(DECKLAB_BASE=str(base), DECKLAB_BY_PATH=str(ports),
+               DECKLAB_BIND='127.0.0.1', DECKLAB_HTTPS_PORT='0', TMPDIR=str(directory))
+    argv = [root / 'decklab', 'start', '--port', '0']
+    opener = build_opener(ProxyHandler({}))
+
+    def api(path, payload=None, auth=token, *, secure=False):
+        headers = {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + auth,
+                   'Accept': 'application/json, text/event-stream', 'MCP-Protocol-Version': '2025-11-25'}
+        body = None if payload is None else json.dumps(payload).encode()
+        client, origin = opener, url
+        if secure:
+            # Owner MCP requires HTTPS. Trust only this disposable station's CA.
+            with opener.open(url + '/DeckLab-Root-CA.cer', timeout=10) as ca:
+                context = ssl.create_default_context(cadata=ca.read())
+            client = build_opener(ProxyHandler({}), HTTPSHandler(context=context))
+            origin = 'https://127.0.0.1:' + env['DECKLAB_HTTPS_PORT']
+        with client.open(Request(origin + path, body, headers), timeout=10) as response:
+            return json.load(response)
+
+    def current(previous=None, serial=None):
+        rows = retry(lambda: [row for row in api('/api/devices')['devices'] if row['alive']],
+                     lambda rows: len(rows) == 1 and rows[0]['connection_id'] != previous,
+                     'Private PTY did not attach')
+        if rows[0]['by_path'] != 'fixture' or (serial is not None and rows[0].get('serial') != serial):
+            raise RuntimeError('Unexpected serial device')
+        return {'key': rows[0]['key'], 'connection_id': rows[0]['connection_id'], 'sid': 'serial',
+                'client_id': 'preview-test'}
+
+    def reject_stale(target):
+        try:
+            api('/api/session-send', dict(target, data='stale'))
+        except HTTPError as error:
+            with error:
+                if error.code not in (404, 409):
+                    raise
+        else:
+            raise RuntimeError('The old connection could write to a replacement')
+
+    def exchange(master, target, marker):
+        os.write(master, marker + b'\r\n')
+        row = retry(lambda: api('/api/session?' + urlencode(target)),
+                    lambda row: marker.decode() in row['data'], 'Missing serial log bytes')
+        if not row['terminal_state']['managed'] or row['terminal_state']['error']:
+            raise RuntimeError('Terminal worker is unavailable')
+        data = b'preview\r'
+        sent = api('/api/session-send', dict(target, data=data.decode()))
+        if not sent['ok'] or sent['written'] != len(data):
+            raise RuntimeError('Serial write failed')
+        wire = bytearray()
+        while len(wire) < len(data) and select.select([master], [], [], 3)[0]:
+            wire.extend(os.read(master, 1024))
+        if wire != data:
+            raise RuntimeError('Serial output differed')
+
+    with station([root / 'decklab', 'demo', '--port', '0'], env) as (url, _):
+        if len(api('/api/devices', auth='')['devices']) != 3:
+            raise RuntimeError('Demo devices missing')
+    if sys.platform == 'darwin' and usb_fixture is None:
+        with socket.socket() as local:
+            local.bind(('127.0.0.1', 0))
+            env.update(DECKLAB_HTTPS_PORT=str(local.getsockname()[1]), DECKLAB_HTTPS_CERT_MODE='self-signed')
+    with terminal(ports) as master, station(argv, env) as (url, pid):
+        # Exercise the initial loopback setup, then use separate API credentials
+        # for the CLI and MCP client. The generated password never leaves this test.
+        browser = build_opener(ProxyHandler({}), HTTPCookieProcessor())
+        with browser.open(url + '/', timeout=10) as page:
+            if '/setup' not in page.geturl():
+                raise RuntimeError('Expected a fresh local setup')
+        form = urlencode(dict(password=token, confirm=token)).encode()
+        with browser.open(Request(url + '/setup', form, headers={'Origin': url}), timeout=10) as page:
+            if page.geturl().split('?', 1)[0] != url + '/' or b'DeckLab' not in page.read():
+                raise RuntimeError('Could not initialize the Web account')
+        with browser.open(url + '/static/app.js', timeout=10) as asset:
+            if asset.headers.get_content_type() not in ('application/javascript', 'text/javascript') or not asset.read(1):
+                raise RuntimeError('Missing browser application')
+        if sys.platform == 'darwin' or usb_fixture:
+            flash = usb_fixture is not None or (root / 'flash/decklab-flash').is_file()
+            access = api('/api/access')
+            capabilities = api('/api/capabilities')
+            features = capabilities['features']
+            if access.get('flashing_enabled') is not flash or any(access.get(k) is not False for k in (
+                    'desktop_preview_enabled', 'desktop_quick_connect_enabled')):
+                raise RuntimeError('Unsupported workstation actions are visible')
+            if access.get('usb_topology_enabled') is not True or features.get('usb_topology') is not True:
+                raise RuntimeError('USB topology unavailable')
+            if features.get('serial') is not True or any(features.get(k) is not flash for k in (
+                    'flashing', 'nor_workspace', 'usb_only_download')):
+                raise RuntimeError('Unexpected macOS collector capabilities')
+            kinds = set(capabilities['tasks']['kinds'])
+            if (not {'serial-command', 'ssh-command'} <= kinds or 'adb-command' in kinds
+                    or any((k in kinds) != flash for k in ('flash', 'nor-backup'))):
+                raise RuntimeError('Unexpected macOS task list')
+        original = current()
+        check_owner(ports / 'fixture', pid)
+        exchange(master, original, b'first-pty')
+        duplicate = subprocess.run(argv, env=env, timeout=10, capture_output=True)
+        if not duplicate.returncode:
+            raise RuntimeError('Duplicate station accepted')
+        grant = api('/api/agent-share', {'scope': 'all', 'role': 'operator'})
+        try:
+            if sys.platform == 'darwin' and usb_fixture is None:
+                check_usb_topology(api, grant['token'])
+            packet = api('/mcp', dict(jsonrpc='2.0', id=1, method='tools/call',
+                                      params={'name': 'list_devices', 'arguments': {'compact': True}}), grant['token'])
+            cli = subprocess.run([root / 'decklabctl', 'devices'], timeout=10, stdout=subprocess.PIPE, check=True,
+                                 env=dict(env, DECKLAB_URL=url, DECKLAB_TOKEN=grant['token']))
+            for reply in (packet['result']['structuredContent'], json.loads(cli.stdout)):
+                if not any(d.get('connection_id') == original['connection_id'] for d in reply['devices']):
+                    raise RuntimeError('Web, CLI and MCP disagree on the live PTY')
+        finally:
+            api('/api/agent-revoke', {'id': grant['grant']['id']})
+        try:
+            api('/api/devices', auth=grant['token'])
+        except HTTPError as error:
+            with error:
+                if error.code not in (401, 403):
+                    raise
+        else:
+            raise RuntimeError('The revoked operator grant still lists devices')
+        if usb_fixture:
+            grant = api('/api/agent-share', {'scope': 'all', 'role': 'maintainer'})
+            try:
+                usb_fixture(api, directory, grant['token'])
+            finally:
+                api('/api/agent-revoke', {'id': grant['grant']['id']})
+        bound = None
+        with terminal(ports) as replacement:
+            new = current(previous=original['connection_id'])
+            check_owner(ports / 'fixture', pid)
+            reject_stale(original)
+            exchange(replacement, new, b'second-pty')
+            if sys.platform == 'darwin' and usb_fixture is None:
+                identify_fixture(api, replacement, new)
+                bound = current(serial='BOARD-A')
+        if bound is not None:
+            # Closing the master signals a real hangup. Let devfs choose
+            # whether or not the next PTY reuses the old device number.
+            with terminal(ports) as restored:
+                live = current(previous=bound['connection_id'], serial='BOARD-A')
+                events = api('/api/activity?capture=1&serial=BOARD-A')['capture_events']
+                gaps = [e.get('reconnect_ms') for e in events if e['connection_id'] == live['connection_id']
+                        and e['event'] == 'serial-capture-started']
+                if len(gaps) != 1 or not 0 < (gaps[0] or 0) <= 2000:
+                    raise RuntimeError('Missing or duplicated brief reconnection')
+                check_owner(ports / 'fixture', pid)
+                reject_stale(bound)
+                exchange(restored, live, b'restored-pty')
+                print(f'OK: BOARD-A resumed in {gaps[0]} ms on a new connection')
+    if any((base / name).exists() for name in ('agent.sock', 'decklab.sock')):
+        raise RuntimeError('Station did not release its sockets')
+    if not any(b'first-pty' in p.read_bytes() for p in (base / 'logs').rglob('*') if p.is_file()):
+        raise RuntimeError('Missing persisted serial log')
+    admin = subprocess.run([root / 'decklab', 'admin', 'reset-password'], env=env, timeout=10,
+                           capture_output=True, check=True, stdin=subprocess.DEVNULL)
+    if json.loads(admin.stdout).get('applied') is not False:
+        raise RuntimeError('Expected a read-only password reset preview')
+    with station(argv, env) as (url, _):
+        if api('/api/devices')['by_path'] != str(ports):
+            raise RuntimeError('Restart lost the private serial directory')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('bundle', type=Path, help='unpacked DeckLab directory')
+    args = parser.parse_args()
+    if (args.bundle / 'flash').exists():
+        parser.error('For a USB build, run tools/check_macos_usb.py to isolate the physical USB bus')
+    # Keep Darwin Unix socket paths short even when the bundle lives in a deep directory.
+    with tempfile.TemporaryDirectory(prefix='dl-mac-', dir='/tmp') as temp:
+        check(args.bundle.resolve(), Path(temp).resolve())
+    print('OK: demo, Web setup, CLI, MCP, serial I/O, logs, stale connection, exclusive owner, shutdown and restart')

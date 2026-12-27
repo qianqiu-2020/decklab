@@ -3,12 +3,15 @@
 package stationweb
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"decklab/mcp-gateway/internal/hostnetwork"
 )
@@ -173,11 +176,29 @@ func (s *Server) access(r *http.Request, p principal) object {
 		}
 	}
 	s.updateAccess(r, p, payload)
+	s.applyPlatformAccess(r.Context(), payload, runtime.GOOS, demo)
+	return payload
+}
+
+// Keep owner access to serial setup independent of optional host components.
+// The demo supplies its own inventory, including simulated USB devices.
+func (s *Server) applyPlatformAccess(ctx context.Context, payload object, platform string, demo bool) {
 	if demo {
 		payload["board_recovery_authorized"], payload["maintainer_recovery_authorized"] = false, false
+	} else if platform == "darwin" {
+		// The collector owns executor selection, including overrides and
+		// settings restarts. Reading its contract never scans the USB bus.
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		doc, status, err := s.cfg.Backend.query(ctx, "/api/capabilities", nil, nil)
+		features, _ := doc["features"].(object)
+		available := err == nil && status == http.StatusOK
+		payload["flashing_enabled"] = available && features["flashing"] == true
+		payload["usb_topology_enabled"] = available && payload["usb_topology_enabled"] == true && features["usb_topology"] == true
+	}
+	if demo || platform == "darwin" {
 		payload["desktop_preview_enabled"], payload["desktop_quick_connect_enabled"] = false, false
 	}
-	return payload
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

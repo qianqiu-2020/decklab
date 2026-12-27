@@ -272,46 +272,6 @@ func TestDetachedPortLifetime(t *testing.T) {
 	}
 }
 
-func TestBriefReconnectEndpointIdentity(t *testing.T) {
-	now := time.Now()
-	original := stationuart.Port{Key: "usb-2-1", Device: "COM7", Identity: [3]uint64{1, 2, 3}}
-	b := &board{record: stationtask.BoardRecord{Serial: "BOARD-1", LastPath: original.Key}}
-	d := detachedPort{identity: original.Identity, lost: now, until: now.Add(2 * time.Minute), confirmed: b}
-	renumbered := original
-	renumbered.Device = "COM9"
-	changed := original
-	changed.Identity[1]++
-	wrong := original
-	wrong.Key = "usb-2-2"
-	exact := now.Add(2 * time.Second)
-	for _, tc := range []struct {
-		windows bool
-		port    stationuart.Port
-		want    bool
-	}{{true, original, true}, {true, renumbered, true}, {true, changed, false}, {true, wrong, false},
-		{false, original, false}, {false, changed, true}} {
-		if d.canResume(tc.port, exact, tc.windows) != tc.want ||
-			d.canResume(tc.port, exact.Add(time.Nanosecond), tc.windows) {
-			t.Errorf("wrong endpoint or duration check: %+v", tc)
-		}
-	}
-	unstable := original
-	unstable.Key = "COM7"
-	b.record.LastPath = unstable.Key
-	if d.canResume(unstable, exact, true) {
-		t.Fatal("COM number alone cannot establish a USB location")
-	}
-	watch := reconnectWatch{original.Key: {port: original}}
-	if watch.changed([]stationuart.Port{original}, true) || !watch.changed(nil, true) ||
-		watch.changed(nil, true) || !watch.changed([]stationuart.Port{original}, true) || len(watch) != 0 {
-		t.Fatal("same COM return must wake discovery once per observed edge")
-	}
-	watch[original.Key] = watchedReader{port: original}
-	if !watch.changed([]stationuart.Port{renumbered}, true) || len(watch) != 0 {
-		t.Fatal("a new COM number should wake discovery")
-	}
-}
-
 func TestBriefReconnectFailedOpen(t *testing.T) {
 	s, p := readerFixture(t)
 	old := failReader(t, s, assertReader(t, s, p, "BOARD-1"))

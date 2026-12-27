@@ -20,14 +20,14 @@ export interface FirstPort {
   warning?:{label:string; description:string; holder?:string};
 }
 
-export type FirstSnapshot = {state:'ready'; ports:FirstPort[]; warnings:SerialWarning[]} |
+export type FirstSnapshot = {state:'ready'; ports:FirstPort[]; warnings:SerialWarning[]; flashing:boolean; topology:boolean} |
   {state:'loading'|'denied'|'degraded'|'stale'};
 
 export interface FirstBoards {
   watch:(notify:(snapshot:FirstSnapshot) => void) => () => void;
   current:(port:FirstPort) => boolean;
   open:(key:string) => void;
-  flashUSB:() => void;
+  openUSB:(view:'topology'|'flashing') => void;
   retry:() => void;
 }
 
@@ -92,7 +92,7 @@ function Help({connected}:{connected:boolean}) {
       h('li', null, '确认板卡已供电，线接在日志串口（UART / Debug）。刷机口或仅充电的线可能没有串口。'),
       h('li', null, connected
         ? '板卡空闲时可能没有新输出。先看历史日志，或在下次正常开机时查看启动信息。'
-        : '在 Windows 设备管理器中查看 COM 端口，或在 Linux 上检查 /dev/ttyUSB* 和 /dev/ttyACM*。'),
+        : '在 macOS 上检查 /dev/cu.*，在 Windows 设备管理器中查看 COM 端口，在 Linux 上检查 /dev/ttyUSB* 和 /dev/ttyACM*。'),
       h('li', null, '如果其他串口程序正在读取这个端口，请先结束那边的连接。这里会自动刷新。')));
 }
 
@@ -103,6 +103,8 @@ function DemoHelp() {
     h('dl', null,
       h('dt', null, 'Ubuntu 终端'),
       h('dd', null, h('code', null, 'decklab-demo --port 0')),
+      h('dt', null, 'macOS 解压目录中的终端'),
+      h('dd', null, h('code', null, './decklab demo --port 0')),
       h('dt', null, 'Windows 安装目录中的 PowerShell'),
       h('dd', null, h('code', null, '.\\decklab.exe demo --port 0'))),
     h('p', null, '打开终端显示的地址，选 demo-k3 看模拟日志。结束时在终端按 Ctrl+C。'));
@@ -129,15 +131,18 @@ export function FirstBoard({state, actions}:{state:WiringState; actions:WiringAc
     h('p', null, '把开发板的日志串口接到工位电脑，给板卡供电。单板看日志无需配置机架、板控或网络。'),
     h('div', {className:'first-port-summary'},
       h('span', {role:'status'}, note),
+      ready && snapshot.topology && !ports.length &&
+        h('button', {id:'b-first-usb-topology', type:'button', 'aria-haspopup':'dialog', 'aria-controls':'usb-topology-dialog',
+          disabled:!canOpenPort(state), onClick:() => actions.guideOpenUSB('topology')}, 'USB 拓扑'),
       showFilter && h('label', {className:'first-only-new'}, h('input', {type:'checkbox'}), '只看新接入的串口'),
       (snapshot.state === 'stale' || snapshot.state === 'degraded') &&
         h('button', {type:'button', onClick:actions.guideRefreshConsole}, '刷新设备列表')),
     ports.length > 0 && h(PortList, {ports, state, actions}),
     warnings.length > 0 && h(AdapterWarnings, {rows:warnings}),
-    ready && h('div', {className:'first-usb-flash'},
+    ready && snapshot.flashing && h('div', {className:'first-usb-flash'},
       h('span', null, '板卡已进下载模式？只接刷机线就能刷写或制卡。'),
       h('button', {id:'b-first-usb-flash', type:'button', className:available.length ? '' : 'pri', 'aria-haspopup':'dialog',
-        disabled:!canOpenPort(state), onClick:actions.guideOpenFlash}, '仅接 USB 刷机')),
+        disabled:!canOpenPort(state), onClick:() => actions.guideOpenUSB('flashing')}, '仅接 USB 刷机')),
     ready && h(Help, {connected:!!available.length}),
     ready && !ports.length && !warnings.length && h(DemoHelp, null));
 }

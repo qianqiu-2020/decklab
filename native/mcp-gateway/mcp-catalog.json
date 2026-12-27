@@ -5798,7 +5798,7 @@
     },
     {
       "name": "get_usb_diagnostics",
-      "description": "Owner only. Read the collector's physical wiring and USB buses, or sample one second of USB traffic. Join rates by path and enumeration instance. Topology may verify already available ADB bindings.",
+      "description": "Owner only. Read the collector's USB tree and wiring. On macOS, topology reports hubs, serial adapters and live serial bindings without opening ports. Linux and Windows may verify ADB bindings and support one-second throughput samples. Join rates by path and enumeration instance.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,

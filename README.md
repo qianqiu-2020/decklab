@@ -4,7 +4,7 @@
 
 DeckLab is a browser workbench for OS and BSP development. Connect your boards to a Windows or Ubuntu computer. Find a board by name, follow its serial console, open SSH, compare boots, flash an image, or invite a colleague or AI agent to investigate.
 
-[Download for Windows or Ubuntu](https://github.com/qianqiu-2020/decklab/releases/latest) · [Documentation](docs/index.md) · [简体中文](README.zh-CN.md)
+[Download for Windows or Ubuntu](https://github.com/qianqiu-2020/decklab/releases/latest) · [macOS source preview for Apple silicon](docs/operations/install-macos.md) · [Documentation](docs/index.md) · [简体中文](README.zh-CN.md)
 
 ## What gets easier with DeckLab
 

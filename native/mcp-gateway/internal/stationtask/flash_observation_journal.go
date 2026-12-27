@@ -23,11 +23,12 @@ type flashObservation struct {
 }
 
 type flashUSBSelector struct {
-	PortPath   []int   `json:"port_path"`
-	VendorID   *int    `json:"vendor_id"`
-	ProductID  *int    `json:"product_id"`
-	USBAddress *int    `json:"usb_address"`
-	USBSerial  *string `json:"usb_serial"`
+	PortPath    []int   `json:"port_path"`
+	VendorID    *int    `json:"vendor_id"`
+	ProductID   *int    `json:"product_id"`
+	USBAddress  *int    `json:"usb_address"`
+	USBSerial   *string `json:"usb_serial"`
+	USBInstance string  `json:"usb_instance,omitempty"`
 }
 
 type flashObservationRequest struct {
@@ -110,6 +111,12 @@ func normalizeObservedFlashDevice(found flashObservation) (stationflash.Observat
 	if _, exists := fields["usb_serial"]; exists && (usb.USBSerial == nil || *usb.USBSerial == "" ||
 		len(*usb.USBSerial) > 128 || strings.ContainsFunc(*usb.USBSerial, func(char rune) bool { return char < 32 })) {
 		return stationflash.Observation{}, invalid
+	}
+	if _, exists := fields["usb_instance"]; exists {
+		if usb.USBAddress == nil || len(usb.USBInstance) != 16 || usb.USBInstance == "0000000000000000" ||
+			strings.Trim(usb.USBInstance, "0123456789abcdef") != "" {
+			return stationflash.Observation{}, invalid
+		}
 	}
 	// Hash the connector's exact legacy canonical JSON bytes. Re-encoding
 	// them in Go can change the fingerprint for a Unicode USB serial.

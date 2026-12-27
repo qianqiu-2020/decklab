@@ -33,11 +33,16 @@ function fixture() {
       else return false;
       return true;
     }
-    if(req.method !== 'POST' || !['/api/flash-target','/api/flash-selection'].includes(route)) return false;
+    if(req.method !== 'POST' || !['/api/flash-target','/api/flash-selection','/api/control-slots'].includes(route)) return false;
     let body = '';
     req.on('data', part => { body += part; });
     req.on('end', () => {
-      const value = JSON.parse(body), target = targets.find(x => x.target_id === value.target_id);
+      const value = JSON.parse(body);
+      if (route === '/api/control-slots') {
+        assert.deepEqual(value, {action:'list'});
+        return json({revision:'fixture', connections:[], controllers:[], boards:[], bindings:[], serial_bindings:[], serial_controllers:[]});
+      }
+      const target = targets.find(x => x.target_id === value.target_id);
       requests.push({...value,route});
       const conflict = msg => { res.statusCode = 409; return json({error:msg}); };
       if(!target || value.target_generation !== target.target_generation) return conflict('attachment changed');

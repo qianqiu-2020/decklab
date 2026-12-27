@@ -33,6 +33,11 @@ func usbNumber(m object, k string) int {
 	}
 	return -1
 }
+func changedUSBInstance(before, after object) bool {
+	a, b := text(before, "usb_instance"), text(after, "usb_instance")
+	return a != "" && b != "" && a != b
+}
+
 func selectorView(device object) object {
 	d := object{}
 	for _, k := range []string{"vendor_id", "product_id", "usb_address", "port_path"} {
@@ -246,7 +251,9 @@ func (run *sequenceRun) wait(j *job, prior object, seen map[usbKey]bool, expect 
 			}
 			seen[key] = true
 			same := stationflash.PhysicalPort(device) == stationflash.PhysicalPort(prior)
-			if same && device["usb_address"] == prior["usb_address"] {
+			// A host can reuse a USB address before the next scan. Only a
+			// pair of distinct attachment IDs can prove this case.
+			if same && device["usb_address"] == prior["usb_address"] && !changedUSBInstance(prior, device) {
 				continue
 			}
 			descriptor := stationtask.SequenceSerial(text(device, "usb_serial"))

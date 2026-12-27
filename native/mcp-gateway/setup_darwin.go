@@ -1,0 +1,75 @@
+//go:build decklab_registry_slice
+
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"decklab/mcp-gateway/internal/stationpath"
+)
+
+// A user station has no systemd-owned tmpfs for collector observations.
+func collectorCheckpoint(string) string { return "" }
+
+func init() {
+	platformCommand = func(args []string, out io.Writer) (bool, error) {
+		if len(args) == 0 || args[0] != "start" {
+			return false, nil
+		}
+		return true, startMac(args[1:], out)
+	}
+}
+
+func startMac(args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("start", flag.ContinueOnError)
+	base := flags.String("base", os.Getenv("DECKLAB_BASE"), "station data directory (default ~/Library/Application Support/DeckLab)")
+	open := flags.Bool("open", false, "open the local workbench in the default browser")
+	port := flags.Int("port", 8898, "Web port (0 selects a free port)")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if flags.NArg() != 0 || *port < 0 || *port > 65535 {
+		return errors.New("invalid start options")
+	}
+	if *base == "" {
+		dir, err := stationpath.UserData()
+		if err != nil {
+			return err
+		}
+		*base = dir
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	var webArgs []string
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "port" {
+			webArgs = append(webArgs, "--port", f.Value.String())
+		}
+	})
+	syscall.Umask(0077)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	return serveMacStation(ctx, filepath.Dir(exe), *base, webArgs, func(url string) {
+		fmt.Fprintf(out, "DeckLab: %s  (Ctrl+C to stop)\n", url)
+		if *open {
+			*open = false
+			if err := exec.CommandContext(ctx, "/usr/bin/open", url).Run(); err != nil {
+				fmt.Fprintln(os.Stderr, "Open the above address in your browser.")
+			}
+		}
+	})
+}

@@ -1,4 +1,4 @@
-//go:build decklab_registry_slice && !windows && !linux
+//go:build decklab_registry_slice && !windows && !linux && !darwin
 
 package stationcore
 

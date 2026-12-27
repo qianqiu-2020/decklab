@@ -48,3 +48,4 @@ packaging/flash-components/common/flash-loaders/k1-nor/*.patch -whitespace
 # Hook scripts run under sh on every platform, including Git for Windows.
 .githooks/** text eol=lf
 tools/install_hooks.sh text eol=lf
+/packaging/macos/* text eol=lf

@@ -19,7 +19,7 @@ from tools.build_native_gateway import verify_binary
 
 SOURCE = ROOT / 'native/terminal-worker'
 XTERM_GO_REVISION = 'dae5128cb6b377a559b07d4a2d9eb1321f05e390'
-PLATFORMS = ('linux-amd64', 'linux-arm64', 'linux-riscv64', 'windows-amd64')
+PLATFORMS = ('linux-amd64', 'linux-arm64', 'linux-riscv64', 'windows-amd64', 'darwin-arm64')
 NOTICES = frozenset({'xterm-go-LICENSE', 'Go-LICENSE', 'Go-PATENTS',
                      'xterm-headless-LICENSE', 'xterm-serialize-LICENSE'})
 
@@ -104,7 +104,7 @@ def verify_worker(bundle, platform, *, require_current_source=True):
         verify_binary(bundle / executable, platform)
     except ValueError as error:
         raise ValueError('Native terminal worker architecture mismatch: ' + platform) from error
-    if platform.startswith('linux-') and not (bundle / executable).stat().st_mode & 0o111:
+    if platform.startswith(('linux-', 'darwin-')) and not (bundle / executable).stat().st_mode & 0o111:
         raise ValueError('Native terminal worker is not executable')
     return manifest
 
@@ -142,8 +142,10 @@ def export_xterm(repository, destination, patch):
         for item in members:
             with tree.extractfile(item) as source:
                 (destination / item.name).write_bytes(source.read())
-    subprocess.run(['git', 'apply', '--whitespace=nowarn', str(patch)],
-                   cwd=destination, env=env, check=True)
+    # A TMPDIR inside the source checkout must not make git silently skip
+    # patches outside the current subdirectory of the enclosing repository.
+    subprocess.run(['git', 'apply', '--whitespace=nowarn', str(patch)], cwd=destination,
+                   env=dict(env, GIT_CEILING_DIRECTORIES=str(destination.resolve().parent)), check=True)
 
 
 def build(platform, repository, output, go='go'):

@@ -7,7 +7,7 @@ export function createWorkbenchFlashEntry(options: Parameters<typeof flashing.cr
   let controller: Controller | undefined;
   let loading: Promise<typeof import('../flashing')> | undefined;
   let loadFailures = 0;
-  let latestOpen = 0;
+  let latestOpen = 0, enabled = true;
 
   function load() {
     // A failed import stays cached by URL until the page is reloaded.
@@ -24,6 +24,7 @@ export function createWorkbenchFlashEntry(options: Parameters<typeof flashing.cr
   }
 
   async function open(current: () => boolean, ...args: Parameters<Controller['open']>) {
+    if (!enabled) return;
     const attempt = ++latestOpen;
     const stillCurrent = () => attempt === latestOpen && current();
     if (!controller) {
@@ -41,6 +42,14 @@ export function createWorkbenchFlashEntry(options: Parameters<typeof flashing.cr
     if (stillCurrent()) void controller?.open(...args);
   }
 
-  return {open, refreshUSB:() => { void controller?.refreshUSB(); },
-    invalidateUSB:() => controller?.invalidateUSB?.(), refreshWiring:() => controller?.refreshWiring()};
+  function setEnabled(value: boolean) {
+    enabled = value;
+    if (!value) {
+      latestOpen++;
+      controller?.invalidateUSB?.();
+    }
+  }
+
+  return {open, setEnabled, refreshUSB:() => { if (enabled) void controller?.refreshUSB(); },
+    invalidateUSB:() => controller?.invalidateUSB?.(), refreshWiring:() => { if (enabled) controller?.refreshWiring(); }};
 }

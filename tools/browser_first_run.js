@@ -35,9 +35,18 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
   await rpc('Page.addScriptToEvaluateOnNewDocument', {source:`
     window.demoPorts = [];
     window.inputRequests = 0;
+    window.topologyReads = 0;
+    const serialOnly = location.hash === '#serial-only';
     const send = window.fetch;
     window.fetch = function(url, options) {
       const route = new URL(url, location.origin).pathname;
+      if (serialOnly && route === '/api/access') return send.call(window, url, options).then(async response =>
+        response.ok ? Response.json({...await response.json(), flashing_enabled:false, usb_topology_enabled:true}) : response);
+      if (route === '/api/usb-topology') {
+        window.topologyReads++;
+        return Promise.resolve(Response.json({available:true, platform:'darwin', buses:[{bus:1, children:[]}],
+          recorded:[], physical:[]}));
+      }
       if (route === '/api/devices') return Promise.resolve(Response.json({
         devices:window.demoPorts, usb_serial_warnings:window.demoWarnings
       }, {status:window.demoOffline ? 503 : 200}));
@@ -87,16 +96,20 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
   await loaded('location.search === "?setup=workstation" && !!document.querySelector(".wiring-onboarding[open] .first-local")');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   await wait('document.querySelector(".first-board").innerText.includes("未检测到")');
+  // Older stations omit the capability. Do not infer it from flashing.
+  assert.equal(await evaluate('!!document.querySelector("#b-first-usb-topology")'), false);
   await screenshot('first-serial-empty', '.wiring-body');
   const trial = 'document.querySelector(".first-demo")';
   assert.equal(await evaluate(trial + '?.open'), false);
   await size(320, 640);
   await evaluate(trial + '.querySelector("summary").click()');
-  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".first-demo code"), n => n.textContent)'),
-    ['decklab-demo --port 0', '.\\decklab.exe demo --port 0']);
+  const demoCommands = 'Array.from(document.querySelectorAll(".first-demo code"), n => n.textContent)';
+  const expectedCommands = ['decklab-demo --port 0', './decklab demo --port 0', '.\\decklab.exe demo --port 0'];
+  assert.deepEqual(await evaluate(demoCommands), expectedCommands);
   await screenshot('first-demo-zh-320', '.first-demo');
   await evaluate('DeckLabI18n.setLocale("en")');
   await wait(trial + '.innerText.includes("demo-k3") && !/[\\u4e00-\\u9fff]/.test(' + trial + '.innerText)');
+  assert.deepEqual(await evaluate(demoCommands), expectedCommands);
   await screenshot('first-demo-en-320', '.first-demo');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   await size(1280, 816);
@@ -203,11 +216,28 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
   await evaluate('document.querySelector(".first-ports button").click()');
   await wait('!document.querySelector(".wiring-dialog[open]") && !location.search && !!document.querySelector("#detail .xterm")');
   assert.equal(await evaluate('window.inputRequests'), 0);
+  // A serial-only station can still explain why no adapter has appeared.
+  await rpc('Page.navigate', {url:address + '/?setup=workstation#serial-only'});
+  await loaded('!!document.querySelector("#b-first-usb-topology:enabled")');
+  assert.equal(await evaluate('!!document.querySelector("#b-first-usb-flash")'), false);
+  assert.equal(await evaluate('window.topologyReads'), 0);
+  await screenshot('first-usb-topology-390', '.wiring-body');
+  await evaluate('document.querySelector("#b-first-usb-topology").click()');
+  await wait('!location.search && !document.querySelector(".wiring-dialog[open]") && !!document.querySelector("#usb-topology-dialog[open]")');
+  await wait('document.querySelector("#usb-topology-linux-view").textContent.includes("macOS")');
+  assert.equal(await evaluate('window.topologyReads'), 1);
+  assert.equal(await evaluate('window.inputRequests'), 0);
+  await evaluate('document.querySelector("#usb-topology-close").click()');
+  await evaluate(`window.demoPorts = [{key:"fixture",state:"pending",alive:true,dev:"COM8",connection_id:"new"}];
+    document.querySelector("#b-first-board").click()`);
+  await wait('!!document.querySelector(".first-ports button")');
+  assert.equal(await evaluate('!!document.querySelector("#b-first-usb-topology")'), false);
+  assert.equal(await evaluate('window.topologyReads'), 1);
   await rpc('Network.clearBrowserCookies');
   await rpc('Page.navigate', {url:address + '/'});
   await loaded('location.pathname === "/login" && !!document.querySelector("details")');
   await evaluate('document.querySelector("details").open = true');
   await screenshot('first-login-help-390');
   assert.deepEqual(errors, []);
-  console.log('First run passed: isolated setup, USB-only entry, validation, simulated port changes, console and login help.');
+  console.log('First run passed: isolated setup, USB topology, USB-only entry, validation, simulated port changes, console and login help.');
 };

@@ -112,7 +112,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, setup bool, s
 	if r.URL.RequestURI() == action {
 		action = ""
 	}
-	loginTemplate.Execute(w, object{"english": s.loginEnglish(r), "title": title, "action": action, "hint": hint, "message": message, "local": local, "setup": setup, "nonce": nonce, "windows": runtime.GOOS == "windows"})
+	loginTemplate.Execute(w, object{"english": s.loginEnglish(r), "title": title, "action": action, "hint": hint, "message": message, "local": local, "setup": setup, "nonce": nonce, "windows": runtime.GOOS == "windows", "macos": runtime.GOOS == "darwin"})
 }
 func redirect(w http.ResponseWriter, path string) {
 	w.Header().Set("Location", path)

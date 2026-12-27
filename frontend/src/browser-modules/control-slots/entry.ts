@@ -24,7 +24,7 @@ function WiringEntry({free, connected, bound, open, start}: {
 /* Reuse the owner-only list and the device directory's accepted polling cycle.
    A status view may observe them, but cannot replace a binding form's draft. */
 export function mountWiringEntry(browser: Window, host: HTMLElement | null, open: (inspect?:boolean) => void, start?:() => void) {
-  let authorized = false, connected = true, attachments = '';
+  let authorized = false, flashing = true, topology = false, connected = true, attachments = '';
   let inventory: Inventory | null = null, request = 0;
   let observer: ((value:RackSnapshot) => void) | undefined;
   let directory: {boards:Board[]; warnings:SerialWarning[]} | undefined;
@@ -45,7 +45,8 @@ export function mountWiringEntry(browser: Window, host: HTMLElement | null, open
     if (directory || failure === 'loading') {
       firstExpiry = browser.setTimeout(() => firstObserver?.({state:'stale'}), lifetime-age);
     }
-    firstObserver(directory ? {state:'ready', ports:firstPorts(directory.boards), warnings:directory.warnings} : {state:failure});
+    firstObserver(directory ? {state:'ready', ports:firstPorts(directory.boards), warnings:directory.warnings,
+      flashing, topology} : {state:failure});
   }
 
   const watchFirst:FirstBoards['watch'] = notify => {
@@ -166,8 +167,10 @@ export function mountWiringEntry(browser: Window, host: HTMLElement | null, open
   return {
     watch, unavailable, watchFirst, current,
     reload: () => { void reload(); },
-    authorize(value: boolean) {
-      if (value === authorized) return;
+    authorize(value: boolean, canFlash = true, canViewTopology = false) {
+      if (value === authorized && canFlash === flashing && canViewTopology === topology) return;
+      flashing = canFlash;
+      topology = canViewTopology;
       authorized = value;
       if (!value) {
         invalidate();

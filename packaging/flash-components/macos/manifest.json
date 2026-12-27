@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "libusb": {
+    "source": "https://github.com/libusb/libusb/releases/download/v1.0.30/libusb-1.0.30.tar.bz2",
+    "sha256": "fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf"
+  },
+  "targets": {
+    "darwin-arm64": {
+      "decklab-flash": "76d42091fe823103a2239608d2b92695b84299bc990c598cb59b84264de71e5f",
+      "libusb-1.0.dylib": "59644bed86d641b47dc24792dc52cf1b93cfd1f93e383137e4ba47a815191868",
+      "bottle": "arm64_sonoma",
+      "bottle_sha256": "74fa9ed0291e2d3e7827a06ea836a57c96d8861a7079544d47be231f08eb4c02"
+    }
+  }
+}

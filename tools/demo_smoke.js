@@ -443,7 +443,8 @@ async function until(check, description) {
   await until(() => evaluate('document.querySelector("#usb-topology-status").textContent.includes("演示环境")'), 'demo USB topology status');
   assert.ok(await evaluate('document.querySelector("#usb-topology-dialog").open'));
   await evaluate('document.querySelector("#usb-topology-close").click()');
-  await require('./browser_usb_topology')({evaluate, rpc, until});
+  await require('./browser_usb_topology')({evaluate, rpc, until,
+    saveScreenshot:optionPath('--screenshots-dir') ? saveScreenshot : undefined});
   if (process.argv.includes('--usb-topology-only')) { assert.deepEqual(errors, []); return; }
   await require('./browser_device_directory')({evaluate, rpc, until});
   await require('./browser_flash_review')({evaluate, rpc, until, onEvent});

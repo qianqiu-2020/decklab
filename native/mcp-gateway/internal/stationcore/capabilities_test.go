@@ -5,6 +5,7 @@ package stationcore
 import (
 	"context"
 	"encoding/json"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -28,8 +29,9 @@ func TestCapabilitiesDiscovery(t *testing.T) {
 		operation_cancel durable_tasks desktop flashing nor_workspace image_catalog managed_artifacts
 		durable_controller_image_import controller_archive_import_mode
 		durable_controller_image_download image_workspace_edit_lookup`) {
-		if features[key] != true {
-			t.Error("missing feature", key)
+		want := runtime.GOOS != "darwin" || (key != "desktop" && key != "flashing" && key != "nor_workspace")
+		if features[key] != want {
+			t.Error("unexpected feature status", key, features[key])
 		}
 	}
 	if features["usb_only_download"] != false {
@@ -44,12 +46,11 @@ func TestCapabilitiesDiscovery(t *testing.T) {
 	}
 	if child(m, "contract", "compatibility")["missing_capabilities"] != "unsupported" || child(m, "scope")["authorization"] != "not-a-grant" ||
 		child(m, "authorization", "revocation")["confirmation_field"] != "sessions_closed" || child(m, "execution_lease", "recovery")["requires_expected_generation"] != true ||
-		child(m, "tasks", "cleanup_recovery")["center_allocations"] != "center-only" || child(m, "flashing", "nor_backup")["submit_kind"] != "nor-backup" ||
-		child(m, "flashing")["events_endpoint"] != "/api/flash-events" || child(m, "tasks", "request_lookup")["scope"] != "actor" ||
+		child(m, "tasks", "cleanup_recovery")["center_allocations"] != "center-only" || child(m, "tasks", "request_lookup")["scope"] != "actor" ||
 		child(m, "tasks", "outcome")["completed_is_verified"] != false || child(m, "tasks", "cancel")["request_is_stop_confirmation"] != false {
 		t.Fatal("incomplete discovery metadata")
 	}
-	for _, channel := range []string{"serial", "ssh", "adb"} {
+	for _, channel := range child(m, "file_transfer")["channels"].([]string) {
 		if child(m, "tasks", channel+"_command_stdin")["max_bytes"] != 1<<20 || child(m, "tasks", channel+"_command_titanx")["parameter"] != "titanx" {
 			t.Error(channel)
 		}
@@ -61,6 +62,13 @@ func TestCapabilitiesTasks(t *testing.T) {
 	for _, platform := range []string{"linux", "windows"} {
 		m := s.executionContract(platform)
 		features, hardware, tasks := child(m, "features"), child(m, "hardware"), child(m, "tasks")
+		if child(m, "flashing", "nor_backup")["submit_kind"] != "nor-backup" ||
+			child(m, "flashing")["events_endpoint"] != "/api/flash-events" || m["desktop"] == nil ||
+			child(m, "images")["prepare_endpoint"] != "/api/image-prepare" ||
+			!slices.Equal(child(m, "file_transfer")["channels"].([]string), []string{"serial", "adb", "ssh"}) ||
+			child(tasks, "adb_command_stdin")["max_bytes"] != 1<<20 || child(tasks, "adb_command_titanx")["parameter"] != "titanx" {
+			t.Fatal("lost workstation metadata", platform)
+		}
 		linux := platform == "linux"
 		if tasks["identify_login_os_parameter"] != "login_os" {
 			t.Fatal("missing serial login hint capability", platform)
@@ -113,5 +121,94 @@ func TestCapabilitiesDemo(t *testing.T) {
 		if !slices.Contains([]string{"identify", "ssh-connect", "ssh-command", "serial-command", "file-copy", "file-upload", "file-download"}, kind) {
 			t.Error(kind)
 		}
+	}
+}
+
+func TestMacPreviewCapabilities(t *testing.T) {
+	var s Station
+	m := s.executionContract("darwin")
+	hardware, features := child(m, "hardware"), child(m, "features")
+	if hardware["host_adapter"] != "darwin-process-group" || hardware["adb_discovery_scan"] != false ||
+		!slices.Equal(child(m, "file_transfer")["channels"].([]string), []string{"serial", "ssh"}) {
+		t.Fatal("incorrect host or transports")
+	}
+	for _, k := range []string{"desktop", "flashing", "nor_workspace", "usb_only_download"} {
+		if features[k] != false {
+			t.Fatalf("unavailable feature %s advertised", k)
+		}
+	}
+	if features["serial"] != true || features["ssh"] != true || features["usb_topology"] != true {
+		t.Fatal("missing serial or SSH")
+	}
+	tasks := child(m, "tasks")
+	if m["desktop"] != nil || m["flashing"] != nil || child(m, "images")["prepare_endpoint"] != nil ||
+		tasks["kind_aliases"] != nil || tasks["adb_command_stdin"] != nil || tasks["adb_command_titanx"] != nil {
+		t.Fatal("unsupported host service in discovery")
+	}
+	dedup := child(tasks, "request_dedup")
+	for _, list := range [][]string{tasks["kinds"].([]string), tasks["produced_kinds"].([]string),
+		dedup["kinds"].([]string), dedup["required_kinds"].([]string), child(tasks, "command_session")["kinds"].([]string)} {
+		for _, kind := range strings.Fields("flash nor-backup flash-preview flash-inspect desktop-input adb-connect adb-command ram-boot serial-rescue") {
+			if slices.Contains(list, kind) {
+				t.Errorf("unavailable kind %s in %v", kind, list)
+			}
+		}
+		if !slices.Contains(list, "serial-command") || !slices.Contains(list, "ssh-command") {
+			t.Error("lost supported command", list)
+		}
+	}
+	submission := tasks["submission"].(map[string][]string)
+	if len(submission) != 3 || !slices.Equal(submission["/api/task-start"], tasks["kinds"].([]string)) ||
+		!slices.Equal(submission["/api/image-download"], []string{"image-download"}) ||
+		!slices.Equal(submission["/api/image-workspace"], []string{"image-prepare"}) {
+		t.Error("unexpected submission routes", submission)
+	}
+}
+
+func TestMacUSBPreviewCapabilities(t *testing.T) {
+	var s Station
+	s.config.Flash = func(context.Context, string, stationflash.Document, stationflash.EventSink) (stationflash.Document, error) {
+		t.Fatal("capability discovery must not touch USB")
+		return nil, nil
+	}
+	m := s.executionContract("darwin")
+	features := child(m, "features")
+	for _, feature := range []string{"flashing", "nor_workspace", "usb_only_download", "usb_topology"} {
+		if features[feature] != true {
+			t.Fatal(feature)
+		}
+	}
+	tasks := child(m, "tasks")
+	kinds := tasks["produced_kinds"].([]string)
+	for _, kind := range []string{"flash", "flash-preview", "flash-inspect", "image-prepare"} {
+		if !slices.Contains(kinds, kind) {
+			t.Fatal(kind, kinds)
+		}
+	}
+	for _, kind := range []string{"desktop-input", "adb-command", "adb-connect", "ram-boot", "serial-rescue"} {
+		if slices.Contains(kinds, kind) {
+			t.Fatal(kind, kinds)
+		}
+	}
+	if m["desktop"] != nil || features["desktop"] != false || child(tasks, "kind_aliases")["nor-backup"] != "flash" ||
+		child(m, "flashing")["discovery_endpoint"] != "/api/flash-discover" || child(m, "images")["prepare_endpoint"] != "/api/image-prepare" {
+		t.Fatal("incorrect USB preview contract")
+	}
+	submission := tasks["submission"].(map[string][]string)
+	if !slices.Equal(submission["/api/flash-plan"], []string{"flash-preview"}) ||
+		!slices.Equal(submission["/api/image-prepare"], []string{"image-prepare"}) {
+		t.Error("unexpected submission routes", submission)
+	}
+	s.config.simulated = true
+	if m := s.executionContract("darwin"); child(m, "features")["flashing"] != false || child(m, "features")["usb_topology"] != false || m["flashing"] != nil {
+		t.Error("demo advertised local USB")
+	}
+}
+
+func TestMacUSBInstanceHandoff(t *testing.T) {
+	before := object{"usb_instance": "00000000000000a1"}
+	if !changedUSBInstance(before, object{"usb_instance": "00000000000000a2"}) ||
+		changedUSBInstance(before, before) || changedUSBInstance(before, nil) || changedUSBInstance(nil, before) {
+		t.Fatal("address reuse requires two different attachment IDs")
 	}
 }

@@ -4,7 +4,9 @@
 
 构建机用 Python 运行打包和验收工具，用 Node.js 22 和 npm 按 `frontend/package-lock.json` 生成浏览器资源。安装后的工位无需 Python、Node.js 或外装 MCP SDK。网页、采集、MCP 和 Agent 在同一台主机随整包更新，命令行使用随包提供的原生客户端。资源中心按[发布指南](../operations/release.md)单独构建。
 
-每个平台优先使用完整包，包含刷机执行器、K1/K3 临时加载器、桌面组件和第三方声明。Windows 另含 USB 驱动。Ubuntu 需要 22.04 或更高版本的系统依赖。轻装工位和独立桌面包可用于调试，外置板控驱动按需安装。
+macOS 工位仅支持 Apple 芯片，使用单独的[预览版构建与验收流程](../operations/install-macos.md#源码构建和验收)，输出可解压运行的 ZIP。
+
+Ubuntu 和 Windows 优先使用完整包，包含刷机执行器、K1/K3 临时加载器、桌面组件和第三方声明。Windows 另含 USB 驱动。Ubuntu 需要 22.04 或更高版本的系统依赖。轻装工位和独立桌面包可用于调试，外置板控驱动按需安装。
 
 内部工位包可通过 Linux 构建参数 `--fleet-center-url https://fleet.example.test:8900`，或 Windows 参数 `-FleetCenterURL https://fleet.example.test:8900` 预填资源中心。使用组织 CA 时，同时指定 `--fleet-center-ca <PEM 文件>` 或 `-FleetCenterCA <PEM 文件>`。两个平台均只允许内部发行渠道携带这份配置。没有已确定的中心地址时省略这些参数。社区包和内部包的管理员都可在部署时设置自己的中心。详见[工位注册](../modules/fleet.md#预填工位的中心地址)。
 
@@ -240,6 +242,37 @@ goflash 独立于 DeckLab 的 Apache-2.0 许可证。完整包按组件授权公
 已确认使用 LPDDR5 的 K3 板可用 `tools/build_k3_fsbl.py --lpddr5-only --spl-loglevel 7` 构建详细日志版的 USB 下载 FSBL。沿用 `flash-loaders/k3/SOURCE-OFFER.txt` 中的源码、配置与工具链。将产物放入独立的加载器目录，更新清单中 `families.k3.fsbl` 的 SHA-256 并移除该条目的 `training_slots`，再通过 `DECKLAB_FLASH_LOADERS` 指向该清单。此版本需要现场重新训练内存，仅适用于 LPDDR5 板。一般工位使用同时支持两种内存的随包版本。
 
 需要从主 U-Boot 启动时就抓取 USB 调试日志，可在原构建参数上为 `tools/build_ram_loaders.py` 增加 `--log-default-level 7`，并将输出保存在独立的诊断目录。随包主 U-Boot 已编入 7 级日志，串口默认显示到 6 级。已启动的临时主 U-Boot 也可执行 `log level 7` 打开调试输出。要在启动时输出 8 级日志，使用 `--log-max-level 8 --log-default-level 8`。这些设置只影响主 U-Boot。
+
+## macOS USB 预览包
+
+常规 [macOS 源码构建](../operations/install-macos.md#源码构建和验收)只需公开源码和终端解析器。使用 USB 预览版时，额外提供独立授权的执行器及其依赖。将审核过的输入放在仓库以外。构建脚本不会连接设备、执行目标程序或下载刷机组件。
+
+```text
+components/
+  darwin-arm64/
+    decklab-flash
+    libusb-1.0.dylib
+  notices/
+  libusb-1.0.30.tar.bz2
+```
+
+以 `packaging/flash-components/macos/manifest.json` 中的 SHA-256 为准。libusb 使用 Homebrew 的 `arm64_sonoma` 归档。先核对归档摘要，再取其中原始的 `libusb/1.0.30/lib/libusb-1.0.0.dylib` 并改为上面的文件名。保留同版本上游源码包。`notices/` 沿用 `packaging/flash-components/linux-amd64/manifest.json` 中的通用许可文件，`BUILD-INFO.txt` 和 `libusb-SOURCE.txt` 由打包工具按 macOS 输入重新生成。K1/K3 加载器、源码书面要约和许可证取自仓库的 `common/flash-loaders/`。
+
+拥有对应执行器源码的维护者可从上节已应用四个通用补丁、复制完公共模块的临时源码副本继续构建。仅在此副本中按下列步骤操作。
+
+1. 用 `git apply --unidiff-zero` 应用本仓库的 `packaging/flash-components/macos/attachment.patch`，把连接标识传递到发现、打开及加载器重连流程。
+2. 将 `internal/transport/` 下的 `usb_darwin_dlopen.go`、`usb_darwin_dlopen_backend.go`、`usb_darwin_embed.go` 移出临时源码树。把 `packaging/flash-components/macos/usb_decklab_darwin.go` 放入 `internal/transport/`，把 `native/macusb/` 中的 `backend.go` 和 `libusb.go` 放入 `internal/macusb/`。
+3. 使用 Go 1.26.12，设 `CGO_ENABLED=0`、`GOOS=darwin` 和 `GOARCH=arm64`。执行 `go build -mod=readonly -trimpath -buildvcs=false -tags remote -ldflags="-s -w" -o decklab-flash ./cmd/decklab-flash`。核对摘要，并放到对应架构的组件目录。
+
+回到 DeckLab 仓库构建并验收。
+
+```sh
+go -C native/macusb test -count=1 ./...
+python3 -m unittest discover -s tests -p test_macos.py
+python3 tools/build_macos.py --platform darwin-arm64 --xterm-go /path/to/xterm-go --flash-components /path/to/components
+```
+
+在目标 Mac 上按[预览版检查步骤](../operations/install-macos.md#源码构建和验收)验证解压后的副本。对外分发前需另行确认新执行器的再分发授权、签名与公证要求，以及 K1/K3 实板回归结果。
 
 ## 原生 Go 终端解析器
 

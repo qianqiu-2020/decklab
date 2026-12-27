@@ -12,7 +12,8 @@ import tempfile
 
 
 SOURCE = Path(__file__).resolve().parents[1] / 'native/mcp-gateway'
-TARGETS = {'linux-amd64': 62, 'linux-arm64': 183, 'linux-riscv64': 243, 'windows-amd64': 0x8664}
+TARGETS = {'linux-amd64': 62, 'linux-arm64': 183, 'linux-riscv64': 243, 'windows-amd64': 0x8664,
+           'darwin-arm64': 0x0100000C}
 GATEWAY_SOURCE_SCHEMA = 1
 PACKAGE_STATION_REGISTRY = True
 REGISTRY_TAG = 'decklab_registry_slice'
@@ -38,11 +39,20 @@ def ubuntu_visual_inputs():
     return libraries
 
 
+def macho_header(header, platform, filetype):
+    """Check a thin little-endian 64-bit Mach-O component."""
+    return (len(header) == 64 and platform.startswith('darwin-') and platform in TARGETS
+            and struct.unpack_from('<II4xI', header) == (0xFEEDFACF, TARGETS[platform], filetype))
+
+
 def verify_binary(path, platform):
     with Path(path).open('rb') as stream:
         header = stream.read(64)
         if platform.startswith('linux-'):
             if header[:6] == b'\x7fELF\x02\x01' and int.from_bytes(header[18:20], 'little') == TARGETS[platform]:
+                return
+        elif platform.startswith('darwin-'):
+            if macho_header(header, platform, 2):  # MH_EXECUTE
                 return
         elif len(header) == 64 and header[:2] == b'MZ':
             stream.seek(struct.unpack_from('<I', header, 60)[0])
@@ -67,7 +77,7 @@ def collector_go_inputs(go, build_args, invocation, station_registry):
     roots = ['./internal/stationentry']
     if station_registry:
         roots.append('./internal/stationcore')
-    for line in go('list', *build_args, '-deps', '-f', template, *roots,
+    for line in go('list', *build_args, '-buildvcs=false', '-deps', '-f', template, *roots,
                    capture=True).splitlines():
         if not line:
             continue
@@ -96,7 +106,8 @@ def collector_go_inputs(go, build_args, invocation, station_registry):
 def gateway_embedded_input(root, path):
     """Keep the development watcher and build receipts aware of go:embed inputs."""
     return (path.relative_to(root).as_posix() in ('internal/stationflash/import.sha256',
-                                                 'internal/stationcore/ssh_key_edit.sh')
+                                                 'internal/stationcore/ssh_key_edit.sh',
+                                                 'internal/stationweb/login.html')
             or path.parent.name == 'stationdesktop' and path.name.endswith('_target.py'))
 
 
@@ -141,7 +152,7 @@ def verify_registry_build(executable, platform, go_version, modules):
 
 def verify_gateway(executable, platform, notices, *, require_current_source=False, station_registry=False):
     verify_binary(executable, platform)
-    if platform.startswith('linux-') and not Path(executable).stat().st_mode & 0o111:
+    if platform.startswith(('linux-', 'darwin-')) and not Path(executable).stat().st_mode & 0o111:
         raise ValueError('MCP gateway is not executable')
     directory = Path(notices)
     manifest = json.loads((directory / 'inventory.json').read_text(encoding='utf-8'))
@@ -236,7 +247,7 @@ def build(platform, output, notices=None, *, ubuntu=False, station_registry=Fals
         module_paths = {}
         modules = {}
         template = '{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Version}}\t{{.Dir}}{{end}}{{end}}'
-        for line in go('list', *build_args, '-deps', '-f', template, '.', capture=True).splitlines():
+        for line in go('list', *build_args, '-buildvcs=false', '-deps', '-f', template, '.', capture=True).splitlines():
             if line:
                 name, version, directory = line.split('\t')
                 module_paths[name] = Path(directory)

@@ -33,7 +33,7 @@ func Physical(buses []node, single bool, rootGroups map[string]string) []node {
 			k := field(n, "connector")
 			if k == "" {
 				bindings, _ := n["bindings"].([]node)
-				if ports(n) == 0 && len(bindings) == 0 {
+				if ports(n) == 0 && n["hub"] != true && n["serial_state"] == nil && len(bindings) == 0 {
 					continue
 				}
 				path := field(n, "path")
@@ -118,6 +118,9 @@ func Physical(buses []node, single bool, rootGroups map[string]string) []node {
 					}
 				}
 			}
+		// A hub can be visible even when the OS omits its port count.
+		case slices.ContainsFunc(roots, func(n node) bool { return n["hub"] == true }):
+			row["kind"] = "hub"
 		case connector != "":
 			row["kind"] = "typec"
 		default:

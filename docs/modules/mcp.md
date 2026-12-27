@@ -679,7 +679,7 @@ SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用�
 | `skip_flash_verification` | 经操作者明确确认后，停止原刷机任务允许跳过的剩余回读。按任务编号和原目标查询实际校验结果 |
 | `list_agent_grants` / `create_agent_grant` / `revoke_agent_grant` | 查看网页中的授权记录，按全部设备、序列号或当前串口连接签发授权，并按编号撤销。新令牌只在签发回执中返回。撤销回执说明关联会话是否已关闭 |
 | `create_web_share_link` | 创建全站访问链接，返回相对工位网页地址的路径。指定设备只决定打开哪块板，不缩小网页访问范围 |
-| `get_usb_diagnostics` | 查询控制机 USB 拓扑或采样实时吞吐，按 USB 路径和枚举代次关联 |
+| `get_usb_diagnostics` | 工位主用户用 `view=topology` 查询 USB 接线。macOS 可查看集线器、串口转换器和当前串口关联。Linux 和 Windows 另支持 `view=throughput` 采样实时吞吐，按 USB 路径和枚举代次关联 |
 | `get_station_diagnostics` | 查看网页版本、后端通路和监听状态，以及脱敏后的采集时长、日志状态、磁盘占用和设备在线情况。工位局部失联时，`read_errors` 提供失败的部分及 HTTP 状态，仍可读取其余状态 |
 | `rename_device` | 修改设备的显示名称。使用设备列表中的当前连接编号，保留日志历史。板卡维护者可修改已核实的授权板卡，工位管理员也可修改待识别串口 |
 | `confirm_device_archive_association` | 先用 `get_task` 查看失败的识别任务给出的归档建议。操作者核实实物、原归档和重复板后，提供原任务编号、待识别连接、归档板号和核实原因。采集器重新读取板载编号，保存结果到新的识别任务 |

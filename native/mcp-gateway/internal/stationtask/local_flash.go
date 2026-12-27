@@ -36,13 +36,13 @@ func (r *LocalRegistry) Download(ctx context.Context, q ControlDownload) (Downlo
 	return useLocal(ctx, r, true, func(c context.Context, db *sql.Conn) (DownloadResult, error) { return controlDownloadJournal(c, db, q) })
 }
 
-// Use exactly the selector that was hashed by previous collectors. Additional
-// executor metadata must not change the identity of an attachment.
+// Preserve legacy fingerprints. A macOS USB session identifies a specific
+// attachment even if its port, address and descriptor are reused.
 func ObserveUSB(candidate map[string]any) (FlashObservation, error) {
 	var observed FlashObservation
 	source, _ := candidate["device"].(map[string]any)
 	filtered := map[string]any{"port_path": source["port_path"]}
-	for _, key := range []string{"vendor_id", "product_id", "usb_address", "usb_serial"} {
+	for _, key := range []string{"vendor_id", "product_id", "usb_address", "usb_serial", "usb_instance"} {
 		if v, ok := source[key]; ok && (key != "usb_serial" || v != nil && v != "") {
 			filtered[key] = v
 		}

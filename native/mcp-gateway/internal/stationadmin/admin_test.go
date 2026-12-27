@@ -352,3 +352,21 @@ func TestAdminCorrectedSerialRetainsOriginalShard(t *testing.T) {
 		t.Fatal("correction detached board history")
 	}
 }
+
+func TestMacAdminLaunchBase(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS user Application Support directory")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, override := range []string{"", filepath.Join(home, "my data")} {
+		t.Setenv("DECKLAB_BASE", override)
+		want := override
+		if want == "" {
+			want = filepath.Join(home, "Library", "Application Support", "DeckLab")
+		}
+		if got, err := launchBase(); err != nil || got != want {
+			t.Fatal(got, err)
+		}
+	}
+}

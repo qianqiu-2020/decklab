@@ -250,8 +250,11 @@ function TerminalTools({options, display, expanded, toggle, setFont}: {
 function create(options: Options) {
   const workspace = $('workspace'), detail = $('detail'), tools = $('terminal-view-tools');
   const paneHost = $('device-pane-toggle');
-  render(h(FlashLaunchers, {discover:true, open:options.openFlash}), $('directory-flash-actions'));
-  render(h(FlashLaunchers, {discover:false, open:options.openFlash}), $('board-flash-actions'));
+  function setFlashing(enabled: boolean) {
+    render(enabled ? h(FlashLaunchers, {discover:true, open:options.openFlash}) : null, $('directory-flash-actions'));
+    render(enabled ? h(FlashLaunchers, {discover:false, open:options.openFlash}) : null, $('board-flash-actions'));
+  }
+  setFlashing(true);
   render(h('button', {id:'b-file-transfer', type:'button', title:'上传、下载或在开发板之间复制文件',
     onClick:options.openTransfer}, icon('transfer'), '文件传输'), $('terminal-transfer-action'));
   const storageKey = 'decklab-pane-collapsed';
@@ -320,7 +323,7 @@ function create(options: Options) {
   }
 
   return {showDetail, detailVisible:() => layout.detailOpen, bindDirectoryNavigation, toggleInfo,
-    setDisplayContext, updateTools:paintTools};
+    setDisplayContext, setFlashing, updateTools:paintTools};
 }
 
 function createLifecycle<Board extends BoardScope, View extends {term: {focus(): void}}, Archive extends {sid: string}>(

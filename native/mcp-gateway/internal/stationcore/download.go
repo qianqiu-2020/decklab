@@ -81,7 +81,9 @@ func (s *Station) activeLoader(ctx context.Context, rows []flashRow, serial stri
 			return nil, nil, nil
 		}
 		f := &flashSource{id: row.ID, gen: row.Generation, port: strings.Replace(text(doc, "endpoint"), ".", "-", 1)}
-		if runtime.GOOS == "windows" {
+		// Outside Linux the executor already supplied the exact port and
+		// attachment. The next scan must still match both target and generation.
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 			return f, [][]int{src.Device.Ports}, nil
 		}
 		f.device, _ = stationusb.Device(f.port)

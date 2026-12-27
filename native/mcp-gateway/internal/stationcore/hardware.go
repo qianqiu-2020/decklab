@@ -112,11 +112,7 @@ func (s *Station) hardware(r request, v view) (object, error) {
 	if s.wiring.Load() != doc {
 		return nil, staleWiring()
 	}
-	adapter := "linux-process-group"
-	if runtime.GOOS == "windows" {
-		adapter = "windows-job-object"
-	}
-	out := object{"actions": actions, "supported": true, "adapter": adapter, "providers": providers, "routes": routes, "wiring": s.boardWiring(doc, v.controlKey())}
+	out := object{"actions": actions, "supported": true, "adapter": hardwareAdapter(runtime.GOOS), "providers": providers, "routes": routes, "wiring": s.boardWiring(doc, v.controlKey())}
 	// Advertising the option does not enumerate USB or claim the console.
 	out["controlled_download_supported"] = slices.Contains(actions, "enter-download") && s.canResolveDownload(r, v)
 	s.managementCapabilities(v.serial(), out)

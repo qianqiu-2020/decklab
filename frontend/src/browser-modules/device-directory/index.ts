@@ -52,7 +52,7 @@ function create(options: Options) {
   let ownershipRevision = 0, pollSeq = 0, applied = 0, failed = 0, polling = 0, requestedDevice = '';
   let visibleOrder: string[] = [], directoryOrder: string[] = [];
   let visibleDevices = new Map<string, Board>();
-  let rowViews = new Map<string, RowView>(), emptyMessage = '';
+  let rowViews = new Map<string, RowView>(), emptyMessage = '', flashingEnabled = true;
   // Port aliases are owner-only. Other viewers see only aliases carried by the
   // device rows their grant already exposes.
   let ownerAliases: PortAliases = {};
@@ -488,6 +488,7 @@ function create(options: Options) {
     visibleOrder = visible.map(orderId);
     emptyPorts = emptyAliases(list, query);
     emptyMessage = query || filter !== 'all' ? '没有符合当前搜索和筛选条件的设备。' :
+      !flashingEnabled ? '未检测到日志串口，接入后会自动显示。' :
       '只接了刷机线？让开发板进入下载模式，点「仅接 USB 刷机」即可刷写或制卡。要看日志，请接好串口（UART / Debug）并给板卡供电。';
     const now = Date.now(), language = window.DeckLabI18n?.locale;
     const lightTheme = window.matchMedia?.('(prefers-color-scheme: light)').matches;
@@ -671,6 +672,10 @@ function create(options: Options) {
       await saveAliases(aliasRevision, {port, connection_id: connection, alias});
     },
     jump, degraded: () => registryDegraded, poll: pollDevices, markSelected, adopt: adoptKey, replacement,
+    setFlashing(enabled: boolean) {
+      flashingEnabled = enabled;
+      if (applied && !lastDevices.length) renderDevices(lastDevices);
+    },
     showPending() {
       requestedDevice = searchText = '';
       // The flashing shortcut is temporary. Only explicit filter choices persist.

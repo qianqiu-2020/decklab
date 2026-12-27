@@ -50,7 +50,32 @@ const windows = {
   recorded:[],
 };
 
-module.exports = async function usbTopology({evaluate, rpc, until, boardKey = uart.key, boardSerial = uart.serial}) {
+const macEmpty = {
+  available:true, platform:'darwin', buses:[{bus:1,children:[]}, {bus:2,children:[]}], recorded:[], physical:[],
+};
+const macUnavailable = {...macEmpty, available:false, buses:[], reason:'无法读取控制机的 USB 拓扑。'};
+const macHub = {
+  ...macEmpty,
+  buses:[macEmpty.buses[0], {bus:2, children:[
+    usb('2-1', 'USB 2.0 Hub', 480, {hub:true, connector:'2', device_number:2, usb_id:'0424:2514'}),
+    usb('2-2', 'USB 3.0 Hub', 5000, {hub:true, connector:'2', device_number:3, usb_id:'0424:5744'}),
+  ]}],
+  physical:[{kind:'hub', connector:'2', paths:['2-1','2-2']}],
+};
+const mac = {
+  ...macHub,
+  buses:[macEmpty.buses[0], {bus:2, children:[
+    {...macHub.buses[1].children[0], children:[
+      usb('2-1.1', 'USB Serial', 12, {device_number:4, usb_id:'1a86:7523', serial_state:'no_callout'}),
+      usb('2-1.2', 'CP2102', 12, {device_number:5, usb_id:'10c4:ea60', serial_state:'unbound'}),
+      usb('2-1.3', 'FT232R', 12, {device_number:6, usb_id:'0403:6001', serial_state:'connected',
+        bindings:[{...uart,device:'/dev/cu.usbserial-example'}]}),
+    ]},
+    macHub.buses[1].children[1],
+  ]}],
+};
+
+module.exports = async function usbTopology({evaluate, rpc, until, saveScreenshot, boardKey = uart.key, boardSerial = uart.serial}) {
   const click = id => evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
   const key = async (name, code) => {
     const input = {key:name, code:name, windowsVirtualKeyCode:code, nativeVirtualKeyCode:code};
@@ -64,7 +89,7 @@ module.exports = async function usbTopology({evaluate, rpc, until, boardKey = ua
       usb('2-6', 'Direct ADB', 480, {bindings:[{kind:'adb', key:'direct-adb', label:'Direct board ADB'}]}),
     ]}, linux.buses[1],
   ]};
-  const fixtures = JSON.stringify({linux, legacyLinux, windows}, (field, value) =>
+  const fixtures = JSON.stringify({linux, legacyLinux, windows, mac, macEmpty, macHub, macUnavailable}, (field, value) =>
     field === 'key' && value === uart.key ? boardKey : field === 'serial' && value === uart.serial ? boardSerial : value);
   const open = () => evaluate(`(() => {
     const button = document.querySelector('#b-usb-topology'); button.focus(); button.click();
@@ -245,6 +270,68 @@ module.exports = async function usbTopology({evaluate, rpc, until, boardKey = ua
       !document.getElementById('detail').hidden && document.getElementById('d-key').textContent === ${JSON.stringify('SN ' + boardSerial)}`),
       'USB binding opens the matching demo board');
     await click('b-home');
+
+    const samples = await evaluate('usbTopologyFixture.sampleCount');
+    await evaluate("usbTopologyFixture.platform = 'macEmpty'");
+    await open();
+    await until(() => evaluate(`document.querySelector('#usb-topology-status').textContent.includes('请解锁 Mac')`),
+      'macOS did not enumerate accessories');
+    assert.ok(await evaluate(`document.querySelector('#usb-throughput-toggle').hidden &&
+      document.querySelector('#usb-topology-linux-view').textContent === 'macOS USB 树'`));
+    await click('usb-throughput-toggle');
+    await saveScreenshot?.('usb-mac-empty.png');
+    await evaluate("usbTopologyFixture.platform = 'macHub'");
+    await click('usb-topology-refresh');
+    await until(() => evaluate(`document.querySelector('#usb-topology-status').textContent.includes('已发现 USB 集线器')`),
+      'hub visibility distinct from serial enumeration');
+    await saveScreenshot?.('usb-mac-hub.png');
+    await evaluate("usbTopologyFixture.platform = 'mac'");
+    await click('usb-topology-refresh');
+    await until(() => evaluate(`document.querySelector('#usb-topology-connections').textContent.includes('/dev/cu.usbserial-example')`),
+      'current Mac serial binding');
+    const macWiring = await evaluate(`(() => {
+      const list = document.querySelector('#usb-topology-connections');
+      return {cards:list.children.length, body:list.textContent, status:document.querySelector('#usb-topology-status').textContent};
+    })()`);
+    assert.equal(macWiring.cards, 1);
+    assert.equal(macWiring.status, '');
+    assert.match(macWiring.body, /USB-C 2.*USB 集线器.*5 Gb\/s.*480 Mb\/s/);
+    assert.match(macWiring.body, /2-1\.1.*1a86:7523.*尚未列出串口.*2-1\.2.*10c4:ea60.*尚未采集.*FT232R.*Fixture Pico/);
+    assert.doesNotMatch(macWiring.body, /空闲|个下游端口/);
+    await saveScreenshot?.('usb-mac.png');
+    await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await click('usb-topology-linux-view');
+    assert.ok(await evaluate(`(() => {
+      const tree = document.querySelector('#usb-topology-tree');
+      return !tree.hidden && tree.textContent.includes('USB 总线 2') && tree.textContent.includes('2-1.3') &&
+        tree.getBoundingClientRect().right <= innerWidth && tree.scrollWidth <= tree.clientWidth + 1;
+    })()`), 'macOS tree on a narrow screen');
+    await saveScreenshot?.('usb-mac-narrow.png');
+    await evaluate('DeckLabI18n.setLocale("en")');
+    await until(() => evaluate(`document.querySelector('#usb-topology-linux-view').textContent === 'macOS USB tree' &&
+      document.querySelector('#usb-topology-tree').textContent.includes('Check the chipset')`), 'Mac USB diagnostics in English');
+    await saveScreenshot?.('usb-mac-narrow-en.png');
+    await evaluate("usbTopologyFixture.platform = 'macUnavailable'");
+    await click('usb-topology-refresh');
+    await until(() => evaluate(`document.querySelector('#usb-topology-status').textContent.includes('Refresh to try again') &&
+      !document.querySelector('#usb-topology-tree').textContent &&
+      !document.querySelector('#usb-topology-refresh').disabled`), 'cleared bindings on registry failure');
+    await saveScreenshot?.('usb-mac-unavailable.png');
+    await evaluate("usbTopologyFixture.platform = 'mac'");
+    await click('usb-topology-refresh');
+    await until(() => evaluate(`document.querySelector('#usb-topology-tree').textContent.includes('Fixture Pico') &&
+      !document.querySelector('#usb-topology-status').textContent`), 'recovered Mac topology after retry');
+    await evaluate('DeckLabI18n.setLocale("zh-CN")');
+    await click('usb-topology-managed');
+    assert.doesNotMatch(await evaluate(`document.querySelector('#usb-topology-tree').textContent`), /CP2102|1a86:7523/);
+    await click('usb-topology-managed');
+    await evaluate("usbTopologyFixture.platform = 'macEmpty'");
+    await click('usb-topology-refresh');
+    await until(() => evaluate(`document.querySelector('#usb-topology-status').textContent.includes('请解锁 Mac') &&
+      !document.querySelector('#usb-topology-tree').textContent.includes('Fixture Pico')`), 'unplug clears stale binding');
+    assert.equal(await evaluate('usbTopologyFixture.sampleCount'), samples);
+    await click('usb-topology-close');
+    await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
 
     await evaluate("usbTopologyFixture.platform = 'legacyLinux'");
     await open();

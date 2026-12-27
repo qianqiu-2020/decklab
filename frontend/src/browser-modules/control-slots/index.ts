@@ -1207,11 +1207,13 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         dialog.close();
         firstBoards.open(port.key);
       },
-      guideOpenFlash: () => {
-        if (!present() || !firstBoards || !canOpenPort(state) || state.guide?.first?.state !== 'ready') return;
+      guideOpenUSB: view => {
+        const snapshot = state.guide?.first;
+        if (!present() || !firstBoards || !canOpenPort(state) || snapshot?.state !== 'ready' || !snapshot[view]) return;
+        if (view === 'topology' && snapshot.ports.length) return;
         finishAccess();
         dialog.close();
-        firstBoards.flashUSB();
+        firstBoards.openUSB(view);
       },
       guideRefreshConsole: () => {
         if (present() && state.guide?.step === 'access') firstBoards?.retry();

@@ -125,8 +125,9 @@ async function run({evaluate, rpc, out, mock, posts}) {
 
   await open('normal');
   const choices = Object.fromEntries((await read()).options);
-  assert.match(choices[slow.target_id], /Fixture A <K1>.*K1.*SN FIXTURE-A.*1\.2\.3.*480 Mb\/s/);
-  assert.match(choices[fast.target_id], /K3.*SN FIXTURE-B.*2\.4.*5 Gb\/s/);
+  // The collapsed mobile picker puts the physical port before the board label.
+  assert.match(choices[slow.target_id], /^USB 端口 1\.2\.3 .*K1.*SN FIXTURE-A.*bootrom.*Fixture A <K1>.*480 Mb\/s/);
+  assert.match(choices[fast.target_id], /^USB 端口 2\.4 .*K3.*SN FIXTURE-B.*loader.*Fixture B.*5 Gb\/s/);
   assert.equal((await read()).selected,'');
   await choose(slow); await settled(slow);
   let view=await read();

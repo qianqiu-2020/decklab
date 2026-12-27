@@ -1,4 +1,4 @@
-"""Offline inventory/integrity check of the complete Windows distribution tree.
+"""Offline inventory/integrity check of a complete Windows or macOS distribution tree.
 
 Hashes detect stale or modified build files; this is not a signature or license SBOM.
 """
@@ -48,8 +48,9 @@ def files(root, *, installed=False):
             for chunk in iter(lambda: source.read(1024 * 1024), b''):
                 digest.update(chunk)
                 size += len(chunk)
-        result[relative] = {'size': size, 'sha256': digest.hexdigest(),
-                            'kind': 'native' if path.suffix.lower() in ('.exe', '.dll', '.pyd') else 'resource'}
+        native = path.suffix.lower() in ('.exe', '.dll', '.pyd', '.dylib') or relative in (
+            'decklab', 'terminal-worker/decklab-terminal-worker', 'flash/decklab-flash')
+        result[relative] = {'size': size, 'sha256': digest.hexdigest(), 'kind': 'native' if native else 'resource'}
     return result
 
 

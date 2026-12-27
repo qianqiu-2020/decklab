@@ -38,10 +38,13 @@ func init() {
 	if runtime.GOOS == "windows" {
 		return
 	} // Only the local supervisor starts Web and Agent children.
+	stationWebCommand = runStationWeb
+	if runtime.GOOS != "linux" {
+		return
+	}
 	stationUpdateCommand = func(args []string) error {
 		return stationweb.RunUpdate(args, "/usr/lib/decklab", os.Getenv("DECKLAB_BASE"))
 	}
-	stationWebCommand = runStationWeb
 	stationTitanXCommand = stationweb.TitanXCommand
 }
 

@@ -4,7 +4,7 @@
 
 DeckLab 是给 OS 和 BSP 开发者用的工作台。板子接到 Windows 或 Ubuntu 电脑上，就能在浏览器里看串口、连 SSH、对比启动日志、远程刷机，也能授权同事和 AI 一起排障。
 
-[下载 Windows / Ubuntu 安装包](https://github.com/qianqiu-2020/decklab/releases/latest) · [使用文档](docs/index.md) · [English](README.md)
+[下载 Windows / Ubuntu 安装包](https://github.com/qianqiu-2020/decklab/releases/latest) · [macOS 源码预览版（Apple 芯片）](docs/operations/install-macos.md) · [使用文档](docs/index.md) · [English](README.md)
 
 ## 为什么用 DeckLab
 

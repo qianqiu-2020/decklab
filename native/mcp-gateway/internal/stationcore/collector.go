@@ -130,7 +130,7 @@ type Station struct {
 	failed     map[string]*attachment  // diagnostic-only, never available for input
 	retries    map[string]readerRetry  // protected by scan
 	detached   map[string]detachedPort // first reopen and display hints, protected by scan
-	readerLost chan stationuart.Port
+	readerLost chan watchedReader
 	boards     map[string]*board
 	degraded   atomic.Bool
 	wiring     atomic.Pointer[object]
@@ -179,7 +179,7 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 type attachment struct {
 	reconnected          bool           // observed a new endpoint at the same location
 	brief                briefReconnect // display and capture journal only
-	readerLost           chan<- stationuart.Port
+	readerLost           chan<- watchedReader
 	portID               string // immutable for this reader, empty in board mode
 	conflict             atomic.Pointer[stationuart.Conflict]
 	failCount            int
@@ -332,10 +332,7 @@ func (a *attachment) readGeneration() *attachment {
 		}
 		if err != nil && next == nil && !a.stopping.Load() {
 			a.readFailedAt = time.Now()
-			select {
-			case a.readerLost <- a.port:
-			default: // the normal scan is always available
-			}
+			a.notifyLoss(a.watchAfterFailure(runtime.GOOS))
 		}
 		done := err != nil || a.stopping.Load()
 		if done {
@@ -422,7 +419,7 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 		opts.ADB = stationadb.Local()
 	}
 	s = &Station{config: opts, owner: lock, ports: map[string]*attachment{}, boards: map[string]*board{}}
-	s.readerLost = make(chan stationuart.Port, 32)
+	s.readerLost = make(chan watchedReader, 32)
 	s.filterSerialPorts(nil)
 	s.streams = make(chan struct{}, 128)
 	s.started = time.Now()
@@ -592,6 +589,10 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 	if e != nil {
 		return e
 	}
+	var missing map[string]time.Time
+	if runtime.GOOS == "darwin" {
+		missing = s.missingCallouts(found)
+	}
 	found = s.filterSerialPorts(found)
 	rescue, e := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "serial-rescue-blocked"})
 	if e != nil {
@@ -656,7 +657,7 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 		case <-s.ctx.Done():
 			return s.ctx.Err()
 		}
-		s.rememberReader(a, byKey[a.port.Key])
+		s.rememberReader(a, byKey[a.port.Key], missing[a.port.Key])
 		s.mu.Lock()
 		delete(s.ports, a.port.Key)
 		s.mu.Unlock()

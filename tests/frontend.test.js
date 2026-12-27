@@ -10974,6 +10974,8 @@ async function firstBoardGuide({devices = [], launch = '', assigned = [], histor
 test('quick start watches actual UARTs without waiting for a rack or issuing board input', async () => {
   const {h, dialog, poll, buttons, consoles, access, fleet} = await firstBoardGuide();
   assert.match(dialog.textContent, /先看串口日志.*未检测到日志串口/);
+  assert.ok(dialog.textContent.includes('macOS 上检查 /dev/cu.*'));
+  assert.ok(dialog.textContent.includes('macOS 解压目录中的终端./decklab demo --port 0'));
   assert.match(dialog.textContent, /还没接板.*decklab-demo --port 0.*\\decklab\.exe demo --port 0.*demo-k[13]/);
   assert.equal(consoles().length, 0);
   access.resolve({https_center_managed:false, setup_https_state:'disabled'});
@@ -11065,6 +11067,29 @@ test('setup opens USB-only flashing without a UART and ignores stale callbacks',
   await drain();
   assert.equal(h.flashCalls.length, 1);
   assert.equal(h.terminals.length, 0);
+});
+
+test('a serial-only workstation removes flash shortcuts and ignores stale buttons without losing the UART', async () => {
+  const {h, dialog, poll, consoles, buttons} = await firstBoardGuide({flashCapture:true});
+  const guide = buttons('仅接 USB 刷机')[0], directory = h.get('b-usb-direct-flash');
+  h.document.visibilityState = 'visible';
+  h.intervals.find(item => item.delay === 20000).fn();
+  h.take('/api/access').resolve({board_recovery_authorized:true, flashing_enabled:false});
+  await drain();
+  assert.equal(buttons('仅接 USB 刷机').length, 0);
+  assert.equal(h.get('directory-flash-actions').textContent, '');
+  assert.equal(h.get('board-flash-actions').textContent, '');
+  guide.click();
+  directory.click();
+  await drain();
+  assert.equal(h.flashImports.length, 0);
+  assert.ok(dialog.open);
+  await poll([{key:'uart',dev:'/dev/cu.usbserial-1',alive:true,connection_id:'live',state:'pending'}]);
+  assert.equal(buttons('仅接 USB 刷机').length, 0);
+  assert.match(dialog.textContent, /cu\.usbserial-1/);
+  consoles()[0].click();
+  await drain();
+  assert.ok(h.take('/api/session').url.includes('key=uart'));
 });
 
 test('losing owner access removes the first-board list and revokes its callbacks', async () => {

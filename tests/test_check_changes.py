@@ -8,6 +8,18 @@ from tools import check_changes as checks
 
 
 class FocusedChecks(unittest.TestCase):
+    def test_macos_usb_fixture_rebuilds_and_uses_the_packaging_tests(self):
+        commands, other = checks.plan(checks.ROOT, {
+            'native/macusb/testdata/libusb.c', 'tools/macos_flash.py',
+            'tools/check_macos_usb.py', 'packaging/flash-components/macos/manifest.json',
+        })
+        self.assertEqual(other, [])
+        self.assertEqual([c for c in commands if c[0] == 'go'], [
+            ('go', '-C', 'native/macusb', 'test', '-p=1', '-count=1', '.')])
+        self.assertIn('test_macos.py', [c[-1] for c in commands])
+        commands, _ = checks.plan(checks.ROOT, {'native/macusb/go.mod'})
+        self.assertEqual(commands, [('go', '-C', 'native/macusb', 'test', '-p=1', '-count=1', './...')])
+
     def test_flash_component_changes_cover_commands_loaders_and_distribution(self):
         root = Path(__file__).resolve().parents[1]
         for changed in ('tests/fixtures/deckmedia_mock.c', 'tools/build_ram_loaders.py',

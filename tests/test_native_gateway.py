@@ -48,12 +48,13 @@ class GatewayPackageTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Static gcc-runtime'):
                 ubuntu_visual_inputs()
 
-    def test_key_setup_program_is_a_gateway_input(self):
-        name = 'internal/stationcore/ssh_key_edit.sh'
-        program = SOURCE / name
-        self.assertIn(program, gateway_sources())
+    def test_embedded_station_resources_are_gateway_inputs(self):
+        sources = set(gateway_sources())
         files = gateway_source_inputs(station_registry=True)['files']
-        self.assertEqual(files['native/mcp-gateway/' + name], sha256(program))
+        for name in ('internal/stationcore/ssh_key_edit.sh', 'internal/stationweb/login.html'):
+            with self.subTest(resource=name):
+                self.assertIn(SOURCE / name, sources)
+                self.assertEqual(files['native/mcp-gateway/' + name], sha256(SOURCE / name))
 
     def test_collector_build_receipt_uses_selected_modules_and_ignores_web_checksums(self):
         with tempfile.TemporaryDirectory() as work, patch('tools.build_native_gateway.SOURCE', Path(work)):

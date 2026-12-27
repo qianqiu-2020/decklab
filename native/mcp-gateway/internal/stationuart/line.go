@@ -20,7 +20,7 @@ func Discover(directory string, preferred []string) ([]Port, error) {
 	if runtime.GOOS == "windows" {
 		return windowsEnumerate()
 	}
-	return linuxSnapshot(directory, preferred)
+	return localSnapshot(directory, preferred)
 }
 
 func Attached(directory string, port Port) bool {
@@ -35,7 +35,7 @@ func Attached(directory string, port Port) bool {
 		}
 		return false
 	}
-	ok, e := linuxMatch(directory, port.Key, port.Identity)
+	ok, e := localMatch(directory, port.Key, port.Identity)
 	return e == nil && ok
 }
 
@@ -82,7 +82,7 @@ func (l *Line) Read(p []byte, stop <-chan struct{}) (int, bool, error) {
 
 func (l *Line) Write(ctx context.Context, p []byte, guards WriteGuards) (int, error) {
 	if l.com == nil {
-		return WriteGuarded(ctx, l.request.Path, l.request.Identity, p, guards)
+		return l.capture.write(ctx, l.request, p, guards)
 	}
 	if guards.BeforeOpen == nil || guards.BeforeWrite == nil {
 		return 0, ErrWriteGuardsRequired

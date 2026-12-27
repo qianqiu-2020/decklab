@@ -15,7 +15,7 @@ HTTP 默认端口为 8898，HTTPS 默认端口为 8443。两者使用同一监�
 ## Web settings, export and import
 
 Forgot the workstation administrator password? Follow the local reset instructions for
-[Ubuntu](../operations/install-linux.md#忘记管理员密码) or [Windows](../operations/install-windows.md#忘记管理员密码).
+[Ubuntu](../operations/install-linux.md#忘记管理员密码), [Windows](../operations/install-windows.md#忘记管理员密码) or the [macOS preview](../operations/install-macos.md#选择并启动).
 The HTTP and HTTPS listeners use the same administrator password.
 
 Open **系统配置 / System settings** using the primary Web credential. Choose
@@ -123,14 +123,14 @@ archive scanner. It is not a persistent station setting.
 
 | Variable | Default / behavior |
 | --- | --- |
-| `DECKLAB_BASE` | Windows entry point uses adjacent `data/`; installed Ubuntu uses `/data/decklab-data` |
+| `DECKLAB_BASE` | The macOS preview uses `~/Library/Application Support/DeckLab`, Windows uses adjacent `data/` and installed Ubuntu uses `/data/decklab-data`. |
 | `DECKLAB_STATIC` | Browser assets. Ubuntu uses `/usr/lib/decklab` and Windows uses `_internal` under the installation directory. Normally leave unchanged. |
 | `DECKLAB_TERMINAL_GO_WORKER` | Empty uses the installed package’s default parser. Set an absolute path to a reviewed Go terminal worker before starting the collector to override it. See [terminal worker build and verification](../development/complete-build.md#原生-go-终端解析器). |
 | `DECKLAB_PORT` | 8898; launch arguments apply until overridden by saved Web settings |
 | `DECKLAB_BIND` | Web default `127.0.0.1`; Ubuntu and Windows LAN installations select `0.0.0.0` |
-| `DECKLAB_SOCKET` | Linux default `<base>/decklab.sock`; Ubuntu `/run/decklab/collector.sock`; ignored by Windows loopback collector |
+| `DECKLAB_SOCKET` | Linux and macOS default to `<base>/decklab.sock`. Ubuntu uses `/run/decklab/collector.sock`. Windows uses a loopback connection. |
 | `DECKLAB_HANDOFF` | `<base>/collector-handoff.json`; short-lived same-host connection handoff |
-| `DECKLAB_BY_PATH` | Linux `/dev/serial/by-path`. Native Windows discovery uses SetupAPI. The settings page shows `Windows COM`. |
+| `DECKLAB_BY_PATH` | Linux `/dev/serial/by-path`. The macOS preview filters USB callout nodes in `/dev` or follows selected serial links in a custom directory. Native Windows discovery uses SetupAPI. The settings page shows `Windows COM`. |
 | `DECKLAB_NATIVE_ADB_COMMAND` | The collector uses the native worker for durable commands and file steps when both the worker and the selected ADB shell v2 transport support them. Set to `0` to select the ADB client. Set to `1` to require a compatible worker for durable commands. File steps and legacy shells can use the ADB client. The collector records the engine in the durable command receipt. |
 | `DECKLAB_RESCUE_BIN` | Ubuntu defaults to `/usr/libexec/decklab/rescue.sh`. The older source default is `/usr/local/sbin/decklab-rescue.sh`. A custom executable requires an absolute path authorized in the service launch environment and matching privilege rules. The executable and parent directories must be root-owned, without symlinks or group/other write permission. Windows has no Linux recovery helper. |
 | `DECKLAB_AUTH_TOKEN` | Primary Web credential. Installed stations without a configured administrator password require first-run setup on the local machine. Browser sign-in and API authentication remain required after setup. |
@@ -159,6 +159,7 @@ archive scanner. It is not a persistent station setting.
 Set launch variables before starting the service. Saved Web settings take
 precedence for editable fields. On Ubuntu, restart `decklab.service` for
 listener or MCP changes and `decklab-collector.service` for hardware changes.
+On macOS, stop the foreground station with Control-C and relaunch `./decklab start`.
 On Windows, restart DeckLab after changing the launch environment. The
 launcher manages separate Web, collector and agent processes. See
 [installation](../operations/install-linux.md) and
@@ -178,7 +179,7 @@ source setup, see the [MCP guide](../modules/mcp.md#启动故障与日志).
 | Variable | Default | Values / purpose |
 | --- | --- | --- |
 | `DECKLAB_BAUD` | 115200 | Integer 50–4000000; host adapter must support it |
-| `DECKLAB_SERIAL_EXCLUDE_PORTS` | empty | Comma-separated exact names for ports the collector must skip, e.g. `COM1,COM8` or `/dev/ttyUSB0`. Full `/dev/serial/by-path/` paths are supported. Restart the collector to apply. |
+| `DECKLAB_SERIAL_EXCLUDE_PORTS` | empty | Comma-separated exact names for ports the collector must skip, e.g. `COM1,COM8`, `/dev/ttyUSB0` or `/dev/cu.usbserial-1`. Full `/dev/serial/by-path/` paths are supported. Restart the collector to apply. |
 | `DECKLAB_DATA_BITS` | 8 | 5, 6, 7, 8 |
 | `DECKLAB_PARITY` | N | N, E, O |
 | `DECKLAB_STOP_BITS` | 1 | 1, 2 |
@@ -463,7 +464,9 @@ administrator bindings below.
 with an administrator-owned absolute path. Without an override, installed Linux
 packages use `/usr/libexec/decklab/decklab-flash`; source deployments can
 place `decklab-flash` (or `decklab-flash.exe`) in the application source directory.
-Other layouts can select the path explicitly. The browser
+The macOS USB preview uses `flash/decklab-flash` and its sibling
+`libusb-1.0.dylib` in the extracted directory. Other layouts can select
+the path explicitly. The browser
 cannot supply this path. A missing executor is reported as unavailable.
 
 `DECKLAB_FLASH` selects the optional administrator-owned JSON configuration for

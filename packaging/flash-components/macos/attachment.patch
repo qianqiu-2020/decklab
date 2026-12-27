@@ -1,0 +1,53 @@
+--- a/internal/flashplan/auto_prepare.go
++++ b/internal/flashplan/auto_prepare.go
+@@ -184,0 +185,9 @@
++// An address may be reused between scans. Where the host supplies an
++// attachment ID, require a change of that ID, including across a short gap.
++func sameAttachment(address int, instance string, previous DeviceSelector) bool {
++	if previous.Instance != "" {
++		return instance == "" || instance == previous.Instance
++	}
++	return address == previous.USBAddress
++}
++
+@@ -219,0 +229 @@
++			selector.Instance = device.Instance
+@@ -224 +234 @@
+-			if selector.USBAddress == previous.USBAddress && !disconnected {
++			if sameAttachment(selector.USBAddress, selector.Instance, previous) && (!disconnected || previous.Instance != "") {
+--- a/internal/flashplan/discovery.go
++++ b/internal/flashplan/discovery.go
+@@ -162,0 +163 @@
++		selector.Instance = info.Instance
+@@ -218,0 +220 @@
++		actual.Instance == expected.Instance &&
+--- a/internal/flashplan/engine.go
++++ b/internal/flashplan/engine.go
+@@ -213,0 +214,3 @@
++	if selected.Instance != selector.Instance {
++		return nil, fmt.Errorf("selected USB attachment changed")
++	}
+@@ -220,0 +224,3 @@
++	if mac, ok := backend.(interface{ SetExpectedInstance(string) }); ok {
++		mac.SetExpectedInstance(selector.Instance)
++	}
+@@ -265,2 +271,2 @@
+-	for _, component := range selector.PortPath {
+-		if component < 1 || component > 255 {
++	for hop, component := range selector.PortPath {
++		if component < 1 || component > 255 && !(hop == 0 && component == 256 && selector.Instance != "") {
+--- a/internal/flashplan/sequence.go
++++ b/internal/flashplan/sequence.go
+@@ -173 +173 @@
+-				candidate.USBAddress == previous.USBAddress || candidate.VendorID != previous.VendorID || candidate.ProductID != wait.Product {
++				sameAttachment(candidate.USBAddress, candidate.Instance, previous) || candidate.VendorID != previous.VendorID || candidate.ProductID != wait.Product {
+@@ -177,0 +178 @@
++			selector.Instance = candidate.Instance
+--- a/internal/flashplan/types.go
++++ b/internal/flashplan/types.go
+@@ -5,0 +6 @@
++	Instance   string `json:"usb_instance,omitempty"`
+--- a/internal/transport/usb_iface.go
++++ b/internal/transport/usb_iface.go
+@@ -39,0 +40 @@
++	Instance   string `json:"usb_instance,omitempty"`

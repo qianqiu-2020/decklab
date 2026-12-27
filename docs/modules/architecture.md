@@ -28,6 +28,7 @@ flowchart LR
 | --- | --- |
 | Ubuntu 单机 | `/usr/bin` 下的命令调用 `/usr/lib/decklab/decklab-mcp-gateway`。默认由 `decklab.service` 运行 Web，`decklab-collector.service` 采集和执行任务，`decklab-agent-runner.service` 执行助手步骤和图形用例。服务之间使用本机套接字。 |
 | Windows 单机 | `Start-decklab.cmd` 启动安装目录中的 `decklab.exe`。默认由主程序管理 Web、硬件后端和 Agent 子进程，通过受认证的回环连接通信。 |
+| macOS 预览版 | `decklab start` 在当前用户的同一前台进程中运行采集、Agent 和 Web 服务。服务仍用私有 Unix 套接字通信，Web 和采集可以单独重启。 |
 
 硬件后端先取得工位锁，再打开 `registry.sqlite3`，在进程内核对板卡身份、管理占用和恢复任务。升级沿用现有数据目录。1.19.185 的 Python 服务与独立注册库进程属于旧版路径。回退要停用当前服务并安装对应版本，不能靠切换 `DECKLAB_REGISTRY_OWNER` 更换原生服务。[数据库升级和备份](../operations/storage-upgrades.md)
 

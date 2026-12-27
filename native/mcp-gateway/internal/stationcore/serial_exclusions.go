@@ -73,7 +73,7 @@ func (s *Station) hideSerialUSB(buses []object, ports map[string]string) {
 	hidden := map[string]bool{}
 	for name, path := range ports {
 		if hide, known := hidden[path]; path != "" && (!known || hide) {
-			hidden[path] = s.serialHidden(name)
+			hidden[path] = s.serialHidden(name) || strings.HasPrefix(name, "/dev/cu.") && s.controlPortExcluded(name)
 		}
 	}
 	var filter func(object) bool
@@ -84,7 +84,7 @@ func (s *Station) hideSerialUSB(buses []object, ports map[string]string) {
 			return false
 		}
 		bindings, _ := node["bindings"].([]object)
-		return hidden[text(node, "path")] && len(bindings) == 0 && node["hub_ports"] == 0
+		return hidden[text(node, "path")] && len(bindings) == 0 && node["hub_ports"] == 0 && node["hub"] != true
 	}
 	for _, bus := range buses {
 		filter(bus)
