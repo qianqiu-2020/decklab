@@ -2,13 +2,17 @@ package stationupdate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationrelease"
+	"decklab/mcp-gateway/internal/stationsettings"
 	"golang.org/x/sys/unix"
 )
 
@@ -19,8 +23,26 @@ func (s *Service) installWindows(context.Context, request, packages, func() erro
 }
 
 func (s *Service) available() bool {
+	if s.MacSubmit != nil {
+		// The Web child has no activeMac. An inherited control connection
+		// alone says nothing about Agent readiness during a restart.
+		home, err := os.UserHomeDir()
+		if err != nil || s.macParent == nil {
+			return false
+		}
+		m := macPaths(home, s.Base)
+		if m.root != s.Root {
+			return false
+		}
+		state, err := m.load()
+		if err != nil || state.Current.Version != s.Version || state.Pending.Hash != "" || state.Starting {
+			return false
+		}
+		live, err := m.live(state.Current.Hash)
+		return err == nil && live["agent_pid"] != nil && live["pid"] == json.Number(strconv.Itoa(s.macParent()))
+	}
 	rt := activeMac.Load()
-	return rt != nil && rt.root == s.Root && rt.base == s.Base && rt.ctx.Err() == nil
+	return rt != nil && rt.ready.Load() && rt.root == s.Root && rt.base == s.Base && rt.ctx.Err() == nil
 }
 
 func (m *macStation) lock() (*stationowner.Lock, error) {
@@ -32,8 +54,14 @@ func (m *macStation) lock() (*stationowner.Lock, error) {
 }
 
 func (s *Service) submit(ctx context.Context, req request) error {
+	if req.kind != "" || ctx.Err() != nil {
+		return errUnavailable
+	}
+	if s.MacSubmit != nil {
+		return s.MacSubmit(ctx, req.version, req.prepare)
+	}
 	rt := activeMac.Load()
-	if rt == nil || req.kind != "" {
+	if rt == nil {
 		return errUnavailable
 	}
 	rt.mu.Lock()
@@ -115,6 +143,11 @@ func (m *macStation) download(ctx context.Context, svc *Service, state macState,
 }
 
 func (m *macStation) fresh(next macBundle) error {
+	// Check the preview's settings under both station locks, before
+	// registering a login item that could otherwise fail on every start.
+	if err := stationsettings.CheckMacInstallPaths(m.base); err != nil {
+		return fmt.Errorf("未安装后台工位。%w。要沿用原数据，请在原解压目录按原命令前台启动", err)
+	}
 	if err := unix.RenamexNp(next.dir, m.root, unix.RENAME_EXCL); err != nil {
 		return err
 	}
@@ -152,7 +185,11 @@ func (m *macStation) apply(ctx context.Context, state macState, next macBundle, 
 	keep := false
 	var err error
 	if state.Current.Hash == "" {
-		if self != nil || m.loaded(ctx) {
+		loaded, checkErr := m.loaded(ctx)
+		if checkErr != nil {
+			return false, "", checkErr
+		}
+		if self != nil || loaded {
 			return false, "", errMacConflict
 		}
 		err = m.offline(func() error { return m.fresh(next) })
@@ -170,15 +207,19 @@ func (m *macStation) apply(ctx context.Context, state macState, next macBundle, 
 		}
 		svc := New(m.root, m.base, current.version)
 		req := request{version: next.version}
-		if err = svc.record(req, "installing", nil); err != nil {
-			return false, "", err
-		}
+		// Publish "installing" only once the exclusive gate is ours.
+		// Otherwise a rejected update could interrupt an active Web turn.
 		err = m.cutover(ctx, state, self, func() error {
+			return svc.record(req, "installing", nil)
+		}, func() error {
 			var e error
 			keep, e = m.swap(state, next)
 			return e
 		})
-		if err != nil && !errors.Is(err, ErrUnconfirmed) {
+		// A failed preflight, including an unconfirmed stop, never
+		// performed the swap. Don't leave the Agent blocked by a stale
+		// "installing" receipt after the supervisor restores the worker.
+		if err != nil {
 			err = errors.Join(err, svc.record(req, "failed", err))
 		}
 	}
@@ -194,7 +235,8 @@ func (m *macStation) apply(ctx context.Context, state macState, next macBundle, 
 		state.Pending = next.ref()
 		recovery := m.inactive(func() error {
 			disk, e := m.load()
-			if e != nil || disk != state || m.loaded(ctx) || ctx.Err() != nil {
+			loaded, checkErr := m.loaded(ctx)
+			if e != nil || disk != state || checkErr != nil || loaded || ctx.Err() != nil {
 				return ErrUnconfirmed
 			}
 			return m.restore(disk)

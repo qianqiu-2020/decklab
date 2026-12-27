@@ -168,14 +168,19 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     const working = running();
     const {available, board_commands, terminal_observe} = model.runtime;
     const target = available ? approval(board) : null;
+    const needsBoard = Boolean(available && model.runtime.can_configure === false && !target);
     const port = Boolean(target && board?.management_mode === 'port' && board.alive && !board.serial);
-    const desktop = Boolean(target && board?.serial && board.management_mode !== 'port');
+    const identified = Boolean(target && board?.serial && board.management_mode !== 'port');
+    const desktop = identified && model.runtime.desktop_available !== false;
+    // Older workers distinguish maintainers by hiding model configuration.
+    const cases = desktop && model.runtime.can_configure !== false && model.runtime.visual_cases !== false;
     return {
       board, chat, readonly, hidden,
-      access:{version:composerVersion, target, desktop, port, terminal:desktop && terminal_observe === true,
-        commands:port ? model.runtime.port_commands === true : desktop && board_commands === true, caseTools:desktop && model.runtime.case_tools === true},
-      disabled:readonly || wrongBoard, unavailable:hidden || loading || working || !available || wrongBoard,
-      note:wrongBoard ? '切到原设备继续，或新建会话' : working ? '设备助手正在处理' : '',
+      access:{version:composerVersion, target, identified, desktop, cases, port, terminal:identified && terminal_observe === true,
+        commands:port ? model.runtime.port_commands === true : identified && board_commands === true,
+        caseTools:identified && model.runtime.case_tools === true},
+      disabled:readonly || wrongBoard, unavailable:hidden || loading || working || !available || wrongBoard || needsBoard,
+      note:wrongBoard ? '切到原设备继续，或新建会话' : working ? '设备助手正在处理' : needsBoard ? '请先选择可维护的在线设备' : '',
     };
   }
 
@@ -597,7 +602,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     const granted = Boolean(current.target) && current.target === access.target && current.version === access.version;
     if (permissions.caseTools && !(granted && current.caseTools)) return false;
     const direct = granted && !permissions.caseTools;
-    const allowCases = direct && current.desktop && permissions.cases;
+    const allowCases = direct && current.cases && permissions.cases;
     const mode = direct && current.desktop ? permissions.desktop : 'none';
     const id = active || identity(), request = identity();
     active = id; remember(id); ++composerVersion;

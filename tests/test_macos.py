@@ -14,7 +14,7 @@ from zipfile import ZipFile
 from tools import build_macos, build_native_gateway, build_terminal_worker, bundle_manifest
 from tools.check_macos_binaries import check_commands
 from tools import macos_cases, macos_flash, macos_install, prepare_pgzip
-from tools.release_inputs import fleet_defaults, updates
+from tools.release_inputs import fleet_defaults, station_defaults, updates
 
 
 class MacPackageTests(unittest.TestCase):
@@ -95,7 +95,7 @@ class MacPackageTests(unittest.TestCase):
         options = dict(platform='darwin-arm64', output='unused', terminal_worker='terminal')
         complete = dict(complete=True, flash_components='flash', desktop_worker='desktop', case_components='runner')
         for profile in ({}, dict(flash_components='flash'), complete):
-            for field in ('fleet_center_url', 'fleet_center_ca', 'nexus_update_base', 'nexus_update_ca'):
+            for field in ('fleet_center_url', 'fleet_center_ca', 'nexus_update_base', 'nexus_update_ca', 'station_defaults'):
                 with self.subTest(profile=profile, field=field), self.assertRaisesRegex(ValueError, '--internal'):
                     build_macos.build(**options, **profile, **{field: 'unused'})
         for bad in (dict(fleet_center_url='https://center.example.test/path'), dict(fleet_center_ca='missing'),
@@ -134,6 +134,28 @@ class MacPackageTests(unittest.TestCase):
             for files in (set(build_macos.EXECUTABLES), public):
                 with self.subTest(unexpected=item), self.assertRaisesRegex(ValueError, 'release settings'):
                     build_macos.executables(dict.fromkeys(files | {item}))
+        for item in (station_defaults.FILENAME.upper(), 'static/' + station_defaults.FILENAME):
+            with self.subTest(unexpected=item), self.assertRaisesRegex(ValueError, 'release settings'):
+                build_macos.executables(dict.fromkeys(team | {item}))
+
+    def test_internal_defaults_only_come_from_explicit_validated_input(self):
+        opts = dict(complete=True, internal=True, nexus_update_base=None, nexus_update_ca=None,
+                    fleet_center_url=None, fleet_center_ca=None)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                station_defaults.TITANX_URL: 'https://unused.example.test',
+                station_defaults.TITANX_BROKER: 'ssl://unused.example.test:8883'}):
+            root = Path(tmp)
+            destination = root / station_defaults.FILENAME
+            build_macos.stage_release(root, **opts)
+            self.assertFalse(destination.exists())
+            source = root / 'input.json'
+            for values in ({'DECKLAB_BIND': '127.0.0.1'},
+                           {station_defaults.MODEL_URL: 'https://example.test/?key=example'},
+                           {station_defaults.TITANX_BROKER: 'ssl://user@example.test:8883'}):
+                source.write_text(json.dumps(values))
+                with self.subTest(field=list(values)), self.assertRaises(ValueError):
+                    build_macos.stage_release(root, station_defaults=source, **opts)
+                self.assertFalse(destination.exists())
 
     @unittest.skipUnless(os.name == 'posix' and shutil.which('openssl'), 'Unix modes and a temporary CA required')
     def test_mac_packaged_defaults_and_manifest(self):
@@ -145,6 +167,12 @@ class MacPackageTests(unittest.TestCase):
                            check=True, capture_output=True)
             center = 'https://center.example.test'
             mirror = 'https://mirror.example.test/repository/releases/workstation'
+            defaults = {station_defaults.MODEL_URL: 'https://model.example.test/v1',
+                        station_defaults.IMAGE_BROWSE: 'https://images.example.test/',
+                        station_defaults.TITANX_URL: 'https://cases.example.test',
+                        station_defaults.TITANX_BROKER: 'ssl://broker.example.test:8883'}
+            source = tmp / 'defaults.json'
+            source.write_text(json.dumps(defaults))
             for internal, url, nexus in [(False, None, None), (True, None, None), (True, center, None),
                                          (True, None, mirror), (True, center, mirror)]:
                 with self.subTest(internal=internal, url=url, nexus=nexus), tempfile.TemporaryDirectory() as stage:
@@ -162,7 +190,8 @@ class MacPackageTests(unittest.TestCase):
                     (root / 'installation.json').write_text(json.dumps(metadata))
                     build_macos.stage_release(root, complete=True, internal=internal, fleet_center_url=url,
                                               fleet_center_ca=ca if url else None, nexus_update_base=nexus,
-                                              nexus_update_ca=ca if nexus else None)
+                                              nexus_update_ca=ca if nexus else None,
+                                              station_defaults=source if internal else None)
                     archive = build_macos.package(root, tmp / 'out.zip')
                     with ZipFile(archive) as z:
                         files = json.loads(z.read('DeckLab/' + bundle_manifest.NAME))['files']
@@ -170,11 +199,20 @@ class MacPackageTests(unittest.TestCase):
                         self.assertEqual(fleet_defaults.CONFIG_FILE in files, bool(url))
                         self.assertEqual(updates.UPDATE_CHANNEL in files, bool(nexus))
                         self.assertEqual(updates.NEXUS_CA_FILE in files, bool(nexus))
+                        self.assertEqual(station_defaults.FILENAME in files, internal)
+                        if internal:
+                            self.assertEqual(json.loads(z.read('DeckLab/' + station_defaults.FILENAME)), defaults)
                         self.assertNotIn('key.pem', files)
                     self.assertEqual(fleet_defaults.deployment_center(root, {}),
                                      (url, ca.read_text()) if url else ('', None))
                     if nexus:
                         self.assertEqual(updates.packaged_update_channel(root), {'nexus_base': nexus, 'nexus_ca': True})
+                    if internal:
+                        target = root / station_defaults.FILENAME
+                        target.write_text('{"DECKLAB_TITANX_API_URL":"invalid"}')
+                        with self.assertRaisesRegex(ValueError, 'TitanX'):
+                            build_macos.package(root, archive)
+                        target.write_text(json.dumps(defaults))
                     metadata['titanx_worker'] = not internal
                     (root / 'installation.json').write_text(json.dumps(metadata))
                     with self.assertRaisesRegex(ValueError, 'edition'):

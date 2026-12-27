@@ -5,6 +5,7 @@ package stationweb
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/json"
@@ -188,7 +189,11 @@ func ServeAgent(ctx context.Context, o AgentOptions, cfg Config, ready func()) e
 	// Its original worker must still record the result. Worker shutdown and
 	// the turn's own deadline remain authoritative.
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		server.agentPrivate(w, r.WithContext(ctx))
+		// Only the restart hold belongs to the lifetime of its socket.
+		if r.URL.Path != agentHoldPath {
+			r = r.WithContext(ctx)
+		}
+		server.agentPrivate(w, r)
 	})
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, MaxHeaderBytes: 65536, IdleTimeout: 15 * time.Second, ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
 	done := make(chan struct{})
@@ -267,27 +272,117 @@ func (s *Server) agentCurrent(ctx context.Context, r *http.Request, p principal)
 	return p.owner
 }
 
-// LocalAgent links an in-process Agent to the Web configuration lifecycle.
-// Its server is published once, before the supervisor starts Web. The hold
-// spans the collector restart and prevents a new turn entering in the gap.
+// LocalAgent links the local Agent to the Web configuration lifecycle.
+// The zero value is shared in-process. A separate Web process holds its
+// worker over the same private Unix transport used for turns.
 type LocalAgent struct {
 	server *Server
 	held   atomic.Bool
+	peer   *agentPeer
+}
+
+type agentPeer struct {
+	socket string
+	// Only the settings activation that acquired held may release it.
+	close func()
+}
+
+// NewPeerAgent requires an acknowledgement on the configured Unix socket.
+// An empty or mismatched socket must not select the in-process branch.
+func NewPeerAgent(socket string) *LocalAgent {
+	return &LocalAgent{peer: &agentPeer{socket: socket}}
 }
 
 func (a *LocalAgent) Restarting() bool { return a != nil && a.held.Load() }
 func (a *LocalAgent) hold(web *Server) bool {
 	// Case authoring turns run on Web even with a private Agent.
+	if a.peer != nil {
+		if !a.holdIdle(web) {
+			return false
+		}
+		// Admission is closed locally. Never wait on I/O with the lock.
+		if !a.peer.hold(web.cfg.Agent) {
+			a.release()
+			return false
+		}
+		return true
+	}
 	if !web.agentRequests.TryLock() {
 		return false
 	}
 	defer web.agentRequests.Unlock()
-	s := a.server
+	return web.agentIdleLocked() && a.holdIdle(a.server)
+}
+func (a *LocalAgent) holdIdle(s *Server) bool {
 	if s == nil || !s.agentRequests.TryLock() {
 		return false
 	}
 	defer s.agentRequests.Unlock()
-	return web.agentIdleLocked() && s.agentIdleLocked() && a.held.CompareAndSwap(false, true)
+	return s.agentIdleLocked() && a.held.CompareAndSwap(false, true)
+}
+func (a *LocalAgent) release() {
+	if p := a.peer; p != nil && p.close != nil {
+		p.close()
+		p.close = nil
+	}
+	a.held.Store(false)
+}
+
+const agentHoldPath = "/internal/agent-restart-hold"
+const agentHoldHeader = "X-DeckLab-Agent-Hold"
+
+// A health check alone would leave a race before the collector restart.
+// Bound only the handshake. On success the open response holds admission
+// until activation fails or Web exits, independent of the browser request.
+func (p *agentPeer) hold(o AgentOptions) bool {
+	if o.worker || o.link == nil || o.URL != "" || !filepath.IsAbs(p.socket) || o.Socket != p.socket {
+		return false
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.link.origin+agentHoldPath, nil)
+	if err != nil {
+		cancel()
+		return false
+	}
+	nonce := rand.Text()
+	req.Header.Set(runnerOwner, "1")
+	req.Header.Set(agentHoldHeader, nonce)
+	timer := time.AfterFunc(2*time.Second, cancel)
+	res, err := o.link.transport.RoundTrip(req)
+	if !timer.Stop() || err != nil || res == nil || res.Body == nil || res.StatusCode != 200 || res.ContentLength != -1 ||
+		len(res.Header.Values(agentHoldHeader)) != 1 || res.Header.Get(agentHoldHeader) != "held:"+nonce {
+		cancel()
+		if res != nil && res.Body != nil {
+			res.Body.Close()
+		}
+		return false
+	}
+	p.close = func() {
+		cancel()
+		res.Body.Close()
+	}
+	return true
+}
+
+func (s *Server) serveAgentHold(w http.ResponseWriter, r *http.Request) {
+	a := s.cfg.LocalAgent
+	nonce := r.Header.Get(agentHoldHeader)
+	if a == nil || a.peer != nil || a.server != s || s.cfg.Agent.Socket == "" || s.cfg.Agent.URL != "" ||
+		r.Method != http.MethodPost || r.ContentLength != 0 || r.URL.RawQuery != "" ||
+		r.Header.Get(runnerOwner) != "1" || !s.agentPrincipal(r.Context(), r).owner ||
+		len(r.Header.Values(agentHoldHeader)) != 1 || nonce == "" || len(nonce) > 64 {
+		failure(w, 403, "执行服务认证失败", "")
+		return
+	}
+	if !a.holdIdle(s) {
+		failure(w, 423, "设备助手或图形用例仍在运行", "")
+		return
+	}
+	defer a.release()
+	w.Header().Set(agentHoldHeader, "held:"+nonce)
+	if http.NewResponseController(w).Flush() == nil {
+		<-r.Context().Done()
+	}
 }
 
 func (s *Server) agentIdle() bool {
@@ -324,6 +419,10 @@ func (s *Server) agentPrivate(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "GET" && r.URL.Path == "/healthz" {
 		reply(w, 200, object{"ok": true, "role": "agent", "pid": os.Getpid(), "idle": s.agentIdle()})
+		return
+	}
+	if r.URL.Path == agentHoldPath {
+		s.serveAgentHold(w, r)
 		return
 	}
 	s.agentRequests.RLock()

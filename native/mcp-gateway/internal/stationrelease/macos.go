@@ -25,16 +25,19 @@ func MacChannel(root, version string) (*Channel, bool, error) {
 		return errors.Is(err, os.ErrNotExist)
 	}
 	noUpdates := missing("update-channel.json") && missing("update-nexus-ca.pem")
+	stationDefaults := !missing("station-defaults.json")
+	noDefaults := !stationDefaults && missing("fleet-center.json")
 	_, declared := record["offline_updates"]
 	marker, err := readConfig(root, "release-edition.txt", 128)
-	if errors.Is(err, os.ErrNotExist) && !declared && noUpdates && missing("fleet-center.json") {
+	if errors.Is(err, os.ErrNotExist) && !declared && noUpdates && noDefaults {
 		// Original portable previews and local builds carried no defaults.
 		return nil, false, nil
 	}
 	team, known := record["titanx_worker"].(bool)
 	edition := strings.TrimSpace(string(marker))
 	if err != nil || !complete || !known || team && edition != "internal" ||
-		!team && (edition != "community" || !missing("fleet-center.json")) {
+		!team && (edition != "community" || !noDefaults) ||
+		stationDefaults && len(StationDefaults(root)) == 0 {
 		return nil, false, errChannel
 	}
 	if record["offline_updates"] == true && noUpdates {

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -61,6 +62,7 @@ func TestMacOnline(t *testing.T) {
 	if portable.Available() {
 		t.Fatal("portable installer available")
 	}
+	h.agentPID.Store(int64(os.Getpid() + 100))
 	h.commandOK(true, first, "install")
 	s := New(h.root, h.base, "")
 	if !s.Available() || portable.Available() {
@@ -94,8 +96,18 @@ func TestMacOnline(t *testing.T) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
+	// A managed Web child only relays the request. Its context may go
+	// away immediately after the supervisor accepts the operation.
+	web := New(h.root, h.base, "")
+	web.macParent = os.Getpid // The fixture runs both roles in this process.
+	web.MacSubmit = func(ctx context.Context, v string, prepare bool) error {
+		if prepare {
+			return s.Prepare(ctx, v)
+		}
+		return s.Request(ctx, "", v)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
-	if err := s.Prepare(ctx, version); err != nil {
+	if err := web.Prepare(ctx, version); err != nil {
 		cancel()
 		t.Fatal(err)
 	}
@@ -103,7 +115,7 @@ func TestMacOnline(t *testing.T) {
 	if got := child(s.Receipt(true), "update_install_status")["state"]; got != "preparing" {
 		t.Fatal("lost request", got)
 	}
-	if err := s.Request(t.Context(), "", version); !errors.Is(err, errBusy) {
+	if err := web.Request(t.Context(), "", version); !errors.Is(err, errBusy) {
 		t.Fatal("duplicate accepted", err)
 	}
 	close(release)
@@ -125,7 +137,37 @@ func TestMacOnline(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	h.commandOK(false, h.root, "update", "--prepare", version)
+	var output strings.Builder
+	prepareCtx, finish := context.WithTimeout(t.Context(), 6*time.Second)
+	defer finish()
+	addr, open, err := h.command(prepareCtx, h.root, []string{"update", "--prepare", version}, strings.NewReader(""), &output)
+	want := `"$HOME/Applications/DeckLab Station/decklab" update ` + version
+	if err != nil || addr != "" || open || !strings.HasSuffix(strings.TrimSpace(output.String()), "\n"+want) {
+		t.Fatalf("prepare update %q, open %v, instructions %q: %v", addr, open, output.String(), err)
+	}
+	// Concurrent Web turns must block both a CLI switch and an accepted
+	// background install before either can request a lease or stop Web.
+	left, err := web.HoldWebCaseTurn()
+	if err != nil || left == nil {
+		t.Fatal("first Web turn", err)
+	}
+	right, err := web.HoldWebCaseTurn()
+	if err != nil || right == nil || s.AgentBlocked() {
+		t.Fatal("second Web turn", err)
+	}
+	if _, err = h.call(second, "", "install"); !errors.Is(err, errBusy) {
+		t.Fatal("installed over Web turns", err)
+	}
+	left()
+	if err = web.Request(t.Context(), "", version); err != nil {
+		t.Fatal(err)
+	}
+	await("failed")
+	if h.leases.Load() != 0 || h.stops != 0 || s.AgentBlocked() {
+		t.Fatal("interrupted remaining turn", h.leases.Load(), h.stops)
+	}
+	h.expect("1.0.0", true)
+	right()
 	h.agentBusy.Store(true)
 	if err := s.Request(t.Context(), "", version); err != nil {
 		t.Fatal(err)
@@ -133,7 +175,28 @@ func TestMacOnline(t *testing.T) {
 	await("failed")
 	h.expect("1.0.0", true)
 	h.agentBusy.Store(false)
-	if err := s.Request(t.Context(), "", version); err != nil {
+	h.loseAgent.Store(true)
+	if err := web.Request(t.Context(), "", version); err != nil {
+		t.Fatal(err)
+	}
+	await("failed")
+	if s.Available() || web.Available() || s.AgentBlocked() || h.statusRow()["running"] != nil {
+		t.Fatal("worker loss must freeze updates without leaving a stale installation")
+	}
+	if err := web.Request(t.Context(), "", version); !errors.Is(err, ErrUnavailable) {
+		t.Fatal("accepted update without a worker", err)
+	}
+	offer := func(want bool) {
+		t.Helper()
+		info, err := web.Check(t.Context(), web.Available())
+		if err != nil || info["available"] != true || info["local_install"] != want || (info["local_prepare"] == true) != want {
+			t.Fatal("unexpected update controls", info, err)
+		}
+	}
+	offer(false)
+	MacAgentPID(int(h.agentPID.Add(1)))
+	offer(true)
+	if err := web.Request(t.Context(), "", version); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -145,7 +208,7 @@ func TestMacOnline(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("did not return after self-update", s.Receipt(true))
 	}
-	if s.Available() {
+	if s.Available() || web.Available() {
 		t.Fatal("old process can still install")
 	}
 	state := h.expect("1.0.0", false)

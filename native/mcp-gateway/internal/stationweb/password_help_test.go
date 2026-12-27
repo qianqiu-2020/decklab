@@ -63,8 +63,8 @@ func TestPasswordHelpIsInformationalOnAllPlatforms(t *testing.T) {
 		}
 		steps := []string{"sudo systemctl stop decklab.service", "sudo -u decklab decklab-admin reset-password --apply", "sudo systemctl start decklab.service"}
 		if platform == "darwin-managed" {
-			steps = []string{"$HOME/Applications/DeckLab Station", "./decklab service stop", "./decklab admin reset-password --apply", "./decklab service start"}
-			if strings.Contains(html, "Control-C") || strings.Contains(html, "systemctl") {
+			steps = []string{"$HOME/Applications/DeckLab Station", "./decklab service stop", `./decklab admin --base "$HOME/Library/Application Support/DeckLab" reset-password --apply`, "./decklab service start --open"}
+			if strings.Contains(html, "Control-C") || strings.Contains(html, "systemctl") || strings.Contains(html, "./decklab admin reset-password") {
 				t.Fatal("incorrect background station help")
 			}
 		} else if platform == "darwin" {

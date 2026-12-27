@@ -17,6 +17,14 @@ import (
 	"decklab/mcp-gateway/internal/stationowner"
 )
 
+// The portable test binary doubles as the launcher for its own two
+// subprocesses, including on Linux where the Darwin CLI isn't built.
+func init() {
+	if len(os.Args) == 3 && os.Args[1] == "station-child" {
+		os.Exit(macWorkerMain(os.Args[2]))
+	}
+}
+
 func macStationFixture(t *testing.T) (string, string) {
 	t.Helper()
 	// Avoid the host's settings and serial ports. Use short socket paths on Darwin.
@@ -64,7 +72,7 @@ func TestMacStationLifecycle(t *testing.T) {
 	defer cancel()
 	// A long path can exceed sun_path even with a short character count.
 	tooLong := filepath.Join(root, strings.Repeat("串", 30))
-	err := serveMacStation(ctx, root, tooLong, nil, false, func(string) { t.Error("unexpected readiness") })
+	err := serveMacStation(ctx, root, tooLong, nil, false, func(string, string) { t.Error("unexpected readiness") })
 	if err == nil || !strings.Contains(err.Error(), "103 字节") {
 		t.Fatal("long socket paths should fail before starting the station", err)
 	}
@@ -75,7 +83,7 @@ func TestMacStationLifecycle(t *testing.T) {
 	if err = os.Chmod(worker, 0600); err != nil {
 		t.Fatal(err)
 	}
-	err = serveMacStation(ctx, root, base, nil, false, func(string) { t.Error("unexpected readiness") })
+	err = serveMacStation(ctx, root, base, nil, false, func(string, string) { t.Error("unexpected readiness") })
 	if err == nil || !strings.Contains(err.Error(), "not executable") {
 		t.Fatal("expected a missing execute bit to prevent startup", err)
 	}
@@ -90,7 +98,7 @@ func TestMacStationLifecycle(t *testing.T) {
 				t.Fatal("stale socket", name, e)
 			}
 		}
-		for _, acquire := range []func(string) (*stationowner.Lock, error){stationowner.Acquire, stationowner.AcquireWeb} {
+		for _, acquire := range []func(string) (*stationowner.Lock, error){stationowner.Acquire, stationowner.AcquireWeb, stationowner.AcquireMac} {
 			lock, e := acquire(base)
 			if e != nil {
 				t.Fatal(e)
@@ -106,7 +114,7 @@ func TestMacStationLifecycle(t *testing.T) {
 	}
 	defer busy.Close()
 	port := strconv.Itoa(busy.Addr().(*net.TCPAddr).Port)
-	err = serveMacStation(ctx, root, base, []string{"--port", port}, false, func(string) {
+	err = serveMacStation(ctx, root, base, []string{"--port", port}, false, func(string, string) {
 		t.Error("unexpected readiness after failed bind")
 	})
 	if !errors.Is(err, syscall.EADDRINUSE) {
@@ -114,7 +122,7 @@ func TestMacStationLifecycle(t *testing.T) {
 	}
 	checkReleased()
 	var url string
-	err = serveMacStation(ctx, root, base, []string{"--port", "0"}, false, func(value string) {
+	err = serveMacStation(ctx, root, base, []string{"--port", "0"}, false, func(value, _ string) {
 		url = value
 		cancel()
 	})

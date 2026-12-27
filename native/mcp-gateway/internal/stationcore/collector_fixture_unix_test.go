@@ -46,13 +46,16 @@ type testPort struct {
 	port stationuart.Port
 }
 
-func (p testPort) feed(t *testing.T, data string) {
+func (p testPort) feed(t *testing.T, data string) (lastWrite time.Time) {
 	t.Helper()
 	// The PTY master is nonblocking. Even a successful write can accept
 	// only a prefix while the collector is processing an earlier chunk.
 	remaining := []byte(data)
 	deadline := time.Now().Add(3 * time.Second)
 	for len(remaining) != 0 {
+		// Mark the write that delivers the last byte. A peer may receive it
+		// and start its reply timer before this goroutine runs again.
+		lastWrite = time.Now()
 		n, err := unix.Write(p.fd, remaining)
 		if n > 0 {
 			remaining = remaining[n:]
@@ -69,6 +72,7 @@ func (p testPort) feed(t *testing.T, data string) {
 			}
 		}
 	}
+	return lastWrite
 }
 
 // Independent synthetic IORegistry entries for every PTY. Reopening the

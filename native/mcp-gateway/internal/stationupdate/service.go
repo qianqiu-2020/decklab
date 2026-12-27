@@ -4,6 +4,7 @@ package stationupdate
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -19,7 +20,6 @@ import (
 	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/stationdesktop"
-	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationrelease"
 	"decklab/mcp-gateway/internal/stationtitanx"
 	"decklab/mcp-gateway/internal/strictjson"
@@ -46,6 +46,9 @@ var (
 	errInput        = errors.New("无效的更新请求")
 	errInterrupted  = errors.New("更新过程意外中断")
 	ErrUnconfirmed  = errors.New("未收到更新回执，请先检查安装状态")
+	// Mac Web workers relay only these known outcomes from the supervisor.
+	ErrBusy        = errBusy
+	ErrUnavailable = errUnavailable
 )
 
 type Service struct {
@@ -62,6 +65,10 @@ type Service struct {
 	cache                                   string
 	gate                                    sync.Mutex
 	run                                     command
+	// MacSubmit forwards a complete package request over the managed Web
+	// child's inherited link. A lost acknowledgement must return ErrUnconfirmed.
+	MacSubmit func(ctx context.Context, version string, prepare bool) error
+	macParent func() int
 }
 
 func get(m object, key string) string   { v, _ := m[key].(string); return v }
@@ -181,6 +188,7 @@ func New(root, base, version string) *Service {
 		}
 	}
 	if platform == "darwin" {
+		s.macParent = os.Getppid
 		dir := filepath.Join(base, ".macos")
 		s.statusPath = filepath.Join(dir, "status.json")
 		s.cache = filepath.Join(dir, "cache")
@@ -280,6 +288,15 @@ func (s *Service) Needed(kind string) bool {
 }
 func (s *Service) Available() bool { return s != nil && s.setupErr == nil && s.available() }
 
+// HoldWebCaseTurn keeps managed macOS updates from stopping a case
+// assistant turn handled in Web, outside the private Agent's idle check.
+func (s *Service) HoldWebCaseTurn() (func(), error) {
+	if s == nil || s.Platform != "darwin" || s.MacSubmit == nil {
+		return nil, nil
+	}
+	return readMacCutover(filepath.Join(s.Base, ".macos", "cutover.lock"))
+}
+
 // AgentBlocked closes write admission while checking idleness. macOS can
 // also be stopped from the installed launcher without an update receipt.
 func (s *Service) AgentBlocked() bool {
@@ -287,13 +304,13 @@ func (s *Service) AgentBlocked() bool {
 		return false
 	}
 	if s.Platform == "darwin" {
-		path := filepath.Join(s.temporary, "cutover.lock")
+		path := filepath.Join(s.Base, ".macos", "cutover.lock")
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-			gate, err := stationowner.AcquireFile(path)
+			release, err := readMacCutover(path)
 			if err != nil {
 				return true
 			}
-			gate.Close()
+			release()
 		}
 	}
 	return child(s.Receipt(false), "update_install_status")["state"] == "installing"

@@ -19,7 +19,7 @@ from tools import build_native_gateway, build_terminal_worker, bundle_manifest, 
 from tools import build_desktop_worker, build_modbus_driver, macos_install, stage_platform_tools
 from tools import native_catalog, native_station_assets
 from tools.frontend_assets import prepare_frontend
-from tools.release_inputs import __version__, fleet_defaults, updates
+from tools.release_inputs import __version__, fleet_defaults, station_defaults as packaged_defaults, updates
 from tools.release_inputs.hermes_component import image_inputs
 from tools.release_inputs.request_json import load_object
 
@@ -33,7 +33,7 @@ FLASH_FILES = {macos_flash.PROGRAM, macos_flash.LIBRARY, 'flash-loaders/manifest
                'flash-third-party/PRIVATE-COMPONENT.txt', 'flash-third-party/libusb-COPYING.txt'}
 DESKTOP = 'desktop-worker/decklab-mcp-worker'
 PLATFORM_PROGRAMS = tuple('platform-tools/' + name for name in stage_platform_tools.INPUTS['darwin'][1])
-PRIVATE_DEFAULTS = {fleet_defaults.CONFIG_FILE, updates.UPDATE_CHANNEL, updates.NEXUS_CA_FILE}
+PRIVATE_DEFAULTS = {fleet_defaults.CONFIG_FILE, packaged_defaults.FILENAME, updates.UPDATE_CHANNEL, updates.NEXUS_CA_FILE}
 RELEASE_FILES = PRIVATE_DEFAULTS | {updates.EDITION_FILE}
 
 
@@ -81,10 +81,11 @@ def stage_complete(root, platform, desktop_worker, case_components, internal):
     return macos_cases.stage(case_components, root, internal=internal)
 
 
-def stage_release(root, *, complete, internal, nexus_update_base, nexus_update_ca, fleet_center_url, fleet_center_ca):
-    options = (fleet_center_url, fleet_center_ca, nexus_update_base, nexus_update_ca)
+def stage_release(root, *, complete, internal, nexus_update_base, nexus_update_ca, fleet_center_url, fleet_center_ca,
+                  station_defaults=None):
+    options = (fleet_center_url, fleet_center_ca, nexus_update_base, nexus_update_ca, station_defaults)
     if not (complete and internal) and any(x is not None for x in options):
-        raise ValueError('Resource center and update defaults require --complete --internal')
+        raise ValueError('Station, resource center and update defaults require --complete --internal')
     if not complete:
         return
     # A team workstation may be distributed entirely offline. Declare that
@@ -94,6 +95,8 @@ def stage_release(root, *, complete, internal, nexus_update_base, nexus_update_c
     else:
         (root / updates.EDITION_FILE).write_text('internal\n' if internal else 'community\n', encoding='ascii')
     fleet_defaults.write_packaged_center(root, fleet_center_url, fleet_center_ca)
+    # Offline packages must never inherit the builder's TitanX configuration.
+    packaged_defaults.write_packaged_defaults(root, station_defaults)
 
 
 def check_release(root, inventory):
@@ -114,6 +117,7 @@ def check_release(root, inventory):
                 channel['nexus_ca'] != (root / updates.NEXUS_CA_FILE).is_file()):
             raise ValueError('Invalid macOS update channel')
     fleet_defaults.deployment_center(root, environ={})
+    packaged_defaults.check_packaged_defaults(root)
 
 
 def verify_archive(path, manifest):
@@ -174,7 +178,8 @@ def package(root, output):
 
 def build(platform, output, *, xterm_go=None, terminal_worker=None, flash_components=None,
           complete=False, desktop_worker=None, case_components=None, internal=False,
-          fleet_center_url=None, fleet_center_ca=None, nexus_update_base=None, nexus_update_ca=None):
+          fleet_center_url=None, fleet_center_ca=None, nexus_update_base=None, nexus_update_ca=None,
+          station_defaults=None):
     if platform not in PLATFORMS or (xterm_go is None) == (terminal_worker is None):
         raise ValueError('Select a macOS target and exactly one terminal worker input')
     if complete:
@@ -189,7 +194,8 @@ def build(platform, output, *, xterm_go=None, terminal_worker=None, flash_compon
         root = Path(directory) / 'DeckLab'
         root.mkdir()
         stage_release(root, complete=complete, internal=internal, nexus_update_base=nexus_update_base,
-                      nexus_update_ca=nexus_update_ca, fleet_center_url=fleet_center_url, fleet_center_ca=fleet_center_ca)
+                      nexus_update_ca=nexus_update_ca, fleet_center_url=fleet_center_url, fleet_center_ca=fleet_center_ca,
+                      station_defaults=station_defaults)
         prepare_frontend()
         if flash_components is not None:
             macos_flash.publish(flash_components, root, platform, internal=internal)
@@ -233,6 +239,7 @@ def main():
     parser.add_argument('--desktop-worker', type=Path, help='verified Apple silicon desktop worker directory')
     parser.add_argument('--case-components', type=Path, help='verified graphical case inputs')
     parser.add_argument('--internal', action='store_true', help='require the matching private executor and team case tools')
+    parser.add_argument('--station-defaults', type=Path, help='internal station endpoint defaults (JSON, no credentials)')
     parser.add_argument('--fleet-center-url', help='default resource center origin for an internal station')
     parser.add_argument('--fleet-center-ca', type=Path, help='additional PEM CA for that HTTPS center only')
     parser.add_argument('--nexus-update-base', help='raw repository directory for private installer updates')

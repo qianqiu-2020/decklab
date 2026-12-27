@@ -16,12 +16,15 @@ import (
 	"decklab/mcp-gateway/internal/stationrelease"
 )
 
-const macHelp = `decklab install [--open] [--confirm]
-decklab service start [--open] | stop | status | verify
-decklab update [VERSION | --prepare VERSION | --archive FILE --sha256 DIGEST]
-decklab update --hermes-image FILE --sha256 DIGEST
-decklab rollback --confirm | --to PREVIOUS_MANIFEST_SHA256
-decklab uninstall --confirm | --yes [--leave-center]
+const macInstalledCommand = `"$HOME/Applications/DeckLab Station/decklab"`
+
+const macHelp = `在解压目录安装。管理已安装的工位时，请先进入 ~/Applications/DeckLab Station 目录。
+./decklab install [--open] [--confirm]
+./decklab service start [--open] | stop | status | verify
+./decklab update [VERSION | --prepare VERSION | --archive FILE --sha256 DIGEST]
+./decklab update --hermes-image FILE --sha256 DIGEST
+./decklab rollback --confirm | --to PREVIOUS_MANIFEST_SHA256
+./decklab uninstall --confirm | --yes [--leave-center]
 
 安装到当前账号并在登录时启动。停止后可手动启动，下次登录时也会启动。
 卸载保留工位数据和原登记。仅在需要退出自动登记时选择 --leave-center。
@@ -138,7 +141,7 @@ func macAnswer(ctx context.Context, input io.Reader) string {
 func (m *macStation) command(ctx context.Context, root string, args []string, input io.Reader, out io.Writer) (addr string, open bool, err error) {
 	command := strings.Join(args, " ")
 	if (command == "install --open --confirm" || command == "install --confirm") &&
-		!confirmMac(ctx, input, out, "安装或更新 ~/Applications/DeckLab Station。工位将在当前账号登录时自动启动，保留已有数据。") {
+		!confirmMac(ctx, input, out, "安装或更新 ~/Applications/DeckLab Station，当前账号登录时自动启动。仅沿用 ~/Library/Application Support/DeckLab 的数据。使用自定义目录时，请取消并按原命令前台启动。") {
 		return "", false, ctx.Err()
 	}
 	if err = m.prepare(); err != nil {
@@ -178,7 +181,7 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 		addr, err = m.start(ctx, hash)
 		open = len(args) == 3
 	case "service stop":
-		err = m.cutover(ctx, state, nil, func() error { return nil })
+		err = m.cutover(ctx, state, nil, nil, func() error { return nil })
 		if err == nil {
 			fmt.Fprintln(out, "DeckLab 已停止。下次登录或手动启动时恢复。")
 		}
@@ -235,7 +238,7 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 				addr, err = m.online(ctx, svc, state, req, nil)
 			}
 			if req.prepare && err == nil {
-				fmt.Fprintln(out, "已准备更新。工位空闲后可运行 decklab update", req.version)
+				fmt.Fprintf(out, "已准备更新。工位空闲后可运行以下命令。\n%s update %s\n", macInstalledCommand, req.version)
 			}
 		default:
 			err = errors.New(macHelp)
@@ -278,7 +281,7 @@ func (m *macStation) uninstall(ctx context.Context, state macState, confirm, rel
 			leave = apply
 		}
 	}
-	err := m.cutover(ctx, state, nil, func() error {
+	err := m.cutover(ctx, state, nil, nil, func() error {
 		if leave != nil {
 			if m.checkAgent() != nil {
 				return errMacConflict

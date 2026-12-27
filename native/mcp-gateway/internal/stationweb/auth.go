@@ -47,6 +47,7 @@ type Config struct {
 	internalImageCatalog                bool
 	HTTPS                               map[string]any
 	ManagedOrigins                      []string
+	LocalBind                           net.IP
 	LocalPort                           int
 	CAPath                              string
 	SavePassword                        func(string) error

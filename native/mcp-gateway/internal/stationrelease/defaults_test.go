@@ -1,11 +1,55 @@
 package stationrelease
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestMacStationDefaults(t *testing.T) {
+	const endpoints = `{"DECKLAB_IMAGE_INTERNAL_BROWSE":"https://images.example.test/"}`
+	for _, tc := range []struct {
+		name, profile, edition, body string
+		allowed                      bool
+	}{
+		{"team", "macos-complete", "internal", endpoints, true},
+		{"invalid", "macos-complete", "internal", `{"DECKLAB_BIND":"127.0.0.1"}`, false},
+		{"empty", "macos-complete", "internal", "{}", false},
+		{"community", "macos-complete", "community", endpoints, false},
+		{"legacy", "macos-complete", "", endpoints, false},
+		{"preview", "macos-usb-preview", "", endpoints, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			info := object{"version": "1.0.0", "profile": tc.profile, "platform": "darwin-arm64", "titanx_worker": tc.edition == "internal"}
+			if tc.edition != "" {
+				info["offline_updates"] = true
+				if err := os.WriteFile(filepath.Join(root, "release-edition.txt"), []byte(tc.edition), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			metadata, err := json.Marshal(info)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "installation.json"), metadata, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := MacChannel(root, ""); err != nil {
+				t.Fatalf("package without defaults: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "station-defaults.json"), []byte(tc.body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			channel, team, err := MacChannel(root, "")
+			if (err == nil) != tc.allowed || team != tc.allowed || channel != nil {
+				t.Fatalf("team = %t, offline = %t, error = %v", team, channel == nil, err)
+			}
+		})
+	}
+}
 
 func TestStationDefaults(t *testing.T) {
 	root := t.TempDir()

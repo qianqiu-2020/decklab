@@ -5,6 +5,7 @@ package stationcore
 import (
 	"context"
 	"decklab/mcp-gateway/internal/stationlog"
+	"decklab/mcp-gateway/internal/stationpath"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationuart"
 	"encoding/json"
@@ -250,12 +251,25 @@ func (j *job) bindIdentity(info object, ev stationuart.IdentityEvidence, pairing
 	return err
 }
 
+type boardPublisher func(*stationtask.BoardRecord) error
+
+// Only slot control commits a completed task in the board binding itself.
 func (s *Station) installBoard(ctx context.Context, v view, old *board, serial, source string, valid func() bool, commit func() (*stationtask.BoardRecord, error)) error {
+	return s.publishBinding(ctx, v, old, serial, source, valid, func(publish boardPublisher) error {
+		record, err := commit()
+		if err != nil {
+			return err
+		}
+		return publish(record)
+	})
+}
+
+func (s *Station) publishBinding(ctx context.Context, v view, old *board, serial, source string, valid func() bool, commit func(boardPublisher) error) error {
 	if v.byPort() {
 		return portModeIdentityError()
 	}
 	a := v.a
-	path, e := ArchiveComponent(serial, source)
+	path, e := stationpath.ArchiveComponent(serial, source)
 	if e != nil {
 		return e
 	}
@@ -290,47 +304,46 @@ func (s *Station) installBoard(ctx context.Context, v view, old *board, serial, 
 	if e = move.Stage(ctx, log.directory, "serial-"+a.id+"-"); e != nil {
 		return e
 	}
+	// The scan lock keeps the port settings stable until publication. Read
+	// them before BindAndPublish takes the registry token.
+	p, e := s.probeProfile(ctx, a.port.Key, s.localProfile(serial, a.port.Key))
+	if e != nil {
+		p.probe, p.command, p.automatic = "manual", "", false
+	}
 	if !valid() {
 		return problem(409, "serial attachment changed")
 	}
-	record, e := commit()
-	if e != nil {
-		if errors.Is(e, stationtask.ErrRegistryLost) {
-			outcome = stationlog.Uncertain
+	e = commit(func(record *stationtask.BoardRecord) error {
+		outcome = stationlog.Uncertain
+		if record == nil || record.Serial != serial {
+			s.registry.Fence()
+			return stationtask.ErrRegistryLost
 		}
-		return e
+		b, e := newBoard(*record, adb)
+		if e != nil || b.archive != path {
+			s.registry.Fence()
+			return stationtask.ErrRegistryLost
+		}
+		s.mu.Lock()
+		if old != nil && old.record.Serial != serial {
+			delete(s.boards, old.record.Serial)
+		}
+		s.boards[serial] = b
+		a.board = b
+		a.captures.bind(b)
+		b.offline.Store(nil)
+		a.probeEdited.Store(true)
+		a.lastIdentity.Store(nil)
+		a.metadata.Store(nil)
+		a.profile.Store(&p)
+		log.directory = path
+		log.name = ""
+		s.mu.Unlock()
+		outcome = stationlog.Committed
+		return nil
+	})
+	if errors.Is(e, stationtask.ErrRegistryLost) {
+		outcome = stationlog.Uncertain
 	}
-	outcome = stationlog.Uncertain
-	if record == nil || record.Serial != serial {
-		s.registry.Fence()
-		return stationtask.ErrRegistryLost
-	}
-	b, e := newBoard(*record, adb)
-	if e != nil || b.archive != path {
-		s.registry.Fence()
-		return stationtask.ErrRegistryLost
-	}
-	p := s.localProfile(serial, a.port.Key)
-	if prefs, err := s.readProfile(ctx, view{a, b}); err == nil {
-		p = prefs
-	} else {
-		p.probe, p.command, p.automatic = "manual", "", false
-	}
-	s.mu.Lock()
-	if old != nil && old.record.Serial != serial {
-		delete(s.boards, old.record.Serial)
-	}
-	s.boards[serial] = b
-	a.board = b
-	a.captures.bind(b)
-	b.offline.Store(nil)
-	a.probeEdited.Store(true)
-	a.lastIdentity.Store(nil)
-	a.metadata.Store(nil)
-	a.profile.Store(&p)
-	log.directory = path
-	log.name = ""
-	s.mu.Unlock()
-	outcome = stationlog.Committed
-	return nil
+	return e
 }

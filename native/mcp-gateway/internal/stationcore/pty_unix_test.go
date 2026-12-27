@@ -20,6 +20,25 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// The Mac execution contract advertises ADB only with both bundled tools.
+// Leave the actual connection to the test's fake transport.
+func (f *apiFixture) mockADBTools(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	f.s.config.BundleRoot = t.TempDir()
+	dir := filepath.Join(f.s.config.BundleRoot, "platform-tools")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"adb", "fastboot"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestCLIVirtualPort(t *testing.T) {
 	for _, kind := range []string{"serial", "monitor", "adb", "ssh", "local-echo", "new-attachment"} {
 		t.Run(kind, func(t *testing.T) {
@@ -54,15 +73,7 @@ func TestCLIVirtualPort(t *testing.T) {
 				if code != 1 || json.Unmarshal(out.Bytes(), &result) != nil || result["code"] != "unsupported-contract" || remote.count.Load() != 0 {
 					t.Fatal("missing tools did not block ADB")
 				}
-				dir := filepath.Join(f.s.config.BundleRoot, "platform-tools")
-				if err := os.Mkdir(dir, 0700); err != nil {
-					t.Fatal(err)
-				}
-				for _, name := range []string{"adb", "fastboot"} {
-					if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
-						t.Fatal(err)
-					}
-				}
+				f.mockADBTools(t)
 			}
 			sid := "serial"
 			if kind == "ssh" || kind == "adb" {

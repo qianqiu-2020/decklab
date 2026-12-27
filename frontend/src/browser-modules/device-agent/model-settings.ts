@@ -5,6 +5,8 @@ export interface Runtime {
   configured?: boolean;
   board_commands?: boolean;
   port_commands?: boolean;
+  desktop_available?: boolean;
+  visual_cases?: boolean;
   case_tools?: boolean;
   terminal_observe?: boolean;
   can_configure?: boolean;

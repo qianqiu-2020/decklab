@@ -114,10 +114,12 @@ func (w *turnWire) pump(t *testing.T, limit time.Duration, done func() bool) {
 				if w.fromBoard != nil {
 					b = w.fromBoard(b)
 				}
-				w.tx.feed(t, string(b))
-				w.lastRX = time.Now()
+				if len(b) > 0 {
+					w.lastRX = w.tx.feed(t, string(b))
+				}
 				continue
 			}
+			received := time.Now()
 			if w.toBoard != nil {
 				b = w.toBoard(b)
 			}
@@ -125,8 +127,8 @@ func (w *turnWire) pump(t *testing.T, limit time.Duration, done func() bool) {
 				continue
 			}
 			if len(w.line) > 0 || b[0] == '#' && w.lines > w.commits {
-				if len(w.line) == 0 && time.Since(w.lastRX) < 30*time.Millisecond {
-					t.Fatal("insufficient turnaround")
+				if gap := received.Sub(w.lastRX); len(w.line) == 0 && gap < 30*time.Millisecond {
+					t.Fatalf("insufficient turnaround: %s", gap)
 				}
 				w.line = append(w.line, b...)
 				if len(w.line) < stationshell.TurnData+2 {

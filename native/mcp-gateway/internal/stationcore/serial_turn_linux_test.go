@@ -212,6 +212,9 @@ func TestSerialTurnsUnverifiedStdin(t *testing.T) {
 	}
 }
 
+// Set up each endpoint before t.Parallel. Starting a sibling shell can
+// briefly inherit the collector lock between fork and exec while this
+// fixture closes and reopens its own runtime. The exchanges run in parallel.
 func turnEndpoint(t *testing.T, peer testPort) (console, *turnWire) {
 	t.Helper()
 	f := apiStation(t, false)
@@ -257,13 +260,13 @@ func turnShell(t *testing.T, sh string) (testPort, string) {
 func TestSerialTurnsShells(t *testing.T) {
 	for _, sh := range []string{"bash", "dash", "busybox", "nohash", "dumb"} {
 		t.Run(sh, func(t *testing.T) {
-			t.Parallel()
 			peer, _ := turnShell(t, sh)
 			before, err := unix.IoctlGetTermios(peer.fd, unix.TCGETS)
 			if err != nil {
 				t.Fatal(err)
 			}
 			c, w := turnEndpoint(t, peer)
+			t.Parallel()
 			received := ""
 			w.fromBoard = func(b []byte) []byte {
 				received += string(b)
@@ -297,13 +300,13 @@ func TestSerialTurnsShells(t *testing.T) {
 func TestSerialTurnsDeliveryStops(t *testing.T) {
 	for _, mode := range []string{"bad-editor", "third-block", "ack-lost", "cancel", "stale-ack", "commit-damage", "exit-lost", "nohash-bad-part"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
 			shell := "bash"
 			if mode == "nohash-bad-part" {
 				shell = "nohash"
 			}
 			peer, dir := turnShell(t, shell)
 			c, w := turnEndpoint(t, peer)
+			t.Parallel()
 			ctx, cancel := context.WithCancel(c.ctx)
 			defer cancel()
 			input := c.inputLink(false)
@@ -407,13 +410,13 @@ func TestSerialTurnsDeliveryStops(t *testing.T) {
 func TestSerialTurnsReceiverRecoversOnSilence(t *testing.T) {
 	for _, sh := range []string{"bash", "dash", "busybox"} {
 		t.Run(sh, func(t *testing.T) {
-			t.Parallel()
 			peer, dir := turnShell(t, sh)
 			before, err := unix.IoctlGetTermios(peer.fd, unix.TCGETS)
 			if err != nil {
 				t.Fatal(err)
 			}
 			c, w := turnEndpoint(t, peer)
+			t.Parallel()
 			w.packet = func(b []byte) []byte {
 				mode, e := unix.IoctlGetTermios(peer.fd, unix.TCGETS)
 				if e != nil || mode.Lflag&(unix.ECHO|unix.ECHONL|unix.ICANON) != 0 || mode.Cc[unix.VMIN] != 0 || mode.Cc[unix.VTIME] != 80 {
@@ -753,9 +756,9 @@ func TestSerialTurnsUnknownIdentity(t *testing.T) {
 func TestSerialTurnsPrematureCommit(t *testing.T) {
 	for _, sh := range []string{"bash", "nohash"} {
 		t.Run(sh, func(t *testing.T) {
-			t.Parallel()
 			peer, dir := turnShell(t, sh)
 			c, w := turnEndpoint(t, peer)
+			t.Parallel()
 			ctx, cancel := context.WithCancel(c.ctx)
 			defer cancel()
 			c.ctx = ctx
@@ -804,9 +807,9 @@ func TestSerialTurnsPrematureCommit(t *testing.T) {
 func TestSerialTurnsCheckBeforeCommit(t *testing.T) {
 	for _, mode := range []string{"revoked", "new-output", "refused", "cancelled"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
 			peer, dir := inputShell(t, 80, false)
 			c, w := turnEndpoint(t, peer)
+			t.Parallel()
 			ctx, cancel := context.WithCancel(c.ctx)
 			defer cancel()
 			c.ctx = ctx

@@ -9,7 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
+	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationsettings"
 	"decklab/mcp-gateway/internal/stationweb"
 )
@@ -37,7 +39,7 @@ func macFlashProgram(root string) string {
 // Run the three station services in the foreground for the current user.
 // Keep the private Unix links and independent Web/collector restart loops.
 // On an error or terminal close, wait for every service to release its locks.
-func serveMacStation(parent context.Context, root, base string, webArgs []string, managed bool, ready func(string)) error {
+func serveMacStation(parent context.Context, root, base string, webArgs []string, managed bool, ready func(string, string)) error {
 	if !filepath.IsAbs(base) || !filepath.IsAbs(root) {
 		return errors.New("absolute station data and installation paths required")
 	}
@@ -52,6 +54,14 @@ func serveMacStation(parent context.Context, root, base string, webArgs []string
 			return errors.New("terminal worker is not executable. Extract the complete ZIP with Archive Utility")
 		}
 	}
+	// BASE may have been saved but not applied. The directory that owns
+	// the settings must be reserved before reading them or starting any
+	// collector, even when the proposed directory is currently unused.
+	station, err := stationowner.AcquireMac(base)
+	if err != nil {
+		return err
+	}
+	defer station.Close()
 	cfg, err := stationweb.ReadConfig(base, root)
 	if err != nil {
 		return err
@@ -65,31 +75,43 @@ func serveMacStation(parent context.Context, root, base string, webArgs []string
 		collectorArgs = append(collectorArgs, "--bundled-flash-executor", flash)
 	}
 	webArgs = append(webArgs, "--base", base, "--static", root, "--agent-socket", paths.AgentSocket(), "--catalog", catalog)
+	var active macCollectors
 	return withMacService(parent, "collector", func(ctx context.Context, up func()) error {
-		return serveConfigured(func(restart func()) error { return serveCollector(ctx, collectorArgs, restart, up) })
-	}, func(ctx context.Context) error {
-		// The collector switches first. Keep the Agent and TitanX alive on
-		// ordinary Web restarts, and replace both only after the collector
-		// has acknowledged the new service paths.
-		return serveConfigured(func(restartWorkers func()) error {
-			env := cfg.Settings.Environment()
-			stationweb.ConfigureUpdates(&cfg, root, env["BASE"])
-			cfg.LocalAgent = new(stationweb.LocalAgent)
-			opts := stationweb.AgentOptions{Base: env["BASE"], Root: root, Socket: paths.AgentSocket()}
-			err := withMacService(ctx, "agent", func(work context.Context, up func()) error {
-				return stationweb.ServeAgent(work, opts, cfg, up)
-			}, func(work context.Context) error {
-				return serveMacStationWeb(work, root, env["BASE"], cfg, webArgs, paths, restartWorkers, ready)
+		return serveConfigured(func(restart func()) error {
+			return serveCollector(ctx, collectorArgs, restart, func(data, socket string) {
+				active.publish(ctx, data, socket)
+				up()
 			})
-			if err == nil && ctx.Err() == nil && cfg.LocalAgent.Restarting() {
-				cfg, err = stationweb.ReadConfig(base, root)
-				if err == nil {
-					err = paths.Validate(cfg.Settings.Environment())
-				}
-			}
-			return err
 		})
+	}, func(ctx context.Context) error {
+		return serveMacWorkers(ctx, root, webArgs, paths, ready, active.current.Load)
 	})
+}
+
+type macCollector struct {
+	data, socket string
+	ctx          context.Context
+	cancel       context.CancelFunc
+}
+
+type macCollectors struct {
+	current atomic.Pointer[macCollector]
+}
+
+// The collector restart loop is the only publisher. Replace the paths
+// before cancelling their old users, including workers still starting
+// or waiting to retry after a crash. Do not restart them for a same-path
+// collector reload.
+func (c *macCollectors) publish(ctx context.Context, data, socket string) {
+	old := c.current.Load()
+	if old != nil && old.data == data && old.socket == socket {
+		return
+	}
+	work, cancel := context.WithCancel(ctx)
+	c.current.Store(&macCollector{data, socket, work, cancel})
+	if old != nil {
+		old.cancel()
+	}
 }
 
 // Failure of either service cancels its peer. Always wait for the listener

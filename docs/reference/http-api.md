@@ -1977,6 +1977,15 @@ center maintenance allocation — may read readiness (`available`, `configured`,
 Model and runtime configuration (`POST /api/device-agent/config` and
 `/api/device-agent/runtime`) stay with the main Web credential.
 
+Read tool availability separately from model readiness. On macOS
+`desktop_available=false` means the bundled desktop components are missing.
+Send `desktop=none` in that case. `visual_cases` indicates whether the caller
+can request graphical runs with the installed components. It does not check
+the selected board or its desktop settings. Older workers may omit these
+fields. Keep `allow_visual_cases` off for callers with `can_configure=false`.
+Board commands, terminal observation and the case assistant use their own
+`board_commands`, `terminal_observe` and `case_tools` flags.
+
 `POST /api/device-agent/runtime` refreshes the saved model readiness status for
 older clients. It requires primary Web access and an empty JSON object.
 
@@ -1998,7 +2007,8 @@ The MCP tool `check_board_visual_agent` exposes the same check for automation.
 and `share_serial`. It returns `answer` and the tools called during this turn.
 With `share_serial=true`, the exact selected connection may contribute up to
 4 KiB of recent serial output to the configured model. Device inventory is
-available through a tool. Requests use the instance's primary Web credential.
+available through a tool. Maintainers must include an authorized board's
+`key` and current `connection_id`.
 
 Send a 32-character lowercase hexadecimal `chat_id` and `request_id` to
 continue a Web chat and identify one turn. Repeating the same request returns its
@@ -2036,8 +2046,8 @@ visible in the normal ADB tab and its session archive. Automatic selection tries
 the prior attempt is confirmed to have issued no command. An unknown outcome
 is reported using the original session, task or request ID. Diagnostic grants and
 graphical test executors do not receive this tool.
-The owner Web sidebar enables command execution, recent serial output, desktop
-interaction and registered graphical runs by default when a board is selected.
+The owner Web sidebar enables supported tools by default on an identified board,
+including commands, recent serial output, desktop interaction and graphical runs.
 Each may be disabled for an individual message.
 When the assistant reports `port_commands: true`, an owner, named workstation
 maintainer or all-device maintainer can set `allow_board_commands: true` for
@@ -2093,7 +2103,7 @@ online board's `key` and `connection_id` and uses its configured Agent-enabled
 desktop. `observe` can share screenshots with the configured model.
 `interact` can also send clicks and named keys against the latest screenshot.
 Input traces include the original `request_id` and task `id` when known.
-For an assistant turn that submits a registered graphical run, set
+For an owner turn dedicated to a registered graphical run, set
 `allow_visual_cases=true` with `desktop=none` and the identified board's current
 `key` and `connection_id`. DeckLab starts the same background run used by the
 case library and external MCP. The assistant turn records the returned run ID.

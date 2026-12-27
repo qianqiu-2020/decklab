@@ -309,9 +309,10 @@ python3 -m unittest discover -s tests -p 'test_macos*.py'
 
 只有显式传入 `--internal` 时才会接受团队组件。为不同版本指定不同的 `--output` 目录，避免同名文件相互覆盖。完整包文件名为 `decklab-<版本>-macos-arm64-complete.zip`，从 `installation.json` 核对组件，解压后用 `./decklab service verify` 核对文件。Mac 上的运行步骤和模拟验收见[安装指南](../operations/install-macos.md)。通过本地构建检查不表示完成了 Apple 公证、线上发布或实板刷写。
 
-完整包默认离线更新。`release-edition.txt` 标明版本类型，`installation.json` 的 `offline_updates` 单独表示更新方式。使用 `--complete --internal` 构建时，可按需添加两组互相独立的参数。
+完整包默认离线更新。`release-edition.txt` 标明版本类型，`installation.json` 的 `offline_updates` 单独表示更新方式。使用 `--complete --internal` 构建时，可按需添加三组互相独立的参数。
 
 - 资源中心使用 `--fleet-center-url "$CENTER_URL"`。如果需要指定签发机构，同时传入 `--fleet-center-ca "$CENTER_CA"`。新工位使用预设值，已有工位保留原设置。
+- 工位地址使用 `--station-defaults /path/to/station-defaults.json`，沿用 Ubuntu 和 Windows 的 JSON 格式。可选填 HTTPS 地址 `DECKLAB_DEVICE_AGENT_URL`、`DECKLAB_IMAGE_INTERNAL_BROWSE` 和 `DECKLAB_TITANX_API_URL`，以及带端口的 `ssl://` 或 `tcp://` 消息服务地址 `DECKLAB_TITANX_BROKER`。请勿携带凭据。Mac 构建只从该文件取值，未提供时不从构建机环境补齐。
 - 在线更新使用 `--nexus-update-base "$UPDATE_BASE"` 指向已提供同渠道 Mac 完整包的更新目录，可配合 `--nexus-update-ca "$UPDATE_CA"`。启用后请用隔离工位核对包名、版本、摘要和回退。
 
 地址和证书由打包环境提供。证书文件只放 PEM 证书。社区版和预览包不接受上述预置参数。

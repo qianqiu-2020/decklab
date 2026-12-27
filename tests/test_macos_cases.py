@@ -12,7 +12,7 @@ import zipfile
 
 from test_selftest_inputs import inputs
 from tools import build_visual_runner as runner, macos_cases as cases
-from tools.check_macos_cases import check_cases
+from tools.check_macos_cases import _check_addresses, check_cases
 from tools.release_inputs import selftest, visual_fixtures
 
 
@@ -184,6 +184,9 @@ class MacFixtureTests(unittest.TestCase):
         self.snapshot = dict(by_path=str(self.ports), devices=[dict(by_path='fixture', alive=True)])
         self.revoked = False
         self.saved = None
+        self.graphics = dict(visual_cases=True, desktop_available=True)
+        self.maintainer = dict(can_configure=False, case_tools=False, visual_cases=False,
+                               desktop_available=True, board_commands=True, terminal_observe=True)
         self.requests = []
         self.calls = []
         self.catalog = dict(cases=[], debian_release_template=False, initial_user_supported=True,
@@ -197,14 +200,18 @@ class MacFixtureTests(unittest.TestCase):
         if path == '/api/visual-case-catalog':
             return self.catalog
         if path == '/api/device-agent':
-            return self.saved or dict(case_tools=True, model_url_guard=True, configured=False, config_revision='1' * 32)
+            if auth:
+                self.assertEqual(auth, 'test')
+                return self.maintainer
+            return self.saved or dict(self.graphics, case_tools=True, model_url_guard=True,
+                                      configured=False, config_revision='1' * 32)
         if path == '/api/device-agent/config':
             self.requests.append(data['request_id'])
             if self.saved and data['expected_revision'] != self.saved['config_revision']:
                 raise HTTPError(path, 409, 'stale', None, None)
             target = self.base / 'device-agent.json'
             target.touch(mode=0o600)
-            self.saved = dict(url=data['url'], config_revision=data['request_id'], model_url_guard=True,
+            self.saved = dict(self.graphics, url=data['url'], config_revision=data['request_id'], model_url_guard=True,
                               configured=True, available=True, runtime='ready', case_tools=True)
             return self.saved
         if path == '/api/agent-share':
@@ -221,6 +228,30 @@ class MacFixtureTests(unittest.TestCase):
             return dict(ok=True)
         self.fail('Unexpected request ' + path)
 
+    def test_only_validated_team_defaults_reach_first_setup(self):
+        addresses = dict(DECKLAB_DEVICE_AGENT_URL='https://model.example.test/v1',
+                         DECKLAB_TITANX_API_URL='https://cases.example.test/',
+                         DECKLAB_TITANX_BROKER='ssl://broker.example.test:8883',
+                         DECKLAB_IMAGE_INTERNAL_BROWSE='https://images.example.test/')
+        (self.root / 'station-defaults.json').write_text(json.dumps(addresses))
+        access = dict(internal_image_catalog=True, prefer_internal_images=True)
+        team = dict(api_url='https://cases.example.test', broker=addresses['DECKLAB_TITANX_BROKER'])
+
+        def status(path):
+            self.assertEqual(path, '/api/access')
+            return access
+
+        self.assertEqual(_check_addresses(status, self.root, team), 'https://model.example.test/v1/chat/completions')
+        for invalid in (None, dict(team, broker=''), dict(team, api_url='')):
+            with self.assertRaises(RuntimeError):
+                _check_addresses(status, self.root, invalid)
+        access['prefer_internal_images'] = False
+        with self.assertRaises(RuntimeError):
+            _check_addresses(status, self.root, team)
+        with self.assertRaisesRegex(RuntimeError, 'Only internal'):
+            check_cases(self.api, self.root, self.base)
+        self.assertFalse(self.requests)
+
     def test_reopen_keeps_the_first_model_revision(self):
         revision = check_cases(self.api, self.root, self.base)
         self.assertEqual(self.requests[0], revision)
@@ -230,6 +261,18 @@ class MacFixtureTests(unittest.TestCase):
         self.assertEqual(len(self.requests), 2)
         with self.assertRaises(RuntimeError):
             check_cases(self.api, self.root, self.base, revision='rev-changed')
+
+    def test_assistant_rejects_wrong_tools_before_configuring(self):
+        for status, flag in [(self.graphics, 'desktop_available'), (self.graphics, 'visual_cases'),
+                             (self.maintainer, 'visual_cases'), (self.maintainer, 'board_commands')]:
+            with self.subTest(flag=flag):
+                status[flag] = not status[flag]
+                self.revoked = False
+                with self.assertRaisesRegex(RuntimeError, 'assistant'):
+                    check_cases(self.api, self.root, self.base)
+                self.assertTrue(self.revoked)
+                self.assertFalse(self.requests)
+                status[flag] = not status[flag]
 
     def test_reject_real_or_foreign_station_before_writes(self):
         for snapshot in [dict(by_path='/dev', devices=[]),

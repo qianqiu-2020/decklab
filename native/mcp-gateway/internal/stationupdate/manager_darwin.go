@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"sync"
@@ -14,23 +15,46 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationowner"
-	"decklab/mcp-gateway/internal/stationsettings"
 )
 
 // Only the managed, single-user station can switch itself. A portable ZIP,
 // demo or another data directory never acquires this capability.
 type macRuntime struct {
 	*macStation
-	ctx    context.Context
-	stop   context.CancelFunc
-	exited chan struct{}
-	mu     sync.Mutex
-	jobs   sync.WaitGroup
+	ctx      context.Context
+	stop     context.CancelFunc
+	exited   chan struct{}
+	mu       sync.Mutex
+	jobs     sync.WaitGroup
+	ready    atomic.Bool
+	agentPID int
+	publish  func()
 }
 
 var activeMac atomic.Pointer[macRuntime]
 
-type macServe func(context.Context, func(string)) error
+// MacAgentPID records the managed Agent child. Zero explicitly withdraws
+// readiness until a replacement is listening. Report zero before the first
+// Web URL if the Agent is still starting. Older combined launchers
+// never report a child and use their own PID.
+func MacAgentPID(pid int) {
+	rt := activeMac.Load()
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if activeMac.Load() != rt {
+		return
+	}
+	if pid <= 1 {
+		pid = 0
+	}
+	rt.agentPID = pid
+	rt.publish()
+}
+
+type macServe func(context.Context, func(string, string)) error
 
 func (m *macStation) running() (bool, error) {
 	lock, err := stationowner.AcquireFile(filepath.Join(m.dir, "running.lock"))
@@ -44,6 +68,19 @@ func (m *macStation) running() (bool, error) {
 }
 
 func (m *macStation) instance() string { return filepath.Join(m.dir, "instance.json") }
+
+func macAgentID(status object) int {
+	value, split := status["agent_pid"]
+	if !split {
+		value = status["pid"]
+	}
+	number, _ := value.(json.Number)
+	id, err := strconv.ParseInt(number.String(), 10, 32)
+	if err != nil {
+		return 0
+	}
+	return int(id)
+}
 
 func (m *macStation) live(hash string) (object, error) {
 	// A status poll during bootstrap must not win the service's flock.
@@ -62,6 +99,9 @@ func (m *macStation) live(hash string) (object, error) {
 	if err != nil || id <= 1 || data["sha256"] != hash || parseErr != nil || u.Scheme != "http" || u.User != nil ||
 		net.ParseIP(u.Hostname()) == nil || u.Port() == "" || u.Path != "/" || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errMacRunning
+	}
+	if macAgentID(data) <= 1 {
+		return nil, ErrUnconfirmed
 	}
 	return data, nil
 }
@@ -109,43 +149,79 @@ func (m *macStation) run(ctx context.Context, serve macServe) error {
 	}
 	work, stop := context.WithCancel(ctx)
 	defer stop()
-	rt := &macRuntime{macStation: m, ctx: ctx, stop: stop, exited: make(chan struct{})}
-	ready := false
+	rt := &macRuntime{macStation: m, ctx: ctx, stop: stop, exited: make(chan struct{}), agentPID: -1}
+	committed := false
 	var notifyErr error
-	runErr := serve(work, func(addr string) {
-		// Web can be restarted independently after a settings change.
-		if !ready && next.Hash != "" {
+	var instance object
+	var webReady bool
+	// Web and Agent may independently return in either order. Publish their
+	// current generation together, but finish a staged upgrade only once.
+	rt.publish = func() {
+		if instance == nil || work.Err() != nil {
+			return
+		}
+		switch {
+		case !webReady:
+			instance["agent_pid"] = 0
+		case rt.agentPID >= 0:
+			instance["agent_pid"] = rt.agentPID
+		default:
+			delete(instance, "agent_pid")
+		}
+		rt.ready.Store(false)
+		if webReady && rt.agentPID != 0 && !committed && next.Hash != "" {
 			if notifyErr = m.finish(state); notifyErr != nil {
 				stop()
 				return
 			}
-			ready = true
+			committed = true
 			if notifyErr = svc.record(request{version: b.version}, "installed", nil); notifyErr != nil {
 				stop()
 				return
 			}
 			svc.prunePrepared(nil)
 		}
-		settings := stationsettings.New(m.base, "web").Environment()
-		if settings["BASE"] != m.base || !filepath.IsAbs(settings["SOCKET"]) {
+		if err := write(m.instance(), instance); err != nil {
+			_ = os.Remove(m.instance())
+			if !committed {
+				notifyErr = err
+				stop()
+			}
+			return
+		}
+		if webReady && rt.agentPID != 0 {
+			committed = true
+			rt.ready.Store(true)
+		}
+	}
+	activeMac.Store(rt)
+	runErr := serve(work, func(addr, collector string) {
+		rt.mu.Lock()
+		defer rt.mu.Unlock()
+		if work.Err() != nil || activeMac.Load() != rt {
+			return
+		}
+		webReady = addr != ""
+		if !webReady {
+			rt.publish()
+			return
+		}
+		// A proposal on disk can differ from the running collector.
+		// Never use that proposal to decide which station is idle.
+		if !filepath.IsAbs(collector) {
 			notifyErr = errMacConflict
 			stop()
 			return
 		}
-		notifyErr = write(m.instance(), object{"pid": os.Getpid(), "url": addr, "sha256": b.hash, "collector": settings["SOCKET"]})
-		if notifyErr != nil {
-			stop()
-			return
-		}
-		ready = true
-		activeMac.Store(rt)
+		instance = object{"pid": os.Getpid(), "url": addr, "sha256": b.hash, "collector": collector}
+		rt.publish()
 	})
 	rt.mu.Lock()
 	activeMac.CompareAndSwap(rt, nil)
 	close(rt.exited)
 	rt.mu.Unlock()
 	rt.jobs.Wait()
-	if !ready && next.Hash != "" {
+	if !committed && next.Hash != "" {
 		err = m.restore(state)
 		return errors.Join(err, svc.record(request{version: next.Version}, "failed", err))
 	}
@@ -165,10 +241,13 @@ func (m *macStation) waitFor(ctx context.Context, hash string, running bool) (st
 			if state, err := m.load(); err == nil && state.Pending.Hash == "" && hash != state.Current.Hash {
 				return "", errMacRollback
 			}
-		} else if held, err := m.running(); err == nil && !held && !m.loaded(ctx) && ctx.Err() == nil {
+		} else if held, err := m.running(); err == nil && !held {
 			// The old process can release its lock just before launchd
 			// removes the job. Bootstrap must not race that removal.
-			return "", nil
+			loaded, err := m.loaded(ctx)
+			if err != nil || !loaded {
+				return "", err
+			}
 		}
 		select {
 		case <-tick.C:
@@ -178,8 +257,21 @@ func (m *macStation) waitFor(ctx context.Context, hash string, running bool) (st
 	}
 }
 
-func (m *macStation) loaded(ctx context.Context) bool {
-	return m.launch(ctx, "print", m.domain+"/"+macLabel) == nil
+func (m *macStation) loaded(ctx context.Context) (bool, error) {
+	err := m.launch(ctx, "print", m.domain+"/"+macLabel)
+	if ctx.Err() != nil {
+		return false, ErrUnconfirmed
+	}
+	if err == nil {
+		return true, nil
+	}
+	// launchctl print reports a missing job with 113. A timeout, a
+	// permission failure or a missing executable cannot confirm removal.
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 113 {
+		return false, nil
+	}
+	return false, ErrUnconfirmed
 }
 
 func (m *macStation) start(ctx context.Context, hash string) (string, error) {
@@ -189,17 +281,22 @@ func (m *macStation) start(ctx context.Context, hash string) (string, error) {
 	if status, err := m.live(hash); err != nil || status != nil {
 		return get(status, "url"), err
 	}
-	if !m.loaded(ctx) {
+	loaded, err := m.loaded(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !loaded {
 		// A portable copy may have started since the managed job stopped.
 		// Do not register a KeepAlive job competing for the same services.
 		if err := m.offline(func() error { return nil }); err != nil {
 			return "", err
 		}
-		if m.launch(ctx, "bootstrap", m.domain, m.plist) != nil && !m.loaded(ctx) {
-			if ctx.Err() != nil {
-				return "", ErrUnconfirmed
+		if m.launch(ctx, "bootstrap", m.domain, m.plist) != nil {
+			if loaded, err := m.loaded(ctx); err != nil {
+				return "", err
+			} else if !loaded {
+				return "", errMacSession
 			}
-			return "", errMacSession
 		}
 	}
 	return m.waitFor(ctx, hash, true)
@@ -213,37 +310,50 @@ func (m *macStation) stopRunning(ctx context.Context, current macCopy, self *mac
 	if err != nil {
 		return false, err
 	}
+	loaded, err := m.loaded(ctx)
+	if err != nil {
+		return false, err
+	}
 	if status == nil {
 		if self != nil {
 			return false, errMacRunning
 		}
-		if !m.loaded(ctx) {
-			return false, ctx.Err()
+		if !loaded {
+			return false, nil
 		}
 		// A failed KeepAlive job may be waiting to restart. It has no
-		// collector lease to ask for. Only unload it while all three
+		// collector lease to ask for. Only unload it while all
 		// ownership locks are free and the installed job still matches.
-		return false, m.inactive(func() error {
+		err = m.inactive(func() error {
 			if err := m.launch(ctx, "bootout", m.domain, m.plist); err != nil {
 				return ErrUnconfirmed
 			}
 			return nil
 		})
+		if err == nil {
+			_, err = m.waitFor(ctx, current.Hash, false)
+		}
+		return false, err
 	}
-	if m.checkAgent() != nil || !m.loaded(ctx) {
+	if m.checkAgent() != nil || !loaded {
 		return false, errMacConflict
 	}
 	pid, _ := strconv.Atoi(status["pid"].(json.Number).String())
 	svc := Service{collector: get(status, "collector")}
 	lease, err := svc.acquireLease(ctx, func(check context.Context) bool {
-		return nativeAgentIdle(check, filepath.Join(m.base, "agent.sock"), pid)
+		return nativeAgentIdle(check, filepath.Join(m.base, "agent.sock"), macAgentID(status))
 	})
 	if err != nil {
 		return false, err
 	}
 	defer lease.Close()
+	// The child may have exited while its idle reply was in flight.
+	latest, err := m.live(current.Hash)
+	if err != nil || latest["pid"] != status["pid"] || latest["agent_pid"] != status["agent_pid"] || latest["collector"] != status["collector"] {
+		return false, ErrUnconfirmed
+	}
 	if self != nil {
-		if activeMac.Load() != self || pid != os.Getpid() {
+		if activeMac.Load() != self || !self.ready.Load() || pid != os.Getpid() {
 			return false, errMacConflict
 		}
 		self.stop()
@@ -254,8 +364,10 @@ func (m *macStation) stopRunning(ctx context.Context, current macCopy, self *mac
 			return false, ErrUnconfirmed
 		}
 	}
-	if err := m.launch(ctx, "bootout", m.domain, m.plist); err != nil && m.loaded(ctx) {
-		return false, ErrUnconfirmed
+	if err := m.launch(ctx, "bootout", m.domain, m.plist); err != nil {
+		if loaded, err := m.loaded(ctx); err != nil || loaded {
+			return false, ErrUnconfirmed
+		}
 	}
 	_, err = m.waitFor(ctx, current.Hash, false)
 	return true, err
@@ -274,6 +386,11 @@ func (m *macStation) inactive(change func() error) error {
 }
 
 func (m *macStation) offline(change func() error) error {
+	station, err := stationowner.AcquireMac(m.base)
+	if err != nil {
+		return errMacRunning
+	}
+	defer station.Close()
 	collector, err := stationowner.Acquire(m.base)
 	if err != nil {
 		return errMacRunning
@@ -284,17 +401,27 @@ func (m *macStation) offline(change func() error) error {
 		return errMacRunning
 	}
 	defer web.Close()
+	agent, err := stationowner.AcquireFile(filepath.Join(m.base, "agent.sock.lock"))
+	if err != nil {
+		return errMacRunning
+	}
+	defer agent.Close()
 	return change()
 }
 
 // A macOS LaunchAgent and the local CLI belong to the same account. Hold a
 // short exclusive lock across stopping AND swapping, including offline use.
-func (m *macStation) cutover(ctx context.Context, state macState, self *macRuntime, change func() error) error {
+func (m *macStation) cutover(ctx context.Context, state macState, self *macRuntime, beforeStop, change func() error) error {
 	gate, err := stationowner.AcquireFile(filepath.Join(m.dir, "cutover.lock"))
 	if err != nil {
 		return errBusy
 	}
 	defer gate.Close()
+	if beforeStop != nil {
+		if err := beforeStop(); err != nil {
+			return err
+		}
+	}
 	running, err := m.stopRunning(ctx, state.Current, self)
 	if err != nil {
 		return err

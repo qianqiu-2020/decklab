@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationpath"
 	"decklab/mcp-gateway/internal/stationuart"
 )
 
@@ -64,7 +65,7 @@ func TestRollingWindow(t *testing.T) {
 
 func TestDiskLogEncodingAndPrivacy(t *testing.T) {
 	for _, v := range [][3]string{{"a/b #+", "eeprom-onie", "a%2Fb%20%23%2B"}, {"..", "device-tree", "%2E%2E"}, {"中~", "boot-marker", "_provisional/boot-marker/%E4%B8%AD~"}, {"name", "other", "_provisional/unknown/name"}} {
-		s, e := ArchiveComponent(v[0], v[1])
+		s, e := stationpath.ArchiveComponent(v[0], v[1])
 		if e != nil || filepath.ToSlash(s) != v[2] {
 			t.Error(s, e)
 		}

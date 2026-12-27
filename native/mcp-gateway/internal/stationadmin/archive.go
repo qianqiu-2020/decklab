@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"decklab/mcp-gateway/internal/stationcore"
+	"decklab/mcp-gateway/internal/stationpath"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/strictjson"
 )
@@ -224,7 +224,7 @@ func (c command) importLegacy(ctx context.Context) (object, error) {
 	claimed := map[string]string{}
 	for i := range entries {
 		b := &entries[i]
-		component, e := stationcore.ArchiveComponent(b.Serial, "verified-manual")
+		component, e := stationpath.ArchiveComponent(b.Serial, "verified-manual")
 		if e != nil {
 			return nil, e
 		}

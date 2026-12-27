@@ -115,7 +115,7 @@ func titanxBoardAction(body object) bool {
 func titanxBoardStatus(data object) object {
 	out := object{}
 	for _, k := range []string{
-		"configured", "personal", "personal_supported", "node_id", "slots", "revision", "paused_slots",
+		"configured", "personal", "personal_supported", "worker_loopback_required", "node_id", "slots", "revision", "paused_slots",
 		"applied_slots", "worker_state", "registered", "reported_slots", "board_states", "local_board_states",
 		"reported_channels", "platform_state", "next_slot", "available_boards",
 	} {
@@ -171,11 +171,18 @@ func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body obj
 			return true
 		}
 	}
-	// An old component must not gain new assignments. Keep the original
-	// owner and maintainer checks for pausing and disconnecting.
-	supported := stationtitanx.SupportsPersonal(worker)
+	// Every personal worker calls DeckLab over loopback. Check the actual
+	// listener, not a pending setting or the browser's connection address.
+	// Preserve readback, pause and disconnect when changing the bind.
+	ip := s.cfg.LocalBind
+	needsLoopback := ip != nil && !ip.IsLoopback() && !ip.IsUnspecified()
+	supported := !needsLoopback && stationtitanx.SupportsPersonal(worker)
 	if !supported && action != "titanx-status" &&
 		!(action == "titanx-maintain" && one(str(body, "operation"), "disconnect", "pause")) {
+		if needsLoopback {
+			failure(w, 409, "TitanX 需要本机回环连接。请在系统配置中检查网页登录的监听地址。", "")
+			return true
+		}
 		failure(w, 409, "请先更新支持个人设备的 TitanX 组件", "")
 		return true
 	}
@@ -190,6 +197,9 @@ func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body obj
 	case e == nil:
 		if !supported {
 			data["personal_supported"] = false
+		}
+		if needsLoopback {
+			data["worker_loopback_required"] = true
 		}
 		if !owner {
 			reply(w, 200, titanxBoardStatus(data))

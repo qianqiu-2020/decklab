@@ -139,3 +139,25 @@ func TestRemoteBoardCommand(t *testing.T) {
 		})
 	}
 }
+
+type recipeCommand struct {
+	count   atomic.Int32
+	pause   chan struct{}
+	started chan struct{}
+}
+
+func (c *recipeCommand) Engine() string { return "native-adb-shell-v2" }
+func (c *recipeCommand) Close() error   { return nil }
+func (c *recipeCommand) Run(ctx context.Context, script string, in io.Reader, out, stderr io.Writer) (int, error) {
+	if c.count.Add(1) == 1 && c.pause != nil {
+		close(c.started)
+		select {
+		case <-ctx.Done():
+			return -1, ctx.Err()
+		case <-c.pause:
+		}
+	}
+	marker := regexp.MustCompile(`DECKLAB-ADB-[0-9a-f]{24}`).FindString(script)
+	fmt.Fprintf(out, "sample\n\x1e%s:0\n", marker)
+	return 0, nil
+}

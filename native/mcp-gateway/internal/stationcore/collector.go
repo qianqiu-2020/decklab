@@ -16,6 +16,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationaccess"
@@ -27,6 +28,7 @@ import (
 	"decklab/mcp-gateway/internal/stationimage"
 	"decklab/mcp-gateway/internal/stationlog"
 	"decklab/mcp-gateway/internal/stationowner"
+	"decklab/mcp-gateway/internal/stationpath"
 	"decklab/mcp-gateway/internal/stationsettings"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationterm"
@@ -172,7 +174,7 @@ func newBoard(v stationtask.BoardRecord, adbPath string) (*board, error) {
 		return nil, errors.New("invalid stored board metadata")
 	}
 	source, _ := info["serial_source"].(string)
-	directory, e := ArchiveComponent(v.Serial, source)
+	directory, e := stationpath.ArchiveComponent(v.Serial, source)
 	if e != nil {
 		return nil, e
 	}
@@ -595,7 +597,7 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 		return e
 	}
 	var missing map[string]time.Time
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
 		missing = s.missingCallouts(found)
 	}
 	found = s.filterSerialPorts(found)
@@ -748,11 +750,17 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 		delete(s.detached, p.Key)
 		old = detachedPort{}
 	}
+	var retrying detachedPort
 	if old.confirmed != nil {
 		hint := old
 		hint.confirmed = nil
 		s.detached[p.Key] = hint
 		if external != nil {
+			old.confirmed = nil
+		} else if runtime.GOOS == "linux" && old.identity == p.Identity && s.retries[p.Key].matches(p, time.Now()) {
+			// This is the old tty, not its replacement. Use the ordinary
+			// same-reader retry, including its original screen and profile.
+			retrying = old
 			old.confirmed = nil
 		}
 	}
@@ -791,8 +799,15 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 		s.noteOpenFailure(a)
 		return nil
 	}
-	line, screen, e := s.openReader(ctx, a, pending.SwitchPending != nil || a.portID != "" || observed.controller, old)
+	skipBoard := pending.SwitchPending != nil || a.portID != "" || observed.controller
+	line, screen, e := s.openReader(ctx, a, skipBoard, old)
 	if e != nil {
+		// A tty which went away during its own retry must not spend the
+		// replacement's one chance or restart the two-second clock.
+		if retrying.confirmed != nil && !skipBoard && s.failed[p.Key] == a &&
+			(errors.Is(e, os.ErrNotExist) || errors.Is(e, syscall.EIO) || errors.Is(e, syscall.ENODEV) || errors.Is(e, syscall.ENXIO)) {
+			s.detached[p.Key] = retrying
+		}
 		return e
 	}
 	attached := false

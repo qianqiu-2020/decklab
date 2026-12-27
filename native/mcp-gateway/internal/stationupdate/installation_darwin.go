@@ -25,7 +25,7 @@ var (
 	errMacConflict = errors.New("安装目录、回退副本或登录项已变化。已保留原文件，请检查安装状态")
 	errMacRunning  = errors.New("当前账号已有工位运行。请先退出前台窗口或等待工位启动完成")
 	errMacSession  = errors.New("请在 Mac 上登录当前账号后再操作，并检查系统设置中的登录项")
-	errMacPending  = errors.New("上次切换尚未确认。请先运行 decklab service status 查看状态")
+	errMacPending  = errors.New("上次切换尚未确认。请先运行以下命令查看状态。\n" + macInstalledCommand + " service status")
 	errMacRollback = errors.New("新版本未能启动，已恢复原程序。请核对工位运行状态")
 	macSlot        = regexp.MustCompile(`^[.]decklab-[0-9]+$`)
 )

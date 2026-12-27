@@ -73,12 +73,12 @@ func listenCollector(path string) (*net.UnixListener, func(), error) {
 func runStationCollector(args []string) error {
 	syscall.Umask(0007)
 	return serveConfigured(func(restart func()) error {
-		return serveCollector(context.Background(), args, restart, func() {
+		return serveCollector(context.Background(), args, restart, func(_, _ string) {
 			fmt.Fprintln(os.Stdout, `{"ready":true,"role":"collector"}`)
 		})
 	})
 }
-func serveCollector(parent context.Context, args []string, restart, ready func()) (err error) {
+func serveCollector(parent context.Context, args []string, restart func(), ready func(string, string)) (err error) {
 	name := "station-collector"
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -125,5 +125,5 @@ func serveCollector(parent context.Context, args []string, restart, ready func()
 		return e
 	}
 	defer cleanup()
-	return s.Serve(ctx, l, ready)
+	return s.Serve(ctx, l, func() { ready(o.Base, *socket) })
 }

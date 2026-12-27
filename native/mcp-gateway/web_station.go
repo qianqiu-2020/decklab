@@ -154,6 +154,10 @@ func serveStationWeb(args []string, restart func()) error {
 }
 
 func serveStationWebWith(parent context.Context, args []string, restart func(), configure func(*stationweb.Config) error, ready func(stationweb.Config, string) error) error {
+	return serveStationWebFrom(parent, args, restart, configure, ready, stationweb.ReadConfig)
+}
+
+func serveStationWebFrom(parent context.Context, args []string, restart func(), configure func(*stationweb.Config) error, ready func(stationweb.Config, string) error, load func(string, string) (stationweb.Config, error)) error {
 	flags := flag.NewFlagSet("station-web", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	base := flags.String("base", os.Getenv("DECKLAB_BASE"), "station data directory")
@@ -177,7 +181,7 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 		}
 		defer lock.Close()
 	}
-	cfg, e := stationweb.ReadConfig(*base, *root)
+	cfg, e := load(*base, *root)
 	if e != nil {
 		return e
 	}
@@ -249,7 +253,8 @@ func serveStationWebWith(parent context.Context, args []string, restart func(), 
 		return e
 	}
 	defer listener.Close()
-	cfg.LocalPort = listener.Addr().(*net.TCPAddr).Port
+	httpAddress := listener.Addr().(*net.TCPAddr)
+	cfg.LocalBind, cfg.LocalPort = httpAddress.IP, httpAddress.Port
 	cfg.Settings.OverrideDefaults(map[string]string{"PORT": strconv.Itoa(cfg.LocalPort)})
 	var tlsConfig *tls.Config
 	if *cert != "" {

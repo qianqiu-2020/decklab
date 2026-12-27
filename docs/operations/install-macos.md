@@ -5,7 +5,7 @@
 ## 选择并启动
 
 1. 在苹果菜单的「关于本机」确认芯片和系统版本。核对 ZIP 来源和摘要。使用归档实用工具解压，保留整个 `DeckLab` 文件夹。当前本地包未经 Developer ID 签名和 Apple 公证。如果系统或组织策略禁止打开，请联系提供安装包的人。
-2. 想先看界面，可以在解压目录运行 `./decklab demo --port 0`。打开打印的本机地址，使用模拟设备和临时数据，按 Control-C 结束。
+2. 想先看界面，可以在解压目录运行 `./decklab demo --port 0`。打开终端显示的地址，直接查看模拟设备，无需登录。按 Control-C 结束并清除演示数据。
 3. 开始采集前关闭其他读取同一串口的程序。**日常使用**请选择完整包，双击 `Install-DeckLab.command`，确认目录后输入 `y` 并回车。工位安装到 `~/Applications/DeckLab Station`，在当前用户登录时自动运行，注销后停止。安装完成后可以关掉终端。
 4. 浏览器打开本机页面，首次使用时设置工位访问密码。默认地址为 `http://127.0.0.1:8898/`。按工位初始化向导接线，或直接选「仅接 USB 刷机」。
 
@@ -20,8 +20,10 @@
 **临时运行**时，在解压目录双击 `Start-DeckLab.command`，或执行 `./decklab start --open`。保持启动终端开启，退出时按 Control-C。改装后台版前先等任务结束并停止前台工位，避免同一个串口被两个进程同时读取。
 
 - 前台工位可加 `--port 0` 自动选择 HTTP 端口。工位还会尝试在 8443 端口启动 HTTPS。若向导提示 HTTPS 启动失败，先检查该端口是否占用。可在系统配置中更换 HTTPS 端口。证书待验证时可以先用本机回环地址查看串口，远程访问前请按组织要求配置受信任的证书。
+- 网页或设备助手单独退出时，工位会重启对应进程，串口采集继续。页面断开后请刷新，按原任务号核对进度再决定是否重试。临时端口可能变化，以启动终端最后打印的地址为准。
 - 用命令行接入时，在工作台创建范围合适的 Agent 授权。通过环境变量 `DECKLAB_TOKEN` 向 `./decklabctl devices` 提供授权。非默认地址同时设置 `DECKLAB_URL`。授权值不应出现在命令历史、截图或日志里。
-- 数据默认保存在 `~/Library/Application Support/DeckLab`。后台工位固定使用这个目录。前台工位使用自定义 `--base` 时请保留原启动参数。通信套接字的绝对路径含文件名最长为 103 字节。
+- **从预览版换到完整包**。先停止前台工位并备份数据。后台安装沿用 `~/Library/Application Support/DeckLab` 下的设置和记录。若曾在网页改过运行数据目录，或用 `--base`、`DECKLAB_BASE` 指向其他目录，请在新解压目录按原命令前台启动。后台安装不会迁移自定义目录。若意外看到首次设置密码页，请先核对原目录。
+- 通信套接字的绝对路径含文件名最长为 103 字节。
 
 ## 更新、回退和停止
 
@@ -33,10 +35,12 @@ cd "$HOME/Applications/DeckLab Station"
 ./decklab service status
 ```
 
-- **停止或重开**。先等任务结束，运行 `./decklab service stop`。当前登录期间可以用 `./decklab service start --open` 恢复。下次登录仍会启动。
-- **离线更新**。备份数据，解压新完整包后运行其中的 `Install-DeckLab.command`。也可以在安装目录运行 `./decklab update --archive /path/to/package.zip --sha256 "$SHA256"`，其中 `SHA256` 为从可信渠道取得的 ZIP 摘要。若命令中断，先查 `service status`。只有带对应发布渠道的包才能在线检查更新。
+- **停止或重开**。先等任务结束，运行 `./decklab service stop`。恢复时可运行 `./decklab service start --open`，也可以在访达按 Shift-Command-G，输入 `~/Applications/DeckLab Station`，双击其中的 `Start-DeckLab.command`。服务运行中也可这样打开网页。下次登录仍会启动。
+- **离线更新**。备份数据，取得与现装工位相同发行渠道的完整包，解压后运行其中的 `Install-DeckLab.command`。也可以在安装目录运行 `./decklab update --archive /path/to/package.zip --sha256 "$SHA256"`，其中 `SHA256` 为从可信渠道取得的 ZIP 摘要。若命令中断，先查 `service status`。只有带对应发布渠道的包才能在线检查更新。
 - **回退**。双击 `Rollback-DeckLab.command`，核对上一个版本后确认。只回退程序，配置、日志和数据库保持现状。
-- **卸载**。双击 `Uninstall-DeckLab.command` 并确认。移除程序、当前账号的登录项与程序回退副本，保留工位数据。
+- **卸载**。双击 `Uninstall-DeckLab.command`，输入 `y` 移除程序、当前账号的登录项与回退副本，保留工位数据和中心登记。直接按回车可取消。只有核实本机自动登记后，才会出现输入 `leave` 退出中心并卸载的选项。中心未确认时会中止卸载，保留程序和数据，请先核对原登记。
+
+命令行卸载用 `./decklab uninstall --yes`。确定要同时退出中心时才加 `--leave-center`。
 
 ## 忘记管理员密码
 
@@ -45,11 +49,11 @@ cd "$HOME/Applications/DeckLab Station"
 ```sh
 cd "$HOME/Applications/DeckLab Station"
 ./decklab service stop
-./decklab admin reset-password --apply
+./decklab admin --base "$HOME/Library/Application Support/DeckLab" reset-password --apply
 ./decklab service start --open
 ```
 
-前台工位请在启动终端按 Control-C，再从解压目录运行重置命令。自定义数据目录需沿用启动时的 `DECKLAB_BASE` 或使用 `./decklab admin --base /path/to/data reset-password --apply`，重置成功后用原命令启动。
+前台工位请在启动终端按 Control-C，再从解压目录运行 `./decklab admin reset-password --apply`。若启动时指定过目录，请沿用当时的 `DECKLAB_BASE` 或在 `admin` 后加上原来的 `--base` 参数。网页中更改的运行数据目录不影响密码位置。重置成功后用原命令启动。
 
 ## 选取串口
 
@@ -91,7 +95,7 @@ DECKLAB_BY_PATH="$HOME/DeckLab-ports" ./decklab start --open
 
 「实时测速」每次约一秒，只统计工位串口、原生 ADB 通道和系统可计量的 USB 存储读写。没有数据的接口显示未知。协商速率表示链路能力，实际吞吐量取决于传输和设备。
 
-要查看团队图形用例，请核对安装包是否附带用例目录、素材与配套工具，再配置服务。只有执行器的包不会自动列出团队用例。
+要查看团队图形用例，请核对安装包是否附带用例目录、素材与配套工具，再配置服务。只有执行器的包不会自动列出团队用例。内部完整包可预填设备助手、镜像库和 TitanX 的服务地址，已有设置优先。个人密钥和令牌需要在工位上另行填写。
 
 ## 导入和编辑镜像
 
@@ -112,6 +116,8 @@ DECKLAB_BY_PATH="$HOME/DeckLab-ports" ./decklab start --open
 
 ## 源码构建和验收
 
+在 Mac 上验收完整包需装好 Xcode 命令行工具。检查脚本用 `otool` 核对原生程序和动态库的架构、最低系统版本与依赖，用 `codesign --verify --strict` 检查签名完整性。这项检查不能证明包已通过 Apple 公证。
+
 在仓库根目录，使用 Git、Python 3.10 以上、Node.js、npm 和 `native/mcp-gateway/go.mod` 指定的 Go 工具链。终端解析器使用构建脚本固定的 xterm-go 提交。可以在 Linux 交叉构建，输出位于 `dist/`。
 
 ```sh
@@ -121,7 +127,7 @@ python3 tools/build_macos.py --platform darwin-arm64 --xterm-go /tmp/xterm-go
 
 USB 版在上面的构建命令末尾加 `--flash-components /path/to/components`。完整包另外需要 `--complete --desktop-worker /path/to/desktop-worker --case-components /path/to/cases`。请按仓库中 `docs/development/complete-build.md` 准备经核验的组件。默认构建不会下载闭源执行器。
 
-在搭载 Apple 芯片的 Mac 上解压到空目录后，从源码仓库运行匹配的检查。脚本使用独立的临时数据和伪串口，覆盖演示、工位启动、收发、日志、CLI、MCP、授权撤销、旧连接拒写和退出重启。串口版还通过 HTTP 和 MCP 只读核对本机 USB 树与访问范围，并模拟识别一块板，断开伪串口后重新接入，核对原板号、新连接和重连耗时。不要在正在使用的工位目录上测试。
+在搭载 Apple 芯片的 Mac 上解压到空目录后，从源码仓库运行匹配的检查。脚本使用独立的临时数据和伪串口，覆盖演示、工位启动、收发、日志、CLI、MCP、授权撤销、旧连接拒写和退出重启。串口版还通过 HTTP 和 MCP 只读核对本机 USB 树与访问范围，并模拟识别一块板，分别中断网页和设备助手并核对原任务与串口收发。断开伪串口后重新接入，核对原板号、新连接和重连耗时。不要在正在使用的工位目录上测试。
 
 ```sh
 # 串口版

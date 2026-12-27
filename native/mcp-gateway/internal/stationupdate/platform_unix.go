@@ -20,3 +20,17 @@ func trusted(path string, dir bool, owner int) error {
 	return nil
 }
 func writable(path string) bool { return unix.Access(path, unix.W_OK) == nil }
+
+// Readers may run concurrently and continue a turn. The CLI and managed
+// updater both take an exclusive lock on this inode before stopping Web.
+func readMacCutover(path string) (func(), error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = unix.Flock(int(f.Fd()), unix.LOCK_SH|unix.LOCK_NB); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}

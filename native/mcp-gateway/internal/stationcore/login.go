@@ -74,7 +74,10 @@ func (s *Station) readProfile(ctx context.Context, v view) (profile, error) {
 		p.probe, p.command, p.automatic = "manual", "", false
 		return p, nil
 	}
-	saved, e := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "probe-settings", Port: &a.port.Key})
+	return s.probeProfile(ctx, a.port.Key, p)
+}
+func (s *Station) probeProfile(ctx context.Context, port string, p profile) (profile, error) {
+	saved, e := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "probe-settings", Port: &port})
 	if e != nil {
 		return p, e
 	}

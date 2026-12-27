@@ -327,7 +327,7 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
         enabled.length !== slots.length && h('span', null, '已暂停', ' ', slots.length - enabled.length),
         station.available_boards && h('span', null, '未接入', ' ', choices.length));
     const unsupported = station.personal_supported === false;
-    const worker = unsupported ? 'failed' : station.worker_state || '';
+    const worker = station.worker_loopback_required ? 'inactive' : unsupported ? 'failed' : station.worker_state || '';
     const platform = unsupported ? '' : (station.platform_state || '').toLowerCase();
     const platformLabel = unsupported ? '待回查' : platform === 'online' && enabled.length > 1
       ? online.length + '/' + enabled.length + ' 在线'
@@ -352,7 +352,7 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
             h('div', null, h('dt', null, '接入方式'), h('dd', {id:'titanx-profile'}, '个人设备')),
             h('div', null, h('dt', null, '节点 ID'), h('dd', {id:'titanx-node-name', className:'mono', 'data-i18n-ignore':''}, station.node_id)),
             h('div', null, h('dt', null, '本机执行器'), h('dd', {id:'titanx-worker-state', 'data-state':worker},
-              unsupported ? '需更新组件' : workerStates[worker] || '状态未知')),
+              unsupported && !station.worker_loopback_required ? '需更新组件' : workerStates[worker] || '状态未知')),
             h('div', null, h('dt', null, 'TitanX 板卡'), h('dd', {id:'titanx-platform-state', 'data-state':platform},
               platformLabel))),
           waiting && h('p', {className:'log-note', id:'titanx-match-help'},
@@ -385,7 +385,11 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
     const initial = station?.configured === false && station.personal_supported ? station : null;
     const valid = initial && assignments(initial.boards, view.picks);
     const invalidSlot = initial && view.picks.size > 0 && !valid;
-    const unsupported = station?.configured && station.personal_supported === false;
+    const unsupported = station && (station.configured ? station.personal_supported === false : !station.personal_supported);
+    const unavailable = !unsupported ? '' : station.worker_loopback_required
+      ? 'TitanX 需要本机回环连接。请在系统配置中检查网页登录的监听地址。'
+      : station.configured ? '请先更新 TitanX 组件。当前只能暂停接入或断开个人节点。'
+      : '接入个人设备前请先更新 TitanX 组件。';
     const warning = station?.worker_warning;
     return h(Fragment, null,
       h('header', {className:'board-tests-head'},
@@ -397,7 +401,7 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
         station?.configured ? h(Readback, {view, station}) : h('section', {id:'titanx-readback', hidden:true})),
       h('footer', {className:'tx-feedback'},
         h('p', {role:'status', id:'titanx-message', className:'settings-status', 'data-error':String(!!(view.error || unsupported || warning || invalidSlot))},
-          unsupported && h('span', null, '请先更新 TitanX 组件。当前只能暂停接入或断开个人节点。'),
+          unsupported && h('span', null, unavailable),
           unsupported && warning && ' ', warning && h('span', null, warning),
           (unsupported || warning) && view.message && ' ', view.message,
           invalidSlot && '请为每块已选板卡填写不重复的槽位号，范围为 1–65535。',

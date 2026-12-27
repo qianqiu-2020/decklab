@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -48,10 +49,16 @@ func agentFixture(t *testing.T, o AgentOptions, backend http.HandlerFunc) *Serve
 }
 func startPrivateAgent(t *testing.T, s *Server, o AgentOptions) func() {
 	t.Helper()
+	return startPrivateAgentWith(t, s, o, nil)
+}
+func startPrivateAgentWith(t *testing.T, s *Server, o AgentOptions, local *LocalAgent) func() {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	ready := make(chan struct{})
 	done := make(chan error, 1)
-	go func() { done <- ServeAgent(ctx, o, Config{Backend: s.cfg.Backend}, func() { close(ready) }) }()
+	go func() {
+		done <- ServeAgent(ctx, o, Config{Backend: s.cfg.Backend, LocalAgent: local}, func() { close(ready) })
+	}()
 	select {
 	case <-ready:
 	case e := <-done:
@@ -141,6 +148,16 @@ func TestAgentWorkerTLSAndPrincipalMatrix(t *testing.T) {
 		}
 	}
 	owner := s.admin()
+	if v := output(t, call(t, s, bearer(request("/api/device-agent", ""), owner), 200)); v["visual_cases"] != false || v["case_tools"] != true {
+		t.Fatal("missing graphical runner should not disable case authoring")
+	}
+	exe := "decklab-visual-runner"
+	if runtime.GOOS == "windows" {
+		exe += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(base, exe), nil, 0700); err != nil {
+		t.Fatal(err)
+	}
 	maintainer := issue(t, s, "device", "maintainer")
 	all := issue(t, s, "all", "maintainer")
 	observer := issue(t, s, "device", "observer")
@@ -161,6 +178,14 @@ func TestAgentWorkerTLSAndPrincipalMatrix(t *testing.T) {
 		}
 		if has(v, "url") != test.manager || has(v, "config_revision") != test.manager {
 			t.Fatal("model settings exposed")
+		}
+		if test.status == 200 {
+			// This fixture has no bundled Mac desktop worker.
+			if runtime.GOOS == "darwin" && v["desktop_available"] != false ||
+				v["visual_cases"] != (test.manager && runtime.GOOS != "darwin") || v["case_tools"] != test.manager ||
+				v["board_commands"] != true || v["terminal_observe"] != true {
+				t.Fatal("assistant tools do not reflect the caller and installed components", v)
+			}
 		}
 		if !test.manager {
 			for _, path := range []string{"/api/device-agent/config", "/api/device-agent/runtime"} {

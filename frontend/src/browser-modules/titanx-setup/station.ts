@@ -18,6 +18,7 @@ export interface Candidate {
 }
 interface WorkerStatus {
   personal_supported?: boolean;
+  worker_loopback_required?: boolean;
   worker_warning?: string;
 }
 export interface InitializeStatus extends WorkerStatus {

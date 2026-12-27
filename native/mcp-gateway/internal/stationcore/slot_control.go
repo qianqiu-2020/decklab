@@ -195,8 +195,8 @@ func (a *slotAttempt) bind(j *job) error {
 		return j.ctx.Err() == nil && !s.degrading() && s.current(v) && stationuart.Attached(s.config.Directory, v.a.port)
 	}
 	req := stationtask.IdentityRequest{Action: "bind-slot-control", Path: v.a.port.Key, Device: v.a.port.Device, Serial: sn, SlotTaskID: j.id, ConnectionID: &v.a.id, Info: raw, PortAlias: s.historyAlias(v.a.port.Key)}
-	return s.installBoard(j.ctx, v, old, sn, text(info, "serial_source"), ok, func() (*stationtask.BoardRecord, error) {
-		reply, e := s.registry.Bind(j.ctx, req, ok)
-		return reply.Board, e
+	return s.publishBinding(j.ctx, v, old, sn, text(info, "serial_source"), ok, func(publish boardPublisher) error {
+		_, e := s.registry.BindAndPublish(j.ctx, req, ok, publish)
+		return e
 	})
 }

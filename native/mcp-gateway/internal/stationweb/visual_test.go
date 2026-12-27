@@ -4,11 +4,14 @@ package stationweb
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationagent"
@@ -115,5 +118,97 @@ func TestVisualNativeWebAuthorization(t *testing.T) {
 	rejection := call(t, s, unsafe, 403)
 	if bytes.Contains(rejection.Body.Bytes(), []byte(str(p, "password"))) {
 		t.Fatal("password echoed by refusal")
+	}
+}
+
+// Web may read finished history from disk. A running receipt needs the
+// private Agent's active map, including after Web or the Agent restarts.
+func TestVisualHistoryPrivateAgent(t *testing.T) {
+	base := t.TempDir()
+	board := object{"key": "port", "serial": "ok", "connection_id": "link", "alive": true}
+	s := agentFixture(t, AgentOptions{Base: base, Root: base}, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/devices" {
+			t.Errorf("replayed an operation: %s", r.URL.Path)
+		}
+		reply(w, 200, object{"devices": []object{board}})
+	})
+	connect := func() (*stationvisual.Service, func()) {
+		t.Helper()
+		cfg := s.cfg
+		if err := ConfigureAgent(&cfg, AgentOptions{Base: base, Root: base, worker: true}); err != nil {
+			t.Fatal(err)
+		}
+		worker, err := New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(worker.CloseAgent)
+		server := httptest.NewServer(http.HandlerFunc(worker.agentPrivate))
+		t.Cleanup(server.Close)
+		s.cfg.Agent.link = &Link{origin: server.URL, transport: server.Client().Transport}
+		return worker.visualService(), server.Close
+	}
+	private, stop := connect()
+	catalog := `{"gui_checks":[{"id":"UI","title":"Read","steps":"Observe","assertion":"Visible","session":"desktop","desktop":"observe"}]}`
+	if err := os.WriteFile(filepath.Join(base, "visual-cases.json"), []byte(catalog), 0600); err != nil {
+		t.Fatal(err)
+	}
+	data, err := private.Catalogue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := stationagent.NewID()
+	in := object{"key": "port", "connection_id": "link", "stage": "desktop", "case_id": "UI", "run_id": id, "revision": data["revision"]}
+	unblock, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	if _, err := private.Start(in, "web", board, false, nil, func(context.Context) (*stationvisual.Model, error) {
+		<-unblock.Done()
+		return nil, unblock.Err()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/visual-case-run"
+	token := issue(t, s, "device", "maintainer")
+	query := func(q string, status int) object {
+		t.Helper()
+		return output(t, call(t, s, bearer(request(path+"?"+q, ""), token), status))
+	}
+	check := func(state string) {
+		t.Helper()
+		runs := query("serial=ok", 200)["runs"].([]any)
+		if len(runs) != 1 || agentObject(runs[0])["run_id"] != id || agentObject(runs[0])["state"] != state || query("run_id="+id, 200)["state"] != state {
+			t.Fatal("history and detail disagree", state, runs)
+		}
+	}
+	check("running")
+	query("serial=foreign", 403)
+	file := filepath.Join(base, "visual-runs", id, "run.json")
+	running, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	for deadline := time.Now().Add(4 * time.Second); !private.Idle(); {
+		if time.Now().After(deadline) {
+			t.Fatal("worker did not stop")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	stop()
+	check("failed") // the completed archive is readable without a worker
+	// Simulate losing the worker after the initial durable receipt.
+	if err := stationowner.ReplacePrivate(file, running, nil); err != nil {
+		t.Fatal(err)
+	}
+	query("serial=foreign", 403)
+	query("serial=ok", 503)
+	query("run_id="+id, 503)
+	body := agentBody(in)
+	call(t, s, bearer(request(path, body), s.admin()), 503)
+	next, _ := connect()
+	check("interrupted")
+	reread := output(t, call(t, s, bearer(request(path, body), s.admin()), 202))
+	if reread["run_id"] != id || reread["state"] != "interrupted" || !next.Idle() {
+		t.Fatal("replayed an interrupted run")
 	}
 }

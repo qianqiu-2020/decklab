@@ -3,11 +3,42 @@
 package stationweb
 
 import (
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestMacVersionWithCustomPages(t *testing.T) {
+	base, root, pages := t.TempDir(), t.TempDir(), t.TempDir()
+	saved, err := json.Marshal(object{"version": 1, "environment": object{"STATIC": pages}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(base, "web-settings.json"), saved, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{root, pages} {
+		version := "1.2.3"
+		if dir == pages {
+			version = "0.0.1"
+		}
+		if err := os.WriteFile(filepath.Join(dir, "installation.json"), []byte(`{"version":"`+version+`"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, load := range []func(string, string) (Config, error){
+		ReadConfig, func(base, root string) (Config, error) {
+			return ReadMacConfig(base, root, base, filepath.Join(base, "decklab.sock"), nil)
+		},
+	} {
+		cfg, err := load(base, root)
+		if err != nil || cfg.StaticRoot != pages || cfg.Version != "1.2.3" || cfg.PackageVersion != "1.2.3" {
+			t.Fatal("package identity should belong to the launcher", cfg.StaticRoot, cfg.Version, err)
+		}
+	}
+}
 
 func TestMacOfflineUpdateAccess(t *testing.T) {
 	root := t.TempDir()

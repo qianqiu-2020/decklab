@@ -260,6 +260,16 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 				return nil, nil, 403, visualError(403, "只能查看授权板卡的图形执行记录")
 			}
 			data, e = service.History(str(d, "serial"), str(d, "before"))
+			// Only the private Agent can tell an active run from a
+			// leftover receipt. Recheck the same authorized page there.
+			if e == nil && s.cfg.Agent.link != nil {
+				runs, _ := data["runs"].([]object)
+				for _, row := range runs {
+					if row["state"] == "running" {
+						return nil, nil, 0, nil
+					}
+				}
+			}
 		} else {
 			data, e = service.Status(str(d, "run_id"), reader, readSerial)
 			if e == nil && s.cfg.Agent.link != nil && data["state"] == "running" {

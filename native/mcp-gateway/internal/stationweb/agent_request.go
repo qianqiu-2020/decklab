@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,6 +17,7 @@ import (
 	"decklab/mcp-gateway/internal/stationagent"
 	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationdesktop"
 )
 
 func (p principal) agentPortCommands() bool {
@@ -95,6 +97,12 @@ func (s *Server) agentOperation(r *http.Request, p principal, d object) (object,
 		if !p.owner {
 			status = object{"available": status["available"], "configured": status["configured"], "runtime": status["runtime"], "can_configure": false}
 		}
+		// Mac requires a bundled worker even for a configured desktop.
+		// Other platforms may use a board-specific helper instead.
+		if runtime.GOOS == "darwin" {
+			status["desktop_available"] = stationdesktop.MacExecutable(o.Root) != ""
+		}
+		status["visual_cases"] = p.owner && status["desktop_available"] != false && stationagent.RunnerPath(o.Root) != ""
 		status["case_tools"] = p.owner
 		status["board_commands"] = true
 		status["port_commands"] = p.agentPortCommands()
@@ -230,6 +238,18 @@ func (s *Server) agentStart(r *http.Request, p principal, id assistantIdentity, 
 	if e != nil {
 		return nil, 0, e
 	}
+	var release func()
+	if v.cases {
+		release, e = s.cfg.Updates.HoldWebCaseTurn()
+		if e != nil {
+			return nil, 0, agentError(423, "DeckLab 暂时无法确认更新状态，请稍后再试")
+		}
+		defer func() {
+			if release != nil {
+				release()
+			}
+		}()
+	}
 	m, e := stationagent.ModelConfig(o.Base, o.Root)
 	if e != nil {
 		return nil, 0, e
@@ -328,8 +348,16 @@ func (s *Server) agentStart(r *http.Request, p principal, id assistantIdentity, 
 	}
 	var res object
 	if v.browser {
-		res, e = o.turns.Start(turn, id.id, finish)
+		onFinish := finish
+		if done := release; done != nil {
+			onFinish = func(res object, status int) object {
+				defer done()
+				return finish(res, status)
+			}
+		}
+		res, e = o.turns.Start(turn, id.id, onFinish)
 		if e == nil {
+			release = nil // held by the turn until completion or expiry
 			res["chat_id"], res["turn_id"] = v.chat, v.turn
 			return res, 202, nil
 		}

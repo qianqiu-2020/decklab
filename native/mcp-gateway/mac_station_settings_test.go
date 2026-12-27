@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,7 +28,14 @@ func TestMacStationServicePaths(t *testing.T) {
 			ready := make(chan string, 1)
 			done := make(chan error, 1)
 			go func() {
-				done <- serveMacStation(ctx, root, base, []string{"--port", "0"}, managed, func(url string) {
+				done <- serveMacStation(ctx, root, base, []string{"--port", "0"}, managed, func(url, collector string) {
+					if url == "" && collector == "" && managed {
+						// The managed process temporarily withdraws its status on relocation.
+						return
+					}
+					if fi, err := os.Stat(collector); err != nil || fi.Mode()&os.ModeSocket == 0 {
+						t.Error("published listener without its active collector", err)
+					}
 					select {
 					case ready <- url:
 					case <-ctx.Done():
@@ -161,6 +169,19 @@ func TestMacStationServicePaths(t *testing.T) {
 				apply(rev, 409)
 				if err = lock.Close(); err != nil {
 					t.Fatal(err)
+				}
+				// The proposed base is now available. Starting again with
+				// the same launch directory must fail before opening it.
+				duplicate, stop := context.WithTimeout(ctx, 5*time.Second)
+				err = serveMacStation(duplicate, root, base, []string{"--port", "0"}, false, func(string, string) {
+					t.Error("duplicate station became ready")
+				})
+				stop()
+				if !errors.Is(err, stationowner.ErrBusy) {
+					t.Fatal("second start after a pending edit", err)
+				}
+				if _, err = os.Stat(filepath.Join(other, "registry.sqlite3")); !os.IsNotExist(err) {
+					t.Fatal("duplicate station already opened the proposed collector", err)
 				}
 				if api("device-agent", nil, 200)["configured"] != true {
 					t.Fatal("Agent unavailable after rejected activation")

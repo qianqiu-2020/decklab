@@ -28,7 +28,7 @@ flowchart LR
 | --- | --- |
 | Ubuntu 单机 | `/usr/bin` 下的命令调用 `/usr/lib/decklab/decklab-mcp-gateway`。默认由 `decklab.service` 运行 Web，`decklab-collector.service` 采集和执行任务，`decklab-agent-runner.service` 执行助手步骤和图形用例。服务之间使用本机套接字。 |
 | Windows 单机 | `Start-decklab.cmd` 启动安装目录中的 `decklab.exe`。默认由主程序管理 Web、硬件后端和 Agent 子进程，通过受认证的回环连接通信。 |
-| macOS（Apple 芯片） | 解压目录中的 `./decklab start` 在前台运行。安装完整包后，当前用户的 LaunchAgent 在登录时启动后台工位。两种方式都在同一个 Go 进程中运行采集、Agent 和 Web 服务，服务间用私有 Unix 套接字通信。 |
+| macOS（Apple 芯片） | 解压目录中的 `./decklab start` 在前台运行。安装完整包后，当前用户的 LaunchAgent 在登录时启动后台工位。两种方式均由采集进程分别启动 Web 和 Agent 子进程。工作请求走私有 Unix 套接字，启动和更新状态通过独立的进程间连接传递。网页和设备助手可分别重启，采集器保留原串口和任务。网页异常退出时，TitanX 个人节点暂停，等本机监听恢复后重新连接。 |
 
 Mac 上单独重启 Web 不会中断采集和设备助手。应用新的运行数据目录或采集器通信路径时，先结束设备助手和图形用例。采集器确认新配置后，设备助手和用例服务再切换。后台安装固定使用 `~/Library/Application Support/DeckLab`。前台工位可用 `--base` 指定初始数据目录，切换运行目录后，设置和 `agent.sock` 仍留在初始目录。采集器和助手各用一个套接字，绝对路径分别不得超过 103 字节。[Mac 安装与运行](../operations/install-macos.md)
 

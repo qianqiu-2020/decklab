@@ -4,6 +4,7 @@ package stationweb
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,14 +23,21 @@ import (
 // TitanXWorker belongs to the station supervisor. It holds the board grants
 // and the Edge process across Web replacements at the same origin.
 type TitanXWorker struct {
-	mu        sync.Mutex
-	origin    string
-	component func() string
-	station   stationtitanx.Station
-	cancel    context.CancelFunc
-	done      chan struct{}
-	state     atomic.Value
-	retired   atomic.Bool
+	// SupervisorState reads a personal node owned by a separate process.
+	// A Web child must never start another node during a restart.
+	SupervisorState func(context.Context) string
+	mu              sync.Mutex
+	origin          string
+	component       func() string
+	station         stationtitanx.Station
+	cancel          context.CancelFunc
+	done            chan struct{}
+	state           atomic.Value
+	retired         atomic.Bool
+
+	// The Mac station keeps a private connection to a dedicated worker
+	// so it can reap Edge even if the station itself crashes.
+	GuardEdge func(context.Context, func())
 }
 
 func NewTitanXWorker(root, base, version string, link *Link) *TitanXWorker {
@@ -48,7 +56,10 @@ func NewMacTitanXWorker(root, base, version string, link *Link) *TitanXWorker {
 	return &TitanXWorker{station: station, component: component}
 }
 
-func (w *TitanXWorker) State(context.Context) string {
+func (w *TitanXWorker) State(ctx context.Context) string {
+	if w.SupervisorState != nil {
+		return w.SupervisorState(ctx)
+	}
 	if value, ok := w.state.Load().(string); ok {
 		return value
 	}
@@ -124,6 +135,52 @@ func (p *edgeProcess) close() {
 		p.stop = nil
 	}
 }
+
+func (p *edgeProcess) launch(ctx context.Context, path, config string, guard func(context.Context, func())) error {
+	if guard == nil {
+		return p.start(path, config)
+	}
+	child, cancel := context.WithCancel(ctx)
+	up, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		guard(child, func() { close(up) })
+	}()
+	p.stop = func() bool { cancel(); return true }
+	p.done = done
+	select {
+	case <-up:
+		return nil
+	case <-done:
+	case <-child.Done():
+	}
+	p.close()
+	return errors.New("personal node failed to start")
+}
+
+// ServeMacEdge is called only by the station's private worker. Derive
+// both paths locally. The parent cannot pass a command or arguments.
+func ServeMacEdge(ctx context.Context, root, base, version string, ready func() error) error {
+	path := stationtitanx.MacWorker(root, version)
+	config := filepath.Join(stationcases.LocalPaths(base).GUI, "edge.yaml")
+	if path == "" || !stationtitanx.SupportsPersonal(path) || !stationtitanx.PersonalConfig(config) || ctx.Err() != nil {
+		return errors.New("personal node unavailable")
+	}
+	var edge edgeProcess
+	if err := edge.start(path, config); err != nil {
+		return err
+	}
+	defer edge.close()
+	if err := ready(); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+	case <-edge.done:
+	}
+	return nil
+}
+
 func (p *edgeProcess) start(path, config string) error {
 	cmd := exec.Command(path, config)
 	if runtime.GOOS == "darwin" {
@@ -147,7 +204,8 @@ func (p *edgeProcess) start(path, config string) error {
 			if cmd.Process.Signal(os.Interrupt) == nil {
 				select {
 				case <-done:
-					return true
+					// Edge may have exited while a helper in its own
+					// process group is still alive.
 				case <-time.After(3 * time.Second):
 				}
 			}
@@ -230,7 +288,7 @@ func (w *TitanXWorker) run(ctx context.Context, path, origin string) {
 			return "inactive"
 		}
 		if process.stop == nil {
-			if !stationtitanx.PersonalConfig(config) || w.component() != path || process.start(path, config) != nil {
+			if !stationtitanx.PersonalConfig(config) || w.component() != path || process.launch(ctx, path, config, w.GuardEdge) != nil {
 				return "failed"
 			}
 		}

@@ -13,6 +13,10 @@ func (s *Service) available() bool {
 	return e == nil && fi.Mode()&os.ModeSocket != 0 && fi.Sys().(*syscall.Stat_t).Uid == 0 && writable(s.socket)
 }
 func (s *Service) submit(ctx context.Context, r request) error { return s.submitLinux(ctx, r) }
+
+// MacAgentPID is inert in the Linux station and portable launcher tests.
+func MacAgentPID(int) {}
+
 func (s *Service) installWindows(context.Context, request, packages, func() error, bool) error {
 	return errUnavailable
 }

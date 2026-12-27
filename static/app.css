@@ -1210,7 +1210,7 @@
   .device-agent-case-approval pre{white-space:pre-wrap;background:var(--surface-2);padding:12px;border-radius:6px;font-size:13px}
   .device-agent-case-approval footer{display:flex;justify-content:flex-end;gap:10px;border-top:1px solid var(--line)}
   .device-agent-permissions{font-size:12px;border:1px solid var(--line);border-radius:6px}
-  .device-agent-permissions label{margin:4px 8px 7px}
+  .device-agent-permissions label,.device-agent-permissions .log-note{margin:4px 8px 7px}
   .device-agent-desktop{display:grid;gap:4px;color:var(--ink-2);font-size:12px}
   .device-agent-desktop select{min-width:0;width:100%}
   #device-agent-status{font-size:12px;color:var(--ink-2)}

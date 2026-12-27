@@ -459,3 +459,101 @@ func TestReaderHangupWakesDiscovery(t *testing.T) {
 	}
 	t.Fatal("short interruption missed between normal directory scans")
 }
+
+// Force the next directory scan to retire a disappeared device while the
+// reader is still waiting to dispatch the hangup. A deliberate halt on its
+// own must never stand in for a measured interruption.
+func TestDiscoveryBeforeReaderHangup(t *testing.T) {
+	s, p := readerFixture(t)
+	old := assertReader(t, s, p, "BOARD-1")
+	next := virtualPort(t, t.TempDir(), p.port.Key)
+	path := filepath.Join(s.config.Directory, p.port.Key)
+	done := make(chan error, 1)
+	func() {
+		old.dispatch.Lock()
+		defer old.dispatch.Unlock()
+		// Keep p.fd reserved until cleanup, closing only the old master.
+		if err := replacePTY(next.fd, p.fd); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		go func() { done <- s.Scan(t.Context()) }()
+		select {
+		case <-old.stop:
+		case <-time.After(time.Second):
+			t.Fatal("scan did not retire the missing device")
+		}
+	}()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !old.readFailedAt.IsZero() {
+		t.Fatal("reader reported the failure before discovery")
+	}
+	select {
+	case watch := <-s.readerLost:
+		if watch.port != old.port || !watch.missing {
+			t.Fatal("incorrect short reconnect watch")
+		}
+	default:
+		t.Fatal("missing device would wait for a normal directory scan")
+	}
+	if err := os.Symlink(next.port.Device, path); err != nil {
+		t.Fatal(err)
+	}
+	current := assertReader(t, s, next, "BOARD-1")
+	if current.id == old.id || current.board != old.board || current.brief.elapsedMS == 0 || current.brief.disconnectedAt == 0 {
+		t.Fatal("short reconnect did not create a measured new connection on the original board")
+	}
+}
+
+// A Linux hangup can precede removal of the original tty. Model a scan
+// which still saw that node, then lost it while trying the same reader.
+func TestLinuxRetryDuringHangup(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux tty lifetime")
+	}
+	for _, reason := range []string{"gone", "busy"} {
+		t.Run(reason, func(t *testing.T) {
+			s, p := readerFixture(t)
+			old := failReader(t, s, assertReader(t, s, p, "BOARD-1"))
+			next := virtualPort(t, t.TempDir(), p.port.Key)
+			s.rememberReader(old, p.port, time.Time{})
+			s.mu.Lock()
+			delete(s.ports, p.port.Key)
+			s.mu.Unlock()
+			want := ""
+			if reason == "gone" {
+				if err := replacePTY(next.fd, p.fd); err != nil {
+					t.Fatal(err)
+				}
+				want = "BOARD-1"
+			} else {
+				fd, err := unix.Open(p.port.Device, unix.O_WRONLY|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer unix.Close(fd)
+				if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.attach(t.Context(), p.port, nil, observedCallout{}); err == nil || s.failed[p.port.Key] == nil {
+				t.Fatal("expected original tty open failure")
+			}
+			path := filepath.Join(s.config.Directory, p.port.Key)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(next.port.Device, path); err != nil {
+				t.Fatal(err)
+			}
+			current := assertReader(t, s, next, want)
+			if current.id == old.id || current.banners.last.Load() != nil || len(s.retries) != 0 {
+				t.Fatal("reader state followed a replacement")
+			}
+		})
+	}
+}

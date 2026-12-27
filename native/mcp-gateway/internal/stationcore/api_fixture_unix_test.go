@@ -51,9 +51,19 @@ func apiStationWithHistory(t *testing.T, perBoard bool, scrollback int) *apiFixt
 	opts, v := prepareAPIStation(t, perBoard, scrollback)
 	return openAPIStation(t, opts, v)
 }
+func stationTestBase(t *testing.T) string {
+	t.Helper()
+	// Flash workspaces require a physical root. On macOS the system temp
+	// directory may start with /tmp or /var, both links into /private.
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base
+}
 func prepareAPIStation(t *testing.T, perBoard bool, scrollback int) (Options, testPort) {
 	t.Helper()
-	opts := Options{Scrollback: scrollback, Base: t.TempDir(), Directory: t.TempDir(), TerminalWorker: os.Getenv("DECKLAB_TEST_TERMINAL_WORKER")}
+	opts := Options{Scrollback: scrollback, Base: stationTestBase(t), Directory: t.TempDir(), TerminalWorker: os.Getenv("DECKLAB_TEST_TERMINAL_WORKER")}
 	opts.AuditPolicy.FreshDefault = perBoard
 	v := virtualPort(t, opts.Directory, "demo")
 	prepareStation(t, opts, v)

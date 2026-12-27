@@ -39,6 +39,12 @@ func AcquireWeb(base string) (*Lock, error) {
 	return acquireDirectoryFile(base, ".web-owner.lock")
 }
 
+// AcquireMac keeps one supervisor per launch directory, including while
+// the configurable collector directory or the Web process is changing.
+func AcquireMac(base string) (*Lock, error) {
+	return acquireDirectoryFile(base, ".mac-station.lock")
+}
+
 // AcquireFile also serializes updates of a single persistent settings file.
 func AcquireFile(path string) (*Lock, error) {
 	file, err := openLock(path)

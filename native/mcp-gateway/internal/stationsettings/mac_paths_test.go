@@ -1,11 +1,55 @@
 package stationsettings
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"decklab/mcp-gateway/internal/stationconfig"
 )
+
+func TestMacInstallPathsReadOnly(t *testing.T) {
+	base, err := os.MkdirTemp("", "mp-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	if len(filepath.Join(base, "decklab.sock")) > MacSocketLimit {
+		t.Skip("test directory too long for a macOS socket")
+	}
+	t.Setenv("DECKLAB_BASE", filepath.Join(base, "other"))
+	t.Setenv("DECKLAB_SOCKET", "foreground-only")
+	settings := stationconfig.Path(base)
+	receipt := settings + ".activation-web.json"
+	applying := `{"phase":"restarting-web","steps":[{"phase":"restarting-web","at_ms":1}],"mode":"web","state":"applying","revision":"` + strings.Repeat("a", 64) + `"}`
+	if err := os.WriteFile(receipt, []byte(applying), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		saved string
+		valid bool
+	}{
+		{"", true},
+		{`{"version":1}`, true},
+		{`{"version":1,"environment":{"BASE":"other"}}`, false},
+		{`{"version":1,"environment":{"SOCKET":"relative"}}`, false},
+		{`{"version":1,`, false},
+	} {
+		if tc.saved != "" {
+			if err := os.WriteFile(settings, []byte(tc.saved), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := CheckMacInstallPaths(base); (err == nil) != tc.valid {
+			t.Fatalf("saved=%q valid=%v, got %v", tc.saved, tc.valid, err)
+		}
+	}
+	if data, err := os.ReadFile(receipt); err != nil || string(data) != applying {
+		t.Fatal("installer consumed the previous activation receipt", err)
+	}
+}
 
 func TestMacServicePathBoundaries(t *testing.T) {
 	root, err := os.MkdirTemp("", "paths-")
@@ -42,5 +86,88 @@ func TestMacServicePathBoundaries(t *testing.T) {
 	if err := os.Symlink(root, alias); err == nil {
 		check(filepath.Join(alias, "agent.sock"), false)
 		check(filepath.Join(alias, "collector.sock"), true)
+	}
+}
+
+// A Web process can die after saving a proposal or after a failed apply.
+// Starting a replacement must not move the service to a different database.
+func TestMacWebRecoveryUsesCollectorPaths(t *testing.T) {
+	base := t.TempDir()
+	data := filepath.Join(base, "active data")
+	socket := filepath.Join(base, "private.sock")
+	next := filepath.Join(base, "pending")
+	nextSocket := filepath.Join(base, "proposed.sock")
+	for _, change := range []struct{ data, socket string }{
+		{next, socket}, {data, nextSocket}, {next, nextSocket},
+	} {
+		path := stationconfig.Path(base)
+		raw, err := json.Marshal(Object{"version": 1, "environment": Object{
+			"BASE": change.data, "SOCKET": change.socket, "UI_LANGUAGE": "en",
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := stationconfig.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		active := NewMacWeb(base, data, socket, nil)
+		env := active.Environment()
+		if active.Err() != nil || env["BASE"] != data || env["SOCKET"] != socket || env["UI_LANGUAGE"] != "en" || active.Revision() == saved.Revision {
+			t.Fatal("replacement accepted the pending path or discarded unrelated settings", active.Err())
+		}
+		loaded, err := stationconfig.Load(path)
+		if err != nil || loaded.Revision != saved.Revision {
+			t.Fatal("recovery changed the pending proposal", err)
+		}
+		applied := NewMacWeb(base, change.data, change.socket, nil)
+		if applied.Revision() != saved.Revision {
+			t.Fatal("confirmed paths should match the saved revision")
+		}
+	}
+}
+
+func TestMacWebRestartKeepsLastWorkingListener(t *testing.T) {
+	base := t.TempDir()
+	path := stationconfig.Path(base)
+	save := func(env Object) *stationconfig.Snapshot {
+		t.Helper()
+		raw, err := json.Marshal(Object{"version": 1, "environment": env, "documents": Object{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := stationconfig.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+	socket := filepath.Join(base, "decklab.sock")
+	first := save(Object{"PORT": "8898", "BIND": "127.0.0.1"})
+	old := NewMacWeb(base, base, socket, nil).MacListenerSettings()
+	proposal := save(Object{"BIND": "::1", "HTTPS_PORT": "8448"})
+	recovered := NewMacWeb(base, base, socket, &old)
+	recovered.OverrideDefaults(map[string]string{"PORT": "0"})
+	if recovered.Err() != nil || recovered.Revision() != first.Revision || recovered.MacListenerSettings() != old ||
+		recovered.Environment()["PORT"] != "8898" || recovered.Saved("HTTPS_PORT") {
+		t.Fatal("lost the prior listener or activated a pending edit", recovered.Err())
+	}
+	applied := NewMacWeb(base, base, socket, nil)
+	if applied.Revision() != proposal.Revision || applied.Saved("PORT") || applied.Environment()["BIND"] != "::1" {
+		t.Fatal("recovery rewrote the pending proposal")
+	}
+	selected := applied.MacListenerSettings()
+	save(Object{"BIND": "127.0.0.1", "PORT": "8998"})
+	recovered = NewMacWeb(base, base, socket, &selected)
+	recovered.OverrideDefaults(map[string]string{"PORT": "0"})
+	if recovered.Revision() != proposal.Revision || recovered.Environment()["PORT"] != "0" ||
+		recovered.Saved("PORT") || recovered.MacListenerSettings() != selected {
+		t.Fatal("a pending edit shadowed the launcher port")
 	}
 }

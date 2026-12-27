@@ -18,7 +18,6 @@ import (
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationconfig"
-	"decklab/mcp-gateway/internal/stationcore"
 	"decklab/mcp-gateway/internal/stationdb"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationpath"
@@ -297,11 +296,11 @@ func (c command) repair(ctx context.Context) (object, error) {
 	if e = json.Unmarshal([]byte(info), &identity); e != nil {
 		return nil, errors.New("档案内容无效")
 	}
-	source, e := stationcore.ArchiveComponent(old, identity.Source)
+	source, e := stationpath.ArchiveComponent(old, identity.Source)
 	if e != nil {
 		return nil, e
 	}
-	target, e := stationcore.ArchiveComponent(c.serial, "verified-manual")
+	target, e := stationpath.ArchiveComponent(c.serial, "verified-manual")
 	if e != nil {
 		return nil, e
 	}

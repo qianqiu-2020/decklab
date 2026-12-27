@@ -176,6 +176,55 @@ func TestDisplayLoginsMatchOriginalSelection(t *testing.T) {
 	}
 }
 
+func TestBoardPublicationOrdersReceiptsButLeavesDisplayReadsAvailable(t *testing.T) {
+	r := localRegistryFixture(t, false)
+	ctx := t.Context()
+	binding := IdentityRequest{Action: "bind", Serial: "board-d", Path: "uart", Device: "fixture",
+		Info: json.RawMessage(`{"serial":"board-d"}`)}
+	if _, err := r.BindAndPublish(ctx, binding, func() bool { return false }, func(*BoardRecord) error {
+		t.Error("published a rejected attachment")
+		return nil
+	}); err == nil {
+		t.Fatal("accepted a stale board")
+	}
+	// Pause only the in-memory publication. The writer must serialize
+	// receipts while independent directory snapshots can still complete.
+	entered := make(chan *BoardRecord)
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.BindAndPublish(ctx, binding, nil, func(record *BoardRecord) error {
+			entered <- record
+			<-release
+			return nil
+		})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("binding returned before publication: %v", err)
+	case record := <-entered:
+		if record == nil || record.Serial != binding.Serial {
+			t.Error("published the wrong board")
+		}
+	}
+	read, cancel := context.WithTimeout(ctx, time.Second)
+	_, displayErr := r.DisplayLeases(read, "")
+	cancel()
+	id := strings.Repeat("1", 24)
+	query := ReceiptQuery{Actor: "web", TaskID: &id}
+	read, cancel = context.WithTimeout(ctx, 50*time.Millisecond)
+	_, receiptErr := r.Receipt(read, query)
+	cancel()
+	close(release)
+	if err := <-done; err != nil || displayErr != nil || !errors.Is(receiptErr, context.DeadlineExceeded) {
+		t.Fatalf("bind=%v display=%v receipt=%v", err, displayErr, receiptErr)
+	}
+	if reply, err := r.Receipt(ctx, query); err != nil || reply.Status != 404 {
+		t.Fatalf("receipt lookup did not resume: %d %v", reply.Status, err)
+	}
+}
+
 func TestDisplayReadsRespectCancellationAndFencing(t *testing.T) {
 	r := localRegistryFixture(t, true)
 	ctx, cancel := context.WithCancel(t.Context())

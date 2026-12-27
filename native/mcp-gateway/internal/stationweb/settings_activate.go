@@ -75,12 +75,15 @@ func (s *Server) prepareSettings(ctx context.Context, plan *stationsettings.Plan
 			}
 		}
 		if !a.hold(s) {
+			if a.peer != nil {
+				return &stationsettings.Failure{Status: 423, Message: "尚未确认设备助手和图形用例已空闲，请检查服务状态后重试", Blocker: "active-api"}
+			}
 			return &stationsettings.Failure{Status: 423, Message: "设备助手或图形用例仍在运行，请结束后再应用配置", Blocker: "active-api"}
 		}
 		held = a
 		defer func() {
 			if err != nil {
-				a.held.Store(false)
+				a.release()
 			}
 		}()
 	}
@@ -117,7 +120,7 @@ func (s *Server) prepareSettings(ctx context.Context, plan *stationsettings.Plan
 		plan.Wait = func() error {
 			if !waitSettings(context.Background(), next, plan.Revision, 30*time.Second) {
 				if held != nil {
-					held.held.Store(false)
+					held.release()
 				}
 				return &stationsettings.Failure{Status: 504, Message: "尚未核实采集器加载目标配置", Unknown: true}
 			}

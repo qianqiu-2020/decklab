@@ -32,6 +32,7 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
   await rpc('Page.addScriptToEvaluateOnNewDocument', {source:`(() => {
     const original = window.fetch;
     const fixture = window.composerFixture = {posts:[], finish:[], chats:{}, decisions:[],
+      access:JSON.parse(sessionStorage.getItem('composer-access') || '{}'),
       board:{key:'demo-k3', serial:'DEMO-002', connection_id:'original-connection', label:'Pico-ITX'}};
     window.fetch = (input, options) => {
       const url = new URL(typeof input === 'string' ? input : input.url, location.origin);
@@ -90,7 +91,8 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
       }
       if (url.pathname === '/api/device-agent') {
         const legacy = sessionStorage.getItem('composer-legacy') === '1';
-        return Promise.resolve(Response.json({available:true, configured:true, board_commands:!legacy, terminal_observe:!legacy, ...(!legacy && {case_tools:true, port_commands:true})}));
+        return Promise.resolve(Response.json({available:true, configured:true, board_commands:!legacy,
+          terminal_observe:!legacy, ...(!legacy && {case_tools:true, port_commands:true}), ...fixture.access}));
       }
       if (url.pathname === '/api/device-agent/chats') {
         const id = url.searchParams.get('chat_id');
@@ -229,7 +231,44 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
   await until(() => evaluate(`document.querySelector('${log}').textContent.includes('串口已写入')`), 'serial write receipt');
   assert.equal(await evaluate(`document.querySelector('${input('commands')}').checked`), false);
 
-  await evaluate("sessionStorage.setItem('composer-legacy','1')");
+  for (const [name, access, mode, cases] of [
+    ['owner', {desktop_available:true, visual_cases:true}, 'interact', true],
+    ['maintainer', {can_configure:false, case_tools:false, desktop_available:true, visual_cases:false}, 'interact', false],
+    ['legacy-maintainer', {can_configure:false, case_tools:false}, 'interact', false],
+    ['no-desktop', {desktop_available:false, visual_cases:false}, 'none', false],
+    ['no-runner', {desktop_available:true, visual_cases:false}, 'interact', false],
+  ]) {
+    await evaluate(`sessionStorage.setItem('composer-access', JSON.stringify(${JSON.stringify(access)}))`);
+    await rpc('Page.reload');
+    await until(() => evaluate(`JSON.stringify(window.composerFixture?.access) === sessionStorage.getItem('composer-access')
+      && document.querySelector("#b-device-agent")?.hidden === false`), name + ' assistant');
+    await until(() => evaluate('!!document.querySelector(\'#grid .dev[data-key="demo-k3"]\')'), name + ' board');
+    if (name === 'maintainer') {
+      await click('#b-device-agent');
+      await click('#device-agent-new');
+      await draft('未选板卡');
+      assert.match(await evaluate("document.querySelector('#device-agent-status').innerText"), /选择可维护的在线设备/);
+      assert.equal(await evaluate(`document.querySelector('${send}').disabled`), true);
+      await click('#device-agent-close');
+    }
+    await selectBoard();
+    await click('#b-device-agent');
+    await click('#device-agent-new');
+    await evaluate(`document.querySelector('${detail}').open = true`);
+    assert.deepEqual(await context(), [[false,true],[false,true],[mode === 'none',mode],[!cases,cases]], name);
+    assert.equal(await evaluate(`document.querySelector('${input('cases')}').checkVisibility()`), cases, name);
+    assert.equal(await evaluate("!!document.querySelector('#device-agent-case-tools')"), access.case_tools !== false);
+    const note = await evaluate(`document.querySelector('${detail}').innerText`);
+    assert.equal(note.includes('桌面组件'), name === 'no-desktop', name);
+    assert.equal(note.includes('图形用例执行器'), name === 'no-runner', name);
+    if (saveScreenshot && name !== 'legacy-maintainer') await saveScreenshot('agent-' + name + '.png');
+    await draft('读取板卡状态');
+    await click(send);
+    await until(() => evaluate('composerFixture.posts.length === 1'), name + ' ordinary request');
+    assert.deepEqual(await payload(0), ['original-connection','读取板卡状态',true,true,mode,cases,true,true], name);
+    await evaluate('composerFixture.finish[0]()');
+  }
+  await evaluate("sessionStorage.removeItem('composer-access'); sessionStorage.setItem('composer-legacy','1')");
   await rpc('Page.reload');
   await until(() => evaluate('document.querySelector("#b-device-agent")?.hidden === false'), 'legacy assistant is available');
   await until(() => evaluate('!!document.querySelector(\'#grid .dev[data-key="demo-k3"]\')'), 'legacy assistant board is visible');
@@ -250,5 +289,6 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
   await click('#device-agent-new');
   assert.deepEqual(await context(), [[false,true],[true,false],[true,'none'],[true,false]]);
   return {port_commands:true, case_assistant_review:true, same_step_retry:true, ime_and_keyboard:true, explicit_tool_permissions:true, stale_connection_grants_cleared:true,
-    streamed_turn_and_trace:true, shared_terminal_review:true, legacy_executor:true, graphical_archive_read_only:true};
+    streamed_turn_and_trace:true, shared_terminal_review:true, legacy_executor:true, graphical_archive_read_only:true,
+    maintainer_chat:true, missing_desktop:true, missing_runner:true};
 };

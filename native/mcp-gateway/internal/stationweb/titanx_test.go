@@ -4,10 +4,14 @@ package stationweb
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationsettings"
 )
 
@@ -120,5 +124,83 @@ func TestTitanXDegradedDirectoryCannotConfirmIdle(t *testing.T) {
 	station := titanXStation(t.TempDir(), s.cfg.Backend)
 	if rows, err := station.Devices(t.Context()); err == nil || rows != nil {
 		t.Fatal("directory without reliable occupancy was accepted")
+	}
+}
+
+func TestTitanXUsesActiveListener(t *testing.T) {
+	t.Setenv("DECKLAB_TITANX_API_URL", "")
+	t.Setenv("DECKLAB_TITANX_BROKER", "")
+	base := filepath.Join(t.TempDir(), "Station With Spaces")
+	paths := stationcases.LocalPaths(base)
+	if err := os.MkdirAll(paths.GUI, 0700); err != nil {
+		t.Fatal(err)
+	}
+	edge := filepath.Join(paths.GUI, "edge")
+	if err := os.WriteFile(edge, []byte("decklab-personal"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	start := func(ip string) *Server {
+		return fixture(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/devices" {
+				t.Fatal("unexpected collector request")
+			}
+			reply(w, 200, object{"devices": []object{{"serial": "ONE", "connection_id": "live", "info": object{"identity_status": "confirmed"}}}})
+		}, func(c *Config) {
+			// Saved settings can temporarily differ from the listener serving
+			// this request, for example while applying a bind change.
+			c.Settings = stationsettings.NewDemo(base)
+			c.LocalBind = net.ParseIP(ip)
+			worker := &TitanXWorker{station: titanXStation(base, c.Backend), component: func() string { return edge }}
+			worker.station.Workbench = paths
+			c.TitanXWorker = worker
+		})
+	}
+	status := func(s *Server, token string) object {
+		return output(t, call(t, s, bearer(request("/api/settings", `{"action":"titanx-status"}`), token), 200))
+	}
+	for _, ip := range []string{"127.0.0.1", "::1", "0.0.0.0", "::"} {
+		s := start(ip)
+		if got := status(s, s.admin()); got["personal_supported"] != true || got["worker_loopback_required"] != nil {
+			t.Fatalf("unavailable at %s", ip)
+		}
+	}
+	s := start("192.0.2.1")
+	maint := issue(t, s, "all", "maintainer")
+	for _, token := range []string{s.admin(), maint} {
+		if got := status(s, token); got["personal_supported"] != false || got["worker_loopback_required"] != true {
+			t.Fatal("advertised a worker that cannot call the current listener")
+		}
+	}
+	call(t, s, bearer(request("/api/settings", `{"action":"titanx-initialize","configuration":{"mode":"personal"}}`), s.admin()), 409)
+	// Preserve an existing profile. Pause locally, without consulting a site.
+	cfg := `{"mode":"personal","api_url":"https://example.test","broker":"ssl://mqtt.example.test:8883","node_id":"pc-fixture","agent_key":"sample-node","mcp_token":"sample-link","slots":{"1":"ONE"},"paused_slots":["1"]}`
+	if err := os.WriteFile(paths.PersonalPath(), []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got := status(s, s.admin())
+	rev := str(got, "revision")
+	if rev == "" || got["configured"] != true || got["worker_loopback_required"] != true {
+		t.Fatal("lost an existing profile")
+	}
+	body := func(op string) string {
+		return `{"action":"titanx-maintain","revision":"` + rev + `","slot":1,"serial":"ONE","operation":"` + op + `"}`
+	}
+	call(t, s, bearer(request("/api/settings", body("resume")), maint), 409)
+	call(t, s, bearer(request("/api/settings", body("pause")), maint), 200)
+	reloaded := start("::")
+	if after := status(reloaded, reloaded.admin()); after["revision"] != rev || after["personal_supported"] == false || after["worker_loopback_required"] != nil {
+		t.Fatal("worker unavailable after listener recovery")
+	}
+	resumed := output(t, call(t, reloaded, bearer(request("/api/settings", body("resume")), issue(t, reloaded, "all", "maintainer")), 200))
+	if newer := str(resumed, "revision"); newer == "" || newer == rev || resumed["node_id"] != got["node_id"] {
+		t.Fatal("could not resume the existing node after listener recovery")
+	} else {
+		rev = newer
+	}
+	// Losing loopback a second time must not prevent a local disconnect.
+	offline := start("2001:db8::1")
+	call(t, offline, bearer(request("/api/settings", `{"action":"titanx-maintain","revision":"`+rev+`","operation":"disconnect"}`), offline.admin()), 200)
+	if _, err := os.Stat(paths.PersonalPath()); !os.IsNotExist(err) {
+		t.Fatal("disconnect could not remove the profile")
 	}
 }

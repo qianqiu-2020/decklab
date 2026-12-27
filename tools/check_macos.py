@@ -3,6 +3,7 @@
 import argparse
 import errno
 import fcntl
+from http.client import HTTPResponse
 from contextlib import contextmanager
 import json
 import os
@@ -10,13 +11,14 @@ from pathlib import Path
 import re
 import secrets
 import select
+import signal
 import socket
 import ssl
 import subprocess
 import sys
 import tempfile
 import time
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import build_opener, HTTPCookieProcessor, HTTPSHandler, ProxyHandler, Request
 
@@ -27,7 +29,7 @@ from tools.check_macos_cases import check_cases
 
 
 @contextmanager
-def station(argv, env):
+def station(argv, env, *, expected_status=0):
     with subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as proc:
         try:
             if not select.select([proc.stdout], [], [], 30)[0]:
@@ -45,8 +47,8 @@ def station(argv, env):
                 proc.kill()
                 proc.wait()
                 raise
-        if status:
-            raise RuntimeError(f'Station exited with status {status}')
+        if status != expected_status:
+            raise RuntimeError(f'Station exited with status {status}, expected {expected_status}')
 
 
 @contextmanager
@@ -101,7 +103,38 @@ def check_owner(path, pid):
     raise RuntimeError('The active PTY accepted a second exclusive lock')
 
 
-def identify_fixture(api, master, target):
+def station_children(binary, parent):
+    """Only examine direct children of this test's private station."""
+    result = {}
+    scan = subprocess.run(['/usr/bin/pgrep', '-P', str(parent)], capture_output=True, timeout=5)
+    for child in scan.stdout.split():
+        row = subprocess.run(['/bin/ps', '-ww', '-p', child.decode(), '-o', 'ppid=,command='],
+                             capture_output=True, text=True, timeout=5)
+        fields = row.stdout.strip().split(None, 1)
+        if len(fields) != 2 or fields[0] != str(parent):
+            continue
+        for role in ('web', 'agent'):
+            if fields[1] == f'{binary} station-child {role}':
+                if role in result:
+                    raise RuntimeError('Duplicate child process')
+                result[role] = int(child)
+    return result
+
+
+def agent_pid(base):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(3)
+        client.connect(str(base / 'agent.sock'))
+        client.sendall(b'GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n')
+        with HTTPResponse(client) as response:
+            response.begin()
+            result = json.load(response)
+            if response.status != 200 or result['role'] != 'agent' or result['ok'] is not True:
+                raise RuntimeError('Bad private Agent health response')
+            return result['pid']
+
+
+def identify_fixture(api, master, target, *, during=None, after=None):
     """Reply to the normal identification task on a private PTY. Never run its command."""
     def receive(ending):
         data = bytearray()
@@ -131,12 +164,17 @@ def identify_fixture(api, master, target):
         raise RuntimeError('Unexpected identification request')
     os.write(master, b'\r\n__SD_CHECK_' + nonce + b':' + payload + b'\r\n# ')
     receive(b'unset __decklab_command\r')
+    if during:
+        during()
     os.write(master, b'\r\n__SD_B_' + nonce + b'\r\nHOST=fixture\r\nSERIAL=BOARD-A\r\nMODEL=fixture'
                      b'\r\nSSHD=inactive\r\n__SD_E_' + nonce + b'\r\n# ')
+    if after:
+        after()
     result = retry(lambda: api('/api/task?id=' + task['id'])['task'],
                    lambda t: t['state'] in ('failed', 'completed', 'cancelled'), 'Identification timeout')
     if result['state'] != 'completed':
         raise RuntimeError('Could not identify the private PTY')
+    return task['id']
 
 
 def check_usb_topology(api, operator):
@@ -183,6 +221,34 @@ def check_usb_topology(api, operator):
     print('OK: macOS USB tree via HTTP and MCP, owner scope, private PTY separate')
 
 
+@contextmanager
+def pending_listener(api, port):
+    """Keep a rejected port change pending during a Web restart."""
+    def propose(revision, value):
+        cfg = {'version': 1, 'environment': {'PORT': str(value)}}
+        return api('/api/settings', {'action': 'save', 'revision': revision, 'configuration': cfg})['revision']
+
+    with socket.socket() as busy:
+        busy.bind(('127.0.0.1', 0))
+        busy.listen()
+        initial = api('/api/settings')
+        proposal = propose(initial['revision'], busy.getsockname()[1])
+        try:
+            api('/api/settings', {'action': 'activate', 'revision': proposal})
+        except HTTPError as error:
+            with error:
+                if error.code != 409:
+                    raise
+        else:
+            raise RuntimeError('Accepted an occupied port')
+        yield
+        current = api('/api/settings')
+        if (current['revision'] != proposal or current['active_revision'] != initial['active_revision']
+                or current['activation']['state'] != 'failed'):
+            raise RuntimeError('Web recovery lost or activated a rejected edit')
+        propose(proposal, port)
+
+
 def check(root, directory, *, usb_fixture=None, check_plugins=False):
     base = directory / 'Station Data'
     ports = directory / 'ports'
@@ -191,7 +257,14 @@ def check(root, directory, *, usb_fixture=None, check_plugins=False):
     token = secrets.token_urlsafe(32)
     env.update(DECKLAB_BASE=str(base), DECKLAB_BY_PATH=str(ports),
                DECKLAB_BIND='127.0.0.1', DECKLAB_HTTPS_PORT='0', TMPDIR=str(directory))
-    argv = [root / 'decklab', 'start', '--port', '0']
+    disrupt = sys.platform == 'darwin' and (check_plugins or usb_fixture is None)
+    port = 0
+    if disrupt:
+        # Keep the same listener address after an unexpected exit.
+        with socket.socket() as local:
+            local.bind(('127.0.0.1', 0))
+            port = local.getsockname()[1]
+    argv = [root / 'decklab', 'start', '--port', str(port)]
     opener = build_opener(ProxyHandler({}))
 
     def api(path, payload=None, auth=token, *, secure=False):
@@ -304,6 +377,10 @@ def check(root, directory, *, usb_fixture=None, check_plugins=False):
         duplicate = subprocess.run(argv, env=env, timeout=10, capture_output=True)
         if not duplicate.returncode:
             raise RuntimeError('Duplicate station accepted')
+        if sys.platform == 'darwin':
+            message = (duplicate.stdout + duplicate.stderr).decode('utf-8', 'replace')
+            if '原终端' not in message or 'Start-DeckLab.command' not in message:
+                raise RuntimeError('Duplicate startup did not explain how to reopen the existing station')
         grant = api('/api/agent-share', {'scope': 'all', 'role': 'operator'})
         try:
             if sys.platform == 'darwin' and usb_fixture is None:
@@ -337,9 +414,47 @@ def check(root, directory, *, usb_fixture=None, check_plugins=False):
             check_owner(ports / 'fixture', pid)
             reject_stale(original)
             exchange(replacement, new, b'second-pty')
-            if sys.platform == 'darwin' and usb_fixture is None:
-                identify_fixture(api, replacement, new)
+            if disrupt:
+                def children():
+                    return station_children(argv[0], pid)
+
+                def live():
+                    try:
+                        roles = children()
+                        if roles.get('agent') == agent_pid(base) and api('/api/devices'):
+                            return roles
+                    except (ConnectionError, URLError, OSError):
+                        pass
+                    return {}
+
+                before = live()
+                if set(before) != {'agent', 'web'}:
+                    raise RuntimeError('Missing Web or Agent child')
+
+                def interrupt_web():
+                    # The collector is halfway through a single real task on
+                    # this private PTY. Never repeat the task after a lost Web.
+                    os.kill(before['web'], signal.SIGKILL)
+
+                def resume():
+                    retry(live, lambda now: now.get('agent') == before['agent']
+                          and now.get('web') not in (None, before['web']), 'Web recovery failed')
+
+                with pending_listener(api, port):
+                    task_id = identify_fixture(api, replacement, new, during=interrupt_web, after=resume)
+                print('OK: kept the active port and pending change after a failed Apply and Web crash')
                 bound = current(serial='BOARD-A')
+                if bound['connection_id'] != new['connection_id']:
+                    raise RuntimeError('Web exit interrupted serial collection')
+                before = live()
+                os.kill(before['agent'], signal.SIGKILL)
+                exchange(replacement, bound, b'during-agent-restart')
+                retry(live, lambda now: now.get('web') == before['web']
+                      and now.get('agent') not in (None, before['agent']), 'Agent recovery failed')
+                if current(serial='BOARD-A') != bound:
+                    raise RuntimeError('Agent exit interrupted serial collection')
+                check_owner(ports / 'fixture', pid)
+                print('OK: Web and Agent recovered independently with the same serial reader, connection and task')
         if bound is not None:
             # Closing the master signals a real hangup. Let devfs choose
             # whether or not the next PTY reuses the old device number.
@@ -362,7 +477,29 @@ def check(root, directory, *, usb_fixture=None, check_plugins=False):
                            capture_output=True, check=True, stdin=subprocess.DEVNULL)
     if json.loads(admin.stdout).get('applied') is not False:
         raise RuntimeError('Expected a read-only password reset preview')
+    if disrupt:
+        with station(argv, env, expected_status=-signal.SIGKILL) as (url, pid):
+            children = station_children(argv[0], pid)
+            if set(children) != {'agent', 'web'} or children['agent'] != agent_pid(base):
+                raise RuntimeError('Missing supervised workers before parent interruption')
+            os.kill(pid, signal.SIGKILL)
+
+        def workers_stopped():
+            for worker in children.values():
+                try:
+                    os.kill(worker, 0)
+                except ProcessLookupError:
+                    continue
+                return False
+            return True
+
+        retry(workers_stopped, bool, 'Worker survived the loss of its supervisor')
     with station(argv, env) as (url, _):
+        if disrupt:
+            prior = api('/api/task?id=' + task_id)['task']
+            if prior['state'] != 'completed' or prior['id'] != task_id:
+                raise RuntimeError('Restart failed to recover the original identification receipt')
+            print('OK: parent loss stopped both workers, restart kept the task and reused the original port')
         if api('/api/devices')['by_path'] != str(ports):
             raise RuntimeError('Restart lost the private serial directory')
         if revision:

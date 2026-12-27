@@ -68,8 +68,9 @@ func startup(base string) map[string]string {
 	} else if runtime.GOOS == "windows" {
 		values["BY_PATH"] = "Windows COM"
 		values["RESCUE_BIN"] = ""
-	} else if exe, err := os.Executable(); err == nil {
-		// Ubuntu ships these next to the executable. Both station processes
+	}
+	if exe, err := os.Executable(); runtime.GOOS != "windows" && err == nil {
+		// Ubuntu and macOS ship these next to the executable. Both station processes
 		// apply them before explicit environment overrides, including empty ones.
 		if address := stationrelease.StationDefaults(filepath.Dir(exe))["DECKLAB_IMAGE_INTERNAL_BROWSE"]; address != "" {
 			values["IMAGE_INTERNAL_BROWSE"] = address

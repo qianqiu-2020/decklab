@@ -21,6 +21,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationagent"
 	"decklab/mcp-gateway/internal/stationapi"
+	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationupdate"
 )
 
@@ -309,6 +310,66 @@ func TestAgentPrivateLiveAndArchived(t *testing.T) {
 	}
 }
 
+func TestAgentMaintainerOrdinaryChat(t *testing.T) {
+	if !isolatedProvider(t) {
+		return
+	}
+	base := t.TempDir()
+	o := AgentOptions{Base: base, Root: base, Socket: filepath.Join(os.TempDir(), "maintainer.sock")}
+	s := agentFixture(t, o, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/devices" || r.Header.Get("X-DeckLab-Owner") != "0" {
+			t.Error("unexpected board operation or identity")
+		}
+		reply(w, 200, object{"devices": []object{
+			{"key": "board", "serial": "ok", "alive": true, "connection_id": "link"},
+			{"key": "other", "serial": "other", "alive": true, "connection_id": "other"},
+		}})
+	})
+	var calls atomic.Int32
+	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		d, _ := readObject(r.Body, 65536)
+		tools := agentBody(object{"tools": d["tools"]})
+		if strings.Contains(tools, "start_visual_case_run") || strings.Contains(tools, "capture_desktop") ||
+			!strings.Contains(tools, "run_board_command") || !strings.Contains(tools, "read_shared_terminal") {
+			t.Error("unexpected ordinary chat tools")
+		}
+		reply(w, 200, object{"choices": []object{{"message": object{"content": "ready"}}}})
+	}))
+	defer provider.Close()
+	trustTestProvider(provider)
+	t.Setenv("DECKLAB_DEVICE_AGENT_URL", provider.URL)
+	t.Setenv("DECKLAB_DEVICE_AGENT_KEY", stationagent.NewID())
+	startPrivateAgent(t, s, o)
+	agent := issue(t, s, "device", "maintainer")
+	const path = "/api/device-agent"
+	post := func(route string, data object, status int) object {
+		return output(t, call(t, s, bearer(request(path+route, agentBody(data)), agent), status))
+	}
+	chat, turn := stationagent.NewID(), stationagent.NewID()
+	data := object{"chat_id": chat, "request_id": turn, "message": "status", "browser_execution": true,
+		"key": "board", "connection_id": "link", "share_serial": true, "allow_board_commands": true,
+		"stream_answer": true, "desktop": "none", "share_terminal": true, "allow_visual_cases": true}
+	post("", data, 400)
+	data["allow_visual_cases"] = false
+	data["key"], data["connection_id"] = "other", "other"
+	post("", data, 409)
+	data["key"], data["connection_id"] = "board", "link"
+	start := post("", data, 202)
+	step := object{"request_id": turn, "token": start["browser_token"], "step": 0, "method": "model"}
+	for range 2 {
+		if post("/step", step, 200)["answer"] != "ready" {
+			t.Fatal("missing answer")
+		}
+	}
+	trace := path + "/chats?chat_id=" + chat + "&turn_id=" + turn
+	saved := output(t, call(t, s, bearer(request(trace, ""), agent), 200))
+	if calls.Load() != 1 || agentObject(saved["turn"])["answer"] != "ready" || !strings.Contains(agentBody(saved), "call_model") {
+		t.Fatal("missing or duplicated turn")
+	}
+	call(t, s, bearer(request(trace, ""), issue(t, s, "device", "maintainer")), 404)
+}
+
 // An ordinary browser authenticates to Web. Case editing reuses its normal
 // authenticated routes even when the private graphical runner is enabled.
 func TestAgentCaseWebAndPrivateRunner(t *testing.T) {
@@ -386,7 +447,38 @@ func TestAgentCaseWebAndPrivateRunner(t *testing.T) {
 	if status["case_tools"] != true {
 		t.Fatal("missing case capability")
 	}
+	// The private worker is idle here. A managed Mac must still protect
+	// the Web turn, including while it waits for approval or a refresh.
+	pathLock := filepath.Join(base, ".macos", "cutover.lock")
+	if err := os.Mkdir(filepath.Dir(pathLock), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.Updates = &stationupdate.Service{Platform: "darwin", Base: base, MacSubmit: func(context.Context, string, bool) error { return nil }}
+	cutover := func(busy bool) {
+		t.Helper()
+		gate, err := stationowner.AcquireFile(pathLock)
+		if err == nil {
+			gate.Close()
+		}
+		if busy && err != stationowner.ErrBusy || !busy && err != nil {
+			t.Fatal("cutover busy", busy, err)
+		}
+	}
+	gate, err := stationowner.AcquireFile(pathLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post("", data, 423)
+	gate.Close()
+	data["resume_only"] = true
+	post("", data, 404)
+	delete(data, "resume_only")
+	cutover(false)
 	start := post("", data, 202)
+	cutover(true)
+	if s.agentIdle() || !stationupdate.CheckAgentIdle(o.Socket, os.Getpid()) {
+		t.Fatal("case assistant must stay in Web while the private Agent is idle")
+	}
 	advance := object{"request_id": turn, "allow_case_tools": true, "method": "model", "step": 0, "token": start["browser_token"]}
 	proposed := post("/step", advance, 200)
 	proof := str(agentObject(proposed["case_approval"]), "approval_id")
@@ -414,6 +506,15 @@ func TestAgentCaseWebAndPrivateRunner(t *testing.T) {
 	if result["answer"] != "saved" || !strings.Contains(history, id) || strings.Contains(history, "private-marker") || strings.Contains(history, proof) || calls.Load() != 2 {
 		t.Fatal("missing or unsanitized history")
 	}
+	cutover(false)
+	delete(data, "resume_only")
+	for range 2 {
+		data["chat_id"], data["request_id"] = stationagent.NewID(), stationagent.NewID()
+		post("", data, 202)
+		cutover(true)
+	}
+	s.CloseAgent() // expire both unfinished turns without submitting a step
+	cutover(false)
 }
 
 func TestAgentManagedPortTurn(t *testing.T) {

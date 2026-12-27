@@ -15,7 +15,7 @@ import (
 // Start with neither a UART nor a directory record, like a new workstation.
 func directUSBFixture(t *testing.T) *apiFixture {
 	t.Helper()
-	s := newTestStation(t, Options{Base: t.TempDir(), Directory: t.TempDir(), Loaders: loaderFixture(t)})
+	s := newTestStation(t, Options{Base: stationTestBase(t), Directory: t.TempDir(), Loaders: loaderFixture(t)})
 	server := httptest.NewServer(s)
 	t.Cleanup(server.Close)
 	return &apiFixture{s: s, server: server, client: &http.Client{Timeout: 5 * time.Second}}

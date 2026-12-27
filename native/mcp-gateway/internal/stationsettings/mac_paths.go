@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"decklab/mcp-gateway/internal/stationconfig"
 )
 
 const MacSocketLimit = 103
@@ -15,7 +17,41 @@ type MacServicePaths struct {
 	Managed bool
 }
 
+// MacListenerSettings records only explicit listener overrides, never
+// credentials. Empty fields retain the launcher's flags and environment.
+type MacListenerSettings struct{ Bind, Port, HTTPSPort string }
+
+func (s *Service) MacListenerSettings() MacListenerSettings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	saved := child(s.active.Saved, "environment")
+	return MacListenerSettings{str(saved, "BIND"), str(saved, "PORT"), str(saved, "HTTPS_PORT")}
+}
+
+// NewMacWeb always uses the live collector paths. After a crash, also
+// retain the last working listener instead of activating a rejected edit.
+func NewMacWeb(base, data, socket string, previous *MacListenerSettings) *Service {
+	active := map[string]string{"BASE": data, "SOCKET": socket}
+	if previous != nil {
+		active["BIND"], active["PORT"], active["HTTPS_PORT"] = previous.Bind, previous.Port, previous.HTTPSPort
+	}
+	return newService(base, "web", active)
+}
+
 func (p MacServicePaths) AgentSocket() string { return filepath.Join(p.Base, "agent.sock") }
+
+// CheckMacInstallPaths uses the saved settings and the login item's fixed
+// defaults, never overrides from the installer's shell. Creating a running
+// Service here would also finalize the foreground station's activation receipt.
+func CheckMacInstallPaths(base string) error {
+	record, err := stationconfig.Saved(stationconfig.Path(base))
+	if err != nil || shape(record, false) != nil {
+		return invalid("无法读取原工位设置")
+	}
+	s := Service{defaults: map[string]string{"BASE": base}}
+	paths := MacServicePaths{Base: base, Managed: true}
+	return paths.Validate(s.effective(&stationconfig.Snapshot{Saved: record}))
+}
 
 // Darwin sockaddr_un has 104 bytes including the terminating NUL.
 // Apply the same limit to the expanded defaults and explicit socket paths.

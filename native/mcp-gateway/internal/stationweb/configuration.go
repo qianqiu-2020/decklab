@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -64,7 +65,17 @@ func ReadConfig(base, static string) (Config, error) {
 	if base == "" || static == "" {
 		return Config{}, invalidConfig
 	}
-	settings := stationsettings.New(base, "web")
+	return readConfig(base, static, stationsettings.New(base, "web"))
+}
+
+func ReadMacConfig(base, static, data, socket string, previous *stationsettings.MacListenerSettings) (Config, error) {
+	if base == "" || static == "" || !filepath.IsAbs(data) || !filepath.IsAbs(socket) {
+		return Config{}, invalidConfig
+	}
+	return readConfig(base, static, stationsettings.NewMacWeb(base, data, socket, previous))
+}
+
+func readConfig(base, static string, settings *stationsettings.Service) (Config, error) {
 	if settings.Err() != nil {
 		return Config{}, invalidConfig
 	}
@@ -96,7 +107,13 @@ func ReadConfig(base, static string) (Config, error) {
 	if e != nil {
 		return Config{}, e
 	}
-	if raw, e := os.ReadFile(filepath.Join(cfg.StaticRoot, "installation.json")); e == nil {
+	// On macOS the launcher supplies the package directory. Changing
+	// the Web assets must not also change the identity of its workers.
+	packageRoot := cfg.StaticRoot
+	if runtime.GOOS == "darwin" {
+		packageRoot = static
+	}
+	if raw, e := os.ReadFile(filepath.Join(packageRoot, "installation.json")); e == nil {
 		info, _ := decode(raw)
 		cfg.PackageVersion = str(info, "version")
 		cfg.Version = cfg.PackageVersion

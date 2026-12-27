@@ -226,8 +226,19 @@ func (r *LocalRegistry) Directory(ctx context.Context, q DirectoryRequest) (Dire
 	return useLocalOp(ctx, r, false, "directory", func(ctx context.Context, c *sql.Conn) (DirectoryReply, error) { return readBoardDirectory(ctx, c, q) })
 }
 func (r *LocalRegistry) Bind(ctx context.Context, q IdentityRequest, valid func() bool) (IdentityReply, error) {
+	return r.BindAndPublish(ctx, q, valid, nil)
+}
+
+// BindAndPublish publishes a committed board before the next Receipt can
+// observe the completed identification. The callback holds the registry
+// token and must only update memory, without I/O or reentering the registry.
+func (r *LocalRegistry) BindAndPublish(ctx context.Context, q IdentityRequest, valid func() bool, publish func(*BoardRecord) error) (IdentityReply, error) {
 	return useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (IdentityReply, error) {
-		return mutateObservedIdentity(ctx, c, q, valid)
+		reply, err := mutateObservedIdentity(ctx, c, q, valid)
+		if err == nil && publish != nil {
+			err = publish(reply.Board)
+		}
+		return reply, err
 	})
 }
 func (r *LocalRegistry) Identity(ctx context.Context, q IdentityRequest) (IdentityReply, error) {

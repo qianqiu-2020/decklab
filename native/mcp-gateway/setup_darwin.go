@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationpath"
 	"decklab/mcp-gateway/internal/stationram"
 	"decklab/mcp-gateway/internal/stationupdate"
@@ -38,6 +39,12 @@ func init() {
 			return false, nil
 		}
 		switch args[0] {
+		case "station-child":
+			if len(args) != 2 {
+				return true, errMacWorker
+			}
+			os.Exit(macWorkerMain(args[1]))
+			return true, nil
 		case "prepare-ramboot":
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 			defer stop()
@@ -55,7 +62,7 @@ func init() {
 			root := filepath.Dir(exe)
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 			defer stop()
-			handled, err := stationupdate.MacCommand(ctx, root, base, args, out, func(work context.Context, ready func(string)) error {
+			handled, err := stationupdate.MacCommand(ctx, root, base, args, out, func(work context.Context, ready func(string, string)) error {
 				return serveMacStation(work, root, base, nil, true, ready)
 			})
 			if handled {
@@ -65,7 +72,13 @@ func init() {
 		if args[0] != "start" {
 			return false, nil
 		}
-		return true, startMac(args[1:], out)
+		err := startMac(args[1:], out)
+		if errors.Is(err, stationowner.ErrBusy) {
+			return true, errors.New(`工位目录正在使用，请勿重复启动。
+前台运行时，请打开原终端显示的网址。
+使用后台工位时，请在访达中前往 ~/Applications/DeckLab Station，双击其中的 Start-DeckLab.command。`)
+		}
+		return true, err
 	}
 }
 
@@ -103,7 +116,7 @@ func startMac(args []string, out io.Writer) error {
 	syscall.Umask(0077)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	return serveMacStation(ctx, filepath.Dir(exe), *base, webArgs, false, func(url string) {
+	return serveMacStation(ctx, filepath.Dir(exe), *base, webArgs, false, func(url, _ string) {
 		fmt.Fprintf(out, "DeckLab: %s  (Ctrl+C to stop)\n", url)
 		if *open {
 			*open = false

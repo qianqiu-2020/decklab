@@ -94,7 +94,7 @@ func (a *attachment) notifyLoss(watch watchedReader) {
 	}
 }
 
-// On macOS a callout can disappear before the driver reports a hangup.
+// Discovery can see the device disappear before the reader reports a hangup.
 // Check the raw snapshot before filtering or stopping any readers. An
 // excluded port, paused capture or deliberate stop is not a disconnect.
 func (s *Station) missingCallouts(found []stationuart.Port) map[string]time.Time {
@@ -112,6 +112,14 @@ func (s *Station) missingCallouts(found []stationuart.Port) map[string]time.Time
 		_, err := os.Stat(filepath.Join(s.config.Directory, key))
 		if !errors.Is(err, os.ErrNotExist) || s.ports[key].capturePaused() {
 			delete(missing, key)
+			continue
+		}
+		// On Linux the slot is typically a udev alias. Removing only the
+		// link while its original tty still exists is not a measured loss.
+		if runtime.GOOS == "linux" {
+			if _, err := os.Stat(s.ports[key].port.Device); !errors.Is(err, os.ErrNotExist) {
+				delete(missing, key)
+			}
 		}
 	}
 	return missing
@@ -249,10 +257,10 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port, missi
 		lost = missingSince
 		a.notifyLoss(watchedReader{port: a.port, until: lost.Add(briefInterruption), missing: true})
 	}
-	// Darwin may recycle a device node. Keep the brief recovery candidate
-	// separate until we can compare the new IORegistry entry with the old one.
-	darwinLoss := runtime.GOOS == "darwin" && !lost.IsZero()
-	if a.port.Identity != [3]uint64{} && (a.port != observed || darwinLoss) && a.portID == "" && a.controller == nil &&
+	// Darwin may recycle a device node. Linux may still show the dying
+	// tty in this scan. Keep a brief recovery candidate in both cases.
+	unixLoss := !lost.IsZero() && (runtime.GOOS == "darwin" || runtime.GOOS == "linux")
+	if a.port.Identity != [3]uint64{} && (a.port != observed || unixLoss) && a.portID == "" && a.controller == nil &&
 		a.port.Key != "" && !(runtime.GOOS == "windows" && transientCOM.MatchString(a.port.Key)) {
 		if s.detached == nil {
 			s.detached = make(map[string]detachedPort)
@@ -274,7 +282,7 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port, missi
 		}
 		s.detached[a.port.Key] = d
 	}
-	if darwinLoss && (a.callout == "" || a.conflict.Load() != nil || a.portID != "" || a.controller != nil) ||
+	if runtime.GOOS == "darwin" && (a.callout == "" || a.conflict.Load() != nil || a.portID != "" || a.controller != nil) ||
 		a.readFailedAt.IsZero() || a.port != observed || a.board == nil ||
 		text(a.board.info, "identity_status") != "confirmed" || a.lastIdentity.Load() != nil ||
 		time.Now().Before(a.armedUntil) || s.boards[a.serial()] != a.board || s.degrading() {

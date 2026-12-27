@@ -47,10 +47,44 @@ func conflict() *Failure {
 }
 
 func New(base, node string) *Service {
+	return newService(base, node, nil)
+}
+
+func newService(base, node string, activeOverrides map[string]string) *Service {
 	s := &Service{path: stationconfig.Path(base), node: node, defaults: startup(base)}
 	s.active, s.bootError = stationconfig.Load(s.path)
 	if s.bootError == nil {
 		s.bootError = shape(s.active.Saved, false)
+	}
+	// A supervised Web restart may follow Save without Apply (or a
+	// rejected Apply). Do not move grants, tasks or the collector link
+	// to a proposed path. Keep the proposal on disk for the user.
+	if s.bootError == nil && activeOverrides != nil {
+		env := s.effective(s.active)
+		var updated Object
+		for key, value := range activeOverrides {
+			current := env[key]
+			if key != "BASE" && key != "SOCKET" {
+				// The listener may be supplied by a command-line flag.
+				// Compare explicit overrides, not resolved defaults.
+				current = str(child(s.active.Saved, "environment"), key)
+			}
+			if current == value {
+				continue
+			}
+			if updated == nil {
+				updated = stationconfig.Clone(s.active.Saved)
+			}
+			saved := child(updated, "environment")
+			if value == "" {
+				delete(saved, key)
+			} else {
+				saved[key] = value
+			}
+		}
+		if updated != nil {
+			s.active, s.bootError = stationconfig.Proposed(updated)
+		}
 	}
 	if s.bootError == nil {
 		s.loadReceipt()

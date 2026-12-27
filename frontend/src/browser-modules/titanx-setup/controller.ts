@@ -107,7 +107,7 @@ export function mountTitanXSetup(dialog: HTMLDialogElement, browser: Window) {
     }
     if (!status.configured) {
       if (!status.personal_supported) {
-        show(view, '接入个人设备前请先更新 TitanX 组件。', true);
+        show(view, '', true);
         return;
       }
       view.slotOrder = status.boards.some(board => board.position) ? 'controller'

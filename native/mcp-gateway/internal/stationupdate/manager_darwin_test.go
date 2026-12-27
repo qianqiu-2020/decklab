@@ -5,6 +5,7 @@ package stationupdate
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,7 +34,10 @@ type macHarness struct {
 	starts, stops            int
 	failBoot, refuseBoot     bool
 	noDomain                 bool
+	noJob                    error
 	agentBusy, collectorBusy atomic.Bool
+	agentPID                 atomic.Int64
+	loseAgent                atomic.Bool
 	leases                   atomic.Int64
 }
 
@@ -51,7 +55,9 @@ func newMacHarness(t *testing.T) *macHarness {
 			}
 		}
 	}
-	home, err := os.MkdirTemp("", "h & ")
+	// The default per-user macOS TMPDIR plus a synthetic home and the
+	// application data suffix can exceed sockaddr_un before installation.
+	home, err := os.MkdirTemp("/private/tmp", "decklab-h & ")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +65,7 @@ func newMacHarness(t *testing.T) *macHarness {
 	t.Setenv("HOME", home)
 	base := filepath.Join(home, "Library", "Application Support", "DeckLab")
 	h := &macHarness{macStation: macPaths(home, base), t: t}
+	h.noJob = exec.Command("/bin/sh", "-c", "exit 113").Run()
 	h.launch = h.launchFake
 	h.verify = func(ctx context.Context, b macBundle) error {
 		verified, err := macDirectory(b.dir, "")
@@ -85,7 +92,7 @@ func (h *macHarness) launchFake(ctx context.Context, args ...string) error {
 		return nil
 	case "print " + h.domain + "/" + macLabel:
 		if h.cancel == nil {
-			return os.ErrNotExist
+			return h.noJob
 		}
 		return nil
 	case "bootout " + h.domain + " " + h.plist:
@@ -121,7 +128,7 @@ func (h *macHarness) launchFake(ctx context.Context, args ...string) error {
 
 const macFakeURL = "http://127.0.0.1:8898/"
 
-func (h *macHarness) serve(ctx context.Context, ready func(string)) error {
+func (h *macHarness) serve(ctx context.Context, ready func(string, string)) error {
 	if h.failBoot {
 		return errors.New("test startup failure")
 	}
@@ -140,7 +147,14 @@ func (h *macHarness) serve(ctx context.Context, ready func(string)) error {
 		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch {
 			case name == "agent.sock" && r.URL.Path == "/healthz":
-				fmt.Fprintf(w, `{"ok":true,"pid":%d,"idle":%t,"role":"agent"}`, os.Getpid(), !h.agentBusy.Load())
+				pid := int(h.agentPID.Load())
+				if pid == 0 {
+					pid = os.Getpid()
+				}
+				if h.loseAgent.Swap(false) {
+					MacAgentPID(0)
+				}
+				fmt.Fprintf(w, `{"ok":true,"pid":%d,"idle":%t,"role":"agent"}`, pid, !h.agentBusy.Load())
 			case name == "decklab.sock" && r.URL.Path == "/api/local-update-lease":
 				h.leases.Add(1)
 				if !New(h.root, h.base, "").AgentBlocked() {
@@ -159,7 +173,10 @@ func (h *macHarness) serve(ctx context.Context, ready func(string)) error {
 		go server.Serve(ln)
 		defer server.Close()
 	}
-	ready(macFakeURL)
+	if pid := h.agentPID.Load(); pid > 0 {
+		MacAgentPID(int(pid))
+	}
+	ready(macFakeURL, filepath.Join(h.base, "decklab.sock"))
 	<-ctx.Done()
 	return nil
 }
@@ -211,6 +228,55 @@ func (h *macHarness) writeZip(src string) []string {
 	dst := h.t.TempDir()
 	macFile(h.t, dst, "new build.zip", data, 0600)
 	return []string{"update", "--archive", filepath.Join(dst, "new build.zip"), "--sha256", digest(data)}
+}
+
+func TestMacInstallOverPreview(t *testing.T) {
+	h := newMacHarness(t)
+	bundle := macFixture(t, "1.0.0", nil)
+	const filename = "web-settings.json"
+	save := func(env object) []byte {
+		t.Helper()
+		raw, err := json.Marshal(object{"version": 1, "environment": env})
+		if err != nil {
+			t.Fatal(err)
+		}
+		macFile(t, h.base, filename, raw, 0600)
+		return raw
+	}
+	check := func(want []byte) {
+		t.Helper()
+		if data, err := os.ReadFile(filepath.Join(h.base, filename)); err != nil || !bytes.Equal(data, want) {
+			t.Fatal("preview settings changed", err)
+		}
+	}
+	// The login item must never be registered for settings the background
+	// station cannot use, even if the original foreground station stopped.
+	alias := filepath.Join(filepath.Dir(h.apps), "alias")
+	if err := os.Symlink(h.base, alias); err != nil {
+		t.Fatal(err)
+	}
+	for _, env := range []object{
+		{"BASE": filepath.Join(filepath.Dir(h.apps), "other")},
+		{"BASE": alias},
+		{"SOCKET": filepath.Join(alias, "agent.sock")},
+	} {
+		raw := save(env)
+		_, err := h.call(bundle, "y\n", "install", "--open", "--confirm")
+		if err == nil || !strings.Contains(err.Error(), "前台") {
+			t.Error("expected a foreground recovery instruction", err)
+		}
+		check(raw)
+		for _, path := range []string{h.root, h.plist, h.statePath()} {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("installed %s before checking preview paths", filepath.Base(path))
+			}
+		}
+		h.expect("", false)
+	}
+	raw := save(object{"BASE": h.base, "SOCKET": filepath.Join(h.base, "decklab.sock")})
+	h.commandOK(true, bundle, "install", "--open", "--confirm")
+	h.expect("1.0.0", true)
+	check(raw)
 }
 
 func TestMacLifecycle(t *testing.T) {
@@ -383,7 +449,7 @@ func TestMacFailureRecovery(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		err = h.run(t.Context(), func(context.Context, func(string)) error {
+		err = h.run(t.Context(), func(context.Context, func(string, string)) error {
 			t.Fatal("did not reject interrupted install")
 			return nil
 		})
