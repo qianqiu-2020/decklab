@@ -117,6 +117,19 @@ func (a *diskAttempt) prepareRAM(j *job, k1 bool) error {
 	return a.publishLoader(j, stationflash.K3RAM)
 }
 
+// A reported executor error can contain arbitrary device text. Explain
+// the stage using the job's own state while retaining the diagnostic
+// reference and the executor's cleanup and recovery evidence.
+func ramBootFailure(err error, hint string) error {
+	var f *stationflash.Failure
+	if !errors.As(err, &f) || f.DiagnosticID == "" {
+		return err
+	}
+	result := *f
+	result.Message = hint + "（诊断 " + f.DiagnosticID + "）"
+	return &result
+}
+
 func (a *diskAttempt) runRAM(j *job) error {
 	row, in, e := j.s.artifacts.ReadImage(j.ctx, a.q.ArtifactID, a.owner(), a.q.TaskID)
 	if e != nil {
@@ -145,7 +158,7 @@ func (a *diskAttempt) runRAM(j *job) error {
 	req["ram_boot"] = object{"serial": a.q.Serial}
 	board, e := j.flashCall("ram-boot", req, time.Minute, check, nil)
 	if e != nil {
-		return e
+		return ramBootFailure(e, "内存启动前未能核实板型和内存。请检查 USB 连接和临时加载器。")
 	}
 	model := stationram.K3Model
 	if k1 {
@@ -242,9 +255,16 @@ func (a *diskAttempt) runRAM(j *job) error {
 		}
 		return check()
 	}
+	// A first-block verification failure precedes the first progress count.
+	if e = sink(object{"event": "phase", "phase": "ramboot-transfer"}); e != nil {
+		return e
+	}
 	verified, e := j.flashCall("ram-boot", req, 30*time.Minute, guard, progress)
 	if e != nil {
-		return e
+		if handed.Load() {
+			return ramBootFailure(e, "启动命令未获确认。请先通过串口或板上屏幕核对启动状态。")
+		}
+		return ramBootFailure(e, "内存启动文件传输或校验未完成。请检查 USB 连接和原任务的协议日志。")
 	}
 	return verifyRAMHandoff(verified, a.q.Serial, model, bytes)
 }

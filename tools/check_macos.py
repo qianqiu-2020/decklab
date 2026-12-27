@@ -335,7 +335,7 @@ def check(root, directory, *, usb_fixture=None, check_plugins=False):
     with station([root / 'decklab', 'demo', '--port', '0'], env) as (url, _):
         if len(api('/api/devices', auth='')['devices']) != 3:
             raise RuntimeError('Demo devices missing')
-    if sys.platform == 'darwin' and usb_fixture is None:
+    if disrupt:
         with socket.socket() as local:
             local.bind(('127.0.0.1', 0))
             env.update(DECKLAB_HTTPS_PORT=str(local.getsockname()[1]), DECKLAB_HTTPS_CERT_MODE='self-signed')
@@ -383,6 +383,11 @@ def check(root, directory, *, usb_fixture=None, check_plugins=False):
                     any((k in kinds) != adb for k in ('adb-command', 'adb-connect'))
                     or any((k in kinds) != flash for k in ('flash', 'nor-backup', 'ram-boot'))):
                 raise RuntimeError(f'Unexpected macOS task list {sorted(kinds)!r}')
+            if disrupt and flash:
+                from tools.installed_image_workspace_check import check as check_images
+                with opener.open(url + '/DeckLab-Root-CA.cer', timeout=10) as ca:
+                    check_images('https://127.0.0.1:' + env['DECKLAB_HTTPS_PORT'], token, ca.read(), directory,
+                                 static_dir=root / 'static')
             if check_plugins and (root / 'drivers').is_dir():
                 from tools.check_macos_drivers import check_market
                 check_market(api, root, base, retry)

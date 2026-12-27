@@ -84,6 +84,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     }
   });
   let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false, desktopQuickConnect = false;
+  let desktopStreamHostAllowed: boolean | undefined;
   let stationCases = false, caseManager = false, caseOwner = false;
   let fastbootSequenceAuthorized = false, adbSupported = false;
   let flashLaunchers: boolean | null = false;
@@ -138,6 +139,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     batchInput.authorize(recovery || result.collaborator?.role === 'operator' || result.collaborator?.role === 'maintainer');
     const preview = result.desktop_preview_enabled === true;
     fastbootSequenceAuthorized = recovery || result.collaborator?.role === 'maintainer';
+    desktopStreamHostAllowed = result.share_host_allowed;
     desktopQuickConnect = result.desktop_quick_connect_enabled ?? recovery;
     const actor = result.maintenance_browser_session ? result.grant_actor || '' : '';
     const allocation = result.maintenance_browser_session ? result.fleet_allocation_id || '' : '';
@@ -507,6 +509,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const desktop = desktopModule.create({byId:$,fetch:fetch,
     isOwner:function () { return boardRecoveryAuthorized; },
     canQuickConnect:function () { return desktopQuickConnect; },
+    streamHostAllowed:() => desktopStreamHostAllowed,
     maintenanceActor:function () { return maintenanceActor; },
     canPreview:function () { return desktopPreviewAuthorized; },
     clientId:UI.clientId,copyText:copyText,stageSerialCommand:stageSerialCommand,

@@ -154,3 +154,96 @@ func TestForkNeverLinksOrOverwritesOriginal(t *testing.T) {
 		}
 	}
 }
+
+func TestForkKeepsDistinctDirectoryNames(t *testing.T) {
+	for _, tc := range []struct{ label, first, second string }{
+		{"existing", "boot", "boot"},
+		{"case", "Boot", "boot"},
+		{"unicode", "café", "cafe\u0301"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			src, dst := t.TempDir(), t.TempDir()
+			write := func(root, folder, name string) {
+				t.Helper()
+				dir := filepath.Join(root, folder)
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A case-sensitive source can supply distinct parent names that
+			// resolve to a single directory on the destination volume.
+			write(dst, tc.first, "first")
+			_, err := os.Stat(filepath.Join(dst, tc.second))
+			collides := err == nil
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			write(src, filepath.Join(tc.second, "nested"), "second")
+			write(src, filepath.Join(tc.second, "nested"), "third")
+			tree, err := ScanTree(t.Context(), src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = tree.Fork(t.Context(), dst, func(int64) error { return nil })
+			if collides {
+				if !errors.Is(err, os.ErrExist) {
+					t.Fatalf("merged two directories: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(dst, tc.first, "nested")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("wrote into an existing directory")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range []string{"second", "third"} {
+					if data, err := os.ReadFile(filepath.Join(dst, tc.second, "nested", name)); err != nil || string(data) != name {
+						t.Fatalf("wrong copy for %q: %v", name, err)
+					}
+				}
+			}
+			if data, err := os.ReadFile(filepath.Join(dst, tc.first, "first")); err != nil || string(data) != "first" {
+				t.Fatal("changed an existing file")
+			}
+			if err := tree.Match(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestChecksumListMatchesExactName(t *testing.T) {
+	old, sum := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	for _, tc := range []struct{ name, marker, listed string }{
+		{"note", "", "  ./note"}, {"note", "", " *note"}, {"note", "", "\tnote"},
+		{"note", "", " note"}, {"note", "", "*note"},
+		{"note ", "", "  note "}, {" note", "", "   note"}, {"*note", "", "  *note"},
+		{"note\u3000", "", "  note\u3000"}, {"note\n", "\\", "  note\\n"},
+		{"note\r", "\\", "  note\\r"}, {"note\rtext", "", "  note\rtext"},
+	} {
+		for _, ending := range []string{"\n", "\r\n"} {
+			line := tc.marker + old + tc.listed + ending
+			changed := tc.marker + sum + tc.listed + ending
+			for _, name := range []string{"note", tc.name} {
+				want := line
+				if name == tc.name {
+					want = changed
+				}
+				tree := Tree{Files: []Member{{Name: name}}}
+				if got, err := tree.checksumList([]byte(line), name, name, sum); err != nil || string(got) != want {
+					t.Errorf("selecting %q in %q produced %q: %v", name, line, got, err)
+				}
+			}
+		}
+	}
+	tree := Tree{Files: []Member{{Name: "dir/note"}, {Name: "dir/note\r"}}}
+	for _, member := range tree.Files {
+		line := []byte(old + "  note\r\n")
+		if _, err := tree.checksumList(line, member.Name, filepath.Base(member.Name), sum); !errors.Is(err, ErrMember) {
+			t.Errorf("ambiguous entry for %q: %v", member.Name, err)
+		}
+	}
+}

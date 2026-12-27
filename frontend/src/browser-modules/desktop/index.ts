@@ -26,6 +26,7 @@ interface Options {
   fetch: typeof fetch;
   isOwner(): boolean;
   canQuickConnect?(): boolean;
+  streamHostAllowed?(): boolean | undefined;
   maintenanceActor?(): string;
   canPreview(): boolean;
   getView(): View | null;
@@ -726,6 +727,14 @@ function create(options: Options) {
       method === 'usb' ? '正在通过 USB 识别并连接桌面…' : '正在连接远程桌面…'); status('正在连接…');
     chrome.error(null);
     loginGuide('');
+    // The page can load on a forwarded port that the stream host check rejects.
+    // Missing capability data (including older stations) must not block a connection.
+    if (!sid && options.streamHostAllowed?.() === false) {
+      presentation.inputTools(false);
+      overlay('当前网址无法传输桌面画面。请用工位公布的 HTTPS 地址打开。使用 SSH 时，本地转发端口要与工位端口相同。');
+      status('');
+      return;
+    }
     // A quick-open may use the saved network entry when USB is absent.
     // Do not infer the credential source from the login stage.
     const entry = !method ? rejectedEntry(openingTarget) : undefined;

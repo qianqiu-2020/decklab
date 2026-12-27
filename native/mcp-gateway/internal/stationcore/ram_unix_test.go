@@ -37,6 +37,20 @@ func TestRAMHandoff(t *testing.T) {
 
 // The real prepare/transfer cases consume an optional K3 fixture with a test
 // boot partition. The USB executor is always simulated, even with a fixture.
+func TestRAMBootFailureEvidence(t *testing.T) {
+	original := &stationflash.Failure{Status: 502, Message: "untrusted detail", Code: "protocol-failed", CleanupUnknown: true, DiagnosticID: "abcdef123456"}
+	err := ramBootFailure(original, "无法确认")
+	var detail *stationflash.Failure
+	if !errors.As(err, &detail) || confirmedCleanup(err) || detail.Code != original.Code || flashFailure(err) != "无法确认（诊断 abcdef123456）" || original.Message != "untrusted detail" {
+		t.Fatalf("lost failure evidence: %v", err)
+	}
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, &stationflash.Failure{Code: "host-process-no-result"}} {
+		if ramBootFailure(cause, "传输失败") != cause {
+			t.Errorf("unexpected replacement: %v", cause)
+		}
+	}
+}
+
 func TestRAMBootAPI(t *testing.T) {
 	path := os.Getenv("DECKLAB_TEST_K3_RAM_ARCHIVE")
 	assets := os.Getenv("DECKLAB_TEST_RAM_ASSETS")
@@ -47,9 +61,9 @@ func TestRAMBootAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, scenario := range []string{"old", "wrong-board", "cancel", "invalid", "upload", "archive", "lost-handoff"} {
+	for _, scenario := range []string{"old", "wrong-board", "cancel", "invalid", "upload", "archive", "lost-handoff", "identify-failed", "transfer-failed", "handoff-failed"} {
 		t.Run(scenario, func(t *testing.T) {
-			transfer := scenario == "upload" || scenario == "archive" || scenario == "lost-handoff"
+			transfer := scenario == "upload" || scenario == "archive" || scenario == "lost-handoff" || scenario == "transfer-failed" || scenario == "handoff-failed"
 			if transfer && path == "" {
 				t.Skip("no K3 RAM image fixture")
 			}
@@ -61,6 +75,8 @@ func TestRAMBootAPI(t *testing.T) {
 			f.s.config.FlashFlags = func(context.Context) map[string]bool { return map[string]bool{"ram_boot": scenario != "old"} }
 			var identifies, transfers atomic.Int32
 			started := make(chan struct{})
+			reportedFailure := &stationflash.Failure{Status: 502, Code: "protocol-failed", DiagnosticID: "0123abcd5678",
+				Message: "flashing executor reported failure（诊断 0123abcd5678）"}
 			params := f.diskSetup(t, func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
 				boot := child(q, "ram_boot")
 				if op != "ram-boot" || boot["serial"] != "BOARD-1" || q["board_serial"] != "BOARD-1" || writesStorage(op, q) {
@@ -70,6 +86,9 @@ func TestRAMBootAPI(t *testing.T) {
 				if files == nil {
 					if identifies.Add(1) != 1 {
 						return nil, errors.New("duplicate board check")
+					}
+					if scenario == "identify-failed" {
+						return nil, reportedFailure
 					}
 					if scenario == "cancel" {
 						close(started)
@@ -96,8 +115,14 @@ func TestRAMBootAPI(t *testing.T) {
 						return nil, errors.New("wrong payload digest or size")
 					}
 				}
+				if scenario == "transfer-failed" {
+					return nil, reportedFailure
+				}
 				if err := event(object{"event": "phase", "phase": "ramboot-handoff"}); err != nil {
 					return nil, err
+				}
+				if scenario == "handoff-failed" {
+					return nil, reportedFailure
 				}
 				if scenario == "lost-handoff" {
 					return object{}, nil
@@ -154,6 +179,16 @@ func TestRAMBootAPI(t *testing.T) {
 				t.Error("RAM boot marked a disk write", job)
 			}
 			switch scenario {
+			case "identify-failed", "transfer-failed", "handoff-failed":
+				want := map[string][2]string{
+					"identify-failed": {"ramboot-identify", "内存启动前未能核实板型和内存。请检查 USB 连接和临时加载器。"},
+					"transfer-failed": {"ramboot-transfer", "内存启动文件传输或校验未完成。请检查 USB 连接和原任务的协议日志。"},
+					"handoff-failed":  {"ramboot-handoff", "启动命令未获确认。请先通过串口或板上屏幕核对启动状态。"},
+				}[scenario]
+				if job["state"] != "failed" || result["handoff"] != nil || child(job, "progress")["phase"] != want[0] ||
+					job["error"] != want[1]+"（诊断 0123abcd5678）" || child(job, "flash")["cleanup_confirmed"] != true {
+					t.Fatalf("unexpected %s: state=%v phase=%v error=%v cleanup=%v", scenario, job["state"], child(job, "progress")["phase"], job["error"], child(job, "flash")["cleanup_confirmed"])
+				}
 			case "cancel":
 				if job["state"] != "cancelled" {
 					t.Fatal(job)

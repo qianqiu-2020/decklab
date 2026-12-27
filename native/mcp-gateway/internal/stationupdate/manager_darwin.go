@@ -291,6 +291,12 @@ func (m *macStation) start(ctx context.Context, hash string) (string, error) {
 		if err := m.offline(func() error { return nil }); err != nil {
 			return "", err
 		}
+		if m.launch(ctx, "print", m.domain) != nil {
+			if ctx.Err() != nil {
+				return "", ErrUnconfirmed
+			}
+			return "", errMacSession
+		}
 		if m.launch(ctx, "bootstrap", m.domain, m.plist) != nil {
 			if loaded, err := m.loaded(ctx); err != nil {
 				return "", err

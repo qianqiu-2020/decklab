@@ -1,4 +1,4 @@
-import {cardMode, cardOrigin, isCardTask, matchesCardPlan, selectedMedium} from './media';
+import {cardMode, isCardTask, matchesCardPlan, matchesFlashOrigin, selectedMedium} from './media';
 
 /* Validate the write scope and bind prepared previews to the verified USB loader. */
 export const {planPreview} = (function (browser: Window) {
@@ -220,7 +220,7 @@ export const {planPreview} = (function (browser: Window) {
       const native = details?.bootrom_preview === true;
       const intent = details?.preview_intent || {};
       const card = isCardTask(task);
-      if (card && (!cardMode(intent.mode) || !cardOrigin(task, selected, original) || native))
+      if (card && (!cardMode(intent.mode) || !matchesFlashOrigin(task, selected, original) || native))
         throw new Error(changed);
       if (continuing || native || details?.preview_intent || details?.preview_source || details?.preview_firmware)
         options.restoreDraft(intent, details?.preview_source, details?.preview_firmware);

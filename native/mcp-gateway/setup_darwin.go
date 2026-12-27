@@ -33,10 +33,24 @@ func collectorCheckpoint(base string) string {
 	return filepath.Join(base, "collector-observed.json")
 }
 
+const macUsage = `DeckLab · Apple 芯片 Mac（详见同目录 README.md）
+在解压目录运行，按 Control-C 停止。预览包仅支持前台运行。
+  ./decklab demo --port 0            体验模拟设备
+  ./decklab start --open             临时启动前台工位并打开网页
+  ./decklabctl --help                查看工位操作命令
+
+后台安装（仅完整包）。请先等任务结束并停止前台工位。
+  ./decklab install --open --confirm 从解压目录安装，登录 Mac 图形桌面后自动启动
+
+已安装时，请进入 ~/Applications/DeckLab Station 目录。
+  ./decklab service start --open     打开后台工位
+  ./decklab service status           查看运行状态`
+
 func init() {
 	platformCommand = func(args []string, out io.Writer) (bool, error) {
-		if len(args) == 0 {
-			return false, nil
+		if len(args) == 0 || len(args) == 1 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+			_, err := fmt.Fprintln(out, macUsage)
+			return true, err
 		}
 		switch args[0] {
 		case "station-child":

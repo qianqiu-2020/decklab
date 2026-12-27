@@ -75,7 +75,7 @@ def _check_model(api, base, revision, initial_url):
     return revision
 
 
-def _check_mcp(api, cases):
+def _check_mcp(api, catalog):
     # Use the station's own temporary test grant, without real client settings.
     grant = api('/api/agent-share', {'scope': 'all', 'role': 'maintainer'})
     packet = dict(jsonrpc='2.0', id=1, method='tools/call', params={'name': 'list_visual_cases', 'arguments': {}})
@@ -86,7 +86,10 @@ def _check_mcp(api, cases):
                 status.get('board_commands') is not True or status.get('terminal_observe') is not True):
             raise RuntimeError('Incorrect assistant tools for a maintainer')
         output = api('/mcp', packet, grant['token'])['result']
-        if output.get('isError') or output['structuredContent']['cases'] != cases:
+        result = output.get('structuredContent', {})
+        if (output.get('isError') or result.get('cases') != catalog['cases'] or
+                result.get('revision') != catalog['revision'] or result.get('desktop_available') is not True or
+                result.get('desktop_usb_supported') is not True):
             raise RuntimeError('MCP and Web graphical case catalogues differ')
     finally:
         api('/api/agent-revoke', {'id': grant['grant']['id']})
@@ -111,9 +114,10 @@ def check_cases(api, root, base, *, revision=None):
 
     catalog = api('/api/visual-case-catalog')
     team = metadata['titanx_worker']
-    capabilities = ('initial_user_supported', 'local_login_sequence_supported', 'pinyin_input_supported',
-                    'desktop_usb_supported', 'session_handoff_supported')
+    capabilities = ('desktop_available', 'initial_user_supported', 'local_login_sequence_supported',
+                    'pinyin_input_supported', 'desktop_usb_supported', 'session_handoff_supported')
     if (not isinstance(team, bool) or any(catalog.get(k) is not True for k in capabilities) or
+            not isinstance(catalog.get('revision'), str) or (team and not catalog['revision']) or
             len(catalog['cases']) != metadata['visual_cases'] or bool(catalog['cases']) != team or
             catalog.get('debian_release_template') is not team):
         raise RuntimeError('Installed case catalogue or feature flags do not match the package')
@@ -124,7 +128,7 @@ def check_cases(api, root, base, *, revision=None):
             raise RuntimeError('Missing or preconfigured TitanX personal worker')
     initial_url = _check_addresses(api, root, status)
     if revision is None:
-        _check_mcp(api, catalog['cases'])
+        _check_mcp(api, catalog)
     saved = _check_model(api, base, revision, initial_url)
     state = 'reopened' if revision else 'saved'
     print(f"OK: device assistant {state}, graphical cases {len(catalog['cases'])}, personal worker {team}")

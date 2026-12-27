@@ -1,11 +1,12 @@
 import type {FlashImageMode} from './image-inputs';
+import {k1VerifiedDisk, k1Writable} from './storage-inventory';
 
 /* Submit an ordinary flash preview and keep the original task when admission is uncertain. */
 export const {createPreviewSubmission, needsDevicePreparation} = (function (browser: Window) {
   'use strict';
 
-  interface Target {key?: string; serial?: string; target_id?: string; target_generation?: string}
-  interface Capabilities {
+  type Target = Pick<FlashBoard, 'key' | 'serial' | 'target_id' | 'target_generation' | 'diskInventory'>;
+  interface Capabilities extends Pick<FlashCapabilities, 'chip' | 'k1_disk_write' | 'storage_inventory_supported'> {
     supported?: boolean;
     bootrom_preview_supported?: boolean;
     binding_revision?: number;
@@ -76,28 +77,44 @@ export const {createPreviewSubmission, needsDevicePreparation} = (function (brow
       let view = options.view();
       if (!view.board || !enabled(view)) return;
       const page = view.page;
+      let justPrepared = false;
       if (page && !view.hasTarget && (!view.capabilities || view.capabilities.supported === false)) {
         const {artifactId, mode} = options.fields();
         if (!await options.prepare('当前开发板还未进入下载模式。确认后将重启此板、核对 USB 连接，再预览写入范围。')) return;
         view = options.view();
         const prepared = options.fields();
         if (view.page !== page || view.flow !== 'normal' || prepared.artifactId !== artifactId || prepared.mode !== mode) return;
-        if (view.board && options.autoRead()) {
-          const {board, sequence} = view;
-          const intent = () => {
-            const {artifactId, mode, verify, reset, norOnly} = options.fields();
-            return JSON.stringify([artifactId, mode, verify, reset, norOnly, options.firmware(mode)]);
-          };
-          const expected = intent();
-          await options.readStorage(() => {
-            if (options.current(board, sequence) && enabled(options.view()) && intent() === expected) void start();
-          });
-          return;
-        }
+        justPrepared = true;
       }
       const {board, capabilities, sequence} = view;
       if (!board || !capabilities || !enabled(view)) return;
       const fields = options.fields(), nativeBootrom = !fields.card && capabilities.bootrom_preview_supported === true;
+      // Ask for a physical disk only when the user requests a preview. BootROM previews
+      // without an explicit disk use the legacy active medium, even with a disk-aware loader.
+      const readK1 = capabilities.chip === 'k1' && capabilities.k1_disk_write === true
+        && capabilities.storage_inventory_supported === true && board.target_id && !board.diskInventory
+        && !fields.card && fields.mode === 'full' && !fields.norOnly && !fields.disk
+        && (!nativeBootrom || options.firmware(fields.mode).loader_source === 'builtin');
+      if (readK1 || justPrepared && options.autoRead()) {
+        const intent = () => {
+          const {artifactId, mode, verify, reset, norOnly, card} = options.fields();
+          const {loader_source, ...firmware} = options.firmware(mode);
+          // The built-in loader selector disappears when the inventory read starts it.
+          const loader = readK1 && loader_source === 'builtin' ? undefined : loader_source;
+          return JSON.stringify([artifactId, mode, verify, reset, norOnly, card, firmware, loader]);
+        };
+        const expected = intent();
+        await options.readStorage(() => {
+          if (!options.current(board, sequence) || !enabled(options.view()) || intent() !== expected) return;
+          if (readK1) {
+            const inventory = board.diskInventory, disks = inventory?.storages;
+            if (!k1Writable(inventory, options.view().capabilities) || disks?.length !== 1
+                || !k1VerifiedDisk(disks[0]) || options.fields().disk !== disks[0].id) return;
+          }
+          void start();
+        });
+        return;
+      }
       if (fields.card && (!fields.card.selected || !fields.disk)) { options.status('请选择制卡介质'); return; }
       const preparing = !fields.card && view.preparing && !nativeBootrom;
       const selections = preparing || fields.card || fields.mode === 'full' ? [] : options.choose();

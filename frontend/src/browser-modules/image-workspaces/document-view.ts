@@ -6,6 +6,7 @@ interface Props {
   member: string;
   preview: Preview | null;
   visible: boolean;
+  editInPlace: boolean;
   busy: boolean;
   reading: boolean;
   formatBytes(bytes: number): string;
@@ -33,7 +34,7 @@ function fileGroups(files: FileEntry[]) {
   return ordered;
 }
 
-export function DocumentView({files, member, preview, visible, busy, reading, formatBytes,
+export function DocumentView({files, member, preview, visible, busy, reading, editInPlace, formatBytes,
     refresh, select, save, chooseReplacement, replace}: Props) {
   const {h} = window.preact;
   const ready = preview?.mode === 'ace' || preview?.mode === 'text';
@@ -64,8 +65,9 @@ export function DocumentView({files, member, preview, visible, busy, reading, fo
         h('textarea', {id:'iw-text', rows:14, spellcheck:false, 'aria-label':'文件内容',
           hidden:preview?.mode !== 'text', readOnly:busy || reading}),
         h('div', {class:'fl-source-actions iw-edit-actions'},
-          h('button', {id:'iw-replace', type:'button', disabled:busy, onClick:chooseReplacement}, '上传并替换文件'),
+          h('button', {id:'iw-replace', type:'button', disabled:busy, onClick:chooseReplacement},
+            editInPlace ? '上传并覆盖文件' : '上传并替换文件'),
           h('button', {id:'iw-save', class:'pri', type:'button', hidden:!ready && preview?.mode !== 'loading',
-            disabled:!ready || busy || reading, onClick:save}, '保存为新镜像版本'),
+            disabled:!ready || busy || reading, onClick:save}, editInPlace ? '保存到当前目录' : '保存为新镜像版本'),
           h('input', {id:'iw-upload', type:'file', hidden:true, onChange:replace})))));
 }

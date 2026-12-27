@@ -1,4 +1,4 @@
-import {cardLabel, cardMode, cardName, cardWarning, unconfirmedCardTask} from './media';
+import {cardLabel, cardMode, cardName, cardWarning, matchesCardRequest, unconfirmedCardTask} from './media';
 /* Flash task records and protocol history for all three flashing workflows. */
 import {sshRestoreText} from '../../tasks/ssh-restore';
 
@@ -210,15 +210,22 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
     if (unconfirmedCardTask(task)) return h(Fragment, null, h('dt', null, '制卡结果待核实'),
       h('dd', {'data-result':'unconfirmed'}, '请在刷机记录中核对原任务和介质，确认前请勿使用。'));
     const card = task.state === 'completed' && task.kind === 'flash' ? result.media_result : undefined;
+    // A failed transfer cannot produce the completion receipt or boot guidance.
+    // Use only the original bound preview to identify which card to check.
+    const plan = details.plan;
+    const planned = task.state === 'failed' && !result.media_result && plan && cardMode(plan.mode)
+      && matchesCardRequest(task, plan, task.request_id || details.request_id || '') ? plan.media : undefined;
+    const medium = (disk: FlashCardDisk) => h('dd', null, cardName(disk) + ' · ' + format(disk.size),
+      h('span', {'data-i18n-ignore':''}, ' · ' + disk.id + ' · ' + disk.media_id.slice(-8)));
     const written = result.media_written || details.media_written || {};
     const components = result.component_results || details.component_results;
     const part = (title:string, item?:FlashComponentReceipt) => item && h(Fragment,null,
       h('dt',null,title), h('dd',{'data-result':item.write_result},reportedOutcome(item.write_result),
         item.verify_result && ' · '+reportedOutcome(item.verify_result)));
     return h(Fragment, null,
+      planned ? h(Fragment, null, h('dt', null, '原计划介质'), medium(planned)) : null,
       card?.media && cardMode(card.mode) ? h(Fragment, null,
-        h('dt', null, cardLabel(card.mode)), h('dd', null, cardName(card.media) + ' · ' + format(card.media.size),
-          h('span', {'data-i18n-ignore':''}, ' · ' + card.media.id + ' · ' + card.media.media_id.slice(-8))),
+        h('dt', null, cardLabel(card.mode)), medium(card.media),
         h('dt', null, '写入量'), h('dd', null, format(result.written_bytes ?? 0)),
         h('dt', null, '回读校验'), h('dd', null, result.verify_result === 'not-requested' ? '未回读' :
           h(Fragment, null, '已回读校验', ' · ', format(card.verified_bytes))),

@@ -55,13 +55,14 @@ function create(options: WorkspaceOptions) {
   const client = createClient(options.fetch);
   const dialog = $('image-workspace-dialog') as HTMLDialogElement;
   dialog.textContent = '';
+  let selectedPath: string | null = null;
   let artifact: ImageArtifact | null = null;
   let choose: ((item: ImageArtifact) => void) | null = null;
   let files: FileEntry[] = [], directory: HostDirectory | null = null;
   let member = '', revision = '', generation = 0, readRevision = 0, browseRevision = 0;
   let filePreview: Preview | null = null;
   let feedback = '', cancellingTask = '';
-  let busy = false, reading = false, archiveOnly = false;
+  let busy = false, reading = false, archiveOnly = false, editInPlace = false;
   let activeTask: WorkspaceTask | null = null;
   let pendingEdit: PendingRequest | null = null, pendingImport: PendingRequest | null = null;
   let codeEditor: Editor | null = null, editorLoad: Promise<Editor | null> | null = null;
@@ -84,30 +85,30 @@ function create(options: WorkspaceOptions) {
         h('summary', null, '控制机路径'),
         h('label', {class:'ft-field'}, h('input', {id:'iw-directory', type:'text', spellcheck:false,
           'aria-label':'控制机路径', placeholder:archiveOnly ? '镜像包的绝对路径' : '镜像包或解压目录的绝对路径',
-          disabled:busy, onKeyDown:(event) => {
+          disabled:busy, onInput:() => { selectedPath = null; }, onKeyDown:(event) => {
             if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || busy) return;
             event.preventDefault();
-            const path = directoryInput.value.trim();
+            const path = controllerPath();
             if (!artifact && /\.(tar\.gz|tgz|tar|zip)$/i.test(path)) void importPath(path);
             else void browse();
           }})),
         h('div', {class:'fl-source-actions'},
           h('button', {id:'iw-browse', type:'button', disabled:busy, onClick:browse}, '浏览控制机'),
-          h('button', {id:'iw-copy', type:'button', onClick:() => options.copyText(directoryInput.value)}, '复制路径'),
+          h('button', {id:'iw-copy', type:'button', onClick:() => options.copyText(controllerPath())}, '复制路径'),
           h('button', {id:'iw-import', type:'button', hidden:!!artifact, disabled:busy,
-            onClick:() => importPath(directoryInput.value.trim())}, '导入路径')),
+            onClick:() => importPath(controllerPath())}, '导入路径')),
         h('p', {id:'iw-import-hint', class:'log-note', hidden:!!artifact}, archiveOnly
           ? '内存启动直接读取原始镜像包，请保留原文件。'
           : '导入镜像包时直接读取原文件。使用期间请勿移动、修改或删除原文件。'),
         h('div', {id:'iw-directories', class:'iw-directories', hidden:!directory},
           directory && h(DirectoryBrowser, {result:directory, busy,
             canChooseDirectory:!artifact && !archiveOnly, showArchives:!artifact, formatBytes:options.formatBytes,
-            browse:(path: string) => { directoryInput.value = path; void browse(); }, choose:importPath}))),
+            browse:(path: string) => { setControllerPath(path); void browse(); }, choose:importPath}))),
       h('div', {id:'iw-status-row', class:'iw-status-row'},
         h('p', {id:'iw-status', role:'status'}, feedback),
         h('button', {id:'iw-cancel', type:'button', hidden:!activeTask, disabled:cancelling, onClick:cancelTask},
           cancelling ? '正在取消…' : '取消准备')),
-      h(DocumentView, {files, member, preview:filePreview, visible:!!artifact, busy, reading,
+      h(DocumentView, {files, member, preview:filePreview, visible:!!artifact, busy, reading, editInPlace,
         formatBytes:options.formatBytes, refresh:load, select:selectFile, save:saveText,
         chooseReplacement:() => fileInput.click(), replace}),
       h('div', {class:'iw-footer'}, h('button', {id:'iw-fork', type:'button', disabled:busy, hidden:!artifact, onClick:fork},
@@ -153,15 +154,23 @@ function create(options: WorkspaceOptions) {
     filePreview = null;
     ++readRevision; member = ''; reading = false;
   }
+  function setControllerPath(path: string) {
+    directoryInput.value = path;
+    // A single-line input strips CR and LF. Keep a selected path intact until edited.
+    selectedPath = directoryInput.value === path ? null : path;
+  }
+  function controllerPath() {
+    return selectedPath ?? directoryInput.value;
+  }
   async function browse() {
     if (busy || !dialog.open || options.canBrowseHost?.() === false) return;
-    const seq = generation, visit = ++browseRevision, value = directoryInput.value.trim();
-    const current = () => seq === generation && visit === browseRevision && dialog.open && directoryInput.value.trim() === value;
+    const seq = generation, visit = ++browseRevision, value = controllerPath();
+    const current = () => seq === generation && visit === browseRevision && dialog.open && controllerPath() === value;
     status('正在读取目录…');
     try {
       const result = await client.request<HostDirectory>(endpoint, {action:'directories', directory:value});
       if (!current()) return;
-      directoryInput.value = result.directory; directory = result;
+      setControllerPath(result.directory); directory = result;
       status('');
     } catch (error) {
       if (current()) status(message(error));
@@ -174,9 +183,10 @@ function create(options: WorkspaceOptions) {
     try {
       const result = await client.request<EditableWorkspace>(endpoint, {action:'list', id:artifact.id});
       if (seq !== generation) return;
-      revision = result.revision; directoryInput.value = result.directory;
+      revision = result.revision; setControllerPath(result.directory);
       resetPreview(); files = result.files || [];
-      status(result.editable ? '修改后请重新读取此目录，生成新的镜像预览。' : '覆盖文件会创建可编辑副本，保留原镜像缓存。');
+      editInPlace = result.editable;
+      status(editInPlace ? '保存或替换会直接修改当前目录。要保留原文件，请先创建可编辑副本。' : '保存或替换会自动创建副本，保留原镜像。');
     } catch (error) {
       if (seq === generation) status(message(error));
     } finally {
@@ -325,9 +335,9 @@ function create(options: WorkspaceOptions) {
   function open(selected?: ImageArtifact | null, onChoose?: (item: ImageArtifact) => void, settings?: {archiveOnly?: boolean}) {
     if (busy || !selected && options.canBrowseHost?.() === false) return;
     artifact = selected || null; choose = onChoose || null; archiveOnly = !!settings?.archiveOnly;
-    ++generation; files = []; revision = ''; directory = null; resetPreview();
+    ++generation; files = []; revision = ''; directory = null; editInPlace = false; resetPreview();
     location.open = !artifact;
-    directoryInput.value = ''; status(''); dialog.showModal();
+    setControllerPath(''); status(''); dialog.showModal();
     if (artifact) load(); else browse();
   }
   return {open};

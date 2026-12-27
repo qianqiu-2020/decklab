@@ -45,10 +45,11 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     const serial = target.serial ? 'SN ' + target.serial : link?.state === 'linked' && link.serial
       ? 'SN ' + link.serial + ' · ' + tr('串口已配对') : tr('序列号待识别');
     const port = portLabel(target), label = target.label || target.product;
+    const caption = forPicker && port && (label === 'USB ' + portOf(target) || label === port) ? '' : label;
     // The collapsed picker on phones clips the end of an option. Show the
     // physical port first, even when two boards have identical product names.
     return [forPicker && port || label || tr('下载模式设备'), chipLabel(target.chip), serial,
-      target.mode === 'unknown' ? tr('模式待确认') : target.mode, forPicker && port ? label : port,
+      target.mode === 'unknown' ? tr('模式待确认') : target.mode, forPicker && port ? caption : port,
       forPicker && target.present !== false && speedLabel(target.usb_link_speed),
       target.present === false && tr('设备未连接，原任务待处理')].filter(Boolean).join(' · ');
   }
@@ -446,6 +447,16 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     const choices = pageBoard ? discovered.filter(t => eligible(t, pageBoard)) : discovered.slice();
     if (board?.target_id && !discovered.some(t => idOf(t) === board.target_id)) choices.push(board);
     const hidden = !!pageBoard && !view.manual;
+    function optionText(target: FlashBoard) {
+      // A lightweight inventory can omit the serial that the selected connection just reported.
+      // Use it for display only. Never transfer it into discovery or a different attachment.
+      if (view.linked && board?.target_id && board.target_generation && board.serial
+          && board.target_id === idOf(target) && board.target_generation === generationOf(target)
+          && !linkedSerial(target) && eligible(target, board)) {
+        return targetName({...target, serial:board.serial, label:board.label || target.label}, true);
+      }
+      return targetName(target, true);
+    }
     function change(event: Event) {
       if (view.locked || hidden) return;
       const id = (event.currentTarget as HTMLSelectElement).value;
@@ -458,7 +469,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         disabled:view.locked, onChange:change},
       h('option', {value:''}, tr('选择下载模式设备')),
       choices.map(t => h('option', {key:JSON.stringify([idOf(t), t.target_generation || t.generation]),
-        value:idOf(t), 'data-i18n-ignore':''}, targetName(t, true)))));
+        value:idOf(t), 'data-i18n-ignore':''}, optionText(t)))));
   }
   function Identity({view}: {view: View}) {
     const page = view.pageBoard;

@@ -83,14 +83,30 @@ def check_market(api, root, base, retry):
         expected = base / 'board-drivers' / item / version
         if manifest.resolve() != (expected / 'manifest.json').resolve():
             raise RuntimeError('Unexpected driver destination')
-        receipt = json.loads((expected / 'receipt.json').read_bytes())
+        receipt_path = expected / 'receipt.json'
+        receipt_bytes = receipt_path.read_bytes()
+        receipt = json.loads(receipt_bytes)
         name = f'decklab-{item}-{version}-darwin-arm64.tar.gz'
         if receipt != dict(archive=name, version=version,
                            sha256=hashlib.sha256((root / 'drivers' / name).read_bytes()).hexdigest()):
             raise RuntimeError('Driver receipt differs from archive')
-        entry = json.loads(manifest.read_bytes())
-        if entry['platforms'] != ['darwin'] or Path(entry['argv'][0]).resolve() != (expected / ('decklab-' + item)).resolve():
+        manifest_bytes = manifest.read_bytes()
+        entry = json.loads(manifest_bytes)
+        binary = expected / ('decklab-' + item)
+        if entry['platforms'] != ['darwin'] or Path(entry['argv'][0]).resolve() != binary.resolve():
             raise RuntimeError('Installed driver is not bound to the current platform')
-        check_binary(Path(entry['argv'][0]))
+        digest = hashlib.sha256(binary.read_bytes()).digest()
+        binary.unlink()
+        state = next(p for p in api(route)['plugins'] if p['id'] == item)
+        if state['state'] != 'failed' or state['manifest'] or not state['error']:
+            raise RuntimeError('Missing driver executable still advertised as installed')
+        if api(route, request)['state'] != 'installing':
+            raise RuntimeError('Driver repair was not queued')
+        state = retry(lambda: next(p for p in api(route)['plugins'] if p['id'] == item),
+                      lambda p: p['state'] != 'installing', 'Driver repair timed out')
+        if (state['state'] != 'installed' or hashlib.sha256(binary.read_bytes()).digest() != digest
+                or manifest.read_bytes() != manifest_bytes or receipt_path.read_bytes() != receipt_bytes):
+            raise RuntimeError('Driver repair did not preserve the original installation')
+        check_binary(binary)
         check_driver(entry['argv'])
-    print('OK: board plugins, duplicate submission, receipts, Modbus echo and rejection, ESPHome reset / four-slot PTY')
+    print('OK: board plugins, duplicate submission, repair, receipts, Modbus echo and rejection, ESPHome reset / four-slot PTY')

@@ -111,7 +111,9 @@ export const {mountImageInputs} = (function (browser: Window) {
         onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => {
           if (!view.verifyLocked) changeVerify(event.currentTarget.value);
         }},
-      (Object.keys(verifyChoices) as Verify[]).map(value => h('option', {key:value, value, disabled:value === 'required' && !view.requiredSupported}, tr(verifyChoices[value]))))),
+      (Object.keys(verifyChoices) as Verify[]).map(value => h('option',
+        {key:value, value, disabled:value === 'required' && !view.requiredSupported},
+        value === 'none' && browser.DeckLabI18n?.locale === 'en' ? 'Off' : tr(verifyChoices[value]))))),
       h('label', {hidden:!!view.cardMode}, h('input', {id:'fl-reset-after', type:'checkbox', checked:resetAfter, disabled:view.resetLocked,
         onChange:event => { if (!view.resetLocked) changeReset(event.currentTarget.checked); }}), tr('刷完自动复位')));
   }

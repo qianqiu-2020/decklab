@@ -1,3 +1,4 @@
+import {errorMessage} from '../../tasks/client';
 import type {mountImageInputs} from './image-inputs';
 import type {mountProgress} from './progress';
 
@@ -117,6 +118,23 @@ export const {createTaskPresentation, failedBeforeWriting} = (function (browser:
         if (diagnostic) messages.push(diagnostic);
         return messages.join(' ');
       }
+      if (task.state === 'cancelled' && (!error || error === 'task cancelled')) {
+        if (task.kind === 'flash' && ['verifying', 'verifying-nor', 'verifying-system'].includes(phase || ''))
+          return translate('任务已取消。最后进度为回读校验，请先核对写入和校验结果。');
+        return translate('任务已取消');
+      }
+      // A failed reset can follow a successful write. Never infer that from the phase alone.
+      if (task.kind === 'flash' && task.state === 'failed' && phase === 'resetting' && written === 'completed'
+          && evidence?.cleanup_confirmed === true && !evidence.recovery_required
+          && writeOutcome(evidence.write_result) === 'completed'
+          && (task.result?.write_result === undefined || writeOutcome(task.result.write_result) === 'completed')
+          && [evidence.boot_result, task.result?.boot_result].some(value => value !== undefined)
+          && [evidence.boot_result, task.result?.boot_result].every(value =>
+            value === undefined || ['unknown', 'failed'].includes(writeOutcome(value) || ''))) {
+        const hint = translate('写入已完成，但未确认复位。请先检查板卡的启动状态，避免重复刷写。');
+        const detail = /^flashing executor reported failure(?:（诊断 [a-f0-9]+）)?$/.test(error) ? diagnostic : error;
+        return detail ? hint + ' ' + detail : hint;
+      }
       if ((phase === 'writing-nor' || phase === 'writing' && task.progress?.component === 'Firmware') && task.progress?.partition
           && ['unknown', 'unknown-or-partial', 'partial-or-unknown'].includes(written || '') && error.endsWith(': protocol-failed'))
         return translate('NOR 分区写入未确认，请先回读核对。') + ' · ' + task.progress.partition + (diagnostic ? ' ' + diagnostic : '');
@@ -135,7 +153,7 @@ export const {createTaskPresentation, failedBeforeWriting} = (function (browser:
         const hint = translate('介质可能只写入了一部分。请先核对镜像和原任务。');
         return [hint, evidence.recovery_required && translate('请先处理恢复占用。'), error].filter(Boolean).join(' ');
       }
-      return error;
+      return errorMessage(error) || error;
     }
 
     function failedStream(task: Task | null) {
@@ -144,7 +162,7 @@ export const {createTaskPresentation, failedBeforeWriting} = (function (browser:
     function streamLayoutFallback() {
       const view = options.view(), failed = failedStream(view.task);
       return view.flow === 'fast' && !!failed && options.validURL(failed.flash?.source_url || '')
-        && /: (?:stream-layout-order|stream-layout-builtin-available|stream-range-unsupported|archive-checksum-unavailable|image-invalid)$/.test(failed.error || '');
+        && /: (?:stream-layout-missing|stream-layout-order|stream-layout-builtin-available|stream-range-unsupported|archive-checksum-unavailable|image-invalid)$/.test(failed.error || '');
     }
     function streamMediaMismatch() {
       const view = options.view(), failed = failedStream(view.task);
@@ -179,6 +197,7 @@ export const {createTaskPresentation, failedBeforeWriting} = (function (browser:
         : '确认已超时，本次未开始写入。请重新检测设备。');
       const error = taskError(task);
       if (error) return error;
+      if (task.cancel_requested && task.kind === 'ram-boot') return '已请求取消内存启动，请等待原任务确认。';
       if (task.cancel_requested) return options.streamPreparation(task) ? '已请求取消准备，等待执行器停止。'
         : '已请求取消；等待执行器确认停止，可能已部分写入。';
       if (blocked) return '这块板正在等待普通刷机确认。点「结束准备」释放板卡后，即可继续 URL 极速刷机。';
@@ -188,7 +207,8 @@ export const {createTaskPresentation, failedBeforeWriting} = (function (browser:
       }
       if (details?.operation === 'storage-inventory' && task.state === 'completed' && details.storage_inventory && !details.recovery_required)
         return '';
-      return options.view().board?.observingTask && !active(task) ? '新刷写请先重新检测设备。' : '';
+      return options.view().board?.observingTask && !active(task) && task.kind !== 'ram-boot'
+        ? '新刷写请先重新检测设备。' : '';
     }
 
     function matchesScope(plan: Plan, view: View) {

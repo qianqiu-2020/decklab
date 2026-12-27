@@ -134,7 +134,7 @@ archive scanner. It is not a persistent station setting.
 | `DECKLAB_NATIVE_ADB_COMMAND` | The collector uses the native worker for durable commands and file steps when both the worker and the selected ADB shell v2 transport support them. Set to `0` to select the ADB client. Set to `1` to require a compatible worker for durable commands. File steps and legacy shells can use the ADB client. The collector records the engine in the durable command receipt. |
 | `DECKLAB_RESCUE_BIN` | Ubuntu defaults to `/usr/libexec/decklab/rescue.sh`. The older source default is `/usr/local/sbin/decklab-rescue.sh`. A custom executable requires an absolute path authorized in the service launch environment and matching privilege rules. The executable and parent directories must be root-owned, without symlinks or group/other write permission. Windows has no Linux recovery helper. |
 | `DECKLAB_AUTH_TOKEN` | Primary Web credential. Installed stations without a configured administrator password require first-run setup on the local machine. Browser sign-in and API authentication remain required after setup. |
-| `DECKLAB_AGENT_TOKENS_FILE` | Optional JSON actor/token map; requires primary authentication; Linux and Windows |
+| `DECKLAB_AGENT_TOKENS_FILE` | Optional JSON actor/token map. Requires primary authentication. Linux, Windows and macOS read the Web process environment. A Mac background service does not inherit variables exported in a terminal. |
 | `DECKLAB_DEVICE_AGENT_MODEL` | Optional model override for the device assistant, defaults to `deepseek-flash` |
 | `DECKLAB_DEVICE_AGENT_URL` | Fallback HTTPS Chat Completions base address or full endpoint. Web settings take precedence |
 | `DECKLAB_DEVICE_AGENT_KEY` | Fallback model credential used only when there is no saved `device-agent.json`. If that file is invalid or unreadable, the assistant stays disabled until the owner repairs or replaces the configuration. Keep it private to the service account (mode 0600 on Linux). |
@@ -536,6 +536,6 @@ that use USB 2.0 even when the station prefers USB 3.0.
 
 ## 组织镜像目录
 
-Ubuntu 和 Windows 的内部安装包都可以预置组织镜像地址。工位优先使用网页已保存的设置，其次使用启动环境变量，最后使用安装包默认值。已保存的空值或显式设为空的环境变量会停用组织镜像。未保存过该项的工位升级后自动使用包内默认值。
+Ubuntu 和 Windows 的内部安装包以及 macOS 内部完整包都可以预置组织镜像地址。工位优先使用网页已保存的设置，其次使用启动环境变量，最后使用安装包默认值。已保存的空值或显式设为空的环境变量会停用组织镜像。未保存过该项的工位升级后自动使用包内默认值。
 
 在 Web 系统配置中填写组织 Nexus 根地址，或设置 `DECKLAB_IMAGE_INTERNAL_BROWSE`，DeckLab 会使用 `image` 仓库的浏览和下载路径。已有显式浏览和下载目录继续可用，自定义下载目录通过 `DECKLAB_IMAGE_INTERNAL_DOWNLOAD` 设置。地址须为无凭据、查询参数或片段的 HTTPS 地址。应用配置后由采集器读取；组织镜像允许自签证书。详见 [镜像商店](../modules/image-store.md)。

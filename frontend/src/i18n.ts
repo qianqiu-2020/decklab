@@ -392,6 +392,10 @@
     "安装失败": "Installation failed", "安装中…": "Installing…", "重新安装": "Retry installation",
     "接入说明": "Setup instructions", "驱动清单路径": "Driver manifest path",
     "在外置板控配置中填写此驱动清单路径，再配置控制器和槽位。": "Add this manifest path to the external board control configuration, then configure the controller and slot.",
+    "ESPHome 串口板控": "ESPHome serial board control", "Modbus 继电器": "Modbus relay",
+    "插件程序缺失或不可用，可尝试重新安装原版本。": "The plugin executable is missing or unavailable. Try reinstalling the same version.",
+    "外置板控驱动清单的 argv[0] 指向目录，请填写可执行文件的绝对路径。macOS 应用请选择 Contents/MacOS 中的程序。":
+      "In the external board control driver manifest, argv[0] points to a folder. Enter the full path to the executable. For a macOS app, select the program inside Contents/MacOS.",
     "插件安装请求无效。请刷新页面后重试。": "Invalid plugin installation request. Reload the page and try again.",
     "请在连接控制器的工位安装插件。": "Install the plugin on the workstation connected to the controller.",
     "正在用样图检查已保存的模型…": "Checking the saved model with a sample image…",
@@ -415,6 +419,7 @@
     "从控制机导入镜像": "Import image from controller",
     "打开工作目录": "Open workspace",
     "镜像工作目录": "Image workspace",
+    "目标磁盘上有文件或目录重名，请检查大小写和 Unicode 写法。": "File or folder names conflict on the destination volume. Check for case or Unicode differences.",
     "控制机路径": "Path on controller",
     "镜像包或解压目录的绝对路径": "Absolute path to an image archive or extracted folder",
     "镜像包的绝对路径": "Absolute path to an image archive",
@@ -431,6 +436,8 @@
     "文件内容": "File contents",
     "保存为新镜像版本": "Save as a new image revision",
     "上传并替换文件": "Upload and replace file",
+    "保存到当前目录": "Save to this folder",
+    "上传并覆盖文件": "Upload and overwrite file",
     "配套 Firmware（可选）": "Companion firmware (optional)",
     "请选择 tar.gz、tgz、tar 或 zip 固件包。": "Select a tar.gz, tgz, tar or zip firmware package.",
     "当前镜像或板卡已变化，请重新选择配套固件。": "The image or board has changed. Select the companion firmware again.",
@@ -441,8 +448,8 @@
     "重试准备配套固件": "Retry firmware preparation",
     "配套固件已准备": "Companion firmware prepared",
     "正在准备配套固件…": "Preparing companion firmware…",
-    "修改后请重新读取此目录，生成新的镜像预览。": "After changes, read this directory again to create a new preview.",
-    "覆盖文件会创建可编辑副本，保留原镜像缓存。": "Replacing a file creates an editable copy and preserves the original image cache.",
+    "保存或替换会直接修改当前目录。要保留原文件，请先创建可编辑副本。": "Saving or replacing changes files in this folder. Create an editable copy first to keep the originals.",
+    "保存或替换会自动创建副本，保留原镜像。": "Saving or replacing creates a copy and keeps the original image intact.",
     "固件与其他分区": "Firmware and other partitions",
     "准备刷机镜像": "Prepare flash image",
     "镜像已准备，可复用于其他板卡": "Image prepared; reusable across boards",
@@ -725,6 +732,7 @@
     '桌面连接已断开': 'Desktop disconnected',
     '桌面连接返回了无效消息': 'The desktop connection returned an invalid message',
     '读取桌面设置超时，请点击「重新连接画面」重试。': 'Loading desktop settings timed out. Select Reconnect to try again.',
+    '当前网址无法传输桌面画面。请用工位公布的 HTTPS 地址打开。使用 SSH 时，本地转发端口要与工位端口相同。': 'This address cannot carry the desktop stream. Open the workstation’s advertised HTTPS address. For SSH forwarding, use the same port locally and on the workstation.',
     '远程桌面已建立，但网页未连上画面通道。请点击「重新连接画面」重试。': 'The desktop is connected, but the browser could not open its display stream. Select Reconnect to try again.',
     '桌面连接失败，请检查服务后重新连接。': 'Desktop connection failed. Check the service and reconnect.',
     '桌面连接已断开，请手动重新连接画面。': 'Desktop disconnected. Reconnect the viewer manually.',
@@ -996,6 +1004,7 @@
     '已有更新正在下载或安装': 'An update is already downloading or installing',
     '请在控制机本机的 DeckLab 网页更新': 'Start the update from DeckLab on the computer running it.',
     '采集器仍在使用，请结束任务或释放占用后重试': 'The collector is busy. Finish the tasks or release the board before trying again.',
+    'DeckLab 暂时无法确认更新状态，请稍后再试': 'DeckLab could not confirm the update status. Try again shortly.',
     '设备助手或图形用例仍在运行，请结束后再升级': 'A Device Assistant or graphical test is still running. Finish it before updating.',
     '无法完成更新，请查看系统更新日志': 'Could not finish updating. Check the system update log.',
     '更新过程意外中断': 'The update was interrupted.',
@@ -1117,6 +1126,8 @@
     '已选择分区文件；请预览写入范围。': 'Partition file selected. Preview the write scope.',
     '请选择直接写入该分区的文件；整包请在镜像来源中导入。': 'Choose a direct partition file. Import packages under Image source.',
     '版本': 'Version', '日期': 'Date', '最新': 'Latest',
+    '预览已取消。': 'Preview cancelled.',
+    '任务已取消。最后进度为回读校验，请先核对写入和校验结果。': 'Task cancelled during readback. Check the write and verification results before continuing.',
     '取消预览': 'Cancel preview', '预览提交结果未确认，请查询原任务；不会自动重新提交。': 'Preview submission is unconfirmed. Look up the original task; it will not be resubmitted automatically.',
 
     '核对上传文件 SHA-256': 'Checking uploaded file SHA-256', '核对镜像 SHA-256': 'Checking image SHA-256',
@@ -1203,7 +1214,13 @@
     '找不到本次操作绑定的 USB 刷机设备。': 'The USB flashing device bound to this task could not be found.',
     '已读完 NOR': 'NOR read completed',
     '本次未写盘。': 'This task did not write to disk.',
+    '未能获取与此镜像匹配的整包摘要。请核对镜像链接和镜像源提供的校验文件。': 'No matching archive checksum was available. Check the image URL and the checksum supplied by the mirror.',
+    '整包摘要不匹配。请先核对镜像版本和原任务的写入结果，勿直接启动目标介质。': 'The archive checksum did not match. Check the image version and the original write result before booting from the target.',
+    '极速刷机未找到系统分区表。请核对包的顶层是否有 partition_universal.json。': 'Fast flashing could not find the system partition table. Check for partition_universal.json at the root of the archive.',
+    '分区表之前的文件过大。极速刷机需要先读取 partition_universal.json。': 'Files before the partition table are too large. Fast flashing needs to read partition_universal.json first.',
+    '无法核实加载器的 Fastboot 内存缓冲区。请核对任务写入结果，重新进入 BootROM 后使用普通刷机。': 'Could not verify the Fastboot buffer. Check the original write result before returning to BootROM for standard flashing.',
     '介质可能只写入了一部分。请先核对镜像和原任务。': 'The target may be partially written. Check the image and the original task before continuing.',
+    '写入已完成，但未确认复位。请先检查板卡的启动状态，避免重复刷写。': 'Writing completed, but reset was not confirmed. Check whether the board booted before flashing again.',
     '写入已完成，请重新连接后核对校验或启动结果。': 'Writing completed. Reconnect to check verification or boot results.',
     '写入结果需要核对，请查看原任务后再操作。': 'Review the original task and check the write result before continuing.',
     '请先处理恢复占用。': 'Resolve the pending recovery before continuing.',
@@ -1240,6 +1257,25 @@
     '当前开发板还未进入下载模式。确认后将重启此板、核对 USB 连接，再预览写入范围。': 'This board is not in download mode. Confirm to restart this board, verify the USB connection, then preview the write scope.',
     '当前开发板还未进入下载模式。确认后将重启此板、核对 USB 连接，再读取设备存储。': 'This board is not in download mode. Confirm to restart this board, verify the USB connection, then read its storage.',
     '当前开发板还未进入下载模式。确认后将重启此板、核对 USB 连接，再从所选镜像内存启动。': 'This board is not in download mode. Confirm to restart this board, verify the USB connection, then boot the selected image from RAM.',
+    '无法唯一确定系统盘，请核对 EEPROM 第二级启动介质和已连接的磁盘。':
+      'Could not identify a single system disk. Check the secondary boot device in EEPROM and the connected disks.',
+    '所选系统盘不可用，请核对板卡的存储连接和盘号。':
+      'The selected system disk is unavailable. Check the storage connection on the board and the disk number.',
+    '当前加载器或目标存储不支持所需的回读校验。未开始刷写。请换用支持回读的加载器或目标存储后重新预览。':
+      'Readback verification is unavailable. No write started. Use a compatible loader or storage device and preview again.',
+    '请核对镜像与目标盘的容量和扇区大小。':
+      'Check the capacities and sector sizes of the image and the target disk.',
+    '临时加载器未能确认原板号。请核对板卡和刷机线，重新进入下载模式后再检测。':
+      'The temporary loader could not verify the original board serial number. Check the board and USB cable, then re-enter download mode and detect the device again.',
+    '临时加载器未确认准备完成': 'The temporary loader did not confirm it was ready.',
+    '未在原 USB 接口确认 K1 临时加载器。请核对接口并重新进入下载模式。':
+      'The K1 temporary loader was not confirmed on the original USB port. Check the port and re-enter download mode.',
+    '临时加载器的 USB 序列号与原板号不符。请核对板卡和刷机线，重新进入下载模式后再检测。':
+      'The USB serial number of the temporary loader does not match the original board. Check the board and USB cable, then re-enter download mode and detect the device again.',
+    '无法确认临时加载器对应原板卡和芯片。请核对板卡和刷机线，重新进入下载模式后再检测。':
+      'The temporary loader could not be matched to the original board and chip. Check the board and USB cable, then re-enter download mode and detect the device again.',
+    '目标设备或存储布局已变化，请核对板卡和 USB 连接。':
+      'The target device or storage layout changed. Check the board and the USB connection.',
     '当前开发板还未进入下载模式。确认后将重启此板并核对 USB。目标盘核对通过后，将按所选镜像覆盖系统盘。': 'This board is not in download mode. Confirm to restart this board and verify USB. Once the target disk is verified, the selected image will overwrite it.',
     '当前开发板还未进入下载模式。确认后将重启此板、核对 USB 连接，再读取磁盘列表。': 'This board is not in download mode. Confirm to restart this board, verify USB, then list its disks.',
     '正在让当前开发板进入下载模式…': 'Putting this board into download mode…',
@@ -1303,7 +1339,7 @@
     '用于从外接介质运行系统。启动方式取决于板卡和固件。': 'Run the system from removable media. Boot support depends on the board and firmware.',
     '用它启动可能自动覆盖板内系统和固件。制卡完成后先取下介质，再给板卡上电。': 'Booting this media may overwrite the board OS and firmware automatically. Remove it before powering the board back on.',
     '请选择完整镜像包或启动盘镜像': 'Choose a complete package or boot disk image',
-    '制卡结果待核实': 'Media creation unconfirmed',
+    '制卡结果待核实': 'Media creation unconfirmed', '原计划介质': 'Planned media',
     '查找介质未完成。请检查刷机线和板上的介质，重新进入下载模式后再查找。': 'Could not finish scanning. Check the cable and the media on the board, then re-enter download mode and rescan.',
     '制卡预览未完成。请核对镜像、USB 连接和板上介质后重新预览。': 'Could not prepare the preview. Check the image, USB connection and media on the board, then preview again.',
     '制卡写入可能不完整。请勿使用该介质，先在刷机记录中核对原任务。': 'The write may be incomplete. Do not use this media. Check the original task in Flash history.',
@@ -1316,6 +1352,8 @@
     '介质列表不完整或标识重复。请只接要写入的介质，重新进入下载模式后查找。': 'The media list is incomplete or ambiguous. Connect only the intended drive, re-enter download mode and rescan.',
     '板卡或介质已变化。请重新核对 USB 连接、查找介质并预览。': 'The board or media changed. Check the USB connection, rescan and preview again.',
     '镜像或写入计划已变化。请重新选择镜像并预览。': 'The image or write plan changed. Select the image and preview again.',
+    '任务 ID': 'Task ID', '不可用': 'Unavailable',
+    '回读校验未通过。请先核对原任务和目标介质，避免直接启动或重复刷写。': 'Readback verification failed. Check the original task and target storage before booting or flashing again.',
     '制卡回读校验未通过。请勿使用此介质启动或量产。': 'Readback failed. Do not boot or install from this media.',
     '请在刷机记录中核对原任务和介质，确认前请勿使用。': 'Check the original task and medium in flash history. Do not use the medium until verification is confirmed.',
     '选择完整镜像包或启动盘镜像（.img、.img.gz 或只含一个 .img 的 ZIP、tar.gz）。': 'Choose a complete package, .img, .img.gz, or a ZIP or tar.gz containing a single .img.',
@@ -1437,7 +1475,7 @@
     "后端下载镜像": "Backend image download",
     "下载镜像到控制机": "Downloading image to the controller",
     "正在提交镜像下载任务…": "Submitting image download…",
-    "下载任务仍在后端运行，正在重新查询原任务…": "The controller is still downloading. Reconnecting to the original task…",
+    "暂时无法确认镜像下载状态，正在重新查询原任务…": "Image download status is unavailable. Checking the original task again…",
     "镜像已准备": "Image ready",
     "上传替换文件": "Uploading replacement files",
     "整片备份已保存；确认分区范围后才会写入。只需备份时，可取消准备并保留备份文件。": "The complete backup is saved. Writing starts only after scope confirmation. For backup only, cancel preparation and keep the backup.",
@@ -1501,7 +1539,7 @@
     '请先选择镜像': 'Select an image first',
     '已读取磁盘列表。': 'Disk list updated.',
     '任务已取消，尚未写盘。可重新选择镜像。': 'Task cancelled before writing. You can choose another image.',
-    '将写入的文件': 'File to write', '要写入的板上磁盘': 'Write to board disk', '预览时核对目标磁盘': 'Resolve the destination in preview',
+    '将写入的文件': 'File to write', '要写入的板上磁盘': 'Write to board disk', '预览时核对目标磁盘': 'Check in preview',
     '有多块候选磁盘时，请选择要刷写的那一块。': 'Choose the destination if several disks are available.',
     '更多来源': 'More sources', '镜像文件管理': 'Manage image files',
     '镜像布局': 'Image layout', '预计写入后布局': 'Layout after flashing', '目标介质': 'Target medium', '系统盘（OS）': 'System disk (OS)',
@@ -1556,6 +1594,22 @@
     '传送并核验内存载荷': 'Transferring and verifying the RAM payload', '交接给临时系统': 'Handing off to the temporary system',
     '正在提交内存启动任务…': 'Submitting the RAM boot task…', '缺少内存启动任务回执': 'RAM boot task receipt missing',
     '提交结果未确认；请查询原任务。': 'Submission is unconfirmed. Look up the original task.',
+    '控制机缺少 K1 MUSE-Pi-Pro 内存启动组件': 'The workstation lacks the K1 MUSE-Pi-Pro RAM boot components.',
+    '控制机需要安装配套的 K3 临时内存加载器': 'Install the matching K3 RAM loader on the workstation.',
+    '控制机需要支持内存启动的刷机执行器': 'The workstation needs a flashing executor that supports RAM boot.',
+    '控制机缺少内存启动工具': 'The workstation is missing RAM boot tools:',
+    '控制机缺少内存启动脚本': 'The workstation is missing RAM boot scripts.',
+    '此平台不支持内存启动': 'This platform does not support RAM boot.',
+    '内存启动需要目标板维护权限': 'RAM boot requires maintenance access to this board.',
+    '内存启动加载器报告的板型或序列号与已核实设备不符': 'The model or serial number reported by the RAM loader does not match the verified device.',
+    '无法确认板卡可用内存容量': 'Could not confirm the available memory on the board.',
+    '未能生成内存启动文件，请检查镜像、板型和可用空间': 'Could not prepare the RAM boot files. Check the image, board model and free space.',
+    '内存启动前未能核实板型和内存。请检查 USB 连接和临时加载器。': 'Could not verify the board model and memory before RAM boot. Check the USB connection and temporary loader.',
+    '内存启动文件传输或校验未完成。请检查 USB 连接和原任务的协议日志。': 'RAM boot file transfer or verification did not finish. Check the USB connection and the protocol log of the original task.',
+    '启动命令未获确认。请先通过串口或板上屏幕核对启动状态。': 'Boot command not acknowledged. First check the boot status on the serial console or the board display.',
+    '内存启动交接未确认': 'RAM boot handoff unconfirmed. Check the boot status on the board.',
+    'K1 内存启动交接的板卡身份或内存容量不符': 'The board identity or memory size changed during K1 RAM boot handoff.',
+    '已请求取消内存启动，请等待原任务确认。': 'RAM boot cancellation requested. Wait for confirmation from the original task.',
     '临时加载器已确认启动命令，请在串口确认系统和根文件系统。': 'The temporary loader accepted the boot command. Check the system and root filesystem on the serial console.',
     '取消刷机': 'Cancel flashing', '开始刷写': 'Start flashing', '刷机进度': 'Flash progress',
     '选择已准备镜像': 'Choose a prepared image',
@@ -2422,6 +2476,15 @@
     '连接并核实支持自定义 Fastboot 的刷机 USB 后可运行序列。': 'Connect and verify a USB download device that supports Custom Fastboot before running a sequence.',
     '载入工位版本': 'Load saved revision', '清空已删除序列': 'Clear deleted sequence',
     '运行序列': 'Run sequence', '命令序列已删除': 'Sequence deleted',
+    'Fastboot 命令序列需要 1–100 步': 'A Fastboot sequence needs 1–100 steps.',
+    '请选择大于 0 且不超过 1 GiB 的文件': 'Choose a non-empty file up to 1 GiB.',
+    'Fastboot 命令库文件无效': 'Invalid Fastboot sequence library file.',
+    'Fastboot 文件清单无效': 'Invalid Fastboot file list.',
+    'Fastboot 命令序列名称无效': 'Invalid Fastboot sequence name.',
+    '命令序列已被修改或删除，请重新读取': 'This sequence has changed or been deleted. Refresh the list.',
+    'Fastboot 命令库已满': 'The Fastboot sequence library is full.',
+    'Fastboot 命令库过大': 'The Fastboot sequence library is too large.',
+    'Fastboot 命令库保存失败': 'Could not save the Fastboot sequence library.',
     '命令序列已保存': 'Sequence saved', '暂存 Fastboot 文件': 'Stage Fastboot file', '文件已暂存': 'File staged',
     '换接下载设备时，可用 wait-usb 产品号 阶段 秒数 等待同一块板重新出现，阶段写 bootrom、spl 或 uboot。': 'Use wait-usb PRODUCT STAGE SECONDS to wait for the same board to enumerate again; STAGE is bootrom, spl or uboot.',
     'NOR 分区写入未确认，请先回读核对。': 'NOR partition write was unconfirmed. Read it back before another write.',
@@ -2429,6 +2492,9 @@
     '未收到传输完成应答': 'Transfer completion not acknowledged',
     '系统盘可能只写入了一部分。请重新进入下载模式，核对目标盘后从头刷写。':
       'The system disk may be partially written. Re-enter download mode, check the target disk and flash from the beginning.',
+    '控制机暂存空间不足或无法确认。请检查控制机磁盘的可用空间后重试。': 'The controller has insufficient staging space or could not check it. Check free disk space on the controller and try again.',
+    '控制机的刷机缓存空间或额度不足。请检查磁盘空间，或从「已下载」删除不用的镜像后重试。': 'The controller has insufficient disk space or flash cache quota. Check free space or remove unused images from Downloads and try again.',
+    '控制机空间不足，无法建立镜像工作副本': 'Insufficient space on the controller to create a working copy of the image.',
     '控制机的文件缓存已达到额度上限。可从「已下载」复用镜像，或删除不用的镜像缓存后重试。': 'The controller has reached its file cache quota. Reuse the image from Downloads or delete unused cached images and try again.',
     "读取与核对": "Read and check",
     "复位与启动": "Reset and boot",
@@ -3520,6 +3586,8 @@
     'macOS 通信路径须为绝对路径且不超过 103 字节，请缩短目录或路径': 'Use an absolute macOS socket path of up to 103 bytes. Shorten the directory or path.',
     '采集器通信路径与设备助手冲突，请选择其他路径': 'Choose a collector socket path different from the Device Assistant socket.',
     '新数据目录不可用或已被占用，当前服务保留': 'The new data directory is unavailable or in use. The current service is still running.',
+    '尚未确认设备助手和图形用例已空闲，请检查服务状态后重试':
+      'Could not confirm that Device Assistant and graphical tests are idle. Check the services and try again.',
     '设备助手或图形用例仍在运行，请结束后再应用配置': 'Wait for Device Assistant and graphical cases to finish before applying settings.',
     '正在应用工位配置，请稍后重试': 'Workstation settings are being applied. Try again later.',
     '运行数据目录': 'Runtime data directory', '页面资源目录': 'Static assets directory',
@@ -4178,7 +4246,7 @@
     '正在读取系统盘列表…': 'Reading system drives…', '容量未知': 'Unknown capacity', '优先启动': 'Boot priority',
     '未能读取容量': 'Could not read storage capacity', '未能确认默认介质。': 'Could not verify the default storage device.',
     '有多个匹配的系统盘。': 'Multiple system drives match.', '未发现与优先启动介质匹配的系统盘。': 'No system drive matches the boot priority.',
-    '请选择要覆盖的磁盘': 'Select the drive to overwrite', '容量尚未独立核验': 'Capacity has not been independently verified',
+    '请选择要覆盖的磁盘': 'Disk to overwrite', '容量尚未独立核验': 'Capacity has not been independently verified',
     '自动选择（仅在只有一块盘时）': 'Select automatically when only one drive is present',
     '请选择要覆盖的磁盘。': 'Select the drive to overwrite.',
     '未发现容量已核验的系统盘。': 'No system drive with verified capacity was found.',
@@ -4223,8 +4291,21 @@
       locale = saved;
     }
   } catch (_) {}
+  const fastbootLineErrors = new Map([
+    ['引用的文件不在工作区，请先添加文件', 'Add the referenced file to the workspace first.'],
+    ['需要 download 和已上传的文件编号', 'Use download followed by an uploaded file ID.'],
+    ['需要前序命令、USB 产品编号、启动阶段和超时', 'Put wait-usb after a command and specify a USB product ID, boot stage and timeout.'],
+    ['需要有效的启动阶段（bootrom、spl 或 uboot）和 1–60 秒超时', 'Use bootrom, spl or uboot and a timeout of 1–60 seconds.'],
+    ['不是可记录的 Fastboot 命令，请勿填写凭据或主机文件路径', 'Enter a Fastboot command that can be logged. Leave out credentials and host file paths.'],
+  ]);
   function translate(text: string): string {
     if (locale !== 'en') return text;
+    if (/^请重新选取文件 [0-9a-f]{24}$/.test(text)) return text.replace('请重新选取文件 ', 'Select the file again: ');
+    const line = /^第 (\d+) 行(.+)$/.exec(text);
+    if (line) {
+      const reason = fastbootLineErrors.get(line[2]);
+      if (reason) return 'Line ' + line[1] + ': ' + reason;
+    }
     if (/^第 \d+ \/ \d+ 页 · \d+ 项用例$/.test(text)) {
       return text.replace(/^第 (\d+) \/ (\d+) 页 · (\d+) 项用例$/, (_, page, pages, count) =>
         'Page ' + page + ' of ' + pages + ' · ' + count + (count === '1' ? ' case' : ' cases'));
@@ -4232,7 +4313,7 @@
     if (/^第 \d+–\d+ 步共用一个 TitanX 计划$/.test(text)) {
       return text.replace(/^第 (\d+–\d+) 步共用一个 TitanX 计划$/, 'Steps $1 share one TitanX plan');
     }
-    text = text.replace(/（诊断 ([a-f0-9]{12})）$/, ' (Diagnostic $1)');
+    text = text.replace(/（诊断 ([a-f0-9]{12})）(?=$|: [a-z0-9-]+$)/, ' (Diagnostic $1)');
     text = text.replace(/TitanX 合批 · (\d+) 项/g, 'TitanX group · $1 cases')
       .replace(/第 (\d+) 批 · 第 (\d+) 项/g, 'Group $1 · Case $2')
       .replace(/TitanX 第 (\d+) 批/g, 'TitanX group $1');

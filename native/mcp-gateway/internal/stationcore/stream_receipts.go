@@ -237,7 +237,16 @@ func (a *diskAttempt) stream(j *job, payload object, inspectSystem bool) error {
 		} else if errors.As(e, &failed) && failed.Code != "" && len(failed.Code) <= 80 {
 			q.FailureCode = failed.Code
 			q.Error = "URL flash executor failed"
-			if failed.Code == "stream-buffer-unverified" {
+			switch failed.Code {
+			case "archive-checksum-unavailable":
+				q.Error = "未能获取与此镜像匹配的整包摘要。请核对镜像链接和镜像源提供的校验文件。"
+			case "archive-checksum-mismatch":
+				q.Error = "整包摘要不匹配。请先核对镜像版本和原任务的写入结果，勿直接启动目标介质。"
+			case "stream-layout-missing":
+				q.Error = "极速刷机未找到系统分区表。请核对包的顶层是否有 partition_universal.json。"
+			case "stream-layout-order":
+				q.Error = "分区表之前的文件过大。极速刷机需要先读取 partition_universal.json。"
+			case "stream-buffer-unverified":
 				q.Error = "无法核实加载器的 Fastboot 内存缓冲区。请核对任务写入结果，重新进入 BootROM 后使用普通刷机。"
 			}
 			if failed.DiagnosticID != "" {

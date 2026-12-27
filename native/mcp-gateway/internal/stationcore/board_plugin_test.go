@@ -52,6 +52,16 @@ func TestBoardPluginCollectorOwnership(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
+	if state := check(nil, 200)["plugins"].([]object)[1]; state["state"] != "failed" || state["manifest"] != "" {
+		t.Fatal("collector advertised a driver with no executable", state)
+	}
+	binary := "decklab-modbus-driver"
+	if runtime.GOOS == "windows" {
+		binary += ".exe"
+	}
+	if e := os.WriteFile(filepath.Join(dir, binary), []byte("fixture executable"), 0755); e != nil {
+		t.Fatal(e)
+	}
 	if result := check(object{"id": "modbus-driver"}, 202); result["state"] != "installed" {
 		t.Fatal("collector did not recognize installed driver")
 	}

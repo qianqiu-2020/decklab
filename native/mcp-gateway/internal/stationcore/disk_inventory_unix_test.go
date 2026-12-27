@@ -116,14 +116,23 @@ func TestDiskInventoryTask(t *testing.T) {
 }
 
 func TestDiskInventoryFromBootROMRefreshesStreamCapabilities(t *testing.T) {
-	for _, scenario := range []string{"ready", "swapped", "unknown-cleanup"} {
+	for _, scenario := range []string{"ready", "removable", "swapped", "swapped-case", "unknown-cleanup"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := apiStation(t, false)
 			f.s.config.Loaders = loaderFixture(t)
 			var prepares, probes, reads atomic.Int32
+			removable := scenario == "removable"
+			if removable {
+				f.s.config.FlashFlags = func(context.Context) map[string]bool {
+					return map[string]bool{"removable_media": true, "k3_usb_speed": true}
+				}
+			}
 			loader := func(serial string) object {
 				d := testUSB(43, serial)
-				child(d, "device")["port_path"] = []int{2, 8}
+				relocatedUSBFixture(child(d, "device"))
+				if removable {
+					d["usb_link_speed"] = 4
+				}
 				if serial != "" {
 					child(d, "profile")["ram_loader_protocol"] = stationflash.K3RAM
 				}
@@ -142,6 +151,8 @@ func TestDiskInventoryFromBootROMRefreshesStreamCapabilities(t *testing.T) {
 					switch scenario {
 					case "swapped":
 						return singleUSB(loader("BOARD-2")), nil
+					case "swapped-case":
+						return singleUSB(loader("board-1")), nil
 					case "unknown-cleanup":
 						return nil, &stationflash.Failure{Status: 503, Message: "probe stopped", CleanupUnknown: true}
 					}
@@ -152,6 +163,10 @@ func TestDiskInventoryFromBootROMRefreshesStreamCapabilities(t *testing.T) {
 					prepares.Add(1)
 					return object{"prepared": true, "final_checked": true, "write_result": "not-started",
 						"final_device": child(loader(""), "device"), "final_identity": object{"serialno": "BOARD-1", "eeprom-serial": "BOARD-1"}}, nil
+				case "media-inventory":
+					reads.Add(1)
+					card := object{"id": "usb:2", "kind": "usb", "media_id": fingerprint("usb:2"), "size": int64(8 << 30), "sector_size": 512, "capacity_verified": true}
+					return object{"ok": true, "board_serial": q["board_serial"], "target_generation": q["target_generation"], "media": []any{card}}, nil
 				case "storage-inventory":
 					reads.Add(1)
 					return diskInventoryFixture(), nil
@@ -173,9 +188,16 @@ func TestDiskInventoryFromBootROMRefreshesStreamCapabilities(t *testing.T) {
 			p := usbParams(initial)
 			maps.Copy(p, object{"kind": "nor-backup", "request_id": randomID(), "serial": "BOARD-1", "binding_revision": 1,
 				"temporary_snapshot": true, "inventory_only": true, "read_system": true})
+			if removable {
+				delete(p, "temporary_snapshot")
+				p["removable"] = true
+			}
 			start := func() string { return text(child(f.call(t, "task-start", p, 202), "task"), "id") }
 			id := start()
 			task := f.waitJob(t, id)
+			if removable && task["state"] != "completed" {
+				t.Fatal(task)
+			}
 			final := f.discoverOne(t)
 			query := "flash-capabilities?serial=BOARD-1&target_id=" + text(initial, "id") + "&target_generation="
 			f.call(t, query+text(initial, "generation"), nil, 409)
@@ -187,6 +209,13 @@ func TestDiskInventoryFromBootROMRefreshesStreamCapabilities(t *testing.T) {
 				t.Fatalf("unexpected handoff or duplicate operation: %v %v", task, final)
 			}
 			holds, _ := caps["maintenance"].([]any)
+			if removable {
+				if child(flash, "storage_inventory")["removable"] != true || child(caps, "removable_media")["target_generation"] != final["generation"] ||
+					final["usb_link_speed"] != float64(4) || len(holds) != 0 {
+					t.Fatal(task, caps)
+				}
+				return
+			}
 			if scenario != "ready" {
 				if task["state"] != "failed" || flash["storage_inventory"] != nil || caps["supported"] != false ||
 					caps["stream_flash_supported"] != false || flash["recovery_required"] != (scenario == "unknown-cleanup") ||

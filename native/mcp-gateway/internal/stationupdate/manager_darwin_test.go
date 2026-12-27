@@ -277,6 +277,51 @@ func TestMacFirstInstallBusyHTTP(t *testing.T) {
 	h.expect("1.0.0", true)
 }
 
+func TestMacInstallPackagePrompt(t *testing.T) {
+	h := newMacHarness(t)
+	for _, tc := range []struct {
+		edition string
+		team    bool
+		want    string
+	}{
+		{"community", false, "社区完整包（不含团队用例和 TitanX 配套工具）"},
+		{"internal", true, "内部完整包（含团队用例和 TitanX 配套工具）"},
+		{"", true, "（含团队用例和 TitanX 配套工具）"}, // Older local builds omitted release-edition.txt.
+	} {
+		root := filepath.Join(t.TempDir(), "下载 目录", "DeckLab")
+		record := object{"profile": "macos-complete", "platform": "darwin-arm64", "version": "1.0.0", "titanx_worker": tc.team}
+		if tc.edition != "" {
+			record["offline_updates"] = true
+			macFile(t, root, "release-edition.txt", []byte(tc.edition+"\n"), 0600)
+		}
+		meta, _ := json.Marshal(record)
+		macFile(t, root, "installation.json", meta, 0600)
+		for _, args := range [][]string{{"install", "--open", "--confirm"}, {"install", "--confirm"}} {
+			var out bytes.Buffer
+			addr, open, err := h.command(t.Context(), root, args, strings.NewReader("\n"), &out)
+			if err != nil || addr != "" || open || !strings.Contains(out.String(), tc.want) ||
+				!strings.Contains(out.String(), "自定义目录") || !strings.HasSuffix(out.String(), "[y/N] ") {
+				t.Errorf("%q: %v %q", tc.edition, err, out.String())
+			}
+		}
+	}
+	for _, profile := range []string{"macos-preview", "macos-usb-preview"} {
+		root := t.TempDir()
+		meta, _ := json.Marshal(object{"profile": profile, "version": "1.0.0", "platform": "darwin-arm64"})
+		macFile(t, root, "installation.json", meta, 0600)
+		for _, args := range [][]string{{"install"}, {"install", "--open", "--confirm"}} {
+			var out bytes.Buffer
+			_, _, err := h.command(t.Context(), root, args, strings.NewReader("n\n"), &out)
+			if err == nil || !strings.Contains(err.Error(), "预览包") || !strings.Contains(err.Error(), "Install-DeckLab.command") || out.Len() != 0 {
+				t.Errorf("%s: %v %q", profile, err, out.String())
+			}
+		}
+	}
+	if entries, err := os.ReadDir(filepath.Dir(h.apps)); err != nil || len(entries) != 0 {
+		t.Fatal("cancelled or unsupported installation changed home", entries, err)
+	}
+}
+
 func TestMacInstallOverPreview(t *testing.T) {
 	h := newMacHarness(t)
 	bundle := macFixture(t, "1.0.0", nil)
@@ -337,6 +382,32 @@ func TestMacInstallOverPreview(t *testing.T) {
 		t.Fatal("missing rollback target interrupted the first installation")
 	}
 	check(raw)
+}
+
+func TestMacStartRequiresDesktopLogin(t *testing.T) {
+	h := newMacHarness(t)
+	h.commandOK(true, macFixture(t, "1.0.0", nil), "install")
+	h.commandOK(false, h.root, "service", "stop")
+	before := h.expect("1.0.0", false)
+	h.noDomain = true
+	bootstraps := 0
+	h.launch = func(ctx context.Context, args ...string) error {
+		if args[0] == "bootstrap" {
+			bootstraps++
+			return os.ErrNotExist
+		}
+		return h.launchFake(ctx, args...)
+	}
+	_, err := h.call(h.root, "", "service", "start")
+	if !errors.Is(err, errMacSession) || !strings.Contains(err.Error(), "SSH") || bootstraps != 0 {
+		t.Fatal("must report the missing desktop login without attempting to load the job", err, bootstraps)
+	}
+	if after := h.expect("1.0.0", false); after["manifest_sha256"] != before["manifest_sha256"] {
+		t.Fatal("startup changed the installed package", before, after)
+	}
+	h.noDomain = false
+	h.launch = h.launchFake
+	h.commandOK(true, h.root, "service", "start")
 }
 
 func TestMacLifecycle(t *testing.T) {

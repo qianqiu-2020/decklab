@@ -29,6 +29,12 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 2. 未登记且没有可信板号时，需要工位所有人和本次读取授权。仅在 `eeprom_identity_supported=true` 时用 `read_board_eeprom(target, request_id)`。这可能运行临时加载器。只读身份不包含修改权限。普通维护授权只能处理授权范围内已经核实的板。没有所有人入口时，请所有人在网页完成本次识别，普通智能体不得改用所有人身份。
 3. 读完重新探测本次回执的 `target_id` 和 `target_generation`，比较板号并核对 USB 路径交接。后续 target 加上 `serial`。调用 `flash_capabilities(target)` 读取当前 `binding_revision`。板号空白、不符或有占用疑问就停。板内刷机从下节查盘步骤继续。入口和故障提示见网页「仅接 USB 刷机」。
 
+## 临时内存启动
+
+用户明确要求从内存运行系统时，先确认 `ram_boot_supported=true`。用原始镜像的 `artifact_id`、当前 USB 目标、`binding_revision` 和新请求号调用 `boot_ram`。临时加载器重连时，按原请求查进度，核对任务中的板号和 USB 代次，不能仅凭端口判断。
+
+`write_result=not-started` 仅表示未写入存储介质。`handoff=acknowledged` 表示加载器已确认启动命令，仍需从板端核对系统和根文件系统。命令未获确认时，先查原任务和启动状态，不要重复下发。
+
 ## 制作启动卡或量产卡
 
 只有用户明确要制作并覆盖指定介质时，才可按下列步骤操作。先确认已经把介质接到开发板，制卡将覆盖其数据。K1 支持 SD，K3 还支持独立主机口上可核实唯一序列号的 U 盘。不能用工位电脑上的盘，也不要把主机口与刷机下载口混淆。
@@ -63,7 +69,7 @@ K3 从 BootROM 启动临时加载器时默认优先尝试 USB 3.0。若单独使
 
 仅获准查盘时到此停止。需要写入时，K3 用当前清单中的目标盘 ID。K1 查看 `result.storage_inventory.inventory_scope`。
 
-- `physical` 列出各盘的容量和可读 GPT 分区，无默认盘。`k1_disk_write=true` 时，只选 `capacity_verified=true` 且 `capacity_source="block-count"` 的盘，例如 `mmc:2`。普通整包用内置加载器并传 `target_storage`，核对计划的 `physical_storage`。URL 写系统盘用 `system_storage`。
+- `physical` 列出各盘的容量和可读 GPT 分区，无默认盘。`k1_disk_write=true` 时，只选 `capacity_verified=true` 且 `capacity_source="block-count"` 的盘，例如 `mmc:2`。普通整包用内置加载器并传 `target_storage`，核对计划的 `physical_storage`。网页在使用支持选盘的内置加载器预览 K1 整包时会先查盘，单盘且已核实容量才会自动带入盘号。通过工具调用时仍需显式传入所选盘号。URL 写系统盘用 `system_storage`。
 - `active` 只展示 Fastboot 当前盘可见的 GPT。旧加载器须另行核实当前盘才可使用 `active`，不可把指定的物理盘改为 `active`。
 
 - **下载和预览**。用 `download_image(target, url, request_id)` 下载，若有可信摘要则带 `sha256`。从完成任务的 `result.artifact.id` 取镜像编号。用 `preview_flash(target, binding_revision, artifact_id, mode="full", target_storage, request_id)` 预览。核对 `result.plan` 的 `writes`、`erase_ranges`、`write_layout`、`warnings` 和校验方式。系统盘单刷保留原有 NOR，需核对固件与目标系统的兼容性。可从发行说明和板卡启动日志核对版本，无法确认时向操作者核实。确需更新时，先确认额外范围，使用独立包的 `firmware_artifact_id` 或同包的 `firmware_table` 重新预览。
@@ -74,8 +80,9 @@ K3 从 BootROM 启动临时加载器时默认优先尝试 USB 3.0。若单独使
 
 - K1 和 K3 默认只写系统盘（`media=["system"]`）。`stream_active_only=true` 时只能用核实过的当前系统盘。仅当 `stream_nor_supported=true` 且另获 NOR 写入授权时，才可用固件包单刷 `media=["nor"]`（省略 `system_storage`），或用同一混合包写 `media=["system","nor"]`。若要同时写两个独立包，走普通整包预览。
 - 当能力报告 `stream_prepare_only=true`，先用 `prepare_stream_flash(target, binding_revision, url, system_storage, media, request_id)`。核对完成回执 `result.stream_preparation` 的 URL、介质、系统盘号（如选中）和新 USB 代次，用 `confirm_prepared_stream_flash(target, task_id, request_id)` 提交。这里的 `target` 取准备回执中的 USB 二元组，`task_id` 是准备任务 ID，`request_id` 必须新建。确认响应丢失时查确认请求号，准备任务无法证明写入结果。
-- 缺少 `stream_flash_extended=true` 时，URL 极速仅支持用 TAR 包写系统盘。对于 ZIP 或 NOR，先下载再用普通整包预览。
+- 缺少 `stream_flash_extended=true` 时，URL 极速仅支持用 TAR 包写系统盘。分区表 `partition_universal.json` 应在包顶层且位于大文件之前。`stream-layout-missing` 和 `stream-layout-order` 只说明分区表读取失败，不能证明未写盘。对于 ZIP 或 NOR，先下载再用普通整包预览。
 - 支持直接流式刷写时，获准后使用 `stream_flash(target, url, system_storage, media, request_id)`。有可信的整包 SHA-256 时，在准备或直接提交时带 `sha256`。注意流式的整包校验在写入后结束。
+- 用户要求核对镜像源整包摘要时，选择支持 `stream_flash_extended=true` 的执行器，并设置 `verify_archive=true`。遇到 `archive-checksum-unavailable` 请核对链接和校验文件，遇到 `archive-checksum-mismatch` 请先核对镜像版本与原任务写入结果。不要自行关闭校验、复位或重刷。
 - 写入范围含 NOR 时，核对 `result.media_written` 是否逐项列出所选介质、实际目标、分区表和写入的分区。若结果为 `partial-or-unknown`，只查原任务，不自动重写。
 - **内置分区表**。只有原任务失败并报告 `stream-layout-builtin-available`、`flash.write_result="not-started"` 且列出 `flash.builtin_layout.choices` 时才考虑。核对原盘和分区表，得到明确批准后使用失败任务的 `flash.target_id` 和 `flash.target_generation`，将所选 `archive_sha256` 作为 `layout_sha256`，带原 `task_id` 和新请求号调用 `confirm_stream_flash_layout`。
 

@@ -26,7 +26,8 @@ const macHelp = `在解压目录安装。管理已安装的工位时，请先进
 ./decklab rollback --confirm | --to PREVIOUS_MANIFEST_SHA256
 ./decklab uninstall --confirm | --yes [--leave-center]
 
-安装到当前账号并在登录时启动。停止后可手动启动，下次登录时也会启动。
+安装到当前账号并在登录 Mac 图形桌面时启动。只有 SSH 会话时，请在解压目录前台运行 ./decklab start。
+停止后可手动启动，下次登录桌面时也会启动。
 卸载保留工位数据和原登记。仅在需要退出自动登记时选择 --leave-center。
 离线更新请先从原渠道取得 ZIP 和 SHA-256。
 回退只替换工位程序，不回滚设置、数据库或日志。`
@@ -140,9 +141,26 @@ func macAnswer(ctx context.Context, input io.Reader) string {
 
 func (m *macStation) command(ctx context.Context, root string, args []string, input io.Reader, out io.Writer) (addr string, open bool, err error) {
 	command := strings.Join(args, " ")
-	if (command == "install --open --confirm" || command == "install --confirm") &&
-		!confirmMac(ctx, input, out, "安装或更新 ~/Applications/DeckLab Station，当前账号登录时自动启动。仅沿用 ~/Library/Application Support/DeckLab 的数据。使用自定义目录时，请取消并按原命令前台启动。") {
-		return "", false, ctx.Err()
+	if args[0] == "install" {
+		// Describe the selected bundle before creating any directories. Staging
+		// still verifies its manifest, components and channel after confirmation.
+		record := installationRecord(root)
+		var edition string
+		switch record["profile"] {
+		case "macos-preview", "macos-usb-preview":
+			return "", false, errors.New("预览包仅支持前台运行。需要后台安装时，请另行解压 Apple 芯片完整包，打开其中的 Install-DeckLab.command")
+		case "macos-complete":
+			switch record["titanx_worker"] {
+			case true:
+				edition = "内部完整包（含团队用例和 TitanX 配套工具）\n"
+			case false:
+				edition = "社区完整包（不含团队用例和 TitanX 配套工具）\n"
+			}
+		}
+		if (command == "install --open --confirm" || command == "install --confirm") &&
+			!confirmMac(ctx, input, out, edition+"安装或更新 ~/Applications/DeckLab Station，当前账号登录 Mac 图形桌面时自动启动。仅沿用 ~/Library/Application Support/DeckLab 的数据和已保存设置。使用自定义目录时，请取消并按原命令前台启动。") {
+			return "", false, ctx.Err()
+		}
 	}
 	if err = m.prepare(); err != nil {
 		return

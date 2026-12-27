@@ -56,7 +56,7 @@ func TestMacControllerObservation(t *testing.T) {
 	}
 	got := macObservations(tree)
 	key := fingerprint("303a:1001:fixture")
-	if len(got) != 1 || got[dev] != (observedCallout{instance: fixtureCallout, controllerID: key, controller: true}) {
+	if len(got) != 1 || got[dev] != (observedCallout{instance: fixtureCallout, usbPath: "1-1", controllerID: key, controller: true}) {
 		t.Fatal("controller number and callout did not follow the same USB device")
 	}
 }
@@ -87,14 +87,14 @@ func TestMacBridgeCallouts(t *testing.T) {
 	const a, b = "/dev/cu.usbserial-A", "/dev/cu.usbserial-B"
 	got := macObservations(tree)
 	if len(got) != 2 || tree.SerialPorts[a] != "1-1" || tree.SerialPorts[b] != "1-1" ||
-		got[a] != (observedCallout{instance: "181:171:7", usbInterface: "1"}) ||
-		got[b] != (observedCallout{instance: fixtureCallout, usbInterface: "0"}) {
+		got[a] != (observedCallout{instance: "181:171:7", usbPath: "1-1", usbInterface: "1"}) ||
+		got[b] != (observedCallout{instance: fixtureCallout, usbPath: "1-1", usbInterface: "0"}) {
 		t.Fatal("mixed callout interfaces", got)
 	}
 }
 
 func TestMacRapidReconnect(t *testing.T) {
-	for _, kind := range []string{"quick", "same-interface", "other-interface", "late", "switched", "controller", "controller-no-serial", "switched-controller"} {
+	for _, kind := range []string{"quick", "same-interface", "other-interface", "other-port", "late", "switched", "controller", "controller-no-serial", "switched-controller"} {
 		t.Run(kind, func(t *testing.T) {
 			opts, p, s := calloutFixture(t)
 			a := s.ports[p.port.Key]
@@ -116,7 +116,9 @@ func TestMacRapidReconnect(t *testing.T) {
 			evidence := observedCallout{instance: "181:172:9"}
 			switch kind {
 			case "same-interface":
-				evidence.usbInterface = "0"
+				evidence.usbPath, evidence.usbInterface = "1-1", "0"
+			case "other-port":
+				evidence.usbPath, evidence.usbInterface = "1-2", "0"
 			case "other-interface":
 				evidence.usbInterface = "1"
 			}
@@ -175,7 +177,7 @@ func openCalloutStation(t *testing.T, opts Options, p testPort, instance string)
 		if len(ports) != 1 || ports[0] != p.port {
 			t.Fatalf("unexpected port inventory: %v", ports)
 		}
-		return map[string]observedCallout{p.port.Device: {instance: instance, usbInterface: "0"}}
+		return map[string]observedCallout{p.port.Device: {instance: instance, usbPath: "1-1", usbInterface: "0"}}
 	}
 	return s
 }

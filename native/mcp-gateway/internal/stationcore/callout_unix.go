@@ -27,10 +27,10 @@ func macCallouts(tree *stationusb.MacTree) map[string]string {
 func macObservations(tree *stationusb.MacTree) map[string]observedCallout {
 	instances := macCallouts(tree)
 	out := make(map[string]observedCallout, len(tree.SerialPorts))
-	for dev := range tree.SerialPorts {
+	for dev, path := range tree.SerialPorts {
 		key, controller := tree.ControllerCandidate(dev)
 		out[dev] = observedCallout{
-			instance: instances[dev], usbInterface: tree.CalloutInterfaces[dev],
+			instance: instances[dev], usbPath: path, usbInterface: tree.CalloutInterfaces[dev],
 			controllerID: key, controller: controller,
 		}
 	}

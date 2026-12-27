@@ -1,4 +1,4 @@
-"""Exercise the installed Web and HTTPS MCP image import paths in a test VM."""
+"""Exercise the installed Web and HTTPS MCP image import paths in an isolated station."""
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -14,7 +14,7 @@ SOURCE_ROUTE = '/api/image-workspace'
 SOURCE_TOOLS = {'list_controller_image_sources', 'import_controller_image', 'list_image_workspace'}
 
 
-def check(url, owner_token, ca_pem, fixture):
+def check(url, owner_token, ca_pem, fixture, *, static_dir=Path('/usr/lib/decklab/static')):
     """Use one disposable controller directory visible to the installed collector."""
     fixture = Path(fixture)
     directory = fixture / 'extracted'
@@ -93,7 +93,7 @@ def check(url, owner_token, ca_pem, fixture):
 
     status, script = request('/static/app.js')
     assert status == 200 and b'import-status' in script
-    assert script == Path('/usr/lib/decklab/static/app.js').read_bytes()
+    assert script == (static_dir / 'app.js').read_bytes()
     status, directory_listing = request(SOURCE_ROUTE, {'action': 'directories', 'directory': str(fixture)})
     assert status == 200 and directory_listing == tool('list_controller_image_sources', directory=str(fixture))
 

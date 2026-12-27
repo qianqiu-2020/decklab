@@ -7,6 +7,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
   'use strict';
   const {h, render, Fragment} = browser.preact;
   const tr = (label: string) => browser.DeckLabI18n?.translate(label) ?? label;
+  const english = () => browser.DeckLabI18n?.locale === 'en';
   const endpoint = '/api/flash-target';
   type Task = FlashTaskReceipt;
   type Files = Record<string, string>;
@@ -32,7 +33,8 @@ export const {mountFastbootSequence} = (function (browser: Window) {
   function mountFastbootSequence(options: Options) {
     const host = options.host;
     let presets: Preset[] = [], examples: Example[] = [], exampleId = '';
-    let selected: Preset | null = null, name = '', script = '', note = '';
+    let selected: Preset | null = null, name = '', script = '';
+    let note: import('preact').ComponentChildren = '';
     let files: Files = {}, replaceName = '', working = false, uploading = false, openedFromDownloads = false;
     const storage = (target: string) => 'decklab-fastboot-sequence:' + target;
     const pending = new Map<string, string>();
@@ -119,13 +121,13 @@ export const {mountFastbootSequence} = (function (browser: Window) {
             ? '当前是 BootROM。若序列需要这个阶段，请直接准备或运行序列。读取板载身份或磁盘会启动临时加载器。'
             : '当前是下载加载器。若序列需要 BootROM，请先重新进入下载模式。'),
         h('div', {class:'fl-sequence-header'},
-          h('label', {class:'ft-field'}, '命令序列', h('select', {id:'fl-sequence-picker', value:selected?.id || '', disabled,
+          h('label', {class:'ft-field'}, '命令序列', h('select', {id:'fl-sequence-picker', 'data-i18n-ignore':'', value:selected?.id || '', disabled,
             onChange:(ev: import('preact').TargetedEvent<HTMLSelectElement>) => select(ev.currentTarget.value)},
-          h('option', {value:''}, '新建'),
+          h('option', {value:''}, english() ? 'New' : '新建'),
           changed && !currentPreset() && h('option', {value:selected?.id}, selected?.name),
           presets.map(item => h('option', {key:item.id, value:item.id}, item.name)))),
           h('button', {id:'fl-sequence-refresh', type:'button', disabled, onClick:load}, '刷新序列'),
-          h('label', {class:'ft-field'}, '名称', h('input', {type:'text', value:name, maxLength:120, disabled,
+          h('label', {class:'ft-field'}, english() ? 'Name' : '名称', h('input', {type:'text', value:name, maxLength:120, disabled,
             onInput:(ev: import('preact').TargetedEvent<HTMLInputElement>) => { name = ev.currentTarget.value; draw(); }}))),
         h('div', {class:'fl-sequence-workspace'},
           h('section', {class:'fl-sequence-files', 'aria-labelledby':'fl-sequence-files-title'},
@@ -149,8 +151,8 @@ export const {mountFastbootSequence} = (function (browser: Window) {
                     .filter(Boolean).join('\n');
                   draw();
                 }}, '插入 stage'),
-                h('button', {type:'button', disabled:fileDisabled, onClick:() => chooseFiles(file)}, '替换'),
-                h('button', {type:'button', disabled, onClick:() => { delete files[file]; draw(); }}, '移除'))))),
+                h('button', {type:'button', disabled:fileDisabled, onClick:() => chooseFiles(file)}, english() ? 'Replace' : '替换'),
+                h('button', {type:'button', disabled, onClick:() => { delete files[file]; draw(); }}, english() ? 'Remove' : '移除'))))),
             h('p', {class:'fl-hint'}, '先上传文件，再在 stage 行填写文件名。替换文件会保留这个名字。')),
           h('label', {class:'ft-field'}, '每行一个步骤', h('textarea', {id:'fl-sequence-script', rows:7, spellcheck:false,
             value:script, disabled, placeholder:'fastboot stage u-boot.itb\nfastboot continue',
@@ -167,7 +169,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
             reference ? '查询原任务' : canPrepare ? '准备设备' : '运行序列'),
           reference && board?.target_id && missing.has(board.target_id) ? h('button', {type:'button', disabled,
             onClick:() => {
-              if (browser.confirm('确认原请求未创建后台任务，再清除查询状态。')) { remember(board.target_id!, ''); note = ''; draw(); }
+              if (browser.confirm(tr('确认原请求未创建后台任务，再清除查询状态。'))) { remember(board.target_id!, ''); note = ''; draw(); }
             }}, '清除查询状态') : null),
         changed && h('div', {class:'ft-actions'},
           h('span', {role:'status'}, '此序列已在工位修改或删除。'),
@@ -233,7 +235,7 @@ export const {mountFastbootSequence} = (function (browser: Window) {
     async function edit(remove: boolean) {
       if (working || options.view().busy || presetChanged()) return;
       const previous = selected;
-      if (remove && (!previous || !browser.confirm('删除命令序列 ' + previous.name + '？'))) return;
+      if (remove && (!previous || !browser.confirm(tr('删除命令序列 ') + previous.name + (english() ? '?' : '？')))) return;
       working = true;
       draw();
       try {
@@ -260,11 +262,11 @@ export const {mountFastbootSequence} = (function (browser: Window) {
           const relative = file.webkitRelativePath?.split('/').slice(1).join('/');
           const alias = replacement || relative || file.name;
           if (!replacement && Object.keys(files).length >= 100) {
-            note = tr('每条命令序列最多保留 100 个文件。');
+            note = '每条命令序列最多保留 100 个文件。';
             break;
           }
           if (!replacement && Object.prototype.hasOwnProperty.call(files, alias)) {
-            note = tr('已有同名文件，请在文件列表中选择替换。') + ' ' + alias;
+            note = h(Fragment, null, '已有同名文件，请在文件列表中选择替换。 ', h('span', {'data-i18n-ignore':''}, alias));
             break;
           }
           let received = false;

@@ -51,6 +51,12 @@ export function errorMessage(message?: string) {
   if (message === 'board control outcome unknown; inspect the original task and board before another action') {
     return '控制结果未确认。请先检查板卡当前状态和原任务回执，再执行下一次操作。';
   }
+  if (message === 'insufficient free space for artifact') {
+    return '控制机暂存空间不足或无法确认。请检查控制机磁盘的可用空间后重试。';
+  }
+  if (message === 'insufficient free space or cache quota') {
+    return '控制机的刷机缓存空间或额度不足。请检查磁盘空间，或从「已下载」删除不用的镜像后重试。';
+  }
   if (message === 'artifact quota exceeded') {
     return '控制机的文件缓存已达到额度上限。可从「已下载」复用镜像，或删除不用的镜像缓存后重试。';
   }

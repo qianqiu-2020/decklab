@@ -7,6 +7,7 @@ import socket
 import struct
 import tempfile
 import unittest
+from unittest import mock
 from urllib.error import HTTPError
 import zipfile
 
@@ -189,9 +190,11 @@ class MacFixtureTests(unittest.TestCase):
                                desktop_available=True, board_commands=True, terminal_observe=True)
         self.requests = []
         self.calls = []
-        self.catalog = dict(cases=[], debian_release_template=False, initial_user_supported=True,
+        self.catalog = dict(cases=[], revision='', desktop_available=True,
+                            debian_release_template=False, initial_user_supported=True,
                             local_login_sequence_supported=True, pinyin_input_supported=True,
                             desktop_usb_supported=True, session_handoff_supported=True)
+        self.mcp_catalog = self.catalog.copy()
 
     def api(self, path, data=None, auth=None):
         self.calls.append(path)
@@ -221,7 +224,7 @@ class MacFixtureTests(unittest.TestCase):
             self.assertEqual(data['params']['name'], 'list_visual_cases')
             if self.revoked:
                 raise HTTPError(path, 401, 'revoked', None, None)
-            return dict(result=dict(structuredContent=dict(cases=[])))
+            return dict(result=dict(structuredContent=self.mcp_catalog))
         if path == '/api/agent-revoke':
             self.assertEqual(data, dict(id='one'))
             self.revoked = True
@@ -273,6 +276,24 @@ class MacFixtureTests(unittest.TestCase):
                 self.assertTrue(self.revoked)
                 self.assertFalse(self.requests)
                 status[flag] = not status[flag]
+
+    def test_graphical_catalogues_agree_before_configuring(self):
+        for channel, catalog in [('Web', self.catalog), ('MCP', self.mcp_catalog)]:
+            for key, value in [('desktop_available', False), ('desktop_available', None),
+                               ('desktop_usb_supported', False), ('revision', None)]:
+                with self.subTest(channel=channel, key=key, value=value):
+                    self.revoked = False
+                    with mock.patch.dict(catalog, {key: value}):
+                        with self.assertRaisesRegex(RuntimeError, 'catalogue'):
+                            check_cases(self.api, self.root, self.base)
+                    self.assertEqual(self.revoked, channel == 'MCP')
+                    self.assertFalse(self.requests)
+        self.revoked = False
+        self.mcp_catalog['revision'] = 'b' * 64
+        with self.assertRaisesRegex(RuntimeError, 'catalogue'):
+            check_cases(self.api, self.root, self.base)
+        self.assertTrue(self.revoked)
+        self.assertFalse(self.requests)
 
     def test_reject_real_or_foreign_station_before_writes(self):
         for snapshot in [dict(by_path='/dev', devices=[]),

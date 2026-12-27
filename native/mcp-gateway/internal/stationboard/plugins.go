@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -44,6 +45,13 @@ func installed(path string) bool { fi, e := os.Lstat(path); return e == nil && f
 func (p plugin) path(base, version string) string {
 	return filepath.Join(base, "board-drivers", p.id, version)
 }
+func (p plugin) binary(target string) string {
+	name := "decklab-" + p.id
+	if target == "windows" {
+		name += ".exe"
+	}
+	return name
+}
 func (m *Market) status(p plugin, base, version string) object {
 	status := m.states[p.id]
 	if status.state == "" {
@@ -53,8 +61,12 @@ func (m *Market) status(p plugin, base, version string) object {
 	if stationrelease.ValidVersion(version) {
 		root := p.path(base, version)
 		if installed(filepath.Join(root, "receipt.json")) && installed(filepath.Join(root, "manifest.json")) {
-			manifest = filepath.Join(root, "manifest.json")
-			status = pluginState{state: "installed"}
+			if installed(filepath.Join(root, p.binary(runtime.GOOS))) {
+				manifest = filepath.Join(root, "manifest.json")
+				status = pluginState{state: "installed"}
+			} else if status.state == "available" {
+				status = pluginState{state: "failed", message: "插件程序缺失或不可用，可尝试重新安装原版本。"}
+			}
 		}
 	}
 	return object{"id": p.id, "label": p.label, "state": status.state, "phase": status.phase, "error": status.message, "built_in": p.id == "esphome-board-driver", "manifest": manifest}
@@ -155,10 +167,7 @@ func (p plugin) install(ctx context.Context, base, version string, progress func
 }
 
 func (p plugin) installArchive(ctx context.Context, base, version, target string, pkg stationrelease.Package, data []byte, progress func(string)) error {
-	binary := "decklab-" + p.id
-	if target == "windows" {
-		binary += ".exe"
-	}
+	binary := p.binary(target)
 	entries, e := unpack(data, binary, target)
 	if e != nil || target == "darwin" && !macDriverBinary(entries[binary]) {
 		return errInstall
@@ -185,8 +194,6 @@ func (p plugin) installArchive(ctx context.Context, base, version, target string
 		return e
 	}
 	progress("installing")
-	// Create a private sibling on the same volume and publish only the
-	// complete, validated tree. Archive names never select destination paths.
 	for _, dir := range []string{filepath.Join(base, "board-drivers"), filepath.Dir(root)} {
 		if e = os.Mkdir(dir, 0700); e != nil && !errors.Is(e, os.ErrExist) {
 			return e
@@ -196,6 +203,16 @@ func (p plugin) installArchive(ctx context.Context, base, version, target string
 			return errInstall
 		}
 	}
+	if fi, err := os.Lstat(root); err == nil {
+		if !fi.IsDir() {
+			return errInstall
+		}
+		return repairMissingBinary(ctx, root, fi, binary, entries)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// Create a private sibling on the same volume and publish only the
+	// complete, validated tree. Archive names never select destination paths.
 	tmp, e := os.MkdirTemp(filepath.Dir(root), ".install-")
 	if e != nil {
 		return e
@@ -217,6 +234,45 @@ func (p plugin) installArchive(ctx context.Context, base, version, target string
 		return ctx.Err()
 	}
 	return os.Rename(tmp, root)
+}
+
+func repairMissingBinary(ctx context.Context, root string, original os.FileInfo, binary string, entries map[string][]byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if fi, err := dir.Stat("."); err != nil || !os.SameFile(original, fi) {
+		return errInstall
+	}
+	if _, err := dir.Lstat(binary); !errors.Is(err, os.ErrNotExist) {
+		return errInstall
+	}
+	for _, name := range []string{"manifest.json", "receipt.json"} {
+		expected := entries[name]
+		existing, err := bundleFile(dir, name, int64(len(expected)))
+		if err != nil || !bytes.Equal(expected, existing) {
+			return errInstall
+		}
+	}
+	tmp := ".repair-" + rand.Text()
+	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0755)
+	if err != nil {
+		return err
+	}
+	defer dir.Remove(tmp)
+	_, writeErr := f.Write(entries[binary])
+	if closeErr := f.Close(); writeErr != nil || closeErr != nil {
+		return errors.Join(writeErr, closeErr)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Publish atomically without replacing a program restored by another process.
+	return dir.Link(tmp, binary)
 }
 
 func unpack(data []byte, binary, target string) (map[string][]byte, error) {

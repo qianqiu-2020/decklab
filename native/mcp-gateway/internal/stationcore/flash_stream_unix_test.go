@@ -197,7 +197,7 @@ func TestStreamMediaReceipts(t *testing.T) {
 }
 
 func TestStreamThroughCollector(t *testing.T) {
-	for _, tc := range []string{"system", "mixed", "layout", "lost", "invalid", "old", "wrong-disk", "no-write", "spoof-preflight"} {
+	for _, tc := range []string{"system", "mixed", "layout", "lost", "invalid", "old", "wrong-disk", "no-write", "missing-table-unknown", "archive-checksum-unavailable", "archive-checksum-mismatch", "spoof-preflight"} {
 		t.Run(tc, func(t *testing.T) {
 			f := apiStation(t, false)
 			var calls atomic.Int32
@@ -225,6 +225,12 @@ func TestStreamThroughCollector(t *testing.T) {
 				if e := sink(object{"event": "progress", "phase": "streaming-image", "done": 23, "total": 345}); e != nil {
 					return nil, e
 				}
+				if tc == "archive-checksum-unavailable" {
+					return nil, &stationflash.Failure{Code: tc, DiagnosticID: "012345abcdef"}
+				}
+				if tc == "missing-table-unknown" {
+					return nil, &stationflash.Failure{Code: "stream-layout-missing", DiagnosticID: "012345abcdef"}
+				}
 				if tc == "no-write" {
 					return nil, &stationflash.Failure{Code: "bad-archive", Outcome: object{"write_result": "not-started"}}
 				}
@@ -236,6 +242,8 @@ func TestStreamThroughCollector(t *testing.T) {
 					return nil, &stationflash.Failure{Code: "disconnected", CleanupUnknown: true}
 				case "invalid":
 					return object{"ok": true}, nil
+				case "archive-checksum-mismatch":
+					return nil, &stationflash.Failure{Code: tc, DiagnosticID: "012345abcdef", Outcome: object{"write_result": "not-started"}}
 				case "spoof-preflight":
 					return nil, &stationflash.Failure{Code: "bad-archive", Outcome: object{"write_result": "not-started"}}
 				}
@@ -253,6 +261,9 @@ func TestStreamThroughCollector(t *testing.T) {
 				delete(p, k)
 			}
 			p["url"], p["system_storage"] = streamLink, "mmc:0"
+			if strings.HasPrefix(tc, "archive-checksum-") {
+				p["verify_archive"] = true
+			}
 			if tc == "mixed" {
 				p["media"] = []string{"nor", "system"}
 				p["verify_archive"] = true
@@ -301,6 +312,20 @@ func TestStreamThroughCollector(t *testing.T) {
 			switch tc {
 			case "no-write":
 				if d["write_result"] != "not-started" || task["state"] != "failed" {
+					t.Fatal(task)
+				}
+			case "archive-checksum-unavailable", "archive-checksum-mismatch":
+				msg := text(task, "error")
+				expected := "未能获取与此镜像匹配的整包摘要"
+				if tc == "archive-checksum-mismatch" {
+					expected = "整包摘要不匹配"
+				}
+				if d["write_result"] != "partial-or-unknown" || task["state"] != "failed" || !strings.Contains(msg, expected) || !strings.HasSuffix(msg, "（诊断 012345abcdef）: "+tc) {
+					t.Fatal(task)
+				}
+			case "missing-table-unknown":
+				msg := text(task, "error")
+				if d["write_result"] != "partial-or-unknown" || task["state"] != "failed" || !strings.Contains(msg, "partition_universal.json") || !strings.HasSuffix(msg, "（诊断 012345abcdef）: stream-layout-missing") {
 					t.Fatal(task)
 				}
 			case "lost", "wrong-disk", "invalid", "spoof-preflight":

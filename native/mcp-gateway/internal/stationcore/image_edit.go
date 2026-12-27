@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -100,11 +100,7 @@ func (x imageEdit) modify(j *job) (object, error) {
 	s, ctx, w := j.s, j.ctx, x.w
 	src := w.files
 	if w.editable {
-		path := src.Root
-		if runtime.GOOS == "windows" {
-			path = strings.ToLower(filepath.Clean(path))
-		}
-		unlock, e := s.flashCache.imageLock(ctx, "path:"+fingerprint(path))
+		unlock, e := s.flashCache.imageDirectoryLock(ctx, src.Root)
 		if e != nil {
 			return nil, e
 		}
@@ -151,12 +147,21 @@ func (x imageEdit) modify(j *job) (object, error) {
 			}
 			return j.prepStage("copying-image-directory", done, src.Bytes)
 		})
+		if errors.Is(e, os.ErrExist) {
+			return nil, problem(409, "目标磁盘上有文件或目录重名，请检查大小写和 Unicode 写法。")
+		}
 		if e != nil {
 			return nil, e
 		}
 		dest, e = scanImageTree(ctx, target)
 		if e != nil {
 			return nil, e
+		}
+		// The destination may normalize a name even without a collision.
+		if !slices.EqualFunc(src.Files, dest.Files, func(a, b stationimage.Member) bool {
+			return a.Name == b.Name && a.Size == b.Size
+		}) {
+			return nil, stationimage.ErrChanged
 		}
 		result, e := x.publish(j, dest, true)
 		keep = e == nil
@@ -177,6 +182,7 @@ func (x imageEdit) publish(j *job, dest *stationimage.Tree, shared bool) (object
 		base := []rune(strings.TrimSuffix(x.w.row.Name, ".directory"))
 		name = string(base[:min(len(base), 155)]) + " [" + text(x.choice, "name") + "]"
 	}
+	name = imageDirectoryLabel(name)
 	if x.action != "fork" {
 		m, e := dest.Select(x.member.Name)
 		if e != nil {

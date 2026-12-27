@@ -25,7 +25,7 @@ const macLabel = "io.decklab.station"
 var (
 	errMacConflict = errors.New("安装目录、回退副本或登录项已变化。已保留原文件，请检查安装状态")
 	errMacRunning  = errors.New("当前账号已有工位运行。请回到原启动终端按 Control-C 停止前台工位，或等待后台启动完成")
-	errMacSession  = errors.New("请在 Mac 上登录当前账号后再操作，并检查系统设置中的登录项")
+	errMacSession  = errors.New("请先用当前账号登录 Mac 图形桌面，再启动后台工位。只有 SSH 会话时，可在解压目录运行 ./decklab start。已登录桌面仍无法启动时，请检查系统设置里的登录项")
 	errMacPending  = errors.New("上次切换尚未确认。请先运行以下命令查看状态。\n" + macInstalledCommand + " service status")
 	errMacRollback = errors.New("新版本未能启动，已恢复原程序。请核对工位运行状态")
 	macSlot        = regexp.MustCompile(`^[.]decklab-[0-9]+$`)

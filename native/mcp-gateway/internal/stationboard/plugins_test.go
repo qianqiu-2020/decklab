@@ -5,12 +5,15 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"decklab/mcp-gateway/internal/stationrelease"
@@ -139,6 +142,100 @@ func TestBoardPluginInstallsAtomically(t *testing.T) {
 		if len(matches) != 0 {
 			t.Fatal("left staging files")
 		}
+	}
+}
+
+func TestBoardPluginRepairsMissingBinary(t *testing.T) {
+	if !Supported() {
+		t.Skip("unsupported station architecture")
+	}
+	const version = "1.2.3"
+	p := plugins[1]
+	for _, target := range []string{"linux", "windows", "darwin"} {
+		t.Run(target, func(t *testing.T) {
+			base := t.TempDir()
+			data, binary := pluginArchive(t, target, "valid")
+			sum := sha256.Sum256(data)
+			pkg := stationrelease.Package{Name: "fixture", SHA256: hex.EncodeToString(sum[:])}
+			install := func(ctx context.Context, pkg stationrelease.Package) error {
+				t.Helper()
+				return p.installArchive(ctx, base, version, target, pkg, data, func(string) {})
+			}
+			if err := install(t.Context(), pkg); err != nil {
+				t.Fatal(err)
+			}
+			root := p.path(base, version)
+			path := filepath.Join(root, binary)
+			read := func(path string) []byte {
+				t.Helper()
+				value, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return value
+			}
+			original := read(path)
+			manifestPath := filepath.Join(root, "manifest.json")
+			manifest := read(manifestPath)
+			receiptPath := filepath.Join(root, "receipt.json")
+			receipt := read(receiptPath)
+			other := filepath.Join(root, "user-note.txt")
+			if err := os.WriteFile(other, []byte("preserve me"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			var market Market
+			if target == runtime.GOOS {
+				state := market.List(base, version)[1]
+				if state["state"] != "failed" || state["manifest"] != "" || state["error"] == "" {
+					t.Fatalf("removed executable still treated as installed: %v", state)
+				}
+			}
+			wrong := pkg
+			wrong.SHA256 = strings.Repeat("a", 64)
+			if err := install(t.Context(), wrong); err == nil {
+				t.Fatal("repaired using a different package than the saved receipt")
+			}
+			changed := append(bytes.Clone(manifest), '\n')
+			if err := os.WriteFile(manifestPath, changed, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := install(t.Context(), pkg); err == nil || !bytes.Equal(read(manifestPath), changed) {
+				t.Fatal("accepted or overwrote a locally changed manifest")
+			}
+			if err := os.WriteFile(manifestPath, manifest, 0600); err != nil {
+				t.Fatal(err)
+			}
+			canceled, cancel := context.WithCancel(t.Context())
+			cancel()
+			if err := install(canceled, pkg); !errors.Is(err, context.Canceled) {
+				t.Fatalf("repair ignored cancellation: %v", err)
+			}
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				t.Fatal("rejected repair modified the missing path")
+			}
+			if err := install(t.Context(), pkg); err != nil || !bytes.Equal(read(path), original) {
+				t.Fatalf("could not restore the original program: %v", err)
+			}
+			if !bytes.Equal(read(receiptPath), receipt) || !bytes.Equal(read(manifestPath), manifest) || string(read(other)) != "preserve me" {
+				t.Fatal("repair modified existing files")
+			}
+			if target == runtime.GOOS && market.List(base, version)[1]["state"] != "installed" {
+				t.Fatal("market did not recognize restored driver")
+			}
+			if err := os.WriteFile(path, []byte("local replacement"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := install(t.Context(), pkg); err == nil || string(read(path)) != "local replacement" {
+				t.Fatal("overwrote existing driver")
+			}
+			matches, _ := filepath.Glob(filepath.Join(root, ".repair-*"))
+			if len(matches) != 0 {
+				t.Fatal("left repair staging files")
+			}
+		})
 	}
 }
 

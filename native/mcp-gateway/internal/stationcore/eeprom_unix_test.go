@@ -237,6 +237,12 @@ type usbReaderFixture struct {
 	loads, reads      atomic.Int32
 }
 
+// The USB backend may lowercase the descriptor while the K3 loader
+// reports BOARD-1 verbatim from the EEPROM on the new bus.
+func relocatedUSBFixture(device object) {
+	device["port_path"], device["usb_serial"], device["usb_instance"] = []int{2, 3}, "board-1", "000000000000000a"
+}
+
 func (sim *usbReaderFixture) executor(t *testing.T) stationflash.Execute {
 	return func(ctx context.Context, op string, q object, ev stationflash.EventSink) (object, error) {
 		switch op {
@@ -256,7 +262,10 @@ func (sim *usbReaderFixture) executor(t *testing.T) stationflash.Execute {
 					d = testUSB(43, "BOARD-1")
 					child(d, "profile")["ram_loader_protocol"] = stationflash.K3RAM
 				}
-				child(d, "device")["port_path"] = []int{2, 3}
+				relocatedUSBFixture(child(d, "device"))
+				if sim.scenario == "ss-reattached" {
+					child(d, "device")["usb_instance"] = "000000000000000b"
+				}
 				d["usb_link_speed"] = 4
 				if sim.scenario == "ss-stale" {
 					// The final scan contradicts the earlier SuperSpeed event.
@@ -299,7 +308,7 @@ func (sim *usbReaderFixture) executor(t *testing.T) stationflash.Execute {
 			}
 			d := child(testUSB(43, ""), "device")
 			if strings.HasPrefix(sim.scenario, "ss-") {
-				d["port_path"] = []int{2, 3}
+				relocatedUSBFixture(d)
 				id["serialno"], id["eeprom-serial"] = "BOARD-1", "BOARD-1"
 				if sim.scenario == "ss-missing" {
 					delete(id, "eeprom-serial")
@@ -333,7 +342,7 @@ func (sim *usbReaderFixture) executor(t *testing.T) stationflash.Execute {
 }
 
 func TestEEPROMReaderTransition(t *testing.T) {
-	for _, kind := range []string{"k1", "legacy", "ss-ok", "ss-stale", "ss-missing", "ss-swapped", "ss-forced", "fallback", "forced", "port", "tamper", "moves", "old", "unverified", "changed", "duplicate"} {
+	for _, kind := range []string{"k1", "legacy", "ss-ok", "ss-stale", "ss-reattached", "ss-missing", "ss-swapped", "ss-forced", "fallback", "forced", "port", "tamper", "moves", "old", "unverified", "changed", "duplicate"} {
 		t.Run(kind, func(t *testing.T) {
 			f := apiStation(t, false)
 			sim := &usbReaderFixture{scenario: kind, family: "k3"}

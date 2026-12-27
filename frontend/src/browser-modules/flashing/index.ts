@@ -793,6 +793,14 @@ function create(options: FlashingOptions) {
   function renderPreparation() { return imageSelection.renderPreparation(); }
   function beginTableRevision() { return imageSelection.beginTableRevision(); }
   function useTableRevision(...args: Parameters<typeof imageSelection.useTableRevision>) { return imageSelection.useTableRevision(...args); }
+  // The preview hint already explains the failure. Keep its diagnostic and the original task error.
+  function previewError(message: string) {
+    if (message === 'task cancelled') return translate('预览已取消。');
+    return message.replace(/。 flashing executor reported failure(?=(?:（诊断 [a-f0-9]{12}）)?$)/, '。');
+  }
+  function previewStatus(message: string, failed?: boolean) {
+    status(failed ? previewError(message) : message, failed);
+  }
   var previewRestore = planPreview.createPreviewRestore({
     client:resultClient, query:query, current:same, reference:operationReference, mode:imageInputs.mode,
     pendingId:function () { return previewRequestId; },
@@ -808,7 +816,7 @@ function create(options: FlashingOptions) {
       $('fl-task-details').hidden = false;
       if (!active) progressView.showExecution(false);
       evidence.showLabel(current.id + ' · ' + current.state);
-      notices.task(current.error || '');
+      notices.task(previewError(current.error || ''));
     },
     restoreDraft:function (intent, source, companion) {
       if (source) artifacts = [source];
@@ -844,7 +852,7 @@ function create(options: FlashingOptions) {
       if (targetId) { downloadTargets.update(targetId, latest); downloadTargets.prefer(targetId); }
       capabilities = latest;
     },
-    observe:observe, status:status
+    observe:observe, status:previewStatus
   });
   function usePreview(...args: Parameters<typeof previewRestore.show>) { return previewRestore.show(...args); }
   function previewRequest(...args: Parameters<typeof previewRestore.request>) { return previewRestore.request(...args); }
@@ -983,7 +991,7 @@ function create(options: FlashingOptions) {
     prepareForReview:function (value) { return writeConfirmation.submitPlan(value, true); },
     renderPlan:renderPlan, prepareOnly:planPreview.prepareOnly,
     reject:function (uncertain) { if (uncertain) submissionUnknown = true; else previewRequestId = ''; },
-    observe:observe, status:status
+    observe:observe, status:previewStatus
   });
   function makePlan() { return previewSubmission.start(); }
   function renderTask(current: Task) { taskPresentation.renderTask(current); }

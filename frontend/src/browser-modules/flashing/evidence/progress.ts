@@ -304,7 +304,8 @@ export const {mountProgress} = (function (browser: Window) {
       if (view.builtinLayout) byId('flash-dialog').dataset.taskState = 'awaiting-layout';
       if (unconfirmed) byId('flash-dialog').dataset.taskState = 'unconfirmed';
       const finishedWrite = task.kind === 'flash' && task.state === 'completed' && !unconfirmed;
-      let text = task.progress?.phase ? execution.text : '';
+      const showLastProgress = task.state !== 'cancelled' && task.progress?.phase && task.progress.phase !== 'resetting';
+      let text = showLastProgress ? execution.text : '';
       if (finishedWrite) {
         const written = task.result?.written_bytes ?? flash?.written_bytes, payload = task.result?.payload_bytes;
         text = typeof written === 'number' && Number.isSafeInteger(written) && written >= 0
@@ -315,7 +316,7 @@ export const {mountProgress} = (function (browser: Window) {
         text = translate('已读取包头，等待确认后开始写入。');
       }
       paintExecution({title, text, overall:{...execution.overall,
-        hidden:view.builtinLayout || finishedWrite || !task.progress?.total}});
+        hidden:view.builtinLayout || finishedWrite || !showLastProgress || !task.progress?.total}});
     }
 
     function paintTransfer() {

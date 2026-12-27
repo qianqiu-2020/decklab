@@ -55,6 +55,8 @@ export const {createImageTransfer} = (function (browser: Window) {
   const running = (item: Download | null) => item?.state === 'queued' || item?.state === 'running';
   const errorText = (error: unknown) => typeof error === 'object' && error && 'message' in error
     ? String(error.message) : String(error);
+  const unavailable = (error: unknown) => [401, 403, 404].includes((error as {status?: number} | null)?.status || 0);
+  const reconnecting = '暂时无法确认镜像下载状态，正在重新查询原任务…';
   const validDigest = (sha256: string | undefined) => typeof sha256 === 'string' && /^[a-f0-9]{64}$/.test(sha256);
   const chunkSize = 1024 * 1024;
 
@@ -117,12 +119,12 @@ export const {createImageTransfer} = (function (browser: Window) {
       return current(view) && download?.id === id;
     }
 
-    async function watchDownload(view: BoundView, id: string) {
+    async function watchDownload(view: BoundView, id: string, receipt?: Download) {
       try {
-        const result = await request<{task?: Download}>('/api/task?id=' + encodeURIComponent(id));
+        const task = receipt || (await request<{task?: Download}>('/api/task?id=' + encodeURIComponent(id))).task;
         if (!polling(view, id)) return;
-        if (result.task?.id !== id) throw new Error('下载任务响应与请求不匹配');
-        download = result.task;
+        if (task?.id !== id) throw new Error('下载任务响应与请求不匹配');
+        download = task;
         if (running(download)) {
           showDownload(download);
           timer = setTimeout(() => watchDownload(view, id), 700);
@@ -138,8 +140,12 @@ export const {createImageTransfer} = (function (browser: Window) {
         await options.downloaded(artifact);
       } catch (error) {
         if (!polling(view, id)) return;
+        if (running(download) && unavailable(error)) {
+          download = null;
+          reference(view.board, null);
+        }
         if (running(download)) {
-          options.notice('下载任务仍在后端运行，正在重新查询原任务…');
+          options.notice(reconnecting);
           timer = setTimeout(() => watchDownload(view, id), 1500);
         } else {
           retry = true;
@@ -153,7 +159,8 @@ export const {createImageTransfer} = (function (browser: Window) {
       download = task;
       setBusy(true);
       showDownload(task);
-      void watchDownload(view, task.id);
+      // A lookup can already contain the final receipt after a disconnect.
+      void watchDownload(view, task.id, task.kind === 'image-download' && !running(task) ? task : undefined);
     }
 
     async function resumeDownload(board: Board, sequence: number) {
@@ -161,17 +168,28 @@ export const {createImageTransfer} = (function (browser: Window) {
       const id = reference(board);
       if (!id) return;
       const view = {...options.view(), board, sequence};
+      const pending = () => current(view) && !active && !running(options.view().task) && reference(board) === id;
+      clearTimeout(timer);
       restore = view;
       try {
         const result = await request<{task?: Download}>('/api/task?id=' + encodeURIComponent(id));
-        if (!current(view) || active || running(options.view().task)) return;
+        if (!pending()) return;
         if (result.task?.id !== id || result.task.kind !== 'image-download') {
           reference(board, null);
           return;
         }
+        status('');
         follow(view, result.task);
-      } catch (_) {
-        if (current(view) && !active && reference(board) === id) reference(board, null);
+      } catch (error) {
+        if (!pending()) return;
+        if (unavailable(error)) {
+          reference(board, null);
+          status(errorText(error));
+          return;
+        }
+        // A collector restart can interrupt the first lookup after a reload.
+        status(reconnecting);
+        timer = setTimeout(() => { if (pending()) void resumeDownload(board, sequence); }, 1500);
       } finally {
         if (restore === view) restore = null;
       }

@@ -171,12 +171,44 @@ func publicProtocol(d Document) (Document, error) {
 	return out, nil
 }
 
+// LoaderIdentityUnconfirmed covers both an executor-side USB handoff
+// rejection and the station's own final EEPROM check.
+const LoaderIdentityUnconfirmed = "临时加载器未能确认原板号。请核对板卡和刷机线，重新进入下载模式后再检测。"
+
+func loaderIdentityError(code, message string) bool {
+	switch code {
+	case "target-changed":
+		return message == "target identity check failed for eeprom-serial"
+	case "layout-unavailable":
+		return message == "target identity unavailable for eeprom-serial"
+	case "flash-operation-failed":
+		// Older executors report the cross-bus mismatch with a quoted USB
+		// value. Only accept the complete diagnostic and never return it.
+		raw, ok := strings.CutPrefix(message, "relocated RAM loader reports another board: ")
+		if ok && strings.HasPrefix(raw, `"`) {
+			_, err := strconv.Unquote(raw)
+			return err == nil
+		}
+	}
+	return false
+}
+
 func (f *Failure) diagnostic(operation string, message any) {
 	text, ok := message.(string)
 	media := operation == "media-inventory" || operation == "media-plan" || operation == "media-execute"
 	// A transport error can arrive without a usable protocol code or write
 	// receipt. Never suggest retrying a write with an uncertain outcome.
 	switch operation {
+	case "prepare":
+		if loaderIdentityError(f.Code, text) {
+			f.Message = LoaderIdentityUnconfirmed
+		}
+	case "execute":
+		// Report the reason separately from the outcome. A missing result
+		// still leaves the bytes written and the verification scope unknown.
+		if f.Code == "verify-failed" {
+			f.Message = "回读校验未通过。请先核对原任务和目标介质，避免直接启动或重复刷写。"
+		}
 	case "media-inventory":
 		f.Message = "查找介质未完成。请检查刷机线和板上的介质，重新进入下载模式后再查找。"
 	case "media-plan":
@@ -234,7 +266,16 @@ func (f *Failure) diagnostic(operation string, message any) {
 		f.Code = "stream-buffer-unverified"
 	}
 	if operation == "stream-flash" && f.Code == "image-invalid" {
+		// Both stream readers wrap archive errors once reading has started.
+		// Classify the layout only. The warning does not establish a write receipt.
+		if cause, ok := strings.CutPrefix(text, "fast flashing stopped; the system disk may be partially written: "); ok {
+			text = cause
+		} else {
+			text = strings.TrimPrefix(text, "fast flashing stopped; a selected medium may be partially written: ")
+		}
 		switch {
+		case text == "package has no partition_universal.json":
+			f.Code = "stream-layout-missing"
 		case text == "package is missing the requested system or NOR partition table" || text == "ZIP is missing the requested system or NOR partition table":
 			f.Code = "stream-layout-media-mismatch"
 		case strings.HasPrefix(text, "package stores ") && strings.HasSuffix(text, " before partition_universal.json; fast mode needs the partition table first, use the normal flashing path"):

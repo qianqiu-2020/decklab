@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
+	"strings"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationflash"
@@ -124,7 +125,7 @@ func (a *diskAttempt) loadRAM(j *job, identityOnly bool) error {
 	}
 	identity := child(prepared, "final_identity")
 	if identity["serialno"] != a.q.Serial || identity["eeprom-serial"] != a.q.Serial {
-		return problem(409, "prepared loader did not confirm the original EEPROM board identity")
+		return problem(409, stationflash.LoaderIdentityUnconfirmed)
 	}
 	observed, final, e := j.observedLoader(child(prepared, "final_device"))
 	if e != nil {
@@ -132,10 +133,12 @@ func (a *diskAttempt) loadRAM(j *job, identityOnly bool) error {
 	}
 	if k1Inventory && (a.profile["ram_loader_protocol"] != stationflash.K1NOR ||
 		stationflash.PhysicalPort(a.device) != stationflash.PhysicalPort(final) || observed.Selector == a.q.Selector) {
-		return problem(409, "K1 disk inspection requires a new loader on the same USB port")
+		return problem(409, "未在原 USB 接口确认 K1 临时加载器。请核对接口并重新进入下载模式。")
 	}
-	if stationflash.PhysicalPort(a.device) != stationflash.PhysicalPort(final) && text(final, "usb_serial") != "" && text(final, "usb_serial") != a.q.Serial {
-		return problem(409, "prepared USB loader identity changed")
+	// USB backends may lowercase the descriptor. Keep both board readings above exact.
+	if serial := text(final, "usb_serial"); serial != "" && stationflash.PhysicalPort(a.device) != stationflash.PhysicalPort(final) &&
+		!strings.EqualFold(serial, a.q.Serial) {
+		return problem(409, "临时加载器的 USB 序列号与原板号不符。请核对板卡和刷机线，重新进入下载模式后再检测。")
 	}
 	if e = j.flashCheck(); e != nil {
 		return e
@@ -201,7 +204,7 @@ func (a *diskAttempt) observeLoader(j *job, protocol string) (object, json.RawMe
 	}
 	profile := child(facts.doc, "profile")
 	if facts.strong != a.q.Serial || facts.doc["mode"] != "loader" || facts.doc["supported"] != true || profile["chip_family"] != a.profile["chip_family"] || len(child(profile, "bootrom_identity")) != 0 || protocol != "" && protocol != stationflash.K1NOR && profile["ram_loader_protocol"] != protocol {
-		return nil, nil, problem(409, "ready loader did not confirm the original board and chip")
+		return nil, nil, problem(409, "无法确认临时加载器对应原板卡和芯片。请核对板卡和刷机线，重新进入下载模式后再检测。")
 	}
 	if e = a.check(j); e != nil {
 		return nil, nil, e

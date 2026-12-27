@@ -48,7 +48,10 @@ func sealBootROMFixturePreview(t *testing.T, req *flashPreviewRequest, selector 
 }
 
 func TestFlashBootROMPreviewRequiresReservedAndObservedLoader(t *testing.T) {
-	for _, selector := range []string{`{"port_path":[1,2,3],"usb_address":8}`, `{"port_path":[2,2,3],"usb_address":8}`} {
+	for _, selector := range []string{
+		`{"port_path":[1,2,3],"usb_address":8}`, `{"port_path":[2,2,3],"usb_address":8}`,
+		`{"port_path":[2,2,3],"usb_address":8,"usb_serial":"MOCK-BOARD"}`,
+	} {
 		t.Run(selector, func(t *testing.T) {
 			db, req, artifact := flashBootROMPreviewFixture(t)
 			ctx := t.Context()
@@ -72,6 +75,17 @@ func TestFlashBootROMPreviewRequiresReservedAndObservedLoader(t *testing.T) {
 			_, err := flashPreviewJournal(ctx, db, blocked)
 			checkManualRecoveryFailure(t, err, 409, flashPreviewStale.Detail)
 			call("issue")
+			// The descriptor on the new bus can match another registered serial exactly.
+			blocked.Serial = strings.ToUpper(req.Serial)
+			if _, err = db.ExecContext(ctx, "INSERT INTO boards(serial) VALUES(?)", blocked.Serial); err != nil {
+				t.Fatal(err)
+			}
+			_, err = flashPreviewJournal(ctx, db, blocked)
+			checkManualRecoveryFailure(t, err, 409, flashPreviewStale.Detail)
+			blocked.Serial = req.Serial
+			blocked.Selector = `{"port_path":[2,2,3],"usb_address":8,"usb_serial":"other-board"}`
+			_, err = flashPreviewJournal(ctx, db, blocked)
+			checkManualRecoveryFailure(t, err, 409, flashPreviewStale.Detail)
 			// A simultaneous browser refresh sees the new USB address before the handoff.
 			if _, err := commitFlashSnapshot(ctx, db, []flashObservation{{Selector: selector, Mode: "loader"}}); err != nil {
 				t.Fatal(err)

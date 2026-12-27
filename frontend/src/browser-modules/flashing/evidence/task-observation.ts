@@ -96,9 +96,14 @@ export const {createTaskObservation} = (function (browser: Window) {
       options.trace.reset();
     }
 
-    function matches(board: Board | null, sequence: number, id: string, preview = false) {
-      const view = options.view();
-      return options.current(board, sequence) && (preview ? view.preview : view.task)?.id === id;
+    function matches(board: Board | null, sequence: number, id: string) {
+      return options.current(board, sequence) && options.view().task?.id === id;
+    }
+
+    // Polling can already have shown the final result before the cancel or skip response arrives.
+    function pendingAction(board: Board | null, sequence: number, id: string, preview = false) {
+      const view = options.view(), latest = preview ? view.preview : view.task;
+      return options.current(board, sequence) && latest?.id === id && active(latest);
     }
 
     async function loadEvents(board: Board, sequence: number, task: Task) {
@@ -256,7 +261,7 @@ export const {createTaskObservation} = (function (browser: Window) {
     async function skipVerification() {
       const {board, sequence, task} = options.view();
       if (!board || !task || !options.maySkip()) return;
-      const current = () => matches(board, sequence, task.id);
+      const current = () => pendingAction(board, sequence, task.id);
       const confirmsSkip = (receipt?: Task): receipt is Task => receipt?.id === task.id
         && receipt.kind === 'flash' && receipt.flash?.verify_skip_requested === true;
       const lookup = '/api/task?id=' + encodeURIComponent(task.id) + options.query(board);
@@ -292,7 +297,7 @@ export const {createTaskObservation} = (function (browser: Window) {
       const pending = {board, sequence, id:original.id};
       pendingCancel = pending;
       options.paint();
-      const current = () => matches(board, sequence, original.id, !!preview);
+      const current = () => pendingAction(board, sequence, original.id, !!preview);
       try {
         const payload = !preview && board ? {...options.scope(board), id:original.id} : {id:original.id};
         const {task: receipt} = await options.request<{task?: Task}>('/api/task-cancel', payload);

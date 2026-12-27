@@ -13,6 +13,7 @@ const osImage={id:'os-fixture',name:'Debian-13-GNOME-K3-v1.0rc1-202611180100.tar
 const firmware={id:'fw-fixture',name:'Debian-13-Firmware-K3-v1.0rc1-202611180055.tar.gz',kind:'package',url:'https://images.example/fw.tar.gz',size:3000000,sha256:'b'.repeat(64),state:'ready'};
 const directory={id:'directory-fixture',name:'Debian-custom.directory',size:2000,directory_bytes:12000000000,sha256:'c'.repeat(64),state:'ready'};
 const controllerArchive={id:'archive-fixture',name:'Debian-local.tar.gz',size:3000,sha256:'e'.repeat(64),state:'ready'};
+const folders=['manual-directory', 'manual-directory\u3000', 'cafe\u0301\n'].map(name=>({name,path:'/data/simulated/'+name}));
 const requests=[],downloads=[],edits=[],previews=[],errors=[],shortcutTasks=[];let staged=Buffer.alloc(0), scopedTargetOffline=false, shortcutTest=false;
 let delayNextWorkspaceRead=false, releaseWorkspaceRead;
 const workspaceReads=[];
@@ -53,8 +54,8 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
  if(url.pathname==='/api/image-download'){downloads.push(p);const artifact=p.url===osImage.url?osImage:firmware;return json({request_id:p.request_id,task:{id:'download-'+artifact.id,kind:'image-download',state:'completed',targets:[{serial:'',connection_id:'image-downloads'}],result:{artifact,preparation_task:prepared(artifact)}}});}
  if(url.pathname==='/api/image-prepare')return json({task:prepared(p.id===osImage.id?osImage:p.id===firmware.id?firmware:directory)});
  if(url.pathname==='/api/image-workspace'){
-  if(p.action==='directories')return json({ok:true,directory:p.directory,parent:'/data',directories:p.directory==='/data/simulated'?[{name:'manual-directory',path:'/data/simulated/manual-directory'}]:[],archives:p.directory==='/data/simulated'?[{name:controllerArchive.name,path:'/data/simulated/'+controllerArchive.name}]:[]});
-  if(p.action==='list')return json({ok:true,directory:'/data/simulated/debian-work',revision:'fixture-revision',editable:true,files:[{name:'partition_universal.json',size:200},{name:'rootfs.ext4',size:12000000000},{name:'factory/FSBL.bin',size:420326},...extensionless]});
+  if(p.action==='directories')return json({ok:true,directory:p.directory,parent:'/data',directories:p.directory==='/data/simulated'?folders:[],archives:p.directory==='/data/simulated'?[{name:controllerArchive.name,path:'/data/simulated/'+controllerArchive.name}]:[]});
+  if(p.action==='list')return json({ok:true,directory:'/data/simulated/debian-work',revision:'fixture-revision',editable:p.id!=='cached-source',files:[{name:'partition_universal.json',size:200},{name:'rootfs.ext4',size:12000000000},{name:'factory/FSBL.bin',size:420326},...extensionless]});
   if(p.action==='read'){
    workspaceReads.push(p);
    if(delayNextWorkspaceRead){
@@ -86,7 +87,7 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
    assert.match(p.request_id,/^image-import-/);
    if(p.path==='/data/simulated/cancel-test.tar.gz'){cancelRequestId=p.request_id;return json({task:importTask()});}
    if(p.path==='/data/simulated/'+controllerArchive.name)return json({task:{id:'import-archive',kind:'image-prepare',request_id:p.request_id,state:'completed',result:{artifact:controllerArchive,preparation_task:prepared(controllerArchive)}}});
-   assert.equal(p.path,'/data/simulated/manual-directory');assert.equal(directoryImport,undefined);
+   assert.equal(p.path,folders[1].path);assert.equal(directoryImport,undefined);
    directoryImport={path:p.path,request_id:p.request_id};
    res.statusCode=502;return json({error:'模拟网关丢失已提交的回执'});
   }
@@ -191,6 +192,8 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert.equal(await evaluate('$("iw-binary").hidden'),true,'extensionless names are not evidence of binary content');
   await wait('!$("iw-code").hidden && !$("iw-save").disabled');
   assert.deepEqual(workspaceReads,[{action:'read',id:osImage.id,path:'build.1/README',revision:'fixture-revision'}]);
+  assert.deepEqual(await evaluate('[$("iw-save").textContent,$("iw-replace").textContent]'),['保存到当前目录','上传并覆盖文件']);
+  assert.ok(await evaluate('$("iw-status").textContent.includes("直接修改当前目录")'));
   assert.equal(await evaluate('ace.edit("iw-code").getValue()'),readme);
   assert.equal(await evaluate('ace.edit("iw-code").session.getMode().$id'),'ace/mode/text');
   assert.equal(await evaluate('!!$("raw-text")'),false);
@@ -235,6 +238,21 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
   assert.ok(await evaluate('ace.edit("iw-code")===originalEditor && originalEditor.getValue()==="kept draft" && document.activeElement.id==="iw-directory"'));
   await evaluate('$("iw-copy").click()');
   assert.equal(await evaluate('window.copiedPath'),'/data/simulated');
+  for (const index of [1, 2]) {
+    await evaluate('document.querySelectorAll("#iw-directories .iw-directory-folder")['+index+'].click()');
+    await wait('$("iw-status").textContent===""');
+    assert.equal(await evaluate('document.querySelector("#iw-directories .iw-directory-head span").title'),folders[index].path);
+    await evaluate('$("iw-copy").click()');
+    assert.equal(await evaluate('window.copiedPath'),folders[index].path);
+    await evaluate('$("iw-directory").value="/data/simulated"; $("iw-directory").dispatchEvent(new Event("input",{bubbles:true})); $("iw-browse").click()');
+    await wait('document.querySelector("#iw-directories .iw-directory-folder")');
+  }
+  await evaluate('$("iw-close").click(); window.fixtureWorkspace.open({id:"cached-source",name:"sample.zip"})');
+  await wait('$("iw-files").textContent.includes("README")');
+  await chooseFile('build.1/README');
+  await wait('!$("iw-code").hidden && !$("iw-save").disabled');
+  assert.deepEqual(await evaluate('[$("iw-save").textContent,$("iw-replace").textContent]'),['保存为新镜像版本','上传并替换文件']);
+  assert.ok(await evaluate('$("iw-status").textContent.includes("自动创建副本")'));
   await evaluate('document.getElementById("iw-close").click(); window.fixtureWorkspace.open(null, item => {window.chosenImage=item})');
   await wait('$("iw-title").textContent==="从控制机导入镜像"');
   await evaluate(`$("iw-directory").value="/data/simulated/cancel-test.tar.gz"; $("iw-directory").focus();
@@ -320,8 +338,8 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await wait('!document.querySelector("#image-workspace-dialog").open&&document.querySelector("#fl-artifact").value==="archive-fixture"');
  await evaluate('document.querySelector("#fl-directory").click();document.querySelector("#iw-directory").value="/data/simulated";document.querySelector("#iw-browse").click()');
  await wait('document.querySelector("#iw-directories .iw-directory-folder")?.title==="/data/simulated/manual-directory"');
- await evaluate('document.querySelector("#iw-directories .iw-directory-folder").click()');
- await wait('document.querySelector("#iw-directories .iw-directory-head span").title==="/data/simulated/manual-directory"');
+ await evaluate('document.querySelectorAll("#iw-directories .iw-directory-folder")[1].click()');
+ await wait('document.querySelector("#iw-directories .iw-directory-head span").title==='+JSON.stringify(folders[1].path));
  await evaluate('document.querySelector("#iw-directories .iw-use-directory").click()');
  await wait('!document.querySelector("#image-workspace-dialog").open&&document.querySelector("#fl-artifact").value==="directory-fixture"');
  assert.ok(directoryImport,'the browser recovered the directory task after a dropped submission response');

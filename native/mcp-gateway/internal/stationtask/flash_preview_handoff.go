@@ -66,7 +66,7 @@ func stagePreparedLoader(ctx context.Context, tx *sql.Tx, req flashPreviewReques
 	}
 	var usb flashUSBSelector
 	if json.Unmarshal([]byte(req.Selector), &usb) != nil ||
-		final.Endpoint != d.Endpoint && usb.USBSerial != nil && *usb.USBSerial != d.Serial {
+		final.Endpoint != d.Endpoint && usb.USBSerial != nil && !strings.EqualFold(*usb.USBSerial, d.Serial) {
 		return d, flashPreviewStale
 	}
 	probe := flashProbeRequest{Actor: req.Actor, ClientID: client, Serial: d.Serial, TargetID: d.TargetID,

@@ -90,6 +90,55 @@ func TestFlashExecutorRejectsBadStreams(t *testing.T) {
 	}
 }
 
+func TestLoaderIdentityDiagnostic(t *testing.T) {
+	const relocated = `relocated RAM loader reports another board: "PRIVATE-SERIAL"`
+	for _, tc := range []struct {
+		op, code, message string
+		classified        bool
+	}{
+		{"prepare", "flash-operation-failed", relocated, true},
+		{"prepare", "flash-operation-failed", `relocated RAM loader reports another board: ""`, true},
+		{"prepare", "target-changed", "target identity check failed for eeprom-serial", true},
+		{"prepare", "layout-unavailable", "target identity unavailable for eeprom-serial", true},
+		{"execute", "flash-operation-failed", relocated, false},
+		{"prepare", "protocol-failed", relocated, false},
+		{"prepare", "flash-operation-failed", "USB error: " + relocated, false},
+		{"prepare", "flash-operation-failed", relocated + " trailing-data", false},
+		{"prepare", "target-changed", "target identity check failed for version-IC", false},
+		{"prepare", "layout-unavailable", "target layout unavailable", false},
+	} {
+		raw := fmt.Sprintf(`{"event":"error","code":"%s","message":%q}`, tc.code, tc.message)
+		_, err := readEvents(strings.NewReader(raw), tc.op, nil)
+		var f *Failure
+		want := "flashing executor reported failure"
+		if tc.classified {
+			want = "临时加载器未能确认原板号。请核对板卡和刷机线，重新进入下载模式后再检测。"
+		}
+		if !errors.As(err, &f) || f.Code != tc.code || len(f.DiagnosticID) != 12 ||
+			f.Message != want+"（诊断 "+f.DiagnosticID+"）" || f.Outcome != nil {
+			t.Errorf("%s/%s classified=%v: %v", tc.op, tc.code, tc.classified, err)
+		}
+	}
+}
+
+func TestReadbackFailureDiagnostic(t *testing.T) {
+	for _, tc := range []struct{ op, code, message string }{
+		{"execute", "verify-failed", "回读校验未通过。请先核对原任务和目标介质，避免直接启动或重复刷写。"},
+		{"media-execute", "verify-failed", "制卡回读校验未通过。请勿使用此介质启动或量产。"},
+		{"execute", "protocol-failed", "flashing executor reported failure"},
+		{"prepare-image", "verify-failed", "flashing executor reported failure"},
+	} {
+		raw := fmt.Sprintf(`{"event":"error","code":"%s","message":"readback digest mismatch /private-detail","result":{"write_result":"unknown","verify_result":"unavailable"}}`, tc.code)
+		_, err := readEvents(strings.NewReader(raw), tc.op, nil)
+		var f *Failure
+		if !errors.As(err, &f) || f.Code != tc.code || len(f.DiagnosticID) != 12 ||
+			f.Message != tc.message+"（诊断 "+f.DiagnosticID+"）" ||
+			f.Outcome["verify_result"] != "unavailable" || f.Outcome["write_result"] != "unknown" {
+			t.Errorf("%s %s: unexpected diagnostic or altered outcome: %v", tc.op, tc.code, err)
+		}
+	}
+}
+
 func TestStreamBufferDiagnostic(t *testing.T) {
 	for _, op := range []string{"stream-flash", "prepare-image", "execute"} {
 		var f Failure
@@ -97,6 +146,29 @@ func TestStreamBufferDiagnostic(t *testing.T) {
 		f.diagnostic(op, "reading Fastboot download buffer: /private-detail")
 		if (f.Code == "stream-buffer-unverified") != (op == "stream-flash") || strings.Contains(f.Message, "private-detail") || len(f.DiagnosticID) != 12 {
 			t.Fatalf("unexpected %s diagnostic: %+v", op, f)
+		}
+	}
+}
+
+func TestMissingStreamLayoutDiagnostic(t *testing.T) {
+	const missing = "package has no partition_universal.json"
+	for _, tc := range []struct {
+		op, code, message, want string
+	}{
+		{"stream-flash", "image-invalid", missing, "stream-layout-missing"},
+		{"stream-flash", "image-invalid", "fast flashing stopped; the system disk may be partially written: " + missing, "stream-layout-missing"},
+		{"stream-flash", "image-invalid", "fast flashing stopped; a selected medium may be partially written: " + missing, "stream-layout-missing"},
+		{"stream-flash", "image-invalid", "unrecognized: " + missing, "image-invalid"},
+		{"stream-flash", "image-invalid", "fast flashing stopped; the system disk may be partially written: package stores /private-detail before partition_universal.json; fast mode needs the partition table first, use the normal flashing path", "stream-layout-order"},
+		{"prepare-image", "image-invalid", missing, "image-invalid"},
+		{"stream-flash", "protocol-failed", missing, "protocol-failed"},
+		{"stream-flash", "image-invalid", missing + " /private-detail", "image-invalid"},
+		{"stream-flash", "image-invalid", "package has no other file", "image-invalid"},
+	} {
+		f := Failure{Code: tc.code}
+		f.diagnostic(tc.op, tc.message)
+		if f.Code != tc.want || strings.Contains(f.Message, "private-detail") || len(f.DiagnosticID) != 12 || len(f.Outcome) != 0 {
+			t.Fatalf("unexpected diagnostic for %v: %+v", tc, f)
 		}
 	}
 }

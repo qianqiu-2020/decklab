@@ -145,7 +145,7 @@ let station, chrome, ws;
   const share = await (await fetch(address + '/api/settings', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'export',include_secrets:false})})).json();
   assert.deepEqual(share.configuration.environment.SSH_PASSWORD,{$redacted:true});
   await click('#settings-tab-transfer');
-  const importPack = async pack => {
+  const importPack = async (pack, expected = '已载入配置，尚未保存') => {
     await evaluate(`(() => {
       const file = new File([JSON.stringify(${JSON.stringify(pack)})], 'preferences.json', {type:'application/json'});
       const transfer = new DataTransfer();
@@ -154,7 +154,7 @@ let station, chrome, ws;
       input.files = transfer.files;
       input.dispatchEvent(new Event('change'));
     })()`);
-    await wait('document.querySelector(".settings-dialog .settings-status").textContent.includes("已载入配置，尚未保存")');
+    await wait(`document.querySelector(".settings-dialog .settings-status").textContent.includes(${JSON.stringify(expected)})`);
   };
   await importPack({format:'decklab-settings',version:1,configuration:{version:1,environment:{BAUD:'19200',IMAGE_RAPIDGZIP:'1',TRANSFER_MAX_TOTAL_BYTES:'9007199254740993'}},browser:{language:'zh-CN',deviceOrder:{version:1,ids:['board:fixture-a','board:fixture-b']}},preferences:{version:1,boards:{'FIXTURE-A':{label:'fixture-imported'}},ports:{'fixture-port':{label:'fixture-imported-left'}}}});
   assert.equal(readSaved().environment.BAUD,'9600','import must not save automatically');
@@ -173,7 +173,9 @@ let station, chrome, ws;
   assert.equal(savedSizes.TRANSFER_MAX_TOTAL_BYTES, '9007199254740993');
   assert.equal(await sizeValue(sizeInput), '1.5 GiB');
   await click('#settings-tab-devices');
+  await enter('[data-board-label="FIXTURE-A"]', 'Modbus 继电器 1');
   await evaluate('DeckLabI18n.setLocale("en")');
+  assert.equal(await sizeValue('[data-board-label="FIXTURE-A"]'), 'Modbus 继电器 1');
   assert.match(await evaluate('document.querySelector("[data-board-label=FIXTURE-A]").closest("label").textContent'), /Device name/);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   await enter('[data-board-label="FIXTURE-A"]', 'fixture-renamed');
@@ -267,6 +269,27 @@ let station, chrome, ws;
   }
   const savedConfig = await (await fetch(address+'/api/settings')).json();
   assert.notEqual(savedConfig.active_revision,savedConfig.revision);
+  const replyOnce = (path, status, response, action = '') => evaluate(`(() => {
+    const original = window.fetch;
+    window.fetch = async (...args) => {
+      if (!String(args[0]).endsWith(${JSON.stringify(path)}) ||
+          (args[1]?.method || 'GET') !== '${action ? "POST" : "GET"}') return original(...args);
+      window.fetch = original;
+      const request = JSON.parse(args[1]?.body || '{}');
+      if ((request.action || '') !== ${JSON.stringify(action)}) throw new Error('Unexpected settings action');
+      if (request.action === 'preview' && !request.configuration.documents.hardware) throw new Error('Expected hardware');
+      return Response.json(${JSON.stringify(response)}, {status:${status}});
+    };
+  })()`);
+  // An unavailable Mac Agent can block a service path change before the restart begins.
+  const statusText = 'document.querySelector(".settings-dialog .settings-status").textContent';
+  const idleError = '尚未确认设备助手和图形用例已空闲，请检查服务状态后重试';
+  await replyOnce('/api/settings', 423, {error:idleError, blocker:'active-api'}, 'activate');
+  await clickAction('重启并应用');
+  await wait(statusText + ' === ' + JSON.stringify(idleError));
+  await evaluate('DeckLabI18n.setLocale("en")');
+  assert.equal(await evaluate(statusText), 'Could not confirm that Device Assistant and graphical tests are idle. Check the services and try again.');
+  await evaluate('DeckLabI18n.setLocale("zh-CN")');
   await clickAction('重启并应用');
   let applied;
   for (let n=0; n<100; n++) {
@@ -297,6 +320,41 @@ let station, chrome, ws;
   await click('.settings-header button');
   await wait('!document.querySelector(".settings-dialog")');
   assert.equal((await (await fetch(address + '/api/settings')).json()).configuration.environment.BAUD, '19200');
+  // Simulate a missing driver and a bad .app path without installing or loading any driver.
+  const missingDriver = '插件程序缺失或不可用，可尝试重新安装原版本。';
+  const badPath = '外置板控驱动清单的 argv[0] 指向目录，请填写可执行文件的绝对路径。macOS 应用请选择 Contents/MacOS 中的程序。';
+  const failure = {state:'failed', manifest:'', error:missingDriver};
+  await replyOnce('/api/plugins/board-control', 200, {available:true, plugins:[
+    {...failure, id:'esphome-board-driver', label:'ESPHome 串口板控', built_in:true},
+    {...failure, id:'modbus-driver', label:'Modbus 继电器'}
+  ]});
+  await click('#b-settings');
+  await wait('!!document.querySelector(".settings-dialog[open]")');
+  await click('#settings-tab-plugins');
+  await wait('!!document.querySelector(".board-plugin details summary")');
+  await click('.board-plugin details summary');
+  const alerts = '[...document.querySelectorAll(".board-plugin [role=alert]")].filter(n=>n.offsetWidth).map(n=>n.textContent)';
+  assert.deepEqual(await evaluate(alerts), [missingDriver, missingDriver]);
+  await evaluate('DeckLabI18n.setLocale("en")');
+  await wait('document.querySelector("#settings-tab-plugins").textContent === "Plugin market"');
+  const hint = 'The plugin executable is missing or unavailable. Try reinstalling the same version.';
+  const pluginNames = '[...document.querySelectorAll(".board-plugin h4")].map(n=>n.textContent)';
+  assert.deepEqual(await evaluate(alerts), [hint, hint]);
+  assert.deepEqual(await evaluate(pluginNames), ['ESPHome serial board control', 'Modbus relay']);
+  await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  assert.deepEqual(await evaluate(pluginNames), ['ESPHome 串口板控', 'Modbus 继电器']);
+  assert.deepEqual(await evaluate(alerts), [missingDriver, missingDriver]);
+  await evaluate('DeckLabI18n.setLocale("en")');
+  await click('#settings-tab-transfer');
+  await replyOnce('/api/settings', 400, {error:badPath}, 'preview');
+  const control = {provider:'external', manifest:'/example/驱动 清单.json', controller:'fixture', slot:2, actions:['reset']};
+  await importPack({format:'decklab-settings',version:1,configuration:{version:1,documents:{hardware:{boards:{fixture:{control}}}}}}, 'Contents/MacOS');
+  assert.match(await evaluate(statusText), /^In the external board control driver manifest, argv\[0\] points to a folder\..*inside Contents\/MacOS\.$/);
+  await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  await wait('document.querySelector("#settings-tab-plugins").textContent === "插件市场"');
+  assert.equal(await evaluate(statusText), badPath);
+  await click('.settings-header button');
+  await wait('!document.querySelector(".settings-dialog")');
   // Only the managed Mac keeps its own service paths when importing a draft.
   for (const host of ['mac-managed', 'mac-foreground', 'linux', 'windows']) {
     const managed = host === 'mac-managed', mac = host.startsWith('mac-');

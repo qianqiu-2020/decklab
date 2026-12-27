@@ -25,6 +25,19 @@ confirms the loader accepted the boot command. Use the board console to check
 that userspace started and verify the root backing mount. Rebooting from RAM
 uses the board's normal boot settings.
 
+If the browser loses the response, reopen RAM boot in the same tab.
+With the same board still attached, DeckLab looks up the original request
+and shows its unseen result once. It can also recognize the loader observed
+by that task after BootROM reconnects. A matching port alone is insufficient.
+If the device has left download mode, open the original task in history.
+MCP clients can query `get_task` with the original `request_id`.
+
+The task distinguishes device identification, image preparation, file
+transfer and verification, and boot command handoff. If the command was
+not acknowledged, check the board before starting another operation.
+`write_result=not-started` describes disk writes only. It does not tell
+you whether RAM boot was attempted.
+
 When you choose a controller archive in **内存启动**, DeckLab records its
 SHA-256 and reads the original file in place. Keep the file unchanged at
 that path. RAM boot skips the ordinary flash workspace. It still needs

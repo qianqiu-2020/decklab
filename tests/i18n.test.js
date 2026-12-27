@@ -91,8 +91,46 @@ assert.equal(h.labelText.nodeValue, '设备');
 assert.equal(h.diffText.nodeValue, '启动 timeout');
 assert.equal(fixture('en', 'zh-CN').api.locale, 'en');
 const english = fixture('en').api;
+for (const [reason, translated] of [
+  ['引用的文件不在工作区，请先添加文件', 'Add the referenced file to the workspace first.'],
+  ['需要 download 和已上传的文件编号', 'Use download followed by an uploaded file ID.'],
+  ['需要前序命令、USB 产品编号、启动阶段和超时', 'Put wait-usb after a command and specify a USB product ID, boot stage and timeout.'],
+  ['需要有效的启动阶段（bootrom、spl 或 uboot）和 1–60 秒超时', 'Use bootrom, spl or uboot and a timeout of 1–60 seconds.'],
+  ['不是可记录的 Fastboot 命令，请勿填写凭据或主机文件路径', 'Enter a Fastboot command that can be logged. Leave out credentials and host file paths.'],
+]) {
+  assert.equal(english.translate('第 12 行' + reason), 'Line 12: ' + translated);
+}
+assert.equal(english.translate('Fastboot 命令序列需要 1–100 步'), 'A Fastboot sequence needs 1–100 steps.');
+assert.equal(english.translate('请选择大于 0 且不超过 1 GiB 的文件'), 'Choose a non-empty file up to 1 GiB.');
+assert.equal(english.translate('请重新选取文件 ' + 'b'.repeat(24)), 'Select the file again: ' + 'b'.repeat(24));
+assert.equal(english.translate('临时加载器未能确认原板号。请核对板卡和刷机线，重新进入下载模式后再检测。（诊断 aabbcc123456）'),
+  'The temporary loader could not verify the original board serial number. Check the board and USB cable, then re-enter download mode and detect the device again. (Diagnostic aabbcc123456)');
+assert.equal(english.translate('未在原 USB 接口确认 K1 临时加载器。请核对接口并重新进入下载模式。'),
+  'The K1 temporary loader was not confirmed on the original USB port. Check the port and re-enter download mode.');
 assert.equal(english.translate('制卡写入可能不完整。请勿使用该介质，先在刷机记录中核对原任务。（诊断 aabbcc123456）'),
   'The write may be incomplete. Do not use this media. Check the original task in Flash history. (Diagnostic aabbcc123456)');
+assert.equal(english.translate('不可用'), 'Unavailable');
+assert.equal(english.translate('任务 ID'), 'Task ID');
+assert.equal(english.translate('原计划介质'), 'Planned media');
+assert.equal(english.translate('预览已取消。'), 'Preview cancelled.');
+assert.equal(english.translate('任务已取消。最后进度为回读校验，请先核对写入和校验结果。'),
+  'Task cancelled during readback. Check the write and verification results before continuing.');
+assert.equal(english.translate('回读校验未通过。请先核对原任务和目标介质，避免直接启动或重复刷写。（诊断 0ab1ced2fa33）'),
+  'Readback verification failed. Check the original task and target storage before booting or flashing again. (Diagnostic 0ab1ced2fa33)');
+assert.equal(english.translate('未能生成内存启动文件，请检查镜像、板型和可用空间'),
+  'Could not prepare the RAM boot files. Check the image, board model and free space.');
+assert.equal(english.translate('内存启动文件传输或校验未完成。请检查 USB 连接和原任务的协议日志。（诊断 012345abcdef）'),
+  'RAM boot file transfer or verification did not finish. Check the USB connection and the protocol log of the original task. (Diagnostic 012345abcdef)');
+assert.equal(english.translate('启动命令未获确认。请先通过串口或板上屏幕核对启动状态。（诊断 fedcba543210）'),
+  'Boot command not acknowledged. First check the boot status on the serial console or the board display. (Diagnostic fedcba543210)');
+assert.equal(english.translate('未能获取与此镜像匹配的整包摘要。请核对镜像链接和镜像源提供的校验文件。（诊断 012345abcdef）: archive-checksum-unavailable'),
+  'No matching archive checksum was available. Check the image URL and the checksum supplied by the mirror. (Diagnostic 012345abcdef): archive-checksum-unavailable');
+assert.equal(english.translate('整包摘要不匹配。请先核对镜像版本和原任务的写入结果，勿直接启动目标介质。（诊断 012345abcdef）: archive-checksum-mismatch'),
+  'The archive checksum did not match. Check the image version and the original write result before booting from the target. (Diagnostic 012345abcdef): archive-checksum-mismatch');
+assert.equal(english.translate('极速刷机未找到系统分区表。请核对包的顶层是否有 partition_universal.json。（诊断 012345abcdef）: stream-layout-missing'),
+  'Fast flashing could not find the system partition table. Check for partition_universal.json at the root of the archive. (Diagnostic 012345abcdef): stream-layout-missing');
+assert.equal(english.translate('分区表之前的文件过大。极速刷机需要先读取 partition_universal.json。'),
+  'Files before the partition table are too large. Fast flashing needs to read partition_universal.json first.');
 assert.equal(english.translate('制卡回读校验未通过。请勿使用此介质启动或量产。'),
   'Readback failed. Do not boot or install from this media.');
 assert.equal(english.translate('补打通用托盘 · 1 件'), 'Print a universal tray · 1 part');
@@ -100,6 +138,8 @@ assert.match(english.translate('仅供静置试装。左前弹扣只锁抽屉，
 assert.match(english.translate('K1 样板未装散热器。模型中短铜柱约 6 mm，长铜柱约 13 mm。尺寸未经实测，请以实物为准。'),
   /no heatsink.*6 mm below and 13 mm above.*have not been measured/);
 assert.equal(english.translate('当前目标'), 'Current target');
+assert.equal(english.translate('请选择要覆盖的磁盘'), 'Disk to overwrite');
+assert.equal(english.translate('请选择要覆盖的磁盘。'), 'Select the drive to overwrite.');
 assert.equal(english.translate('输入前截图 1'), 'Pre-input screenshot 1');
 assert.equal(english.translate('第 8 次输入前'), 'Before input 8');
 assert.equal(english.translate('第 9 次输入'), 'Input 9');

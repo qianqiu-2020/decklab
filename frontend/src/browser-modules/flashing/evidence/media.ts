@@ -94,11 +94,26 @@ export function isCardTask(task: FlashTaskReceipt) {
 
 // A target key can survive a disconnect. Require the original attachment
 // and request even when reopening the dialog through automatic USB discovery.
-export function cardOrigin(task: FlashTaskReceipt, board: FlashBoard, request?: string) {
+function matchesFlashRequest(task: FlashTaskReceipt, board: FlashBoard, request?: string) {
   const f = task.flash, ids = [task.request_id, f?.request_id].filter(Boolean);
   return !!request && !!ids.length && ids.every(id => id === request)
     && !!board.serial && !!board.target_id && !!board.target_generation
-    && f?.request_serial === board.serial && f.target_id === board.target_id && f.target_generation === board.target_generation;
+    && f?.request_serial === board.serial && f.target_id === board.target_id;
+}
+
+export function matchesFlashOrigin(task: FlashTaskReceipt, board: FlashBoard, request?: string) {
+  return matchesFlashRequest(task, board, request) && task.flash?.target_generation === board.target_generation;
+}
+
+// BootROM may detach during this request. Only a loader observed by this
+// very task can account for the second generation. Never infer it by port.
+export function matchesRamBootOrigin(task: FlashTaskReceipt, board: FlashBoard, request: string) {
+  const f = task.flash;
+  if (task.kind !== 'ram-boot' || f?.operation !== 'ram-boot' || !matchesFlashRequest(task, board, request)) return false;
+  if (board.target_generation === f.target_generation) return true;
+  return board.mode === 'loader' && f.bootrom_ram_boot === true && f.ram_loader_issued === true
+    && f.prepared_loader_observed === true && /^[0-9a-f]{24}$/.test(f.target_generation || '')
+    && /^[0-9a-f]{24}$/.test(f.prepared_target_generation || '') && board.target_generation === f.prepared_target_generation;
 }
 
 // Never adopt another operation in place of the original write. For queued

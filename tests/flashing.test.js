@@ -84,6 +84,7 @@ function harness(storage, controls = {}, now = Date.now) {
     setItem:(key,value) => storage.set(key,value), removeItem:key => storage.delete(key)};
   sandbox.window = sandbox;
   sandbox.confirm = controls.confirm || (() => true);
+  sandbox.DeckLabI18n = controls.i18n;
   loadPreact(sandbox);
   flashScript.runInNewContext(sandbox);
   const api = sandbox.module.exports.flashing.create({byId: get, formatBytes: value => value + ' B', ...controls,
@@ -486,6 +487,36 @@ test('a lost readback skip response follows the accepted change on the same task
   assert.equal(h.requests.some(r => r.url === '/api/flash-selection' || r.url === '/api/task-cancel'),false);
 });
 
+test('late cancel and skip acknowledgements cannot reopen a task after the final USB poll', async () => {
+  for (const skip of [false,true]) {
+    const storage = new Map(), h = harness(storage), target = {...scopedUSB};
+    const running = {id:'usb-write',kind:'flash',state:'running',request_id:'request',
+      flash_targets:[{target_id:target.target_id,generation:target.target_generation}],
+      progress:{phase:skip ? 'verifying-system' : 'checking-image'},
+      flash:{attempt_id:'usb-write',request_serial:target.serial,can_skip_verification:skip}};
+    h.api.open(target,running); await drain();
+    const action = h.get(skip ? 'fl-skip-verify' : 'fl-cancel');
+    const path = skip ? '/api/flash-selection' : '/api/task-cancel';
+    action.click(); action.click();
+    const delayed = h.take(path);
+    assert.equal(delayed.payload.id,running.id);
+    assert.equal(h.paths.filter(url => url === path).length,1);
+    const poll = [...h.timers.values()][0]; h.timers.clear(); poll(); await drain();
+    const ack = {...running,cancel_requested:!skip,flash:{...running.flash,verify_skip_requested:skip}};
+    h.take('/api/task?id=usb-write').resolve({task:{...ack,state:skip ? 'completed' : 'cancelled',
+      flash:{...ack.flash,recovery_required:!skip,cleanup_confirmed:skip},
+      result:skip ? {write_result:'completed',verify_result:'skipped'} : {write_result:'not-started'}}});
+    await drain();
+    const label = skip ? /已完成/ : /已取消/;
+    assert.match(h.get('fl-task-id').textContent,label);
+    delayed.resolve({task:ack}); await drain();
+    assert.match(h.get('fl-task-id').textContent,label);
+    assert.equal(h.get('fl-recovery-field').hidden,skip);
+    assert.equal(storage.has('decklab-flash-task:' + target.target_id),!skip);
+    assert.ok(!h.paths.includes('/api/flash-recovery') && !h.paths.includes('/api/task-start'));
+  }
+});
+
 test('an older poll for the same task cannot undo acknowledged skip verification', async () => {
   const h = harness(), target = {target_id:'skip-usb',target_generation:'original-loader'};
   const verifying = {id:'skip-task',kind:'flash',state:'running',progress:{phase:'verifying-system',done:10,total:32},
@@ -799,6 +830,27 @@ test('lost card acknowledgment only recovers the matching write, never resubmits
   assert.equal(h.requests.some(r=>['/api/task-start','/api/flash-plan'].includes(r.url)),false);
 });
 
+test('failed readback identifies the intended card without claiming completed media or offering to boot it',async () => {
+  for (const change of ['none','unbound','wrong-drive','wrong-plan','old-connection','result-conflict']) {
+    const {h,submit,task,plan}=await submitProductionCard();
+    task.state='failed';
+    task.error='制卡回读校验未通过。请勿使用此介质启动或量产。';
+    const success=task.result;
+    task.result={plan_id:plan.id,write_result:'completed',verify_result:'failed'};
+    if(change==='unbound') delete task.flash.plan;
+    if(change==='wrong-drive') task.flash.plan={...plan,target_storage:'usb:2'};
+    if(change==='wrong-plan') task.result.plan_id='other';
+    if(change==='old-connection') task.flash.target_generation='previous';
+    if(change==='result-conflict') task.result.media_result=success.media_result;
+    submit.resolve({task});await drain();
+    const shown=h.get('fl-results').textContent;
+    if(change==='none') assert.match(shown,/原计划介质.*U 盘 1.*9Ab1.*usb:1.*bbbbbbbb/);
+    else assert.doesNotMatch(shown,/原计划介质|usb:1/);
+    assert.doesNotMatch(shown,/启动提示|已回读校验|校验通过|制作量产卡/);
+    assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
+  }
+});
+
 test('card receipts keep write and verification counts separate and reject unexpected readback policies',async () => {
   for (const verify of ['none','if-supported','required']) {
     for (const fault of ['ok','short','wrong-verify','wrong-count','missing-count','legacy']) {
@@ -905,6 +957,8 @@ test('cancel during asynchronous extraction cancels only the preview task', asyn
   h.take('/api/flash-plan').resolve({task:{id:'cancel-preview',state:'running',progress:{phase:'expanding-image',done:1,total:32}}},202);await drain();
   h.get('fl-cancel').click();const cancel=h.take('/api/task-cancel');assert.equal(cancel.payload.id,'cancel-preview');cancel.resolve({ok:true});
   h.take('/api/task?id=cancel-preview').resolve({task:{id:'cancel-preview',state:'cancelled',error:'task cancelled'}});await drain();
+  assert.equal(h.get('fl-status').textContent, '预览已取消。');
+  assert.equal(h.get('fl-task-status').textContent, '预览已取消。');
   assert.equal(h.get('fl-start').disabled,true);assert.equal(h.get('fl-plan').disabled,false);
   assert.equal(storage.has('decklab-flash-task:' + board.serial), false);
   h.get('fl-cache').click();
@@ -1027,6 +1081,33 @@ test('page refresh recovers preview by saved request ID and restores its origina
   assert.equal(fresh.requests.some(r=>r.url==='/api/flash-plan'||r.url==='/api/task-start'),false);
 });
 
+test('recovered preview trims only redundant executor text and leaves the task untouched', async () => {
+  const hint = '请核对镜像与目标盘的容量和扇区大小。';
+  const generic = 'flashing executor reported failure';
+  const diagnostic = '（诊断 abcdef012345）';
+  for (const [error,expected] of [
+    [hint+' '+generic+diagnostic,hint+diagnostic],
+    [hint+' '+generic,hint],
+    [generic+diagnostic,generic+diagnostic],
+    [hint+' '+generic+': storage unavailable',hint+' '+generic+': storage unavailable']
+  ]) {
+    const h = harness();
+    h.api.open(board);
+    h.take('/api/flash-capabilities').resolve(capabilities);
+    await drain();
+    h.take('/api/tasks').resolve({tasks:[{id:'server-preview',kind:'flash-preview',state:'running',
+      flash:{preview_intent:{artifact_id:artifact.id,mode:'full'},preview_source:artifact}}]});
+    await drain();
+    const task = {id:'server-preview',kind:'flash-preview',state:'failed',error};
+    h.take('/api/task?id=server-preview').resolve({task});
+    await drain();
+    assert.equal(task.error,error);
+    for (const id of ['fl-status','fl-task-status']) assert.equal(h.get(id).textContent,expected);
+    assert.equal(h.get('fl-start').disabled,true);
+    assert.equal(h.requests.some(r => r.url==='/api/flash-plan' || r.url==='/api/task-start'),false);
+  }
+});
+
 test('server task history restores an active preview when browser storage is unavailable', async () => {
   const h=harness();h.api.open(board);h.take('/api/flash-capabilities').resolve(capabilities);await drain();
   h.take('/api/tasks').resolve({tasks:[{id:'server-preview',kind:'flash-preview',state:'running',
@@ -1047,6 +1128,52 @@ test('ordinary open ignores a legacy completed receipt and restores the current 
     progress:{phase:'writing', done:10, total:100}}]}); await drain();
   assert.match(h.get('fl-task-id').textContent, /current/);
   assert.doesNotMatch(h.get('fl-progress-text').textContent, /12884901888/);
+});
+
+test('a cancelled flash ends the progress display and keeps unconfirmed write results distinct from a skip', async () => {
+  for (const [phase, error, status] of [
+    ['verifying-system', 'task cancelled', /已取消.*回读校验.*核对.*写入/],
+    ['verifying-nor', 'task cancelled', /已取消.*回读校验.*核对.*写入/],
+    ['verifying', 'task cancelled', /已取消.*回读校验.*核对.*写入/],
+    ['writing', 'task cancelled', /^任务已取消$/],
+    ['verifying-system', 'cleanup unconfirmed', /cleanup unconfirmed/],
+  ]) {
+    const h = harness();
+    const task = {id:'cancelled-flash', kind:'flash', state:'cancelled', error, progress:{phase, done:0, total:1024},
+      flash:{write_result:'unknown-or-partial', verify_result:'not-completed', cleanup_confirmed:true}};
+    h.api.open(board, task); h.take('/api/flash-capabilities').resolve(capabilities); await drain();
+    assert.equal(h.get('fl-progress').hidden,true);
+    assert.doesNotMatch(h.get('fl-progress-text').textContent,/0%|正在/);
+    assert.match(h.get('fl-task-status').textContent,status);
+    assert.match(h.get('fl-results').textContent,/写入结果未知或可能部分完成/);
+    assert.doesNotMatch(h.get('fl-results').textContent,/用户跳过|已完成校验/);
+    assert.ok(!h.requests.some(r=>r.url==='/api/task-start' || r.url==='/api/task-cancel'));
+  }
+});
+
+test('a finished reset step reports the actual write receipt without implying another write is necessary', async () => {
+  const error = 'flashing executor reported failure（诊断 3317962e9872）';
+  const task = {id:'reset', kind:'flash', state:'failed', progress:{phase:'resetting', done:0, total:0}, error,
+    flash:{cleanup_confirmed:true, write_result:'completed', boot_result:'unknown'},
+    result:{written_bytes:1392764, write_result:'completed', boot_result:{status:'unknown'}}};
+  for (const [change, confirmed] of [
+    [{},true], [{result:undefined},true],
+    [{flash:{...task.flash, recovery_required:true}},false],
+    [{flash:{...task.flash, cleanup_confirmed:false}},false],
+    [{flash:{...task.flash, write_result:'unknown'}},false],
+    [{result:{...task.result, write_result:'partial'}},false],
+    [{result:{...task.result, boot_result:'reset-command-acknowledged'}},false],
+    [{state:'interrupted'},false], [{state:'cancelled'},false],
+  ]) {
+    const h = harness();
+    h.api.open(board, {...task,...change}); h.take('/api/flash-capabilities').resolve(capabilities); await drain();
+    assert.doesNotMatch(h.get('fl-progress-text').textContent,/正在复位/);
+    const message = h.get('fl-task-status').textContent;
+    assert.ok(message.includes('3317962e9872'));
+    if (confirmed) assert.match(message,/写入已完成.*未确认复位.*启动状态.*避免重复刷写/);
+    else assert.doesNotMatch(message,/写入已完成/);
+    assert.ok(!h.requests.some(r => r.url === '/api/task-start'));
+  }
 });
 
 test('an unseen write receipt opens once; reopening after completion starts in setup', async () => {
@@ -1073,6 +1200,113 @@ test('an unseen write receipt opens once; reopening after completion starts in s
   assert.match(h.get('fl-progress-text').textContent,/本次写入.*13157531648 B/);
   assert.doesNotMatch(h.get('fl-progress-text').textContent,/12884901888/);
   assert.ok(!h.requests.some(r => r.url === '/api/task-start'));
+});
+
+test('USB-only refresh shows the unseen write once after a lost response, without writing again', async () => {
+  const storage = new Map(), target = {...scopedUSB, supported:true}, key = 'decklab-flash-task:' + target.target_id;
+  async function reopen() {
+    const h = harness(storage);
+    h.api.open(null, null, 'usb', 'normal');
+    h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+    return h;
+  }
+  const h = await reopen(), caps = {...capabilities, ...target, board_serial:target.serial};
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-capabilities').resolve(caps); await drain();
+  h.get('fl-artifact').value = artifact.id; h.get('fl-artifact').emit('change');
+  h.get('fl-plan').click();
+  h.take('/api/flash-plan').resolve({plan:{id:'prepared',writes:[{storage:'disk-a',partition:'rootfs',size:32}]}});
+  await drain();
+  h.get('fl-start').click(); h.get('fl-start').click();
+  const sent = h.take('/api/task-start'), request = sent.payload.request_id;
+  sent.reject(new Error('lost response')); await drain();
+  assert.equal(h.paths.filter(path => path === '/api/task-start').length,1);
+  assert.equal(storage.get(key),'write/' + request);
+  const task = {id:'usb-write',kind:'flash',state:'completed',request_id:request,
+    flash_targets:[{target_id:target.target_id,generation:target.target_generation}],board_targets:[target.serial],
+    flash:{native_execute:'native-ready-flash-v1',plan_id:'prepared',request_id:request,request_serial:target.serial,
+      target_id:target.target_id,target_generation:target.target_generation,
+      written_bytes:32,write_result:'completed',verify_result:'not-requested'}};
+  const refreshed = await reopen();
+  refreshed.take('/api/task?request_id=' + request).resolve({task}); await drain();
+  assert.match(refreshed.get('fl-task-id').textContent,/usb-write/);
+  assert.match(refreshed.get('fl-progress-text').textContent,/本次写入.*32 B/);
+  assert.equal(storage.has(key),false);
+  const next = await reopen();
+  next.take('/api/tasks').resolve({tasks:[task]}); await drain();
+  next.take('/api/flash-capabilities').resolve(caps); await drain();
+  assert.equal(next.get('flash-dialog').dataset.stage,'setup');
+  assert.equal(next.get('fl-task-id').textContent,'');
+  assert.ok(![...refreshed.paths,...next.paths].some(path => ['/api/task-start','/api/flash-plan','/api/flash-target'].includes(path)));
+});
+
+test('a lost RAM boot reply restores the original result once on the same device or its recorded loader', async () => {
+  const original = '1'.repeat(24), loader = '2'.repeat(24);
+  for (const [chip, generation, state] of [['k1',loader,'failed'], ['k3',loader,'completed'], ['k3',original,'completed']]) {
+    const target = {...scopedUSB, chip, mode:'loader', supported:true, target_generation:generation};
+    const request = 'lost-ram', key = 'decklab-flash-task:' + target.target_id;
+    const storage = new Map([[key, 'write/' + request]]), h = harness(storage);
+    h.api.open(null, null, 'usb', 'ram');
+    h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+    const task = {id:'ram-original', kind:'ram-boot', state, request_id:request,
+      flash_targets:[{target_id:target.target_id,generation:original}], board_targets:[target.serial],
+      error:state === 'failed' ? '内存启动交接未确认' : '',
+      flash:{operation:'ram-boot', request_serial:target.serial, request_id:request, target_id:target.target_id,
+        target_generation:original, write_result:'not-started', cleanup_confirmed:true,
+        ...(generation === loader && {bootrom_ram_boot:true, ram_loader_issued:true,
+          prepared_loader_observed:true, prepared_target_generation:loader})},
+      result:{write_result:'not-started', ...(state === 'completed' && {handoff:'acknowledged'})}};
+    h.take('/api/task?request_id=' + request).resolve({task}); await drain();
+    assert.match(h.get('fl-task-id').textContent,/ram-original/);
+    if (state === 'completed') {
+      assert.match(h.get('fl-results').textContent,/启动命令.*串口/);
+      assert.doesNotMatch(h.get('fl-task-status').textContent,/新刷写/);
+    } else assert.match(h.get('fl-task-status').textContent,/交接未确认/);
+    assert.equal(storage.has(key),false);
+    assert.ok(!h.paths.some(path => ['/api/task-start','/api/flash-plan','/api/flash-target'].includes(path)));
+  }
+});
+
+test('a RAM receipt from another attachment or an unobserved loader is not adopted on USB rediscovery', async () => {
+  const original = '1'.repeat(24), loader = '2'.repeat(24);
+  const target = {...scopedUSB, chip:'k3', mode:'loader', supported:true, target_generation:loader};
+  for (const change of [{request_id:'other'}, {request_serial:'OTHER'}, {target_id:'other'}, {operation:'stream'},
+      {prepared_loader_observed:false}, {ram_loader_issued:false}, {bootrom_ram_boot:false},
+      {prepared_target_generation:'3'.repeat(24)}, {target_generation:undefined}]) {
+    const h = harness(new Map([['decklab-flash-task:' + target.target_id, 'write/ram-lost']]));
+    h.api.open(null, null, 'usb', 'ram');
+    h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+    const task = {id:'ram-previous', kind:'ram-boot', state:'completed', request_id:'ram-lost',
+      flash:{operation:'ram-boot', request_serial:target.serial, request_id:'ram-lost',
+        target_id:target.target_id, target_generation:original, prepared_target_generation:loader,
+        bootrom_ram_boot:true, ram_loader_issued:true, prepared_loader_observed:true, ...change},
+      result:{write_result:'not-started',handoff:'acknowledged'}};
+    h.take('/api/task?request_id=ram-lost').resolve({task}); await drain();
+    h.take('/api/tasks').resolve({tasks:[task]}); await drain();
+    assert.equal(h.get('fl-task-id').textContent,'');
+    assert.equal(h.get('fl-results').textContent,'');
+    assert.ok(!h.paths.includes('/api/task-start'));
+  }
+});
+
+test('USB-only recovery of a failed stream requires the original request, board and USB generation', async () => {
+  const target = {...scopedUSB, supported:true};
+  for (const change of [null, {request_id:'other'}, {request_serial:'OTHER'}, {target_id:'other'},
+      {target_generation:'previous'}, {target_generation:undefined}, {operation:'storage-inventory'},
+      {operation:'nor-workspace',native_execute:'native-ready-flash-v1',plan_id:''}]) {
+    const h = harness(new Map([['decklab-flash-task:' + target.target_id,'write/lost']]));
+    h.api.open(null, null, 'usb', 'normal');
+    h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+    const task = {id:'stream-attempt',kind:'flash',state:'failed',request_id:'lost',
+      flash:{operation:'stream',request_id:'lost',request_serial:target.serial,target_id:target.target_id,
+        target_generation:target.target_generation,write_result:'partial-or-unknown',...change}};
+    h.take('/api/task?request_id=lost').resolve({task}); await drain();
+    if (change) {
+      h.take('/api/tasks').resolve({tasks:[task]}); await drain();
+      assert.equal(h.get('fl-task-id').textContent,'');
+    } else assert.match(h.get('fl-task-id').textContent,/stream-attempt/);
+    assert.ok(!h.paths.includes('/api/flash-stream') && !h.paths.includes('/api/task-start'));
+  }
 });
 
 test('refresh finds an original flash request even when it is no longer on the first history page', async () => {
@@ -2515,6 +2749,36 @@ test('an invalidated automatic USB refresh cannot probe an old target after regi
   assert.equal(h.take('/api/flash-target').payload.target_generation, 'fresh-1');
 });
 
+test('USB picker shows the inspected serial on the selected connection without repeating the port', async () => {
+  const h = harness();
+  const item = {target_id:'selected', target_generation:'first', label:'USB 1.4', mode:'unknown', usb:{port_path:[1, 4]}};
+  const pickerLabel = () => h.get('fl-device').children.find(opt => opt.value === item.target_id).textContent;
+  h.api.discover();
+  h.take('/api/flash-discover').resolve({targets:[item]}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const probe = h.take('/api/flash-target');
+  assert.match(pickerLabel(), /序列号待识别/);
+  probe.resolve({target:{...item, mode:'bootrom', chip:'k3', label:'Bench A', serial:'test-k3-001'}, capabilities});
+  await drain();
+  assert.match(h.get('fl-board').textContent, /SN test-k3-001/);
+  assert.match(pickerLabel(), /^USB 端口 1\.4 · K3 · SN test-k3-001/);
+  assert.doesNotMatch(pickerLabel(), /待识别|USB 1\.4/);
+  h.api.refreshUSB();
+  h.take('/api/flash-discover').resolve({targets:[{...item, chip:'k3', mode:'bootrom', usb_link_speed:4}]}); await drain();
+  assert.match(pickerLabel(), /SN test-k3-001.*5 Gb\/s/);
+  h.api.refreshUSB();
+  h.take('/api/flash-discover').resolve({targets:[{...item, target_generation:'second'}]}); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const next = h.take('/api/flash-target');
+  assert.equal(next.payload.target_generation, 'second');
+  assert.doesNotMatch(pickerLabel(), /test-k3-001|USB 1\.4/);
+  assert.match(pickerLabel(), /序列号待识别/);
+  next.resolve({target:{...item, target_generation:'second', label:'New board', serial:'test-k3-002'}, capabilities});
+  await drain();
+  assert.match(pickerLabel(), /SN test-k3-002/);
+  assert.doesNotMatch(pickerLabel(), /test-k3-001/);
+  assert.equal(h.requests.length, 0);
+});
 test('hotplug follows the selected USB connection without switching boards or disturbing choices', async () => {
   const h = harness(), one = {target_id:'one', target_generation:'one-1'}, two = {target_id:'two', target_generation:'two-1'};
   h.api.discover(); h.take('/api/flash-discover').resolve({targets:[]}); await drain();
@@ -3383,6 +3647,98 @@ test('refresh resumes the same backend image download without submitting another
   assert.equal(refreshed.get('fl-artifact').value,'restored-image');
   assert.equal(storage.has(downloadReference),false);
   assert.equal(JSON.parse(storage.get('decklab-flash-image')).id,'restored-image');
+});
+
+test('a transient lookup failure on refresh retains the download and cancels only its confirmed task', async () => {
+  const key = 'decklab-image-download:SN-1', id = 'pending-download';
+  const storage = new Map([[key,id]]), h = harness(storage); await open(h);
+  h.take('/api/task?id=' + id).resolve({error:'temporarily unavailable'},503); await drain();
+  assert.equal(storage.get(key),id);
+  assert.equal(h.get('fl-download-cancel').hidden,true);
+  const retry = [...h.timers.values()].pop(); retry();
+  h.take('/api/task?id=' + id).resolve({task:{id,kind:'image-download',state:'running'}}); await drain();
+  assert.equal(h.get('fl-download-cancel').hidden,false);
+  h.get('fl-download-cancel').click();
+  const cancel = h.take('/api/task-cancel');
+  assert.equal(cancel.payload.id,id);
+  cancel.reject(new Error('response lost')); await drain();
+  h.take('/api/task?id=' + id).resolve({task:{id,kind:'image-download',state:'cancelled'}}); await drain();
+  assert.equal(storage.has(key),false);
+  assert.equal(h.get('fl-download-cancel').hidden,true);
+  assert.equal(h.paths.includes('/api/image-download'),false);
+  assert.equal(h.paths.filter(path => path === '/api/task-cancel').length,1);
+});
+
+test('download lookup stops on denied or missing receipts and cannot adopt a stale response', async () => {
+  const key = 'decklab-image-download:SN-1', id = 'prior-download';
+  for (const code of [401, 403, 404]) {
+    const storage = new Map([[key,id]]), h = harness(storage); await open(h);
+    const n = h.timers.size;
+    h.take('/api/task?id=' + id).resolve({error:'unavailable'},code); await drain();
+    assert.equal(storage.has(key),false);
+    assert.equal(h.timers.size,n);
+    assert.equal(h.get('fl-download-cancel').hidden,true);
+  }
+  const storage = new Map([[key,id]]), h = harness(storage); await open(h);
+  h.take('/api/task?id=' + id).reject(new Error('offline')); await drain();
+  const retry = [...h.timers.values()].pop(); retry();
+  const late = h.take('/api/task?id=' + id);
+  h.api.open({key:'board-2',serial:'SN-2'});
+  h.take('/api/flash-capabilities').resolve(capabilities); await drain();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  late.resolve({task:{id,kind:'image-download',state:'running'}}); await drain();
+  assert.equal(h.get('fl-download-cancel').hidden,true);
+  assert.equal(storage.get(key),id);
+  assert.equal(h.paths.filter(path => path === '/api/task').length,2);
+  assert.equal(h.paths.includes('/api/image-download'),false);
+});
+
+test('a running download releases the controls if the original task is no longer accessible', async () => {
+  const key = 'decklab-image-download:SN-1', id = 'hidden-download';
+  const storage = new Map([[key,id]]), h = harness(storage); await open(h);
+  h.take('/api/task?id=' + id).resolve({task:{id,kind:'image-download',state:'running'}}); await drain();
+  assert.equal(h.get('fl-download-cancel').hidden,false);
+  const n = h.timers.size;
+  h.take('/api/task?id=' + id).resolve({error:'unavailable'},403); await drain();
+  assert.equal(storage.has(key),false);
+  assert.equal(h.timers.size,n);
+  assert.equal(h.get('fl-download-cancel').hidden,true);
+  assert.equal(h.get('fl-files').disabled,false);
+});
+
+test('a finished download recovered after a disconnect uses its sealed receipt without a second fetch', async () => {
+  const key = 'decklab-image-download:SN-1', id = 'finished-download';
+  const storage = new Map([[key,id]]), h = harness(storage); await open(h);
+  h.take('/api/task?id=' + id).reject(new Error('offline')); await drain();
+  const retry = [...h.timers.values()].pop(); retry();
+  const ready = {...artifact,id:'restored',state:'ready'};
+  h.take('/api/task?id=' + id).resolve({task:{id,kind:'image-download',state:'completed',result:{artifact:ready}}});
+  await drain();
+  assert.equal(h.get('fl-artifact').value,ready.id);
+  assert.equal(storage.has(key),false);
+  assert.equal(h.paths.filter(path => path === '/api/task').length,2);
+  assert.equal(h.paths.includes('/api/image-download'),false);
+});
+
+test('low controller space in a download or disk inventory is distinct from a full target partition', async () => {
+  const h = harness(); await open(h);
+  h.get('fl-url').value = 'https://images.example/bootfs.ext4'; h.get('fl-download').click();
+  const task = {id:'low-space',kind:'image-download',state:'running'};
+  h.take('/api/image-download').resolve({task}); await drain();
+  h.take('/api/task?id=low-space').resolve({task:{...task,state:'failed',error:'insufficient free space for artifact'}});
+  await drain();
+  assert.match(h.get('fl-status').textContent,/控制机.*暂存.*可用空间/);
+  const target = '介质或分区空间不足。请核对镜像的分区大小，或使用容量更大的卡。';
+  for (const [operation, error, hint] of [
+    ['storage-inventory', 'insufficient free space or cache quota', /控制机.*缓存.*额度/],
+    ['normal', target, /介质或分区空间不足/],
+  ]) {
+    const c = harness();
+    c.api.open(board, {id:'space',kind:'flash',state:'failed',error,flash:{operation,write_result:'not-started'}});
+    c.take('/api/flash-capabilities').resolve(capabilities); await drain();
+    assert.match(c.get('fl-task-status').textContent,hint);
+    assert.equal(c.paths.includes('/api/task-start'),false);
+  }
 });
 
 test('a confirmed failed import permits an explicit new download request', async () => {
@@ -4792,6 +5148,8 @@ test('stream integrity failures distinguish partial writes from rejected inputs 
     ['archive-checksum-mismatch','partial-or-unknown','not-started',true],
     ['checksum-mismatch','not-started',{status:'unknown-or-partial'},true],
     ['image-invalid','not-started','not-started',false],
+    ['stream-layout-missing','not-started','not-started',false],
+    ['stream-layout-missing','partial-or-unknown','not-started',true],
   ]) {
     const h = harness();
     h.api.open(scopedUSB,{id:'check',kind:'flash',state:'failed',error:'URL flash executor failed: '+code,
@@ -4923,8 +5281,10 @@ test('an uncertain RAM boot reads only the original request and validates the re
   assert.equal(h.requests.some(entry => entry.url.startsWith('/api/flash-events')),false);
   h.get('fl-recover').click(); const original = h.take('/api/task?request_id=');
   assert.equal(original.url, wrong.url);
-  original.resolve({task:{id:'original-boot',kind:'ram-boot',state:'running',request_id:start.payload.request_id}}); await drain();
+  original.resolve({task:{id:'original-boot',kind:'ram-boot',state:'running',cancel_requested:true,request_id:start.payload.request_id}}); await drain();
   assert.match(h.get('fl-task-id').textContent,/original-boot/);
+  assert.match(h.get('fl-task-status').textContent,/取消内存启动/);
+  assert.doesNotMatch(h.get('fl-task-status').textContent,/部分写入/);
   assert.equal(h.requests.some(entry => entry.url === '/api/task-start'),false);
 });
 
@@ -5973,6 +6333,40 @@ test('the next Fastboot sequence verifies a known or sole returned BootROM witho
   }
 });
 
+test('Fastboot editor localizes actions and prompts but preserves names and commands', async () => {
+  const prompts = [], i18n = {locale:'en', translate:text => '[' + text + ']'};
+  const h = harness(new Map(), {i18n, confirm:message => { prompts.push(message); return false; }});
+  const target = {...norTarget, mode:'loader',serial:'SN-K3',usb:{port_path:[3,4,3]}};
+  h.api.open(target);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target, capabilities:{...capabilities,custom_fastboot_sequence:true}}); await drain();
+  const editor = h.get('fl-fastboot-sequence'), picker = h.get('fl-sequence-picker');
+  const preset = {id:'read',revision:'r1',name:'设备 关闭',script:'# 设备\nfastboot stage 设备.bin',files:{'设备.bin':'payload'}};
+  editor.open = true; editor.emit('toggle');
+  h.take('/api/flash-target').resolve({presets:[preset]}); await drain();
+  picker.value = preset.id; picker.emit('change');
+  assert.equal(picker.getAttribute('data-i18n-ignore'), '');
+  assert.equal(picker.textContent, 'New设备 关闭');
+  assert.match(editor.textContent, /Name.*ReplaceRemove/);
+  const files = h.get('fl-sequence-files-input');
+  files.files = [{name:'设备.bin'}]; files.emit('change');
+  const alias = editor.children.find(el => el.className === 'log-note').children.at(-1);
+  assert.equal(alias.textContent, '设备.bin');
+  assert.equal(alias.getAttribute('data-i18n-ignore'), '');
+  const remove = () => editor.children.find(el => el.className === 'fl-sequence-footer').children[1].click();
+  remove();
+  assert.equal(prompts.pop(), '[删除命令序列 ]设备 关闭?');
+  h.get('fl-sequence-run').click();
+  assert.ok(prompts.pop().endsWith('\n' + preset.name + '\n\n' + preset.script));
+  i18n.locale = 'zh-CN'; i18n.translate = text => text;
+  picker.emit('change');
+  assert.equal(picker.textContent, '新建设备 关闭');
+  assert.match(editor.textContent, /名称.*替换移除/);
+  remove();
+  assert.equal(prompts.pop(), '删除命令序列 设备 关闭？');
+  assert.equal(h.requests.length, 0);
+});
+
 test('Fastboot uses the original task after the response times out on the selected USB', async () => {
   const h = harness(new Map(), {confirm:() => true});
   const target = {...norTarget, mode:'loader',serial:'SN-K3',usb:{port_path:[3,4,3]}};
@@ -6432,6 +6826,78 @@ for (const inventory of [k1Active, k1List, {...k1List, storages:k1List.storages.
   const label = inventory.inventory_scope === 'active' ? 'the active GPT' : count + (count === 1 ? ' physical disk' : ' physical disks');
   test('K1 reads ' + label + ' without an image or a change of write target', () => checkK1Disks(inventory));
 }
+
+test('K1 full preview reads the built-in loader disk list on demand and only continues on one verified disk', async () => {
+  const target = {...norTarget, serial:'SIM-K1', chip:'k1', mode:'bootrom', supported:true};
+  const loader = {...target, mode:'loader', target_generation:'fresh-k1-loader'};
+  const [disk] = k1ExactList.storages;
+  for (const scenario of ['single','multiple','uncertain','stale','lost','old','image','changed']) {
+    const h = harness();
+    const scope = {storage_inventory_scope:'physical', storage_inventory_preferred:true,
+      loader_sources:['builtin','image'], ...(scenario === 'old' ? {} : {k1_disk_write:true})};
+    const file = {...artifact, name:'Debian-K1.tar.gz'};
+    h.api.open({...target});
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    h.take('/api/flash-capabilities?target_id=').resolve({...k1BootInventory, ...target, ...scope, artifacts:[file]}); await drain();
+    h.get('fl-artifact').value = file.id; h.get('fl-artifact').emit('change'); await drain();
+    const source = h.get('fl-loader-source');
+    if (scenario === 'image') { source.value = 'image';source.emit('change'); }
+    assert.equal(source.value,scenario === 'image' ? 'image' : 'builtin');
+    assert.ok(!h.requests.some(r => r.url === '/api/task-start'));
+    const submit = h.get('fl-plan');
+    assert.equal(submit.disabled,false);
+    submit.click(); await drain();
+    if (scenario === 'old' || scenario === 'image') {
+      const {payload} = h.take('/api/flash-plan');
+      assert.equal(payload.loader_source,scenario === 'image' ? 'image' : 'builtin');
+      assert.equal(payload.target_storage,undefined);
+      assert.ok(!h.requests.some(r => r.url === '/api/task-start'));
+      continue;
+    }
+    const request = h.take('/api/task-start'), {payload} = request;
+    assert.equal(payload.kind,'nor-backup');
+    assert.equal(payload.inventory_only,true);
+    assert.equal(payload.read_system,true);
+    assert.equal(payload.target_generation,target.target_generation);
+    assert.equal(payload.artifact_id,undefined);
+    submit.click();
+    assert.equal(h.paths.filter(url=>url==='/api/task-start').length,1);
+    if (scenario === 'lost') {
+      request.reject(new Error('lost response')); await drain();
+      assert.ok(!h.requests.some(r => r.url === '/api/flash-plan'));
+      assert.match(h.get('fl-status').textContent,/请查询原读取任务/);
+      continue;
+    }
+    const inventory = {...k1ExactList, storages:scenario === 'multiple' ? k1ExactList.storages
+      : [scenario === 'uncertain' ? {...disk,capacity_verified:false} : disk]};
+    const receipt = {id:'k1-preview', state:'completed', kind:'flash', request_id:payload.request_id,
+      result:{target_generation:loader.target_generation}, flash:{operation:'storage-inventory',
+        storage_inventory_only:true, write_result:'not-started', storage_inventory:inventory}};
+    request.resolve({task:receipt}); await drain();
+    h.take('/api/flash-events').resolve({events:[]});
+    if (scenario === 'stale') {
+      h.take('/api/flash-discover').resolve({targets:[{...loader,serial:'ANOTHER'}]}); await drain();
+      assert.ok(!h.requests.some(r => r.url === '/api/flash-plan'));
+      continue;
+    }
+    h.take('/api/flash-discover').resolve({targets:[loader]}); await drain();
+    const caps = h.take('/api/flash-capabilities?target_id=');
+    caps.resolve({...capabilities, ...loader, ...scope, loader_sources:[], artifacts:[file], storage_inventory_supported:true,
+      k1_disk_write:scenario !== 'changed', storages:inventory.storages});
+    await drain();
+    if (scenario !== 'single') {
+      assert.ok(!h.requests.some(r => r.url === '/api/flash-plan'),scenario);
+      continue;
+    }
+    const preview = h.take('/api/flash-plan').payload;
+    assert.equal(preview.target_storage,disk.id);
+    assert.equal(preview.artifact_id,file.id);
+    assert.equal(preview.target_generation,loader.target_generation);
+    assert.equal(preview.loader_source,undefined);
+    assert.equal(preview.verify,'none');
+    assert.ok(!h.requests.some(r=>r.url==='/api/task-start'));
+  }
+});
 
 test('K1 disk-aware loader requires a choice from both detected disks for local and URL images', () => checkK1Disks(k1ExactList, true));
 

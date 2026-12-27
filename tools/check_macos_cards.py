@@ -58,10 +58,30 @@ def _archive(chip, system):
     return content.getvalue()
 
 
-def check_card(api, directory, binding, content, finish, *, chip, slot, mode, readback, corrupt):
+def check_card(api, directory, binding, content, finish, *, chip, slot, mode, readback, corrupt, direct=False):
     disk = dict(binding, kind='nor-backup', request_id='407662c3b25ceb506714e3be', inventory_only=True,
                 read_system=True, removable=True)
-    inventory = finish(api('/api/task-start', disk)['task'])['storage_inventory']
+    started = api('/api/task-start', disk)['task']
+    result = finish(started)
+    original = api('/api/task?request_id=' + disk['request_id'] + '&serial=' + binding['serial'])['task']
+    if original['id'] != started['id'] or original['result'] != result:
+        raise RuntimeError('Removable inventory did not survive lookup by the original request')
+    inventory = result['storage_inventory']
+    generation = result['target_generation']
+    changed = generation != binding['target_generation']
+    if (not generation or changed != direct
+            or inventory['target_generation'] != generation or inventory['board_serial'] != binding['serial']
+            or result['write_result'] != 'not-started'):
+        raise RuntimeError('Unexpected board or generation after removable inventory')
+    if direct:
+        current = dict(target_id=binding['target_id'], target_generation=generation)
+        live = api('/api/flash-target', current)['target']
+        if (not live['supported'] or live['generation'] != generation or live['chip'] != chip
+                or live['serial'] != binding['serial'] or live['mode'] != 'loader'
+                or live['usb']['usb_serial'] != binding['serial'].lower()
+                or live['usb']['port_path'] != ([256, 4] if chip == 'k1' else [10, 2, 3])):
+            raise RuntimeError('Card inventory failed to follow the original board into its loader')
+        binding = dict(binding, target_generation=generation)
     choices = {d['id']: d for d in inventory['media']}
     expected = {'mmc:0'} if chip == 'k1' else {'mmc:0', 'usb:2'}
     if (not inventory['read_only'] or not inventory['removable'] or set(choices) != expected
@@ -117,5 +137,6 @@ def check_card(api, directory, binding, content, finish, *, chip, slot, mode, re
             or any(line.startswith(('UCmd:gpt write ', 'UCmd:mmc write ', 'UCmd:scsi write ', 'flash:'))
                    for line in lines)):
         raise RuntimeError('Unexpected scope, duplicate card write or readback policy')
-    print(f'OK: {chip} {mode} {slot}, {len(writes)} writes, {len(checks)} readback requests,',
+    origin = 'BootROM' if direct else 'loader'
+    print(f'OK: {chip} {mode} {slot} from {origin}, {len(writes)} writes, {len(checks)} readback requests,',
           'corruption rejected' if corrupt else 'receipt confirmed')

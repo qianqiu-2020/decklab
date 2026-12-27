@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools import check_macos, macos_flash, package_flash_loaders
 
+K1_EEPROM_QUERY = 'getvar:decklab-eeprom-serial'
+
 
 def check_targets(api, directory, token, *, internal=False):
     def scan():
@@ -105,7 +107,42 @@ def check_stream_limits(api, binding, caps):
     print('OK: URL NOR and combined requests rejected before writing, ordinary mode suggested')
 
 
-def station_flash(api, directory, targets, content, *, chip, readback, corrupt=False, card=None, package='system'):
+def check_builtin_preview(api, preview, task_id, plan, before, mismatch):
+    # Like the Web client, recover the original preview and verify the new USB
+    # generation before submitting the plan. Never submit on a failed handoff.
+    serial, target = preview['serial'], preview['target_id']
+    original = api('/api/task?request_id=' + preview['request_id'] + '&serial=' + serial)['task']
+    flash = original['flash']
+    if (original['id'] != task_id or original['request_id'] != preview['request_id']
+            or not flash['bootrom_preview'] or flash['request_serial'] != serial
+            or ((original.get('result') or {}).get('plan') or {}) != plan
+            or flash['target_id'] != target or flash['target_generation'] != preview['target_generation']
+            or before.count('continue') != 2 or 'claim-k3' in before or K1_EEPROM_QUERY not in before):
+        raise RuntimeError('Missing K1 BootROM preview or board check')
+    if mismatch:
+        if (original['state'] != 'failed' or plan.get('ready') or before.count(K1_EEPROM_QUERY) != 1
+                or '目标设备或存储布局已变化' not in original['error']):
+            raise RuntimeError('Expected K1 EEPROM mismatch before writing')
+        print('OK: K1 built-in loader rejected a different EEPROM on the same USB device')
+        return None
+    generation = flash['prepared_target_generation']
+    if (original['state'] != 'completed' or plan['binding_revision'] != preview['binding_revision']
+            or not flash['prepared_loader_observed'] or not generation or generation == preview['target_generation']):
+        raise RuntimeError('Missing original K1 loader handoff')
+    caps = api(f'/api/flash-capabilities?target_id={target}&target_generation={generation}&serial={serial}')
+    if (not caps['present'] or not caps['supported'] or caps['mode'] != 'loader' or caps['board_serial'] != serial
+            or caps['target_generation'] != generation or caps['target_id'] != target
+            or caps['binding_revision'] != preview['binding_revision']):
+        raise RuntimeError('K1 firmware loader does not match the original preview')
+    return generation
+
+
+def station_flash(api, directory, targets, content, *, chip, readback, corrupt=False, card=None, package='system',
+                  reset_ack=None, builtin_board=None, direct_card=False):
+    """None skips reboot. True and False request it with and without acknowledgement, respectively.
+    Set direct_card to start inventory in BootROM, before a separate EEPROM read.
+    Set builtin_board to 'same' or 'other' for a direct K1 BootROM firmware preview.
+    """
     def finish(task, state='completed'):
         done = check_macos.retry(lambda: api('/api/task?id=' + task['id'])['task'],
                                  lambda t: t['state'] in ('completed', 'failed', 'cancelled'),
@@ -117,40 +154,60 @@ def station_flash(api, directory, targets, content, *, chip, readback, corrupt=F
     serial = 'test-' + chip + '-001'
     target = targets[serial]
     k1 = chip == 'k1'
+    if direct_card and not k1:
+        # USB descriptors are normalized, while both BootROM and EEPROM
+        # retain the original board serial across the USB 3 bus change.
+        serial = serial.upper()
     system = package != 'nor'
     firmware = package != 'system'
+    reset = reset_ack is not None
     disk_id = 'mmc:2' if k1 else 'scsi:0'
     expected_path = [256, 4] if k1 else [10, 2, 3]
     expected_instance = 'fedcba9876543212' if k1 else '000000000000000d'
     loader_identity(directory, serial)
-    (directory / 'table.raw').write_bytes(fixture_gpt(8191))
-    (directory / 'fresh.raw').write_bytes(fixture_gpt(16350))
-    # The executor changes byte zero from BootROM (0) to the second loader (2).
-    stage = '0' + chip[-1] + ('!' if corrupt else '-')
-    (directory / 'fixture-stage').write_text(stage + ('n' if firmware else ''))
+    # The executor changes only the first byte from BootROM (0) to the second loader (2).
+    # Only an explicit fifth byte 'r' acknowledges reboot. Older fixtures reject it.
+    stage = '0' + chip[-1] + ('!' if corrupt else '-') + ('n' if firmware else '')
+    if reset_ack:
+        stage = stage.ljust(4, '-') + 'r'
+    if direct_card and not k1:
+        stage = stage.ljust(5, '-') + 'u'
+    if builtin_board is not None:
+        # A firmware-only preview goes directly from BootROM to the flash loader.
+        # Byte six selects the original or a different physical EEPROM.
+        if not k1 or package != 'nor' or card or readback or corrupt:
+            raise ValueError('Expected a K1 firmware-only fixture')
+        stage = stage.ljust(5, '-') + {'same': 'b', 'other': 'x'}[builtin_board]
+    (directory / 'fixture-stage').write_text(stage)
     current = dict(target_id=target['id'], target_generation=target['generation'])
-    api('/api/flash-target', current)
-    identity = dict(current, action='eeprom-read', request_id='560526a0adc844c88fb69681')
-    job = api('/api/flash-target', identity)['task']
-    read = finish(job)
-    if (not read['cleanup_confirmed'] or read['write_result'] != 'not-started' or read['serial'] != serial
-            or (not k1 and read.get('previous_target_generation') != target['generation'])
-            or read['target_generation'] == target['generation'] or read['usb']['port_path'] != expected_path
-            or read['usb']['usb_instance'] != expected_instance
-            or api('/api/flash-target', identity)['task']['id'] != job['id']):
-        raise RuntimeError('Unexpected board, stale connection or duplicated RAM handoff')
-    binding = dict(target_id=read['target_id'], target_generation=read['target_generation'])
-    reply = api('/api/flash-target', binding)
+    reply = api('/api/flash-target', current)
+    binding = current.copy()
+    if builtin_board is None:
+        (directory / 'table.raw').write_bytes(fixture_gpt(8191))
+        (directory / 'fresh.raw').write_bytes(fixture_gpt(16350))
+    if builtin_board is None and not direct_card:
+        identity = dict(current, action='eeprom-read', request_id='560526a0adc844c88fb69681')
+        job = api('/api/flash-target', identity)['task']
+        read = finish(job)
+        if (not read['cleanup_confirmed'] or read['write_result'] != 'not-started' or read['serial'] != serial
+                or (not k1 and read.get('previous_target_generation') != target['generation'])
+                or read['target_generation'] == target['generation'] or read['usb']['port_path'] != expected_path
+                or read['usb']['usb_instance'] != expected_instance
+                or api('/api/flash-target', identity)['task']['id'] != job['id']):
+            raise RuntimeError('Unexpected board, stale connection or duplicated RAM handoff')
+        binding = dict(target_id=read['target_id'], target_generation=read['target_generation'])
+        reply = api('/api/flash-target', binding)
     live = reply['target']
-    if live['serial'] != serial or not live['supported'] or live['mode'] != 'loader':
-        raise RuntimeError('RAM loader did not retain the verified board')
+    mode = 'bootrom' if builtin_board is not None or direct_card else 'loader'
+    if live['serial'] != serial or not live['supported'] or live['mode'] != mode:
+        raise RuntimeError('Unexpected verified board or USB mode')
     binding.update(serial=serial, binding_revision=1)
     if card:
         from tools.check_macos_cards import check_card
         return check_card(api, directory, binding, content, finish, chip=chip, slot=card[0], mode=card[1],
-                          readback=readback, corrupt=corrupt)
+                          readback=readback, corrupt=corrupt, direct=direct_card)
     if not firmware:
-        if not readback:
+        if not readback and not reset:
             check_stream_limits(api, binding, reply['capabilities'])
         disk = dict(binding, kind='nor-backup', request_id='127967cb0d492198be351848', inventory_only=True, read_system=True)
         inventory = finish(api('/api/task-start', disk)['task'])['storage_inventory']
@@ -169,6 +226,8 @@ def station_flash(api, directory, targets, content, *, chip, readback, corrupt=F
         return meta['id']
 
     preview = dict(binding, mode='full', request_id='b8261d7cf3debc080bf56c78')
+    if builtin_board is not None:
+        preview['loader_source'] = 'builtin'
     if system:
         preview['target_storage'] = disk_id
     if package == 'both':
@@ -183,13 +242,24 @@ def station_flash(api, directory, targets, content, *, chip, readback, corrupt=F
     preview['artifact_id'] = upload('board.tar.gz', content)
     if readback:
         preview['verify'] = 'required'
+    if reset:
+        if not reply['capabilities']['reset_after_supported']:
+            raise RuntimeError('Missing loader reset support')
+        preview['reset_after'] = True
     log = directory / 'fixture-journal'
     writes = ('UCmd:gpt write ', 'UCmd:scsi write ', 'UCmd:mmc write ', 'flash:', 'UCmd:mtd erase ', 'UCmd:mtd write ')
     blocked = k1 and firmware and readback  # The fixture needs a new MTD mapping.
     job = api('/api/flash-plan', preview)['task']
-    plan = finish(job, 'failed' if blocked else 'completed').get('plan') or {}
-    if any(line.startswith(writes) for line in log.read_text().splitlines()):
-        raise RuntimeError('Preview wrote storage')
+    mismatch = builtin_board == 'other'
+    plan = finish(job, 'failed' if blocked or mismatch else 'completed').get('plan') or {}
+    before = log.read_text().splitlines()
+    if any(line.startswith(writes) or line == 'reboot' for line in before):
+        raise RuntimeError('Preview wrote storage or requested a reboot')
+    if builtin_board is not None:
+        generation = check_builtin_preview(api, preview, job['id'], plan, before, mismatch)
+        if mismatch:
+            return
+        binding['target_generation'] = generation
     if blocked:
         failed = api('/api/task?request_id=' + preview['request_id'] + '&serial=' + serial)['task']
         if (failed['id'] != job['id'] or failed['state'] != 'failed' or plan.get('ready')
@@ -204,22 +274,25 @@ def station_flash(api, directory, targets, content, *, chip, readback, corrupt=F
         parts += ['opensbi', 'uboot']
     if (not plan['ready'] or plan.get('physical_storage', '') != (disk_id if system else '')
             or plan['board_serial'] != serial or plan['verify'] != ('required' if readback else 'none')
+            or plan['reset_after'] is not reset or plan['target_id'] != binding['target_id']
             or plan['target_generation'] != binding['target_generation']
             or [w['target'] for w in plan['writes']] != parts + (['gpt', 'rootfs'] if system else [])):
         raise RuntimeError('Unexpected preview, board, disk or firmware layout')
     submit = dict(binding, kind='flash', plan_id=plan['plan_id'], request_id='60005473fe8030a06aface82')
     job = api('/api/task-start', submit)['task']
-    receipt = finish(job, 'failed' if corrupt else 'completed')
+    state = 'failed' if corrupt or reset_ack is False else 'completed'
+    receipt = finish(job, state)
     original = api('/api/task?request_id=' + submit['request_id'] + '&serial=' + serial)['task']
     flash = original['flash']
-    if (original['id'] != job['id'] or original['result'] != receipt or not flash['cleanup_confirmed']
+    if (original['id'] != job['id'] or original['request_id'] != submit['request_id'] or original['state'] != state
+            or original['result'] != receipt or not flash['cleanup_confirmed']
             or flash['request_serial'] != serial or flash['target_id'] != binding['target_id']
             or flash['target_generation'] != binding['target_generation'] or flash['binding_revision'] != 1
             or receipt['plan_digest'] != plan['digest'] or receipt['plan_id'] != plan['plan_id']
             or receipt['written_bytes'] != sum(w['size'] if w['target'] in parts else w['write_size']
                                                for w in plan['writes'])):
         raise RuntimeError('Unmatched write receipt')
-    if not corrupt and api('/api/task-start', submit)['task']['id'] != job['id']:
+    if not reset and not corrupt and api('/api/task-start', submit)['task']['id'] != job['id']:
         raise RuntimeError('Repeated submission created another task')
     if corrupt and system:
         after = 0
@@ -240,10 +313,23 @@ def station_flash(api, directory, targets, content, *, chip, readback, corrupt=F
                 for name, row in zip(parts, plan['writes'])]
     if system:
         commands.extend([f"UCmd:gpt write {slot} 'name=rootfs,start=1048576,size=7323136;'", write])
-    actual = [line for line in lines if line.startswith(writes)]
+    if reset:
+        commands.append('reboot')
+    actual = [line for line in lines if line.startswith(writes) or line == 'reboot']
     if (other in lines or lines.count('continue') != 2 or lines.count('oem speed:super-speed') != int(not k1)
             or actual != commands or lines.count(f'oem read:mem 0x{address} 0x54000') != int(system and readback)):
-        raise RuntimeError('Unexpected USB target, duplicate write or incomplete readback')
+        raise RuntimeError('Unexpected USB target, write or reboot order, or readback count')
+    if builtin_board is not None:
+        # An unsupported raw-GPT capability probe returns no disk data.
+        disk_commands = ('UCmd:', 'oem read:mem ', 'oem read:__decklab_raw_disk_partition_table_probe__ ')
+        if (any(line.startswith(disk_commands) for line in lines)
+                or K1_EEPROM_QUERY not in lines[len(before):lines.index('flash:mtd')]):
+            raise RuntimeError('K1 firmware write accessed a disk or skipped the live EEPROM check')
+    if reset:
+        boot = 'reset-command-acknowledged' if reset_ack else 'unknown'
+        if (receipt['boot_result'] != boot or flash['boot_result'] != boot
+                or flash['write_result'] != receipt['write_result'] or flash['verify_result'] != receipt['verify_result']):
+            raise RuntimeError('Unexpected post-write reset receipt')
     # K3 can read the original NOR before erasing it. Only the read after
     # the last NOR write is a verification of the new image.
     if firmware:
@@ -265,9 +351,12 @@ def station_flash(api, directory, targets, content, *, chip, readback, corrupt=F
     for result in [receipt, *components.values()]:
         if (result['write_result'], result['verify_result']) != expected:
             raise RuntimeError('Unexpected write or verification outcome')
-    print(f'OK: {chip.upper()} station EEPROM, preview and {package},',
-          'corruption rejected without retry' if corrupt else
-          'readback verified' if readback else 'readback off by default')
+    summary = ('corruption rejected without retry' if corrupt else
+               'readback verified' if readback else 'readback off by default')
+    if reset:
+        summary += ', reboot ' + receipt['boot_result']
+    source = 'BootROM and built-in loader' if builtin_board is not None else 'station EEPROM'
+    print(f'OK: {chip.upper()} {source}, preview and {package}, {summary}')
 
 
 def check_archive_integrity(call, directory, sample):
@@ -407,7 +496,7 @@ def standard_flash(call, directory, device, chip):
     print(f'OK: {chip} image import, read-only preview, GPT and rootfs. Changed image, layout and attachment rejected.')
 
 
-def loader_identity(directory, serial):
+def loader_identity(directory, serial, *, ram_model=None):
     # Minimal big-endian flattened device tree for a synthetic EEPROM.
     names = b'i2c1\0compatible\0reg\0'
 
@@ -425,6 +514,10 @@ def loader_identity(directory, serial):
 
     alias = node('aliases', prop(b'i2c1', b'/i2c\0'))
     eeprom = node('eeprom@50', prop(b'compatible', b'atmel,24c02\0') + prop(b'reg', word(0x50)))
+    if ram_model:
+        names += b'model\0'
+        compatible = b'spacemit,k1-x' if 'k1-x' in ram_model else b'spacemit,k3-pico-itx'
+        alias = prop(b'model', ram_model.encode() + b'\0') + prop(b'compatible', compatible + b'\0') + alias
     tree = node('', alias + node('i2c', eeprom)) + word(9)
     start = 56 + len(tree)
     header = word(0xd00dfeed, start + len(names), 56, start, 40, 17, 16, 0, len(names), len(tree))
@@ -432,6 +525,13 @@ def loader_identity(directory, serial):
     for name, value in [('board', serial), ('other', 'other-test-002')]:
         tlv = b'TlvInfo\0\1' + struct.pack('>HBB', len(value) + 8, 0x23, len(value)) + value.encode() + b'\xfe\x04'
         (directory / (name + '.tlv')).write_bytes((tlv + word(zlib.crc32(tlv))).ljust(256, b'\0'))
+
+
+def loader_profile(chip):
+    k1 = chip == 'k1'
+    storage = dict(id='active', layout_source='spacemit-gpt', size_getvar='__decklab_gpt_capacity', sector_size=512)
+    return dict(id='auto-spacemit-gpt-v1', chip_family=chip, storages=[storage],
+                ram_loader_protocol='spacemit-k1-ramboot-v1' if k1 else 'spacemit-ram-v1')
 
 
 def check_loader(call, directory, device):
@@ -444,9 +544,8 @@ def check_loader(call, directory, device):
         file.write_bytes(data)
         steps.append(dict(kind='stage', path=str(file), sha256=hashlib.sha256(data).hexdigest()))
         steps.append(dict(kind='continue'))
-    storage = dict(id='active', layout_source='spacemit-gpt', size_getvar='__decklab_gpt_capacity', sector_size=512)
-    profile = dict(id='auto-spacemit-gpt-v1', chip_family='k3', ram_loader_protocol='spacemit-ram-v1',
-                   prepare=steps, bootrom_identity={'version-IC': 'SPA3609', 'version-brom': '1.0'}, storages=[storage])
+    profile = dict(loader_profile('k3'), prepare=steps,
+                   bootrom_identity={'version-IC': 'SPA3609', 'version-brom': '1.0'})
     req = dict(device=device, endpoint='fixture-port', board_serial=device['usb_serial'], profile=profile,
                identity_only=True)
     for case in ('relocate', 'usb2', 'speed-reject', 'speed-lost', 'other-eeprom'):
@@ -478,7 +577,99 @@ def check_loader(call, directory, device):
     print('OK: K3 RAM preparation, SuperSpeed relocation, USB 2 fallback, lost reply and mismatched EEPROM')
 
 
-def check_executor(flash, directory, *, probe_only):
+def check_ram_boot(call, directory, chip, loaders):
+    """Exercise the shipped transfer command against a loaded board, without a disk image."""
+    k1 = chip == 'k1'
+    serial = f'test-{chip}-001'
+    model = 'spacemit k1-x MUSE-Pi-Pro board' if k1 else 'SpacemiT K3 Pico-ITX'
+    loader_identity(directory, serial, ram_model=model)
+    # Start with the final loader, not BootROM. Byte six opts in to memory-only transfers.
+    stage = directory / 'fixture-stage'
+    stage.write_text('2' + chip[-1] + '---m')
+    try:
+        events, _ = call('discover', probe=False)
+        device, = (r['device'] for r in events[-1]['result']['devices'] if r['device']['usb_serial'] == serial)
+        if device['usb_instance'] != ('fedcba9876543212' if k1 else '000000000000000c'):
+            raise RuntimeError('Expected the final RAM loader instance')
+        profile = loader_profile(chip)
+        if k1:
+            # K1 retains the BootROM profile and pins the two installed RAM
+            # loader digests. K3 uses its live profile after re-enumeration.
+            kit = json.loads((loaders / 'manifest.json').read_bytes())['families']['k1']['ram_boot']
+            steps = []
+            for key in ('fsbl', 'uboot'):
+                file = loaders / kit[key]['file']
+                steps.extend([dict(kind='stage', path=str(file), sha256=kit[key]['sha256']), dict(kind='continue')])
+            profile.update(prepare=steps, bootrom_identity={'version-IC': 'SPA3607', 'version-brom': '1.0'})
+        boot = dict(serial=serial)
+        req = dict(device=device, endpoint='fixture-port', board_serial=serial, profile=profile, ram_boot=boot)
+        events, lines = call('ram-boot', 'ram-identify', **req)
+        board = events[-1]['result']
+        if (board['serial'] != serial or board['model'] != model or board['ram_bytes'] != (16653082624 if k1 else 8 << 30)
+                or any(s.startswith(('download:', 'ACmd:', 'flash:')) for s in lines)):
+            raise RuntimeError('Unexpected RAM identification or early transfer')
+
+        output = directory / ('payload-' + chip)
+        output.mkdir()
+        req['workspace'] = str(output)
+        if k1:
+            boot['image_sha256'] = hashlib.sha256(b'fixture').hexdigest()
+        boot['files'] = {}
+        parts = {'Image': bytes(48) + b'RISCV\0\0\0RSC\x05' + bytes(36),
+                 'board.dtb': (directory / 'board.dtb').read_bytes(),
+                 'initrd.img': gzip.compress(b'fixture ramdisk', mtime=0)}
+        for name, data in parts.items():
+            file = output / name
+            file.write_bytes(data)
+            boot['files'][name] = dict(path=str(file), sha256=hashlib.sha256(data).hexdigest(), size=len(data))
+        for case in ('ram-crc', 'ram-noack', 'ram-ok'):
+            events, lines = call('ram-boot', case, failure=case != 'ram-ok', **req)
+            check_ram_transfer(k1, parts, case, events, lines)
+            if k1 and case == 'ram-ok' and any(events[-1]['result'].get(key) != board[key]
+                                               for key in ('model', 'serial', 'ram_bytes')):
+                raise RuntimeError('The K1 RAM handoff does not match the identified board')
+    finally:
+        stage.unlink()
+    print(f'OK: {chip} simulated RAM identity, payloads, CRC stop and single boot command with and without acknowledgement')
+
+
+def check_ram_transfer(k1, parts, case, events, lines):
+    src, crc = ('8000000', 'a000000') if k1 else ('140000000', '17f000000')
+    kernel, dtb, initrd = ('4000000', '7000000', '40000000') if k1 else ('102000000', '128000000', '180000000')
+    expected = []
+    for dest, data in ((kernel, parts['Image']), (dtb, parts['board.dtb']), (initrd, parts['initrd.img'])):
+        size = f'{len(data):x}'
+        check = int.from_bytes(struct.pack('>I', zlib.crc32(data)), 'little')
+        expected += [f'download:{len(data):08x}', 'payload:' + data.hex(), f'UCmd:cp.b {src} {dest} {size}',
+                     f'UCmd:crc32 {dest} {size} {crc}', f'UCmd:itest.l *{crc} == {check:x}']
+        if case == 'ram-crc':
+            break
+    wire = [s for s in lines if s.startswith(('download:', 'payload', 'UCmd:', 'ACmd:', 'flash:', 'erase:', 'reboot', 'continue'))
+            and not s.startswith('UCmd:echo SERIALD_BEGIN && ')]
+    if case == 'ram-crc':
+        # The two supported executors either stop on first failure or verify
+        # exactly three identical copies of the first block. Neither may boot.
+        code = events[-1].get('code')
+        if code == 'checksum-mismatch':
+            expected *= 3
+        elif code != 'protocol-failed':
+            raise RuntimeError(f'Unexpected RAM checksum failure: {code}')
+    else:
+        if len(wire) != len(expected) + 4:
+            raise RuntimeError(f'Incomplete or repeated RAM transfer in {case}')
+        env = bytes.fromhex(wire[len(expected) + 1].removeprefix('payload:'))
+        command = f"ramboot_cmd=booti {kernel} {initrd}:{len(parts['initrd.img']):x} {dtb}"
+        commands = [line for line in env.splitlines() if line.startswith(b'ramboot_cmd=')]
+        if commands != [command.encode()] or b'boot=ramroot' not in env.split():
+            raise RuntimeError('Wrong RAM boot environment')
+        expected += [f'download:{len(env):08x}', 'payload:' + env.hex(),
+                     f'UCmd:env import -t {src} {len(env):x} initrd_high fdt_high bootargs ramboot_cmd', 'ACmd:run ramboot_cmd']
+    if (wire != expected or sum(e.get('phase') == 'ramboot-handoff' for e in events) != int(case != 'ram-crc')
+            or (events[-1].get('result', {}).get('handoff') == 'acknowledged') != (case == 'ram-ok')):
+        raise RuntimeError(f'Unexpected RAM transfer, retry or handoff in {case}')
+
+
+def check_executor(flash, directory, *, probe_only, flags):
     request = directory / 'request.json'
     trace = directory / 'usb.log'
 
@@ -516,6 +707,9 @@ def check_executor(flash, directory, *, probe_only):
         standard_flash(call, directory / chip, selected, chip)
     check_archive_integrity(call, directory, directory / 'k3' / 'board image.tar.gz')
     check_loader(call, directory, device)
+    for chip, feature in (('k1', 'ram_boot_k1'), ('k3', 'ram_boot')):
+        if flags.get(feature):
+            check_ram_boot(call, directory, chip, flash.parent.parent / macos_flash.LOADERS)
     data = bytes(1024 * 1024 + 257)
     file = directory / 'fixture.bin'
     file.write_bytes(data)
@@ -579,7 +773,7 @@ def check(bundle, probe_only):
                     raise RuntimeError('Missing internal flashing capability')
                 print(f'OK: {len(INTERNAL_FLASH_CAPABILITIES)} internal executor features')
         check_macos.check_clients(app, directory)
-        check_executor(flash, directory, probe_only=probe_only)
+        check_executor(flash, directory, probe_only=probe_only, flags=flags)
         if probe_only:
             check_macos.check(app, directory, usb_fixture=check_targets)
             return
@@ -588,12 +782,17 @@ def check(bundle, probe_only):
             content = (directory / chip / 'board image.tar.gz').read_bytes()
             scenarios = [dict(package=kind, readback=verify)
                          for kind in ('system', 'nor', 'both', 'separate') for verify in (False, True)]
+            scenarios.extend(dict(readback=False, reset_ack=ack) for ack in (True, False))
             scenarios.append(dict(readback=True, corrupt=True))
             if chip == 'k3':
                 scenarios.append(dict(package='nor', readback=True, corrupt=True))
+            else:
+                scenarios.extend(dict(package='nor', readback=False, builtin_board=board)
+                                 for board in ('same', 'other'))
             if sys.platform == 'darwin' and flags.get('removable_media'):
                 scenarios.extend([dict(card=('mmc:0', 'boot-card'), readback=False),
-                                  dict(card=('mmc:0', 'production-card'), readback=True)])
+                                  dict(card=('mmc:0', 'production-card'), readback=True),
+                                  dict(card=('mmc:0', 'production-card'), readback=True, direct_card=True)])
                 if chip == 'k3':
                     scenarios.extend([dict(card=('usb:2', 'boot-card'), readback=True),
                                       dict(card=('usb:2', 'production-card'), readback=False),

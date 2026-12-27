@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -23,6 +24,10 @@ func (t *Tree) Fork(ctx context.Context, target string, report func(int64) error
 		return e
 	}
 	defer dest.Close()
+	// Reuse only the exact directories created by this fork. MkdirAll can
+	// merge different source names on a case- or normalization-insensitive volume.
+	made := map[string]bool{".": true}
+	var parents []string
 	done := int64(0)
 	buf, zero := make([]byte, 1<<20), make([]byte, 1<<20)
 	for _, m := range t.Files {
@@ -33,14 +38,18 @@ func (t *Tree) Fork(ctx context.Context, target string, report func(int64) error
 		if !filepath.IsLocal(name) {
 			return ErrMember
 		}
-		folder := filepath.Dir(name)
-		if e = dest.MkdirAll(folder, 0770); e != nil {
-			return e
+		parents = parents[:0]
+		for d := filepath.Dir(name); !made[d]; d = filepath.Dir(d) {
+			parents = append(parents, d)
 		}
-		for d := folder; d != "."; d = filepath.Dir(d) {
+		for _, d := range slices.Backward(parents) {
+			if e = dest.Mkdir(d, 0770); e != nil {
+				return e
+			}
 			if e = dest.Chmod(d, 0770); e != nil {
 				return e
 			}
+			made[d] = true
 		}
 		e = func() error {
 			src, e := t.Open(m)
@@ -106,14 +115,42 @@ func createFork(dest *os.Root, name string) (*os.File, bool, error) {
 	return file, false, err
 }
 
-func checksumList(data []byte, name, sum string) []byte {
-	rows := strings.Split(strings.ReplaceAll(strings.TrimSuffix(string(data), "\n"), "\r\n", "\n"), "\n")
+func (t *Tree) checksumList(data []byte, member, relative, sum string) ([]byte, error) {
+	rows := strings.Split(string(data), "\n")
 	for i, line := range rows {
-		if len(line) >= 66 && strings.TrimPrefix(strings.TrimLeft(strings.TrimSpace(line[64:]), "*"), "./") == name {
-			rows[i] = sum + line[64:]
+		entry, escaped := strings.CutPrefix(line, "\\")
+		if len(entry) < 66 || entry[64] != ' ' && entry[64] != '\t' && entry[64] != '*' {
+			continue
 		}
+		// Consume at most one text/binary marker. Any further spaces
+		// or asterisks belong to the file name.
+		path := entry[65:]
+		if entry[64] == ' ' && (path[0] == ' ' || path[0] == '*') {
+			path = path[1:]
+		}
+		path = strings.TrimPrefix(path, "./")
+		if escaped {
+			// ScanTree excludes literal backslashes from member names.
+			path = strings.ReplaceAll(strings.ReplaceAll(path, "\\n", "\n"), "\\r", "\r")
+		}
+		rawCR := strings.HasSuffix(entry, "\r")
+		if path != relative && (!rawCR || path != relative+"\r") {
+			continue
+		}
+		// Older sha256sum versions write a literal CR, indistinguishable
+		// from a CRLF line ending if both names exist.
+		if rawCR {
+			other := member + "\r"
+			if path == relative {
+				other = strings.TrimSuffix(member, "\r")
+			}
+			if _, err := t.Select(other); err == nil {
+				return nil, ErrMember
+			}
+		}
+		rows[i] = line[:len(line)-len(entry)] + sum + entry[64:]
 	}
-	return []byte(strings.Join(rows, "\n") + "\n")
+	return []byte(strings.Join(rows, "\n")), nil
 }
 
 // The member must still be the same one that the user reviewed. Serialize
@@ -161,7 +198,10 @@ func (t *Tree) Replace(ctx context.Context, m Member, src io.Reader, want string
 			if e != nil {
 				return ErrMember
 			}
-			modified := checksumList(b, filepath.ToSlash(rel), sum)
+			modified, e := t.checksumList(b, m.Name, filepath.ToSlash(rel), sum)
+			if e != nil {
+				return e
+			}
 			checksumTemp, e = stageMember(ctx, root, dest, bytes.NewReader(modified), shared)
 			if e != nil {
 				return e

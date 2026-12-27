@@ -313,7 +313,7 @@ python3 -m unittest discover -s tests -p 'test_macos*.py'
 
 - 资源中心使用 `--fleet-center-url "$CENTER_URL"`。如果需要指定签发机构，同时传入 `--fleet-center-ca "$CENTER_CA"`。新工位使用预设值，已有工位保留原设置。
 - 工位地址使用 `--station-defaults /path/to/station-defaults.json`，沿用 Ubuntu 和 Windows 的 JSON 格式。可选填 HTTPS 地址 `DECKLAB_DEVICE_AGENT_URL`、`DECKLAB_IMAGE_INTERNAL_BROWSE` 和 `DECKLAB_TITANX_API_URL`，以及带端口的 `ssl://` 或 `tcp://` 消息服务地址 `DECKLAB_TITANX_BROKER`。请勿携带凭据。Mac 构建只从该文件取值，未提供时不从构建机环境补齐。
-- 在线更新使用 `--nexus-update-base "$UPDATE_BASE"` 指向已提供同渠道 Mac 完整包的更新目录，可配合 `--nexus-update-ca "$UPDATE_CA"`。启用后请用隔离工位核对包名、版本、摘要和回退。
+- 在线更新使用 `--nexus-update-base "$UPDATE_BASE"` 指向已提供同渠道 Mac 完整包的更新目录，可配合 `--nexus-update-ca "$UPDATE_CA"`。发布前可[离线生成并核对 Mac 内部更新清单](../operations/macos-private-update.md)。启用后请用隔离工位核对包名、版本、摘要和回退。
 
 地址和证书由打包环境提供。证书文件只放 PEM 证书。社区版和预览包不接受上述预置参数。
 

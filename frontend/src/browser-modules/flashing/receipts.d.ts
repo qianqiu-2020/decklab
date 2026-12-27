@@ -248,6 +248,8 @@ interface FlashTaskDetailsReceipt extends NonNullable<FlashWorkspaceTaskView['fl
   bootrom_preview?: boolean;
   bootrom_chip?: string;
   bootrom_workspace?: boolean;
+  bootrom_ram_boot?: boolean;
+  ram_loader_issued?: boolean;
   prepared_loader_observed?: boolean;
   prepared_system_storage?: string;
   prepared_k1_disk_loader?: boolean;

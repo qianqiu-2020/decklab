@@ -899,8 +899,8 @@
   .fl-event-raw .ft-actions{margin-top:8px}
   #fl-events{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.5 var(--font-mono);margin:10px 0 0;padding:10px;background:var(--term);color:var(--term-ink);border-radius:6px}
   .fl-actions{position:sticky;bottom:0;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:14px -22px 0;padding:12px 22px;background:var(--surface);border-top:1px solid var(--line);box-shadow:0 -8px 20px -16px rgba(0,0,0,.35)}
-  #fl-target-storage-field{display:flex;align-items:center;gap:6px;max-width:100%}
-  #fl-target-storage{min-width:0;max-width:clamp(12em,24vw,24em)}
+  #fl-target-storage-field{display:flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:100%}
+  #fl-target-storage{min-width:0;max-width:clamp(13em,24vw,24em)}
   /* Keep the selected option's intrinsic width inside the native control in WebKit. */
   .fl-discovery select,#fl-target-storage{overflow:hidden}
   #fl-confirm-options{display:flex;align-items:center;flex-wrap:wrap;max-width:100%;gap:6px 14px;margin:0;padding:4px 12px;border-inline-start:2px solid var(--accent)}

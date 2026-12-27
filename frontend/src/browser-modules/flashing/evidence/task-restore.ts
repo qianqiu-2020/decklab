@@ -1,4 +1,4 @@
-import {cardOrigin, isCardTask, matchesCardRequest} from './media';
+import {isCardTask, matchesCardRequest, matchesFlashOrigin, matchesRamBootOrigin} from './media';
 import {k1VerifiedDisk} from './storage-inventory';
 
 /* Restore observation and confirmation from the original flash task receipts. */
@@ -106,7 +106,7 @@ export const {createTaskRestore, createRecoveryNavigation} = (function (browser:
         if (!options.current(target, sequence)) return true;
         const task = reply.task;
         const card = !!task && isCardTask(task);
-        if (!task || card && (!cardOrigin(task, target, requestId)
+        if (!task || card && (!matchesFlashOrigin(task, target, requestId)
             || (awaitingReceipt ? task.kind !== 'flash' || !matchesCardRequest(task, task.flash?.plan, requestId)
               : task.kind !== 'flash-preview')))
           throw new Error(options.translate('任务响应与请求不匹配'));
@@ -119,7 +119,14 @@ export const {createTaskRestore, createRecoveryNavigation} = (function (browser:
           await options.resumePreview(task, target, sequence, requestId);
           return true;
         }
-        if ((retainedTask(task) || (!fresh || card) && awaitingReceipt) && dispatchedKinds.includes(task.kind)) {
+        // Automatic USB discovery is a fresh selection even on a page reload.
+        // Show an unseen write once, without adopting a previous attachment on the same port.
+        const sameWrite = task.kind === 'flash'
+          && (task.flash?.operation === 'stream' || task.flash?.native_execute === 'native-ready-flash-v1' && task.flash.plan_id)
+          && matchesFlashOrigin(task, target, requestId);
+        const original = task.kind === 'ram-boot' && target.target_id
+          ? matchesRamBootOrigin(task, target, requestId) : !fresh || card || sameWrite;
+        if ((retainedTask(task) || awaitingReceipt && original) && dispatchedKinds.includes(task.kind)) {
           options.observe(task, target, sequence);
           return true;
         }

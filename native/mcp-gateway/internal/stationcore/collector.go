@@ -207,6 +207,7 @@ type attachment struct {
 	probeEdited          atomic.Bool
 	port                 stationuart.Port
 	callout              string // immutable registration of the open macOS callout and its USB parent
+	usbPath              string // optional USB bus and port chain of this callout
 	usbInterface         string // optional USB interface number of this callout
 	id, temporary, label string
 	settings             Settings
@@ -737,7 +738,7 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 		p := byKey[v.Key]
 		observed := instances[p.Device]
 		// devfs can reuse the node. Backoff belongs to the old registration.
-		if previous := s.failed[v.Key]; previous != nil && time.Now().Before(previous.retryAt) && !changedCallout(previous.callout, observed.instance) {
+		if previous := s.failed[v.Key]; previous != nil && time.Now().Before(previous.retryAt) && !changedCalloutField(previous.callout, observed.instance) {
 			continue
 		}
 		if e := s.attach(ctx, p, readers[p], observed); e != nil && first == nil {
@@ -765,10 +766,10 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 	instance := observed.instance
 	// A known USB controller cannot be the returning board's UART. This
 	// also protects a recycled device node and a stale restart record.
-	// On a multi-port bridge the driver may also assign an old BSD name
-	// to another interface. Only reject positive evidence of a mismatch.
-	changedInterface := old.usbInterface != "" && observed.usbInterface != "" && old.usbInterface != observed.usbInterface
-	if observed.controller || changedInterface {
+	// A driver may reassign an old BSD name to another adapter or
+	// interface. Only reject positive evidence of a mismatch.
+	if observed.controller || changedCalloutField(old.usbPath, observed.usbPath) ||
+		changedCalloutField(old.usbInterface, observed.usbInterface) {
 		delete(s.retries, p.Key)
 		delete(s.detached, p.Key)
 		old = detachedPort{}
@@ -804,7 +805,7 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 	}
 	hash := sha256.Sum256([]byte(p.Key))
 	a := &attachment{echo: &s.echo, port: p, id: randomID(), temporary: hex.EncodeToString(hash[:8]), label: *alias.Label, started: epoch()}
-	a.callout, a.usbInterface = instance, observed.usbInterface
+	a.callout, a.usbPath, a.usbInterface = instance, observed.usbPath, observed.usbInterface
 	if instance != "" {
 		a.written = new(atomic.Int64)
 	}
@@ -988,7 +989,7 @@ func (s *Station) noteOpenFailure(a *attachment) {
 		s.failed = map[string]*attachment{}
 	}
 	a.failCount = 1
-	if old := s.failed[a.port.Key]; old != nil && old.port == a.port && !changedCallout(old.callout, a.callout) {
+	if old := s.failed[a.port.Key]; old != nil && old.port == a.port && !changedCalloutField(old.callout, a.callout) {
 		a.id, a.started = old.id, old.started
 		a.failCount += old.failCount
 	}

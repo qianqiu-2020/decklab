@@ -213,6 +213,7 @@ class Stream {
 }
 fixture.desktop = DeckLabDesktop.create({byId: $, fetch: window.fetch, clientId: 'fixture-page',
   copyText: DeckLabUI.copyText, isOwner: () => fixture.owner !== false, canPreview: () => true,
+  streamHostAllowed: () => fixture.streamHostAllowed,
   showSerial: () => { fixture.serialSelected = true; },
   showSSH: () => { fixture.sshSelected = true; },
   getView: () => controller.current, websocketFactory: (url, protocol) => new Stream(url, protocol)});
@@ -272,6 +273,14 @@ let chrome, ws;
   await until('window.fixture && fixture.ready && !document.getElementById("b-desktop").hidden', 'fixture startup');
   assert.equal(requests.includes(markdownRoute), false, 'startup does not download the assistant renderer');
   if (process.argv.includes('--auto-detect-only')) {
+    // A forwarded port can serve the page but be unable to carry the desktop stream.
+    await evaluate(`fixture.streamHostAllowed=false; fixture.configured=false; fixture.quick=true;
+      fixture.automatic=true; $('b-desktop').click(); $('b-desktop').click()`);
+    await until(`$('desktop-overlay').offsetWidth && $('desktop-overlay').textContent.includes('转发端口')`,
+      'invalid stream address explains how to reconnect');
+    assert.equal(await evaluate('fixture.posts.length + fixture.sockets.length'), 0,
+      'a known address mismatch must not start a desktop on the board');
+    await evaluate(`delete fixture.streamHostAllowed; $('desktop-close').click()`);
     await evaluate(`fixture.configured=false; fixture.quick=true; fixture.automatic=true;
       fixture.openError='desktop-ssh-required'; fixture.serialHosts=['192.0.2.47'];
       fixture.errorMessage='已通过串口确认板卡。请先在 SSH 设置配置免密登录或保存本板账号';

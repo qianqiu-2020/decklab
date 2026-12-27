@@ -13,7 +13,7 @@ function fixture() {
     {id:'usb:0', kind:'usb', media_id:'6'.repeat(64), size:32 * 1024**3, usb_hint:'1209:7abc/9Ab1'},
     {id:'usb:1', kind:'usb', media_id:'8'.repeat(64), size:32 * 1024**3, usb_hint:'1209:7abc/a4Bc'},
   ].map(disk => ({...disk, sector_size:512, capacity_verified:true}));
-  const calls = [], artifacts = [], tasks = new Map();
+  const calls = [], previewFailures = [], artifacts = [], tasks = new Map();
   let listing, plan;
   function caps() {
     return {...target, supported:!!target.serial, can_upload:!!target.serial, modes:['full','partitions'],
@@ -69,6 +69,10 @@ function fixture() {
         json({task});
       } else if (route==='/api/image-prepare') json({task:{...task,kind:'image-prepare',result:{preparation:{chip_families:['k3']}}}});
       else if (route==='/api/flash-plan' && body.mode==='full') {
+        if (previewFailures.length) {
+          Object.assign(task,{kind:'flash-preview',state:'failed',...previewFailures.shift()});
+          return json({task});
+        }
         plan={...body,id:'3'.repeat(24),ready:true,write_layout:true,image_type:'package',target_storage:'mmc:2',
           board_serial:target.serial,artifact:artifacts.find(a=>a.id===body.artifact_id),total_bytes:1024**3,
           writes:[{storage:'mmc:2',partition:'rootfs',offset:1024**2,size:1024**3,write_sha256:'8'.repeat(64)}]};
@@ -105,7 +109,7 @@ function fixture() {
     });
     return true;
   }
-  return {target, calls, serve};
+  return {target, calls, serve, previewFailures};
 }
 
 async function run({evaluate,rpc,out,mock,posts,usbBoard}) {
@@ -159,17 +163,65 @@ async function run({evaluate,rpc,out,mock,posts,usbBoard}) {
     assert.equal(await evaluate(el('fl-use-board')+'.getAttribute("aria-pressed")'),'true');
     for (const [code, heading] of [['en','Flash board'],['zh-CN','刷写板卡']]) {
       await language(code,heading);
-      for (const id of ['fl-stage-body','fl-footer','flash-dialog']) {
-        assert.ok(await evaluate(el(id)+'.scrollWidth <= '+el(id)+'.clientWidth + 1'),code+' mobile overflow in '+id);
+      for (const width of [390,320]) {
+        await resize(width,844);
+        for (const id of ['fl-stage-body','fl-footer','flash-dialog']) {
+          assert.ok(await evaluate(el(id)+'.scrollWidth <= '+el(id)+'.clientWidth + 1'),code+' overflow in '+id+' at '+width);
+        }
       }
       await wait(visible('fl-discover'));
       assert.equal(await evaluate(el('fl-verify')+'.value'),'none');
+      const labels = await evaluate('[...document.getElementById("fl-verify").options].map(o=>o.text)');
+      assert.deepEqual(labels,code==='en' ? ['Off','Verify when supported','Required'] : ['关闭','能力支持时校验','必须通过']);
+      assert.equal(await evaluate(el('fl-close')+'.textContent'),code==='en' ? 'Close' : '关闭');
+      assert.equal(await evaluate(el('fl-target-storage')+'.options[0].text'),code==='en' ? 'Check in preview' : '预览时核对目标磁盘');
+      assert.match(await evaluate(el('fl-board')+'.textContent'),/SN DEMO-260.*2\.4/);
+      assert.ok(await evaluate(`(() => {
+        const select=document.getElementById('fl-target-storage'), intrinsic=select.cloneNode(true);
+        intrinsic.removeAttribute('id');
+        intrinsic.style.cssText='position:absolute;visibility:hidden;width:max-content;max-width:none';
+        select.after(intrinsic);
+        const fits=select.clientWidth>=intrinsic.clientWidth;
+        intrinsic.remove();
+        return fits;
+      })()`),'the selected target disk message must fit at 320 px');
+      await shot('options-'+code);
     }
     await resize(1330,820);
     await evaluate('{const d=new DataTransfer();d.items.add(new File([new Uint8Array(32)],"Demo-K3.zip"));const i='+el('fl-files')+
       ';i.files=d.files;i.dispatchEvent(new Event("change",{bubbles:true}));}');
     await wait(visible('fl-plan')+' && !'+el('fl-plan')+'.disabled');
     await shot('board');
+    // Each failed preview must keep its diagnostic through a language switch, without retrying or writing.
+    await resize(390,844);
+    const failures = [
+      ['system-disk-selection-required', '无法唯一确定系统盘，请核对 EEPROM 第二级启动介质和已连接的磁盘。',
+        'Could not identify a single system disk. Check the secondary boot device in EEPROM and the connected disks.'],
+      ['system-disk-unavailable', '所选系统盘不可用，请核对板卡的存储连接和盘号。',
+        'The selected system disk is unavailable. Check the storage connection on the board and the disk number.'],
+      ['verify-unavailable', '当前加载器或目标存储不支持所需的回读校验。未开始刷写。请换用支持回读的加载器或目标存储后重新预览。',
+        'Readback verification is unavailable. No write started. Use a compatible loader or storage device and preview again.'],
+      ['capacity-mismatch', '请核对镜像与目标盘的容量和扇区大小。',
+        'Check the capacities and sector sizes of the image and the target disk.'],
+      ['target-changed', '目标设备或存储布局已变化，请核对板卡和 USB 连接。',
+        'The target device or storage layout changed. Check the board and the USB connection.'],
+    ];
+    const notices = '["fl-status","fl-task-status"].map(id=>document.getElementById(id).textContent)';
+    for (const [i,[code,zh,en]] of failures.entries()) {
+      const id = i.toString(16).padStart(12,'a');
+      mock.previewFailures.push({flash:{error_code:code},error:zh+' flashing executor reported failure（诊断 '+id+'）'});
+      await language('en','Flash board');
+      await click('fl-plan');
+      await wait(el('fl-status')+'.textContent.includes("'+id+'")');
+      for (const [locale,heading,label] of [['en','Flash board',en+' (Diagnostic '+id+')'],['zh-CN','刷写板卡',zh+'（诊断 '+id+'）']]) {
+        await language(locale,heading);
+        await shot('preview-'+code+'-'+locale);
+        assert.deepEqual(await evaluate(notices),[label,label]);
+        assert.equal(await evaluate(el('fl-start')+'.disabled'),true);
+      }
+    }
+    assert.equal(mock.calls.filter(c=>c.route==='/api/task-start').length,0);
+    await resize(1330,820);
     await click('fl-plan');
     await wait(visible('fl-start')+' && !'+el('fl-start')+'.disabled');
     await shot('board-review');
@@ -178,8 +230,8 @@ async function run({evaluate,rpc,out,mock,posts,usbBoard}) {
     assert.equal(await evaluate(el('fl-results')+'.textContent.includes("校验通过")'),false);
     await shot('board-done');
     const plans=mock.calls.filter(c=>c.route==='/api/flash-plan');
-    assert.equal(plans.length,1);
-    const payload=plans[0].body;
+    assert.equal(plans.length,failures.length + 1);
+    const payload=plans.at(-1).body;
     assert.equal(payload.mode,'full');
     assert.equal(payload.verify,'none');
     assert.equal(payload.serial,mock.target.serial);

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationconfig"
@@ -254,6 +255,31 @@ func (j *job) bindImageOutput(id string, importing bool) error {
 	_, e := j.s.artifacts.BeginImport(j.ctx, id, j.id)
 	return e
 }
+
+const directoryLabelLimit = 220
+
+// Only generated labels need fitting. The origin keeps the exact path, while
+// the journal limits the complete artifact name to 255 bytes, including
+// ".directory". Keep both ends and distinguish otherwise identical labels.
+func imageDirectoryLabel(name string) string {
+	clean := strings.Map(func(c rune) rune {
+		if c < 32 || c == 127 || c == '/' || c == '\\' {
+			return '_'
+		}
+		return c
+	}, name)
+	if clean == name && len(name)+len(".directory") <= 255 && utf8.RuneCountInString(name) <= directoryLabelLimit {
+		return name
+	}
+	tag := fingerprint(name)[:8]
+	marker := "…" + tag + "…"
+	edge := (directoryLabelLimit - len(marker)) / 2
+	if len(clean) <= 2*edge {
+		return tag + "-" + clean
+	}
+	return strings.ToValidUTF8(clean[:edge], "") + marker + strings.ToValidUTF8(clean[len(clean)-edge:], "")
+}
+
 func (s *Station) registerDirectory(r request, j *job, path, name string, choice object, importing bool) (object, error) {
 	tree, e := scanImageTree(r.ctx, path)
 	if e != nil {
@@ -267,10 +293,9 @@ func (s *Station) registerDirectory(r request, j *job, path, name string, choice
 		return nil, problem(409, e.Error())
 	}
 	if name == "" {
-		name = filepath.Base(path)
-	}
-	if v := []rune(name); len(v) > 220 {
-		name = string(v[:220])
+		name = imageDirectoryLabel(filepath.Base(path))
+	} else {
+		name = clipped(name, directoryLabelLimit)
 	}
 	var task *string
 	id := ""

@@ -9,8 +9,10 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationtask"
@@ -149,6 +151,79 @@ func TestControllerImageWorkspace(t *testing.T) {
 	f.call(t, "artifact-delete", object{"id": file}, 200)
 	if _, e := os.Stat(filepath.Join(f.s.config.Base, "transfers", file+".directory.json")); !os.IsNotExist(e) {
 		t.Fatal(e)
+	}
+}
+
+func TestWorkspaceDirectoryLabels(t *testing.T) {
+	f := apiStation(t, false)
+	source := func(base string) string {
+		t.Helper()
+		dir := filepath.Join(stationTestBase(t), base)
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for name, value := range map[string]string{"fastboot.yaml": "{}", "note.txt": "original"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	// Both names fit the filesystem. The generated edit and copy labels exceed
+	// the journal limit, and the names differ in the potentially elided middle.
+	edge := strings.Repeat("镜", 39)
+	labels := map[string]string{}
+	for _, middle := range []string{"中文名", "e\u0301分类"} {
+		base := edge + middle + edge
+		dir := source(base)
+		check := func(q object, suffix string) (string, object) {
+			t.Helper()
+			q["request_id"] = randomID()
+			artifact := child(workspaceJob(t, f, q), "artifact")
+			name, id := text(artifact, "name"), text(artifact, "id")
+			if artifact["state"] != "ready" || strings.ContainsRune(name, utf8.RuneError) || !strings.HasSuffix(name, suffix+".directory") ||
+				labels[name] != "" && labels[name] != dir {
+				t.Fatalf("bad or ambiguous label %q", name)
+			}
+			labels[name] = dir
+			return id, f.call(t, "image-workspace", object{"action": "list", "id": id}, 200)
+		}
+		id, v := check(object{"action": "import", "path": dir}, base)
+		if v["directory"] != dir {
+			t.Fatal("changed source path")
+		}
+		save := object{"action": "save", "id": id, "revision": v["revision"], "path": "note.txt", "text": "edited"}
+		changed, next := check(save, "-edited")
+		save["lookup_only"] = true
+		old := child(f.call(t, "image-workspace", save, 200), "task")
+		if old["state"] != "completed" || child(child(old, "result"), "artifact")["id"] != changed || next["directory"] != dir {
+			t.Fatal("edit did not resolve to original task and directory")
+		}
+		_, fork := check(object{"action": "fork", "id": changed, "revision": next["revision"]}, "-work")
+		copyDir := text(fork, "directory")
+		if copyDir == dir {
+			t.Fatal("reused source directory")
+		}
+		staged := f.stageNamed(t, "note.txt", []byte("replacement"))
+		replaced, latest := check(object{"action": "replace", "id": changed, "revision": next["revision"],
+			"path": "note.txt", "replacement_id": staged["id"]}, "-edited")
+		if replaced == changed || latest["directory"] != dir {
+			t.Fatal("same label reused the earlier artifact or changed origin")
+		}
+		for path, want := range map[string]string{dir: "replacement", copyDir: "edited"} {
+			if b, err := os.ReadFile(filepath.Join(path, "note.txt")); err != nil || string(b) != want {
+				t.Fatalf("%s: %q %v", path, b, err)
+			}
+		}
+	}
+	for _, name := range []string{"line\nbreak", strings.Repeat("镜", 82)} {
+		dir := source(name)
+		result := workspaceJob(t, f, object{"action": "import", "path": dir, "request_id": randomID()})
+		id := child(result, "artifact")["id"]
+		if f.call(t, "image-workspace", object{"action": "list", "id": id}, 200)["directory"] != dir {
+			t.Fatal("changed path during import")
+		}
+		f.call(t, "image-workspace", object{"action": "stage", "name": name + ".directory", "size": 1}, 400)
 	}
 }
 

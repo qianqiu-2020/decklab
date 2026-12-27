@@ -176,7 +176,7 @@ func (w reconnectWatch) changed(found []stationuart.Port, platform string) bool 
 	return changed
 }
 
-func changedCallout(before, after string) bool {
+func changedCalloutField(before, after string) bool {
 	return before != "" && after != "" && before != after
 }
 
@@ -201,7 +201,7 @@ func (w reconnectWatch) replacedCallout(ctx context.Context, s *Station, found [
 	defer cancel()
 	current := s.callouts(ctx, same)
 	for _, p := range same {
-		if changedCallout(w[p.Key].failedCallout, current[p.Device].instance) {
+		if changedCalloutField(w[p.Key].failedCallout, current[p.Device].instance) {
 			delete(w, p.Key)
 			return true
 		}
@@ -252,6 +252,7 @@ func (w reconnectWatch) wait(ctx context.Context, s *Station, tick <-chan time.T
 // but cannot turn a pending reader into a confirmed one.
 type detachedPort struct {
 	identity       [3]uint64
+	usbPath        string
 	usbInterface   string
 	until          time.Time
 	lost           time.Time
@@ -311,7 +312,7 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port, missi
 		if s.detached == nil {
 			s.detached = make(map[string]detachedPort)
 		}
-		d := detachedPort{identity: a.port.Identity, usbInterface: a.usbInterface, until: time.Now().Add(2 * time.Minute), lost: lost}
+		d := detachedPort{identity: a.port.Identity, usbPath: a.usbPath, usbInterface: a.usbInterface, until: time.Now().Add(2 * time.Minute), lost: lost}
 		if !d.lost.IsZero() {
 			events := view{a: a}.captureEvents()
 			if n := len(events); n > 0 && events[n-1].Event == "serial-reader-disconnected" {
@@ -430,7 +431,7 @@ func (s *Station) currentCallout(ctx context.Context, a *attachment) bool {
 	if a.callout == "" {
 		return false
 	}
-	want := observedCallout{instance: a.callout, usbInterface: a.usbInterface}
+	want := observedCallout{instance: a.callout, usbPath: a.usbPath, usbInterface: a.usbInterface}
 	if a.controller != nil {
 		want.controller = true
 		want.controllerID = a.controller.identity

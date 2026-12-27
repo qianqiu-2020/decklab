@@ -68,6 +68,11 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
       if (url.pathname === '/api/device-agent' && options?.method === 'POST') {
         const payload = JSON.parse(options.body), turn = {id:payload.request_id, started:Date.now(), state:'running',
           message:payload.message, answer:'**流式回复**', events:[{step:'run',phase:'tool-start',tool:'call_model'}]};
+        if (payload.allow_case_tools && fixture.updateError) {
+          const error = fixture.updateError;
+          delete fixture.updateError;
+          return Promise.resolve(Response.json({error}, {status:423}));
+        }
         const chat = {id:payload.chat_id, board:fixture.board.serial || fixture.board.key+'@'+payload.connection_id, target:fixture.board.label, source:'web'};
         fixture.posts.push(payload); fixture.chats[payload.chat_id] = {chat, turns:[turn], previous:''};
         if (payload.allow_case_tools) {
@@ -164,16 +169,16 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
 
   await click('#device-agent-new');
   const dialog = 'dialog.device-agent-case-approval[open]';
-  const propose = async () => {
+  const propose = async (message = '先启动计算器，再让 AI 核对窗口，试跑一次') => {
     await until(() => evaluate("!!document.querySelector('#device-agent-case-tools:not(:disabled)')"), 'case assistant capability');
     await click('#device-agent-case-tools');
     assert.ok(await evaluate("document.querySelector('#device-agent-permissions').hidden"));
-    await draft('先启动计算器，再让 AI 核对窗口，试跑一次');
+    await draft(message);
     await until(() => evaluate(`!document.querySelector('${send}').disabled`), 'case proposal ready');
     await click(send);
     await until(() => evaluate(`!!document.querySelector('${dialog}')`), 'preview requires user approval');
     const posts = await evaluate('composerFixture.posts.length');
-    assert.deepEqual(await payload(posts-1), ['new-connection','先启动计算器，再让 AI 核对窗口，试跑一次',false,false,'none',false,false,true]);
+    assert.deepEqual(await payload(posts-1), ['new-connection',message,false,false,'none',false,false,true]);
     assert.equal(await evaluate(`document.querySelector('${dialog}').querySelectorAll('article').length`), 2);
   };
   await propose();
@@ -184,7 +189,9 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
   await click(dialog+' button[value="stop"]');
   await until(() => evaluate(`document.querySelector('${log}').textContent.includes('停止用例助手')`), 'user declines');
   assert.equal(await evaluate('composerFixture.decisions[0].decline_case'),true);
-  await propose();
+  const updateError = 'DeckLab 暂时无法确认更新状态，请稍后再试';
+  const quoted = '提示「' + updateError + '」后，再试一次';
+  await propose(quoted);
   await evaluate('composerFixture.lost = true');
   await click(dialog+' button[value="confirm"]');
   await until(() => evaluate(`document.querySelector('${log}').textContent.includes('已提交原计划')`), 'lost step response recovered');
@@ -195,6 +202,20 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
   assert.equal(confirm[0].allow_case_tools,true);
   assert.equal(confirm[0].decline_case,undefined);
   assert.equal(await evaluate(`document.querySelector('${log}').textContent.includes('gnome-calculator')`),false);
+  // An update can start just before the Mac takes the case turn lock.
+  await evaluate(`composerFixture.updateError = ${JSON.stringify(updateError)}`);
+  await click('#device-agent-case-tools');
+  await draft('核对用例');
+  await click(send);
+  const warning = `document.querySelector('${log} .device-agent-warning')?.textContent`;
+  await until(() => evaluate(warning + ' === ' + JSON.stringify(updateError)), 'macOS update warning');
+  await evaluate('DeckLabI18n.setLocale("en")');
+  if (saveScreenshot) await saveScreenshot('agent-cutover-warning.png');
+  assert.equal(await evaluate(warning), 'DeckLab could not confirm the update status. Try again shortly.');
+  assert.equal(await evaluate(`document.querySelector('${log} .device-agent-user').textContent`), quoted);
+  await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  assert.equal(await evaluate(warning), updateError);
+
   await propose();
   await evaluate("composerFixture.board.connection_id='third-connection'");
   await until(() => evaluate('composerFixture.reportedConnection === "third-connection"'), 'connection changed during review');

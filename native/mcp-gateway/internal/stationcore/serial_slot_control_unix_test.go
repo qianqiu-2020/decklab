@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"decklab/mcp-gateway/internal/stationflash"
 )
@@ -196,6 +197,7 @@ func TestSerialSlotReidentify(t *testing.T) {
 				delete(args, "expected_serial")
 			}
 			var sent atomic.Bool
+			probe := make(chan string)
 			f.s.config.FlashFlags = func(context.Context) map[string]bool {
 				return map[string]bool{"eeprom_identity": mode != "no-reader"}
 			}
@@ -207,8 +209,12 @@ func TestSerialSlotReidentify(t *testing.T) {
 					}
 					d := testUSB(9, "")
 					if nonce := text(m, "link_token"); nonce != "" {
-						d["link_sent"] = true
-						uart.feed(t, "decklab-link-"+nonce+"\r\n")
+						select {
+						case probe <- nonce:
+							d["link_sent"] = true
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						}
 					}
 					return singleUSB(d), nil
 				case "eeprom-identity":
@@ -231,6 +237,15 @@ func TestSerialSlotReidentify(t *testing.T) {
 			c.readWire(t, id, "fastboot 1\n")
 			sent.Store(true)
 			c.v.feed(t, "ok: fastboot 1\r\n")
+			// A loader present at acknowledgement must first prove stable.
+			// Answer its actual probe before polling for the terminal receipt.
+			select {
+			case nonce := <-probe:
+				uart.feed(t, "decklab-link-"+nonce+"\r\n")
+			case <-time.After(4 * time.Second):
+				row := child(f.call(t, "task?id="+id, nil, 200), "task")
+				t.Fatalf("missing USB link probe: state=%v phase=%v error=%v", row["state"], child(row, "progress")["phase"], row["error"])
+			}
 			task := f.waitJob(t, id)
 			out := child(task, "result")
 			// Clients refresh the directory as soon as the original receipt
