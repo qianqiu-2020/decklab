@@ -2,7 +2,7 @@
 
 在独立的私有 Nexus 目录分发 Apple 芯片 Mac 完整包。用相同版本的 DeckLab 源码构建和核对安装包。构建时选择 `--complete --internal`，并用 `--nexus-update-base` 写入该目录。按组织部署要求为下载路径配置访问限制。Mac 客户端使用包内受信任的 HTTPS 源。
 
-从源码仓库根目录运行以下命令。请把示例版本、地址和文件路径替换成实际值。`latest-before.json` 是事先取得并核对的同一 Mac 渠道最新清单。
+与其他平台一起发布时，可用[双渠道发布工具](release.md)的 `--include-macos` 选项，自动在主更新地址下的 `macos/` 目录发布和回读。只需离线准备清单时，从源码仓库根目录运行以下命令。请把示例版本、地址和文件路径替换成实际值。`latest-before.json` 是事先取得并核对的同一 Mac 渠道最新清单。
 
 ```sh
 version=1.2.3

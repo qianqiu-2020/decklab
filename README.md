@@ -4,7 +4,7 @@
 
 DeckLab is a browser workbench for OS and BSP development. Use a Windows PC, an Ubuntu computer or a Mac with Apple silicon as your workstation. Find a board by name, follow its serial console, open SSH, compare boots, flash an image, or invite a colleague or AI agent to investigate.
 
-[Download for Windows or Ubuntu](https://github.com/qianqiu-2020/decklab/releases/latest) · [macOS setup for Apple silicon](docs/operations/install-macos.md) · [Documentation](docs/index.md) · [简体中文](README.zh-CN.md)
+[Download for Windows, Ubuntu or macOS](https://github.com/qianqiu-2020/decklab/releases/latest) · [macOS setup for Apple silicon](docs/operations/install-macos.md) · [Documentation](docs/index.md) · [简体中文](README.zh-CN.md)
 
 ## What gets easier with DeckLab
 
@@ -20,7 +20,7 @@ DeckLab is a browser workbench for OS and BSP development. Use a Windows PC, an 
 1. Set up the computer connected to the board.
    - [Windows x64](docs/operations/install-windows.md) · Run the full installer and open **DeckLab** from Start.
    - [Ubuntu amd64](docs/operations/install-linux.md) · Run `sudo apt install ./decklab_<version>_amd64.deb` with the downloaded filename, then `decklab-open`.
-   - [Mac with Apple silicon](docs/operations/install-macos.md) · Extract the local build named `decklab-<version>-macos-arm64-complete.zip`. Open `Install-DeckLab.command` and confirm with `y` and Return.
+   - [Mac with Apple silicon](docs/operations/install-macos.md) · On macOS 14 or later, extract `decklab-<version>-macos-arm64-complete.zip`. Open `Install-DeckLab.command` and confirm with `y` and Return.
 2. On that computer, set the administrator password in the [local workbench](http://127.0.0.1:8898/). Connect the board’s UART or Debug port and power the board. Choose **Open serial** in **View serial logs**. You can read output before identifying the board. [First-use checklist and troubleshooting](docs/operations/first-run.en.md)
 3. Verify the board's identity and give it a memorable name. After the next reboot, open [History logs](docs/operations/log-operations.md#boot-records) to read the output or select **Compare boots** to see what changed.
 

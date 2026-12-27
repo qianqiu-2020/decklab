@@ -1,6 +1,6 @@
 # macOS 工位
 
-仅支持 **Apple 芯片**。完整包目前从源码和审核过的组件在本地构建。运行工位无需管理员权限、Homebrew、Python 或 Node.js。
+完整包适用于 **Apple 芯片、macOS 14 或更高版本**。请从 [GitHub Releases](https://github.com/qianqiu-2020/decklab/releases/latest) 下载以 `-macos-arm64-complete.zip` 结尾的社区版，或从所在团队的更新目录获取内部版。运行工位无需管理员权限、Homebrew、Python 或 Node.js。
 
 初次使用可从[接线和第一行串口日志](first-run.md)开始。解压目录中的[技术文档](../index.md)可离线查阅，包含板控接线、刷机、远程桌面和接口说明。
 
@@ -13,7 +13,7 @@
 
 两种完整包的 ZIP 文件名可能完全相同。解压后打开 `release-edition.txt` 核对配置。内部包（`internal`）附带团队用例和 TitanX 配套工具，社区包（`community`）不含这两项。已有后台工位请沿用原渠道。
 
-1. 在苹果菜单的「关于本机」确认芯片和系统版本。核对 ZIP 来源和摘要。使用归档实用工具解压，保留整个 `DeckLab` 文件夹。当前本地包未经 Developer ID 签名和 Apple 公证。如果系统或组织策略禁止打开，请联系提供安装包的人。
+1. 在苹果菜单的「关于本机」确认芯片和系统版本。核对 ZIP 来源和摘要。社区版可在下载目录运行 `shasum -a 256 decklab-*-macos-arm64-complete.zip`，对照同一发布页的 `SHA256SUMS.txt` 中对应文件名的摘要。使用归档实用工具解压，保留整个 `DeckLab` 文件夹。当前发布的 ZIP 中的程序未经 Developer ID 签名和 Apple 公证。如果系统或组织策略禁止打开，请联系提供安装包的人。
 2. 想先看界面，可以在解压目录运行 `./decklab demo --port 0`。打开终端显示的地址，直接查看模拟设备，无需登录。按 Control-C 结束并清除演示数据。
 3. 开始采集前关闭其他读取同一串口的程序。**日常使用**请选择完整包，双击 `Install-DeckLab.command`，核对配置和目录后输入 `y` 并回车。工位安装到 `~/Applications/DeckLab Station`，在当前用户的 macOS 图形桌面登录后自动运行，注销后停止。安装完成后可以关掉终端。
 4. 浏览器打开本机页面，首次使用时设置工位访问密码。默认地址为 `http://127.0.0.1:8898/`。按工位初始化向导接线，或直接选「仅接 USB 刷机」。
@@ -64,7 +64,7 @@ cd "$HOME/Applications/DeckLab Station"
 `service verify` 的结果应与 `service status` 中的 `manifest_sha256` 相同。`running` 为 `true` 时打开 `url` 指向的页面。装好后台工位后，请勿再从解压目录启动前台工位。
 
 - **停止或重开**。先等任务结束。后台工位可双击 `Stop-DeckLab.command` 或运行 `./decklab service stop`。恢复时可运行 `./decklab service start --open`，也可以在访达按 Shift-Command-G，输入 `~/Applications/DeckLab Station`，双击其中的 `Start-DeckLab.command`。服务运行中也可这样打开网页。下次登录 Mac 图形桌面仍会启动。
-- **离线更新**。备份数据，取得与现装工位相同发行渠道的完整包，解压后运行其中的 `Install-DeckLab.command`。也可以在安装目录运行 `./decklab update --archive /path/to/package.zip --sha256 "$SHA256"`，其中 `SHA256` 为从可信渠道取得的 ZIP 摘要。若命令中断，先查 `service status`。出现 `pending_manifest_sha256` 说明尚未确认切换，请勿重复提交。
+- **离线更新**。GitHub 社区版使用此方式。备份数据，取得与现装工位相同发行渠道的完整包，解压后运行其中的 `Install-DeckLab.command`。也可以在安装目录运行 `./decklab update --archive /path/to/package.zip --sha256 "$SHA256"`，其中 `SHA256` 为从可信渠道取得的 ZIP 摘要。若命令中断，先查 `service status`。出现 `pending_manifest_sha256` 说明尚未确认切换，请勿重复提交。
 - **在线更新**。已配置更新源的后台工位才支持。请在运行 DeckLab 的 Mac 上登录工位，点顶部版本号，再点「检查更新」。有新版本时，可先「仅准备更新」下载并校验。准备完成后仍保留当前版本。等工位空闲再点「立即更新」。网页断开后，先重新打开原页面查看进度和版本，再决定是否重试。
 - **回退**。首次后台安装不能回退到预览版。换装不同的完整包后，确认 `service status` 已显示 `previous_manifest_sha256`，再双击 `Rollback-DeckLab.command`，核对上一个版本后确认。版本号相同时，对照两份清单摘要的前 12 位。只回退程序，配置、日志和数据库保持现状。
 - **卸载**。双击 `Uninstall-DeckLab.command`，输入 `y` 移除程序、当前账号的登录项与回退副本，保留工位数据和中心登记。直接按回车可取消。只有核实本机自动登记后，才会出现输入 `leave` 退出中心并卸载的选项。中心未确认时会中止卸载，保留程序和数据，请先核对原登记。

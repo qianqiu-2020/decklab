@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [1.19.215] - 2026-12-27
+
+### Added
+
+- [Apple 芯片 Mac 完整包](docs/operations/install-macos.md)支持 macOS 14 及以上版本。解压后可直接体验模拟工位，也可双击安装并在登录后自动启动。支持串口、SSH、ADB、板控、远程桌面和图形用例。社区版通过 ZIP 离线更新，已配置更新源的内部版可在线检查和安装更新。
+- Mac 工位可在板卡已进入下载模式时从「仅接 USB 刷机」选择 K1 或 K3，也支持制卡、内存启动和查看 USB 传输进度。发布前已用模拟设备验证刷写流程，Mac 接实际板卡写入仍待验证。
+
+### Fixed
+
+- 修复 Mac 串口短暂断开再接入后丢失原板身份的问题。原端口在 2 秒内重连且设备信息相符时恢复原板，准备更换板卡时请先点「换板」。
+- 改进刷机中断后的进度恢复，按原任务分别显示写入、可选回读及复位结果。保留 GRUB 菜单以便进入内核后回看，并改进终端和远程桌面断线后的状态提示。
+
 ## [1.19.214] - 2026-12-26
 
 ### Fixed
@@ -1473,7 +1485,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.214...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.215...HEAD
+[1.19.215]: https://github.com/qianqiu-2020/decklab/compare/v1.19.214...v1.19.215
 [1.19.214]: https://github.com/qianqiu-2020/decklab/compare/v1.19.213...v1.19.214
 [1.19.213]: https://github.com/qianqiu-2020/decklab/compare/v1.19.212...v1.19.213
 [1.19.212]: https://github.com/qianqiu-2020/decklab/compare/v1.19.211...v1.19.212
