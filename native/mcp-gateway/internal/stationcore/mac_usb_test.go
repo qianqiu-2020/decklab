@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -168,6 +169,24 @@ func TestMacUSBCablesAndDownload(t *testing.T) {
 		t.Fatal("recycled USB generation")
 	}
 }
+func TestMacUSBDownloadMissingBranch(t *testing.T) {
+	const data = `<plist><array><dict><key>locationID</key><integer>0</integer><key>IORegistryEntryChildren</key><array>
+		<dict><key>IOObjectClass</key><string>IOUSBHostDevice</string><key>locationID</key><integer>0</integer>
+		<key>PortNum</key><integer>1</integer><key>bDeviceClass</key><integer>9</integer></dict></array></dict></array></plist>`
+	tree, err := stationusb.MacTopology(strings.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := macSnapshot(tree)
+	for path, gone := range map[string]bool{"1-1": false, "1-1.4": false, "1-10.4": true, "2-4": false} {
+		adb := controlledDownload{adb: &stationadb.Device{Port: path}}
+		loader := controlledDownload{previous: &flashSource{port: path, instance: "00000000000000ea"}}
+		if adb.macSourceGone(snap) != gone || loader.macSourceGone(snap) != gone {
+			t.Error(path, "wrong disconnect evidence")
+		}
+	}
+}
+
 func TestMacFlashSnapshot(t *testing.T) {
 	gen := stationusb.Instance{Node: 20, Address: 5, Vendor: 256, Product: 513}
 	tree := &stationusb.MacTree{Nodes: map[string]object{"1-3.4": {"speed_mbps": 5000.0}}, Instances: map[string]stationusb.Instance{"1-3.4": gen}, Sessions: map[string]uint64{"1-3.4": 234}}

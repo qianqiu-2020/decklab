@@ -191,6 +191,21 @@ func TestResetPasswordRejectsConcurrentEditAndMissingPassword(t *testing.T) {
 	}
 }
 
+func TestMacResetPasswordMissingLaunchDirectory(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS launch directory guidance")
+	}
+	base := filepath.Join(t.TempDir(), "missing")
+	err := fail(t, base, "reset-password", "--apply")
+	if !strings.Contains(err.Error(), "--base") || !strings.Contains(err.Error(), "启动目录") ||
+		strings.Contains(err.Error(), "sudo") || strings.Contains(err.Error(), "Ubuntu") {
+		t.Fatal("expected macOS launch directory guidance")
+	}
+	if _, err := os.Lstat(base); !os.IsNotExist(err) {
+		t.Fatal("created a missing launch directory during reset")
+	}
+}
+
 func TestResetPasswordServiceEnvironmentFallback(t *testing.T) {
 	c, _, _ := passwordFixture(t)
 	c.base = t.TempDir()

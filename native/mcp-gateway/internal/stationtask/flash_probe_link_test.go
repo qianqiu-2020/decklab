@@ -437,3 +437,27 @@ func TestPortIntervalAcceptsUSBLinkSource(t *testing.T) {
 		t.Fatal("unknown port interval source accepted")
 	}
 }
+
+func TestFlashProbeRecoveryWithoutSerial(t *testing.T) {
+	db, req := flashProbeLinkFixture(t)
+	for _, action := range []string{"accept", "issue", "finish", "recover", "recover"} {
+		req.Action = action
+		switch action {
+		case "finish":
+			req.Error = "worker disconnected"
+		case "recover":
+			req.Attempt, req.Reason, req.Stopped = req.TaskID, "fixture stopped", true
+		}
+		if _, err := flashProbeJournal(t.Context(), db, req); err != nil {
+			t.Fatal(action, err)
+		}
+	}
+	var count int
+	var reason string
+	err := db.QueryRowContext(t.Context(), `SELECT (SELECT count(*) FROM flash_resource_holds) +
+		(SELECT count(*) FROM boards) + (SELECT count(*) FROM events),
+		json_extract(result,'$.recovery_confirmation.reason') FROM tasks WHERE id=?`, req.TaskID).Scan(&count, &reason)
+	if err != nil || count != 0 || reason != req.Reason {
+		t.Fatal("expected only the original task to record recovery", count, reason, err)
+	}
+}

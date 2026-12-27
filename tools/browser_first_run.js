@@ -120,6 +120,15 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
   await evaluate(flash + '.click()');
   await wait('!location.search && !document.querySelector(".wiring-dialog[open]") && !!document.querySelector("#flash-dialog[open] #fl-device")');
   assert.equal(await evaluate('window.inputRequests'), 0);
+  await wait('document.querySelector("#fl-device").getBoundingClientRect().height > 0');
+  assert.ok(await evaluate(`(() => {
+    const device = document.querySelector('#fl-device').getBoundingClientRect();
+    const image = document.querySelector('#fl-image-section').getBoundingClientRect();
+    const footer = document.querySelector('#fl-confirm-options').getBoundingClientRect();
+    return device.top >= 0 && device.bottom < innerHeight && (!image.height || device.bottom <= image.top)
+      && (!footer.height || device.bottom <= footer.top) && document.querySelector('#fl-bound-boards').hidden;
+  })()`), 'the USB-only entry shows the device selector above the fold');
+  await screenshot('first-usb-select-390', '#fl-connect');
   await evaluate('document.querySelector("#fl-close").click()');
   await wait('!document.querySelector("#flash-dialog[open]")');
   await size(1280, 816);

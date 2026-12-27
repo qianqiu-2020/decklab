@@ -648,9 +648,12 @@ func recoverFlashProbe(ctx context.Context, tx *sql.Tx, req flashProbeRequest, d
 	if err := syncProbeRecovery(ctx, tx, req.TaskID, d.Recovered, now); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
+	// An unbound USB probe or Fastboot sequence has only the task audit above.
+	if d.Serial != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
 		VALUES(?,?,?,'flash-recovery-confirmed',?)`, d.Serial, now, req.Actor, req.TaskID+": "+reason); err != nil {
-		return err
+			return err
+		}
 	}
 	result, err := tx.ExecContext(ctx, "DELETE FROM flash_resource_holds WHERE task_id=? AND state='recovery'", req.TaskID)
 	if err != nil {

@@ -136,11 +136,8 @@ func (s *Station) recoverJob(r request) (object, error) {
 	if err = s.authorizeRecovery(r, row.BoardTargets, id, row.Actor); err != nil {
 		return nil, err
 	}
-	s.jobs.mu.Lock()
-	active := s.jobs.active[id] != nil
-	s.jobs.mu.Unlock()
-	if active {
-		return nil, problem(409, "task worker is still active; cancel it first")
+	if err := s.requireStopped(row); err != nil {
+		return nil, err
 	}
 	if force && (row.State != "running" && row.State != "queued") {
 		return nil, problem(409, "task has already ended")

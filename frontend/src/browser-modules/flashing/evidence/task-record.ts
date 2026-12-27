@@ -112,6 +112,7 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
     unsupported:'不支持回读校验', 'not-supported':'不支持回读校验',
     'not-requested':'未请求', 'reset-command-acknowledged':'复位已应答', unknown:'结果待确认', failed:'失败',
     'pinned-archive':'镜像逐块校验通过', 'zip-crc':'ZIP 条目校验通过',
+    'package-digests':'包内文件摘要校验通过', 'partial-package-digests':'包内文件摘要未全部核实',
     'archive-sha256':'整包 SHA-256 校验通过', 'archive-md5':'整包 MD5 校验通过',
     'partial-or-unknown':'可能部分写入，结果待确认', 'unknown-or-partial':'写入结果未知或可能部分完成'};
   const runningStates: Record<string, string> = {

@@ -16,7 +16,6 @@ import (
 // A failed read has no active attachments. Never trust a saved path instead.
 type usbSnapshot struct {
 	mac       *stationusb.MacTree
-	nodes     map[string]object
 	serial    map[string]string
 	callouts  map[string]string
 	warnings  []object

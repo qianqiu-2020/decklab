@@ -4,9 +4,10 @@ In DeckLab, open **内存启动**, enter USB download mode on the K1 MUSE Pi Pro
 or K3 Pico-ITX, and detect its USB target. Select the original OS archive
 from the local upload, image cache or repository, then choose **从镜像内存启动**.
 MCP clients can use `boot_ram` as described in [the MCP guide](mcp.md#k1--k3-刷机回归).
-The Linux workstation needs a compatible DeckLab flash executor and the
-matching RAM boot loader. A K3 target already running a loader must
-report `spacemit-ram-v1`.
+The workstation needs a compatible DeckLab flash executor and the
+matching RAM boot loader. On Apple silicon, use the
+[complete package or USB preview](../operations/install-macos.md).
+A K3 target already running a loader must report `spacemit-ram-v1`.
 The board owner can follow or cancel the operation in the task panel.
 Bind the K1 or K3 USB download target to a verified
 board, for example by **进入下载模式并识别**. The K1 MUSE Pi Pro starts in
@@ -33,8 +34,10 @@ ext4 image into RAM, mounts it read-only and keeps changes in a RAM overlay.
 
 ## Offline preparation
 
-On an installed Linux workstation, use the original OS archive, the exact
-board model and the usable memory capacity. No attached board is required.
+Use the original OS archive, the exact board model and the usable memory
+capacity. No attached board is required. On an Apple silicon Mac, run the
+command below from the DeckLab folder. Replace the Linux executable path
+with `./decklab` and keep the same arguments.
 
 ```sh
 /usr/lib/decklab/decklab-mcp-gateway prepare-ramboot \
@@ -47,12 +50,13 @@ The output directory must be new. It contains `Image`, `board.dtb`,
 and output SHA-256 digests and a memory estimate. Use `--expected-sha256`
 before the archive name to verify a known input digest.
 
-The native command uses the `ramboot/` scripts next to the executable and
+The command uses the `ramboot/` scripts next to the executable and reads the
+archive without mounting storage. The Mac package has built-in tools. Linux
 requires `debugfs`, `lsinitramfs`, `fdtget`, `fdtput`, `gzip`, `lz4`,
-`lz4cat`, `xz` and `zstd`. It reads the archive without mounting storage.
+`lz4cat`, `xz` and `zstd`.
 
-The Web, MCP and offline commands use `pigz` with four threads when it is
-available on the Linux workstation. A successful parallel run records
+On Linux, the Web, MCP and offline commands use `pigz` with four threads
+when available. A successful parallel run records
 `pigz_threads: 4` in the RAM boot receipt. Otherwise the workstation uses
 `gzip -1nc`. If pigz fails or the gzip header or trailer check fails, DeckLab
 discards that output and tries gzip once. Cancellation, timeouts, write

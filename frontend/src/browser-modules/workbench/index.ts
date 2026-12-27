@@ -483,7 +483,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     watch:wiringEntry.watchFirst, current:wiringEntry.current, open:key => select(key), retry:() => void pollDevices(),
     openUSB:view => {
       if (view === 'topology') openTopology();
-      else if (view === 'flashing') flashing.open(selectedBoardStillCurrent(null), null, null, true, 'normal');
+      else if (view === 'flashing') flashing.open(selectedBoardStillCurrent(null), null, null, 'usb', 'normal');
     }
   });
   const boardControl = boardControlModule.create({

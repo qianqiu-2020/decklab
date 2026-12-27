@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import signal
 import socket
 import sqlite3
@@ -137,6 +138,41 @@ def standalone(fixture):
                     raise AssertionError('Web process stopped unexpectedly')
 
 
+def k3_ram_archive():
+    """Build the small synthetic K3 archive shared with TestRAMBootAPI."""
+    import gzip
+    import io
+    import zipfile
+
+    with tempfile.TemporaryDirectory() as folder:
+        base = Path(folder)
+        tree = base / 'tree'
+        version = '6.12.0'
+        for name in ('boot','usr/lib/systemd','usr/lib/linux-image-'+version+'/spacemit'):
+            (tree / name).mkdir(parents=True)
+        (tree / 'usr/lib/os-release').write_text('ID=debian\n')
+        (tree / 'usr/lib/systemd/systemd').write_bytes(b'\x7fELF\x02\x01'+bytes(12)+b'\xf3\0')
+        (tree / 'boot' / ('Image-'+version)).write_bytes(bytes(48)+b'RISCV\0\0\0RSC\x05'+bytes(64))
+        (tree / 'boot' / ('config-'+version)).write_text(''.join('CONFIG_'+k+'=y\n' for k in (
+            'BLK_DEV_LOOP','EXT4_FS','BLK_DEV_INITRD','OVERLAY_FS')))
+        init = base / 'initrd'
+        (init / 'scripts').mkdir(parents=True)
+        (init / 'init').touch()
+        (init / 'scripts/local').touch()
+        archive = subprocess.run(['cpio','--quiet','-o','-H','newc'], cwd=init, check=True,
+                                 input=b'init\nscripts\nscripts/local\n', capture_output=True).stdout
+        (tree / 'boot' / ('initrd.img-'+version)).write_bytes(gzip.compress(archive, mtime=0))
+        dtb = tree / 'usr/lib' / ('linux-image-'+version) / 'spacemit' / 'test.dtb'
+        subprocess.run(['dtc','-I','dts','-O','dtb','-o',dtb], check=True, capture_output=True,
+            input=b'/dts-v1/; / { model = "SpacemiT K3 Pico-ITX"; compatible = "spacemit,k3-pico-itx"; mmc { }; };')
+        image = base / 'rootfs.ext4'
+        subprocess.run(['mke2fs','-t','ext4','-d',tree,'-q',image,'16M'], check=True, capture_output=True)
+        zipped = io.BytesIO()
+        with zipfile.ZipFile(zipped, 'w', zipfile.ZIP_DEFLATED) as out:
+            out.write(image, image.name)
+        return zipped.getvalue()
+
+
 def seed_board(root, serial, key, device, label):
     # The native collector upgrades the original unversioned registry on open.
     path = root / 'registry.sqlite3'
@@ -164,13 +200,19 @@ def serial_pty():
     return master, keeper
 
 
-def seed_terminal(root, serial, key, slave, label):
+def seed_terminal(test, root, serial, key, terminal, label):
+    master, slave = terminal
     directory = root / 'ports'
     directory.mkdir()
     device = os.ttyname(slave)
-    info = os.stat(device)
     (directory / key).symlink_to(device)
     seed_board(root, serial, key, device, label)
+    if sys.platform == 'darwin':
+        # Private PTYs have no IOKit instance. Identify through the real Web
+        # entry once, never on restart or when a replacement port appears.
+        test.pending_pty = master, device, key, serial
+        return directory
+    info = os.stat(device)
     entry = dict(by_path=key, dev=device, serial=serial, identity=[info.st_dev, info.st_ino, info.st_rdev])
     hint = dict(version=1, created=time.time(), monotonic=time.monotonic(), connections=[entry],
                 boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip())
@@ -182,24 +224,35 @@ def seed_terminal(root, serial, key, slave, label):
 
 def registry(root):
     path = root / 'registry.sqlite3'
-    return closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True))
+    # After a clean stop, Apple's SQLite cannot open a read-only WAL
+    # database without its sidecars. Never ignore an outstanding WAL.
+    mode = '?mode=ro'
+    if sys.platform == 'darwin' and not (root / 'registry.sqlite3-wal').exists():
+        mode += '&immutable=1'
+    return closing(sqlite3.connect(path.as_uri() + mode, uri=True))
 
 
 @contextmanager
 def native_process(test, root, directory, *extra, crash=False):
     env = {k:v for k, v in os.environ.items() if not k.startswith(('DECKLAB_', 'SERIALD_'))}
     # Do not invoke a system adb from a developer's PATH during discovery.
-    helpers = root / 'fixture-tools'
+    helpers = test.platform_tools or root / 'fixture-tools'
     helpers.mkdir(exist_ok=True)
     adb = helpers / 'adb'
     adb.write_text('#!/bin/sh\n[ "$*" = "devices -l" ] || exit 1\necho "List of devices attached"\n')
     adb.chmod(0o700)
+    fastboot = helpers / 'fastboot'
+    fastboot.write_text('#!/bin/sh\nexit 1\n')
+    fastboot.chmod(0o700)
     env['PATH'] = str(helpers) + os.pathsep + env.get('PATH', os.defpath)
-    with subprocess.Popen([BINARY, 'station-collector', '--base', root, '--by-path', directory, *extra],
+    with subprocess.Popen([test.collector, 'station-collector', '--base', root, '--by-path', directory, *extra],
                           env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as collector:
         try:
             test.assertTrue(json.loads(collector.stdout.readline(1024))['ready'])
             test.assertEqual((root / 'decklab.sock').stat().st_mode & 0o777, 0o660)
+            if test.pending_pty:
+                test.identify_pty(root, *test.pending_pty)
+                test.pending_pty = None
             yield
         finally:
             if crash:
@@ -216,8 +269,57 @@ def native_process(test, root, directory, *extra, crash=False):
         test.assertFalse((root / 'decklab.sock').exists())
 
 
-@unittest.skipUnless(BINARY and sys.platform == 'linux', 'requires native gateway and Unix sockets')
+@unittest.skipUnless(BINARY and sys.platform in ('linux', 'darwin'), 'requires native gateway and Unix sockets')
 class NativeWebTests(unittest.TestCase):
+    collector = BINARY
+    platform_tools = None
+    pending_pty = None
+    setup_task_id = None
+    start_offset = None
+
+    @classmethod
+    def setUpClass(cls):
+        if sys.platform != 'darwin':
+            return
+        # The Mac collector always uses the adjacent tools, ignoring PATH.
+        # Only copy the tested binary and helpers, never settings or real adb.
+        scratch = tempfile.TemporaryDirectory(prefix='dl-web-', dir='/tmp')
+        cls.addClassCleanup(scratch.cleanup)
+        dst = Path(scratch.name)
+        src = Path(BINARY).resolve(strict=True)
+        cls.collector = shutil.copy(src, dst / 'decklab')
+        cls.platform_tools = dst / 'platform-tools'
+        for name in ('terminal-worker', 'ramboot'):
+            if (src.parent / name).is_dir():
+                shutil.copytree(src.parent / name, dst / name)
+
+    def identify_pty(self, root, master, device, key, serial):
+        from tools.check_macos import identify_fixture, retry
+
+        cert = root / 'cert.pem'
+        password = json.loads((root / 'web-settings.json').read_text())['environment']['AUTH_TOKEN']
+        trust = ssl.create_default_context(cafile=str(cert))
+        with web_process(BINARY, root, tls=('--tls-cert', cert, '--tls-key', root / 'key.pem')) as (_, ready):
+            api = station_request(ready, trust, password)
+            row, = retry(lambda: [r for r in api('/api/devices')['devices'] if r['alive'] and r['by_path'] == key],
+                         bool, 'Missing private PTY')
+            self.assertEqual((row['dev'], row.get('serial')), (device, ''))
+            self.setup_task_id = identify_fixture(api, master, dict(row, client_id='fixture-setup'), serial=serial)
+            # Leave the peer with no visible prompt, as on the inherited Linux
+            # port. Keep the identification transcript but start reads after it.
+            board, = [r for r in api('/api/devices')['devices'] if r['alive'] and r.get('serial') == serial]
+            self.assertEqual(board['connection_id'], row['connection_id'])
+            path = '/api/session?' + urlencode(dict(key=board['key'], connection_id=row['connection_id'], wait=0))
+            os.write(master, b'\r\nfixture waiting\r\n')
+            packet = retry(lambda: api(path), lambda r: r['data'].endswith('fixture waiting\r\n'), 'Missing PTY output')
+            self.start_offset = packet['off']
+
+    def assert_no_new_tasks(self, tasks):
+        if self.setup_task_id:
+            self.assertEqual([task['id'] for task in tasks], [self.setup_task_id])
+        else:
+            self.assertEqual(tasks, [])
+
     def test_offline_password_reset_and_browser_sessions(self):
         from http.client import HTTPSConnection
         import select
@@ -256,7 +358,8 @@ class NativeWebTests(unittest.TestCase):
                     if route == '/login' and status != 303:
                         self.assertIn(b'<html lang="en">', data)
                         self.assertIn(b'Forgot the administrator password?', data)
-                        self.assertIn(b'sudo -u decklab decklab-admin', data)
+                        self.assertIn(b'./decklab admin' if sys.platform == 'darwin' else
+                                      b'sudo -u decklab decklab-admin', data)
                         self.assertIn(b'reset-password --apply', data)
                         self.assertEqual(data.count(b'<form '), 1)
                     return response.getheader('Set-Cookie', '').split(';')[0]
@@ -331,7 +434,7 @@ class NativeWebTests(unittest.TestCase):
 
         @contextmanager
         def collector(root):
-            directory = seed_terminal(root, 'BOARD-A', 'fixture-a', terminals[0][1], 'first')
+            directory = seed_terminal(self, root, 'BOARD-A', 'fixture-a', terminals[0], 'first')
             (directory / 'fixture-b').symlink_to(os.ttyname(terminals[1][1]))
             with native_process(self, root, directory):
                 yield
@@ -370,7 +473,7 @@ class NativeWebTests(unittest.TestCase):
             for extra in (dict(kind='hardware-reset'), dict(kind='identify', resolve_flash_target=True)):
                 with self.assertRaises(AssertionError):
                     rpc('start_task', _bearer=token, targets=targets, **extra)
-            self.assertEqual(request('/api/tasks')['tasks'], [])
+            self.assert_no_new_tasks(request('/api/tasks')['tasks'])
             self.assertFalse(select.select([pair[0] for pair in terminals], [], [], .05)[0])
             defaults = {k: v['default'] for tool in tool_catalog()['tools'] if tool['name'] == 'start_task'
                         for k, v in tool['inputSchema']['properties'].items() if 'default' in v}
@@ -422,7 +525,7 @@ class NativeWebTests(unittest.TestCase):
 
         @contextmanager
         def collector(root):
-            directory = seed_terminal(root, 'BOARD-A', 'fixture-a', terminals[0][1], 'first')
+            directory = seed_terminal(self, root, 'BOARD-A', 'fixture-a', terminals[0], 'first')
             (directory / 'COM17').symlink_to(os.ttyname(terminals[1][1]))
             with native_process(self, root, directory):
                 yield
@@ -532,7 +635,7 @@ class NativeWebTests(unittest.TestCase):
 
         @contextmanager
         def collector(root):
-            directory = seed_terminal(root, 'BOARD-A', 'fixture-a', slave, 'first')
+            directory = seed_terminal(self, root, 'BOARD-A', 'fixture-a', (board, slave), 'first')
             (directory / 'COM17').symlink_to(os.ttyname(other))
             with native_process(self, root, directory):
                 yield
@@ -621,7 +724,7 @@ class NativeWebTests(unittest.TestCase):
         @contextmanager
         def collector(root):
             nonlocal directory
-            directory = seed_terminal(root, serial, path, ports[0][1], 'fixture-a')
+            directory = seed_terminal(self, root, serial, path, (ports[0][0].fileno(), ports[0][1]), 'fixture-a')
             with native_process(self, root, directory):
                 yield
 
@@ -674,7 +777,7 @@ class NativeWebTests(unittest.TestCase):
             self.assertEqual((pending['state'], pending['serial']), ('pending', ''))
             self.assertNotIn('port_candidate', pending)
             self.assertFalse(select.select([ports[2][0]], [], [], 0.1)[0])
-            self.assertFalse(request('/api/tasks')['tasks'])
+            self.assert_no_new_tasks(request('/api/tasks')['tasks'])
 
     def test_mcp_tasks_restore_after_web_restart(self):
         import re
@@ -708,7 +811,7 @@ class NativeWebTests(unittest.TestCase):
             cert, key, password = standalone_settings(root)
             tls = ('--tls-cert', cert, '--tls-key', key)
             trust = ssl.create_default_context(cafile=str(cert))
-            ports = seed_terminal(root, serial, 'fixture-mcp', slave, 'mcp')
+            ports = seed_terminal(self, root, serial, 'fixture-mcp', (master, slave), 'mcp')
             with native_process(self, root, ports):
                 with web_process(BINARY, root, tls=tls) as (_, web):
                     row, = call(web, 'list_devices')['structuredContent']['devices']
@@ -773,7 +876,7 @@ class NativeWebTests(unittest.TestCase):
             cert, key, password = standalone_settings(root)
             tls = ('--tls-cert', cert, '--tls-key', key)
             trust = ssl.create_default_context(cafile=str(cert))
-            ports = seed_terminal(root, serial, 'fixture-interrupted', slave, 'interrupted')
+            ports = seed_terminal(self, root, serial, 'fixture-interrupted', (master, slave), 'interrupted')
             with native_process(self, root, ports, crash=True), web_process(BINARY, root, tls=tls) as (_, ready):
                 request = station_request(ready, trust, password)
                 row, = request('/api/devices')['devices']
@@ -811,7 +914,7 @@ class NativeWebTests(unittest.TestCase):
 
         @contextmanager
         def collector(root):
-            directory = seed_terminal(root, serial, 'fixture-uart', slave, 'fixture-a')
+            directory = seed_terminal(self, root, serial, 'fixture-uart', (master, slave), 'fixture-a')
             with native_process(self, root, directory):
                 yield
             raw = json.dumps(document, sort_keys=True, separators=(',', ':')).encode()
@@ -822,10 +925,18 @@ class NativeWebTests(unittest.TestCase):
             self.assertTrue(secrets.compare_digest(digest, persisted))
             hint = json.loads((root / 'collector-handoff.json').read_text())
             self.assertEqual(hint['version'], 1)
-            self.assertEqual(hint['boot_id'], Path('/proc/sys/kernel/random/boot_id').read_text().strip())
-            self.assertTrue(0 <= time.monotonic() - hint['monotonic'] <= 120)
+            if sys.platform == 'darwin':
+                boot = subprocess.check_output(['/usr/sbin/sysctl', '-n', 'kern.bootsessionuuid'], text=True).strip()
+                clock = time.clock_gettime(time.CLOCK_MONOTONIC)
+                expected = []  # No physical IOKit instance for this private PTY.
+            else:
+                boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+                clock = time.monotonic()
+                expected = [serial]
+            self.assertEqual(hint['boot_id'], boot)
+            self.assertTrue(0 <= clock - hint['monotonic'] <= 120)
             self.assertTrue(0 <= time.time() - hint['created'] <= 120)
-            self.assertEqual([entry['serial'] for entry in hint['connections']], [serial])
+            self.assertEqual([entry['serial'] for entry in hint['connections']], expected)
 
         master, slave = serial_pty()
         self.addCleanup(os.close, master)
@@ -846,8 +957,9 @@ class NativeWebTests(unittest.TestCase):
             via_mcp, = rpc('list_devices', compact=True)['devices']
             self.assertEqual(via_mcp['connection_id'], connection)
             self.assertEqual(rpc('list_terminal_sessions', device=serial)['sessions'][0]['sid'], 'serial')
+            position = {} if self.start_offset is None else {'offset': self.start_offset}
             os.write(master, b'from PTY\r\n')
-            packet = rpc('read_terminal', device=serial, connection_id=connection, wait_seconds=2)
+            packet = rpc('read_terminal', device=serial, connection_id=connection, wait_seconds=2, **position)
             self.assertEqual(packet['data'], 'from PTY\r\n')
             direct = request('/api/session?' + urlencode(dict(key=row['key'], connection_id=connection, wait=0)))
             self.assertEqual(packet['off'], direct['off'])
@@ -932,6 +1044,20 @@ class NativeWebTests(unittest.TestCase):
         import base64
         import select
 
+        # The PTY peer runs Linux board shell commands locally. Adapt just
+        # the GNU command forms needed by this peer on a stock macOS host.
+        board_env = None
+        if sys.platform == 'darwin':
+            helpers = tempfile.TemporaryDirectory()
+            self.addCleanup(helpers.cleanup)
+            board_env = dict(os.environ, PATH=helpers.name + ':/usr/bin:/bin')
+            for tool, body in (
+                    ('sha256sum', 'exec /usr/bin/shasum -a 256 "$@"'),
+                    ('ln', '[ "$#" = 4 ] && [ "$1" = -Tn ] && [ "$2" = -- ] && exec /bin/link "$3" "$4"'),
+                    ('wc', '[ "$#" = 1 ] && [ "$1" = -c ] && n=$(/usr/bin/wc -c) && echo "$((n))"')):
+                path = Path(helpers.name) / tool
+                path.write_text('#!/bin/sh\n' + body + '\n')
+                path.chmod(0o700)
         serial, key = 'BOARD-COPY', 'fixture-transfer'
         master, slave = serial_pty()
         self.addCleanup(os.close, master)
@@ -939,7 +1065,7 @@ class NativeWebTests(unittest.TestCase):
 
         @contextmanager
         def collector(root):
-            directory = seed_terminal(root, serial, key, slave, 'fixture-file')
+            directory = seed_terminal(self, root, serial, key, (master, slave), 'fixture-file')
             with native_process(self, root, directory):
                 yield
 
@@ -956,7 +1082,7 @@ class NativeWebTests(unittest.TestCase):
                 self.assertLess(len(wire), 65536)
             self.assertTrue(wire.startswith(b"__decklab_transfer=''"))
             output = subprocess.run(['/bin/sh', '-c', wire.replace(b'\r', b'\n').decode()],
-                                    check=True, timeout=3, stdout=subprocess.PIPE).stdout
+                                    env=board_env, check=True, timeout=3, stdout=subprocess.PIPE).stdout
             os.write(master, output + b'root@fixture:~# ')
 
         def complete(request_id, task):
@@ -1053,7 +1179,7 @@ class NativeWebTests(unittest.TestCase):
 
         @contextmanager
         def collector(root):
-            ports = seed_terminal(root, serial, 'fixture-upload', slave, 'upload')
+            ports = seed_terminal(self, root, serial, 'fixture-upload', (master, slave), 'upload')
             with native_process(self, root, ports):
                 yield
 
@@ -1152,7 +1278,7 @@ class NativeWebTests(unittest.TestCase):
 
         @contextmanager
         def collector(root):
-            directory = seed_terminal(root, serial, key, slave, 'fixture-a')
+            directory = seed_terminal(self, root, serial, key, (master, slave), 'fixture-a')
             with native_process(self, root, directory):
                 yield
             self.assertEqual(json.loads((root / 'port-aliases.json').read_text())['ports'], {key:'调试 0'})
@@ -1502,7 +1628,7 @@ class NativeWebTests(unittest.TestCase):
                 seed_board(root, serial, key, '/dev/fixture', 'fixture-action')
                 (root / 'usb-only').touch()
             else:
-                directory = seed_terminal(root, serial, key, slave, 'fixture-action')
+                directory = seed_terminal(self, root, serial, key, (master, slave), 'fixture-action')
             path = root / 'web-settings.json'
             settings = json.loads(path.read_text())
             settings['documents']['hardware'] = doc
@@ -1937,9 +2063,15 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
     @unittest.skipUnless(os.environ.get('DECKLAB_TEST_RAM_MANIFEST'), 'requires installed RAM preparation tools')
     def test_native_ram_upload_and_handoff(self):
         import base64
-        import gzip
-        import io
-        import zipfile
+
+        fixture = None
+        if sys.platform == 'darwin':
+            fixture = os.environ.get('DECKLAB_TEST_K3_RAM_ARCHIVE')
+            if fixture:
+                # This test uploads a single chunk, never a distribution image.
+                self.assertLessEqual(Path(fixture).stat().st_size, 1 << 20, 'use the synthetic k3_ram_archive()')
+            elif not all(shutil.which(t) for t in ('cpio', 'dtc', 'mke2fs')):
+                self.skipTest('set DECKLAB_TEST_K3_RAM_ARCHIVE to k3_ram_archive() or install cpio, dtc and mke2fs')
 
         @contextmanager
         def collector(root):
@@ -1993,36 +2125,13 @@ print(json.dumps(dict(event='result',result=result)))
 
         base = None
         with standalone(collector) as (request, rpc):
-            tree = base / 'tree'
-            version = '6.12.0'
-            for name in ('boot','usr/lib/systemd','usr/lib/linux-image-'+version+'/spacemit'):
-                (tree / name).mkdir(parents=True)
-            (tree / 'usr/lib/os-release').write_text('ID=debian\n')
-            (tree / 'usr/lib/systemd/systemd').write_bytes(b'\x7fELF\x02\x01'+bytes(12)+b'\xf3\0')
-            (tree / 'boot' / ('Image-'+version)).write_bytes(bytes(48)+b'RISCV\0\0\0RSC\x05'+bytes(64))
-            (tree / 'boot' / ('config-'+version)).write_text(''.join('CONFIG_'+k+'=y\n' for k in (
-                'BLK_DEV_LOOP','EXT4_FS','BLK_DEV_INITRD','OVERLAY_FS')))
-            init = base / 'initrd'
-            (init / 'scripts').mkdir(parents=True)
-            (init / 'init').touch()
-            (init / 'scripts/local').touch()
-            archive = subprocess.run(['cpio','--quiet','-o','-H','newc'], cwd=init, check=True,
-                                     input=b'init\nscripts\nscripts/local\n', capture_output=True).stdout
-            (tree / 'boot' / ('initrd.img-'+version)).write_bytes(gzip.compress(archive, mtime=0))
-            dtb = tree / 'usr/lib' / ('linux-image-'+version) / 'spacemit' / 'test.dtb'
-            subprocess.run(['dtc','-I','dts','-O','dtb','-o',dtb], check=True, capture_output=True,
-                input=b'/dts-v1/; / { model = "SpacemiT K3 Pico-ITX"; compatible = "spacemit,k3-pico-itx"; mmc { }; };')
-            image = base / 'rootfs.ext4'
-            subprocess.run(['mke2fs','-t','ext4','-d',tree,'-q',image,'16M'], check=True, capture_output=True)
-            zipped = io.BytesIO()
-            with zipfile.ZipFile(zipped, 'w', zipfile.ZIP_DEFLATED) as out:
-                out.write(image, image.name)
+            archive = Path(fixture).read_bytes() if fixture else k3_ram_archive()
             row, = rpc('list_flash_targets')['targets']
             target = dict(target_id=row['id'],target_generation=row['generation'])
             rpc('probe_flash_target',target=target)
             caps = rpc('flash_capabilities',target=target)
             self.assertTrue(caps['ram_boot_supported'], caps.get('ram_boot_reason'))
-            for content, state in ((b'invalid archive','failed'),(zipped.getvalue(),'completed')):
+            for content, state in ((b'invalid archive','failed'),(archive,'completed')):
                 artifact = rpc('create_flash_artifact',target=target,name='sample.zip',size=len(content))['artifact']['id']
                 request('/api/artifact-append', dict(id=artifact,offset=0,data_b64=base64.b64encode(content).decode()))
                 rpc('seal_artifact',artifact_id=artifact)
@@ -2163,7 +2272,7 @@ print(json.dumps(dict(event='result', result=result)))
         self.addCleanup(os.close, slave)
 
         def collector(root):
-            ports = seed_terminal(root, 'BOARD-LOGIN', 'fixture-login', slave, 'login-board')
+            ports = seed_terminal(self, root, 'BOARD-LOGIN', 'fixture-login', (master, slave), 'login-board')
             return native_process(self, root, ports)
 
         with standalone(collector) as (request, rpc):
@@ -2192,7 +2301,7 @@ print(json.dumps(dict(event='result', result=result)))
         serial = 'BOARD-SCOPE'
 
         def collector(root):
-            ports = seed_terminal(root, serial, 'fixture-scope', slave, 'scope-board')
+            ports = seed_terminal(self, root, serial, 'fixture-scope', (master, slave), 'scope-board')
             return native_process(self, root, ports)
 
         contract = tool_catalog()
@@ -2257,7 +2366,7 @@ print(json.dumps(dict(event='result', result=result)))
             brief = request('/mcp', dict(payload, method='tools/call', params=only))['result']
             plain = request('/mcp', dict(payload, method='tools/call', params=status))['result']
             self.assertEqual(brief['content'], [])
-            self.assertEqual(brief['structuredContent']['tasks'], [])
+            self.assert_no_new_tasks(brief['structuredContent']['tasks'])
             self.assertEqual(brief['structuredContent'], plain['structuredContent'])
             self.assertEqual(json.loads(plain['content'][0]['text']), plain['structuredContent'])
 
@@ -2331,4 +2440,4 @@ print(json.dumps(dict(event='result', result=result)))
                             revoked.exception.close()
             self.assertLess(matrix['device', 'maintainer'], matrix['all', 'maintainer'])
             self.assertLess(matrix['connection', 'maintainer'], matrix['all', 'maintainer'])
-            self.assertEqual(request('/api/tasks')['tasks'], [])
+            self.assert_no_new_tasks(request('/api/tasks')['tasks'])

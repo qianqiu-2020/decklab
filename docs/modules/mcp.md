@@ -403,7 +403,7 @@ OAuth 模式会使用 `Authorization`，不要在该模式下另填同名请求�
 
 AI 客户端把 Streamable HTTP 请求发到工位的 `/mcp`。原生包在 Web 进程中使用官方 Go SDK 处理协议。Web 按调用方身份筛选工具目录，每次调用再通过同一进程中的 API 处理器核对凭据、设备和授权。采集器核对连接与占用，执行板卡操作并保存回执。网页和 MCP 可以按同一任务编号查询结果。
 
-Ubuntu 的 Web 服务使用 `/usr/lib/decklab/decklab-mcp-gateway`，Windows 使用 `decklab.exe`。两平台的完整包和轻装工位包都内置 MCP。建立 RDP 或 VNC 会话才需要桌面组件。Ubuntu 的桌面程序位于 `/usr/lib/decklab/desktop-worker/decklab-mcp-worker`，与 MCP 服务分开运行。
+Ubuntu 的 Web 服务使用 `/usr/lib/decklab/decklab-mcp-gateway`，Windows 使用 `decklab.exe`。这两个平台的完整包和轻装工位包，以及 Apple 芯片 Mac 的完整包和两种预览包，都内置 MCP。建立 RDP 或 VNC 会话才需要桌面组件。Ubuntu 的桌面程序位于 `/usr/lib/decklab/desktop-worker/decklab-mcp-worker`，与 MCP 服务分开运行。
 
 ### 工位入口与反向代理
 
@@ -1143,7 +1143,7 @@ test -x "$DECKLAB_TEST_NATIVE_GATEWAY" && PYTHONPATH=tests python3 -m unittest -
 改填网页提供的 Streamable HTTP URL 与 Bearer 请求头（Codex 使用 `bearer_token_env_var`）。
 原先使用有效 Agent 令牌的客户端可以沿用它。原先依赖本机权限的客户端需要从「AI 接入」
 生成相应范围的授权；确实需要主访问工具时，使用配有主访问令牌的 HTTPS 入口。
-重新连接并调用 `list_devices`，核对可见设备与原授权相符。旧的 `/decklabctl.py`、`/serialctl.py` 下载入口均已退役。脚本可改用 Linux 的 `decklabctl`、Windows 安装目录中的 `.\decklabctl.cmd` 或 [HTTP API](../reference/http-api.md)。[原生命令行示例](agent-access.md#使用命令行)
+重新连接并调用 `list_devices`，核对可见设备与原授权相符。旧的 `/decklabctl.py`、`/serialctl.py` 下载入口均已退役。脚本可改用 Linux 的 `decklabctl`、Mac 工位目录中的 `./decklabctl`、Windows 安装目录中的 `.\decklabctl.cmd` 或 [HTTP API](../reference/http-api.md)。[原生命令行示例](agent-access.md#使用命令行)
 
 ### 工位设置工具
 

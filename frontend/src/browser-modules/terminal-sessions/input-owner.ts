@@ -181,7 +181,7 @@ function create(options: Options) {
   }
 
   function closeOptions() {
-    $('input-options-menu')?.hidePopover?.();
+    window.DeckLabUI.hideActionMenu?.($('input-options-menu'));
   }
 
   function changeRightPaste(value: boolean) {

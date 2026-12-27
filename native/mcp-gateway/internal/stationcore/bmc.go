@@ -12,6 +12,7 @@ import (
 
 	"decklab/mcp-gateway/internal/redfish"
 	"decklab/mcp-gateway/internal/stationboard"
+	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationuart"
 )
 
@@ -159,18 +160,36 @@ func (s *Station) recordManagement(ctx context.Context, doc *object, serial stri
 		if observe {
 			host = c.BMC.Board
 		}
-		// Take scan only after acquiring the registry writer. A busy scan
-		// will get the next observation, without holding up UART discovery.
-		locked := false
-		record, err := s.registry.RegisterManaged(ctx, serial, c.Provider, c.Resource, host, func() bool {
-			locked = s.scan.TryLock()
-			return locked && valid()
-		})
-		if locked {
-			defer s.scan.Unlock()
-			b = s.boards[serial]
-		} else if !s.degrading() {
-			return
+		// Take scan only after acquiring the registry writer. When discovery
+		// holds scan, release the writer before waiting and reuse this
+		// observation. Both workers tick every three seconds, so discarding
+		// the observation can repeatedly collide with the same scan.
+		wait, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		var record *stationtask.BoardRecord
+		var err error
+		for valid() {
+			locked, busy := false, false
+			record, err = s.registry.RegisterManaged(ctx, serial, c.Provider, c.Resource, host, func() bool {
+				locked = s.scan.TryLock()
+				busy = !locked
+				return locked && valid()
+			})
+			if locked {
+				defer s.scan.Unlock()
+				b = s.boards[serial]
+				break
+			}
+			if s.degrading() {
+				break
+			}
+			if !busy {
+				return
+			}
+			if s.lockScan(wait) != nil {
+				return
+			}
+			s.scan.Unlock()
 		}
 		if !valid() {
 			return

@@ -1,4 +1,4 @@
-"""Check shipped relative links in both release layouts, without installation."""
+"""Check shipped relative links in every release layout, without installation."""
 from pathlib import Path
 import hashlib
 import json
@@ -53,7 +53,7 @@ class PackageDocsTests(unittest.TestCase):
         self.assertEqual(visited, {name for name in source['files'] if name.endswith('.js')})
 
     def test_published_third_party_explains_the_vendored_dependency_boundary(self):
-        for platform in ('linux', 'windows'):
+        for platform in ('linux', 'windows', 'darwin'):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 publish(root, platform)
@@ -62,8 +62,8 @@ class PackageDocsTests(unittest.TestCase):
                                'xterm-go', 'third-party/mcp-gateway/inventory.json'):
                     self.assertIn(detail, text)
 
-    def test_all_published_relative_links_and_images_resolve_in_both_layouts(self):
-        for platform in ('linux', 'windows'):
+    def test_all_published_relative_links_and_images_resolve_on_every_platform(self):
+        for platform in ('linux', 'windows', 'darwin'):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory) / 'bundle'
                 outputs = publish(root, platform)
@@ -111,6 +111,11 @@ class PackageDocsTests(unittest.TestCase):
                     self.assertTrue((root / 'docs/reference/http-api.md').is_file())
                     self.assertIn('(docs/index.md)', (root / 'README-project.md').read_text(encoding='utf-8'))
                     self.assertIn('(README-project.md)', (root / 'README.zh-CN.md').read_text(encoding='utf-8'))
+                if platform == 'darwin':
+                    guide = (root / 'README.md').read_text(encoding='utf-8')
+                    self.assertIn('Install-DeckLab.command', guide)
+                    self.assertIn('(docs/operations/station-https.md)', guide)
+                    self.assertIn('(docs/index.md)', guide)
 
     def test_link_render_preserves_fragments_queries_and_external_links(self):
         with tempfile.TemporaryDirectory() as directory:

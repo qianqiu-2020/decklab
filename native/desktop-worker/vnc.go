@@ -319,7 +319,17 @@ func (v *vnc) release() error {
 	return nil
 }
 func (v *vnc) close() {
+	_ = v.subscribe(false)
 	_ = v.release()
+	// Closing TCP with an unread framebuffer update can reset the
+	// connection. End our input first and give the existing reader a
+	// bounded chance to drain the last reply. Pipes have their own EOF.
+	if c, ok := v.conn.(*net.TCPConn); ok && c.CloseWrite() == nil {
+		select {
+		case <-v.done:
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 	v.conn.Close()
 	<-v.done
 }

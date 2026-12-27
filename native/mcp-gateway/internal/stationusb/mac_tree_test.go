@@ -246,6 +246,7 @@ func TestMacEnumerationAndADB(t *testing.T) {
 func TestMacConnectorCompanionIsOnlyAHint(t *testing.T) {
 	const usb2 = controller + `<key>usb-c-port-number</key><data>AQAAAA==</data><key>usb-port-number</key><data>AQAAAA==</data><key>UsbProtocol (2.0)</key><true/>`
 	const usb3 = controller + `<key>UsbCPortNumber</key><integer>1</integer><key>port</key><data>BAAAAA==</data><key>UsbProtocol (3.x)</key><true/>`
+	const partial = controller + `<key>IOObjectClass</key><string>IOUSBHostDevice</string>`
 	for _, tc := range []struct {
 		name string
 		peer []string
@@ -255,6 +256,9 @@ func TestMacConnectorCompanionIsOnlyAHint(t *testing.T) {
 		{"missing", nil, ""},
 		{"same protocol", []string{macRow(strings.Replace(usb3, "3.x", "2.0", 1))}, ""},
 		{"occupied", []string{macRow(usb3, macRow(bridge))}, ""},
+		{"incomplete peer", []string{macRow(usb3, macRow(partial))}, ""},
+		{"unlocated device", []string{macRow(usb3), macRow(partial)}, ""},
+		{"unrelated device", []string{macRow(usb3), macRow(partial + "<key>PortNum</key><integer>6</integer>")}, "1-4"},
 		{"ambiguous", []string{macRow(usb3), macRow(usb3)}, ""},
 		{"unconfirmed", []string{macRow(strings.Replace(usb3, "true", "false", 1))}, ""},
 		{"other connector", []string{macRow(strings.Replace(usb3, "integer>1", "integer>2", 1))}, ""},
@@ -267,6 +271,52 @@ func TestMacConnectorCompanionIsOnlyAHint(t *testing.T) {
 			}
 			if tc.want != "" && (tree.Protocols["1-1"] != 5000 || tree.Nodes["1-1"]["speed_mbps"] != 12.0) {
 				t.Fatal("negotiated and supported speed were conflated", tree)
+			}
+		})
+	}
+}
+
+func TestMacCompositeAcrossHubs(t *testing.T) {
+	const path = "1-1.4.2"
+	const uart = "/dev/cu.usbmodem-demo"
+	number := func(name string, n int) string { return fmt.Sprintf("<key>%s</key><integer>%d</integer>", name, n) }
+	device := func(port, location, registry int) string {
+		return number("PortNum", port) + number("locationID", location) + number("IORegistryEntryID", registry) +
+			number("USB Address", port+8) + number("idVendor", 100) + number("idProduct", 200)
+	}
+	hub := number("bDeviceClass", 9)
+	a, b := device(1, 1048576, 181)+hub, device(4, 1310720, 182)+hub
+	serial := macRow(number("bInterfaceClass", 2)+number("bInterfaceSubClass", 2),
+		macRow("<key>IOCalloutDevice</key><string>"+uart+"</string>"+number("IORegistryEntryID", 201)))
+	iface := number("bInterfaceClass", 255) + number("bInterfaceSubClass", 66)
+	adb := macRow(iface + number("bInterfaceProtocol", 1))
+	sibling := macRow(device(3, 1323008, 184), macRow(iface+number("bInterfaceProtocol", 3)))
+	for _, tc := range []struct{ name, class, missing string }{
+		{"complete", "IOUSBHostDevice", ""},
+		{"no-vendor", "IOUSBHostDevice", "idVendor"},
+		{"no-product", "IOUSBHostDevice", "idProduct"},
+		{"no-device-descriptor", "IOUSBDevice", "USB Address"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			keys := "<key>IOObjectClass</key><string>" + tc.class + "</string>" + device(2, 1318912, 183)
+			if tc.missing != "" {
+				keys = strings.Replace(keys, "<key>"+tc.missing+"</key>", "<key>absent</key>", 1)
+			}
+			second := macRow(b, macRow(keys, serial, adb), sibling)
+			tree, err := MacTopology(macDoc(macRow(controller, macRow(a, second))))
+			if err != nil || tree.Instances["1-1.4.3"].Node != 184 || tree.ADBPath("usb:0-1.4.3") != "" {
+				t.Fatal("adjacent fastboot device lost or treated as ADB", tree, err)
+			}
+			if tc.missing != "" {
+				if tree.Nodes[path] == nil || tree.Instances[path].Known() ||
+					len(tree.SerialPorts) != 0 || len(tree.ADB) != 0 || tree.Nodes["1-1.4"]["serial_state"] != nil {
+					t.Fatal("incomplete device treated as absent or interfaces inherited by hub", tree)
+				}
+				return
+			}
+			if tree.SerialPorts[uart] != path || tree.CalloutIDs[uart] != 201 || tree.Instances[path].Node != 183 ||
+				tree.ADBPath("usb:0-1.4.2") != path || tree.ADBPath("usb:1318912X") != path || len(tree.ADB) != 1 {
+				t.Fatal("composite interfaces separated", tree)
 			}
 		})
 	}

@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -100,12 +99,32 @@ func (s *Station) archiveView(dir string) (view, error) {
 		if location == "" {
 			return view{}, stationlog.ErrMissing
 		}
-		if location == dir || runtime.GOOS == "windows" && strings.EqualFold(location, dir) {
-			if result != (view{}) {
+		if location != dir {
+			// The spelling returned by WalkDir can differ from the board's
+			// serial on a case-insensitive volume. A case-only match on a
+			// case-sensitive volume may instead be another board's archive.
+			if !strings.EqualFold(location, dir) {
+				continue
+			}
+			registered, err := s.logs.Lstat(location)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil || !registered.IsDir() {
 				return view{}, stationlog.ErrMissing
 			}
-			result = v
+			walked, err := s.logs.Lstat(dir)
+			if err != nil || !walked.IsDir() {
+				return view{}, stationlog.ErrMissing
+			}
+			if !os.SameFile(registered, walked) {
+				continue
+			}
 		}
+		if result != (view{}) {
+			return view{}, stationlog.ErrMissing
+		}
+		result = v
 	}
 	return result, nil
 }
@@ -161,14 +180,8 @@ func (s *Station) removeExpired(ctx context.Context, dir, name string, prior fs.
 	if p.files[name] || p.unknownBoot && stationlog.Kind(name) == "serial" {
 		return false, nil
 	}
-	// Close waits for workers with scan held. A worker must never wait
-	// unconditionally for this lock while the station is shutting down.
-	for !s.scan.TryLock() {
-		select {
-		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-time.After(5 * time.Millisecond):
-		}
+	if err := s.lockScan(ctx); err != nil {
+		return false, err
 	}
 	defer s.scan.Unlock()
 	if ctx.Err() != nil || s.degrading() {

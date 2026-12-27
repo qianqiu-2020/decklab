@@ -24,6 +24,9 @@ const states = { queued: '等待执行', running: '执行中', completed: '已�
 export function stateLabel(state?: string) { return lookup(states, state); }
 export function active(task: {state?: string}) { return task.state === 'queued' || task.state === 'running'; }
 export function errorMessage(message?: string) {
+  if (message === 'terminal input already submitted; inspect the original terminal') {
+    return '此输入已提交，未重复写入。请先查看原终端，确认上一次输入的结果。';
+  }
   if (message === 'UART identification requires recovery') {
     return '上次识别未确认结束，串口仍被保留。请核实原操作已停止，再打开任务详情，点击「确认停止并释放串口」。';
   }

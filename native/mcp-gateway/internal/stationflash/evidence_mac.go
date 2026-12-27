@@ -5,7 +5,6 @@ package stationflash
 import (
 	"context"
 	"strconv"
-	"strings"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationusb"
@@ -24,17 +23,8 @@ func (d macEndpoint) event(port, status string) Document {
 // Missing USB devices are evidence only on a controller we actually read.
 // An incomplete entry or a failed IORegistry query says nothing about removal.
 func sampleEndpoint(tree *stationusb.MacTree, port string) (macEndpoint, bool) {
-	if tree == nil {
-		return macEndpoint{}, false
-	}
-	if tree.Nodes[port] == nil {
-		bus, _, _ := strings.Cut(port, "-")
-		for _, row := range tree.Buses {
-			if id, ok := row["bus"].(int); ok && strconv.Itoa(id) == bus {
-				return macEndpoint{}, true
-			}
-		}
-		return macEndpoint{}, false
+	if tree == nil || tree.Nodes[port] == nil {
+		return macEndpoint{}, tree.KnownEmpty(port)
 	}
 	id := tree.Instances[port]
 	return macEndpoint{tree.Sessions[port], int64(id.Address), int64(id.Vendor), int64(id.Product)}, id.Known() && tree.Sessions[port] != 0

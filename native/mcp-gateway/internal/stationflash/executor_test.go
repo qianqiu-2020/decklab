@@ -126,7 +126,7 @@ func TestImageCacheFailureRequiresKnownHostDiagnostic(t *testing.T) {
 }
 
 func TestFlashExecutorRunsProtectedRequest(t *testing.T) {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("shell fixture")
 	}
 	for _, action := range []string{"ok", "bad_exit", "timeout", "silent_stall", "after", "report_error", "inherited_fd"} {
@@ -151,6 +151,9 @@ case "$1" in
     after) echo '{"event":"phase"}' ;;
 esac
 `
+			if runtime.GOOS == "darwin" {
+				body = strings.Replace(body, "stat -c %a", "stat -f %Lp", 1)
+			}
 			if e := os.WriteFile(script, []byte(body), 0700); e != nil {
 				t.Fatal(e)
 			}
@@ -158,7 +161,9 @@ esac
 			run := Executor(script, base)
 			timeout := 5 * time.Second
 			if action == "timeout" || action == "silent_stall" {
-				timeout = 150 * time.Millisecond
+				// The deadline includes launching sh, stat and cat. On a cold Mac
+				// these can take longer than 150 ms before the first phase.
+				timeout = time.Second
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()

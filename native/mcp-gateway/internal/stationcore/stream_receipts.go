@@ -114,17 +114,41 @@ func (a *diskAttempt) streamStorage(j *job, requested string) (string, error) {
 }
 
 // A successful disk write does not establish that NOR was written too.
-func confirmedStreamMedia(result object, requested []string, selected string) bool {
+func confirmedStreamMedia(result, payload object, requested []string) bool {
 	written := child(result, "media_written")
-	if len(written) != len(requested) || text(result, "system_disk") != selected {
+	disk := text(result, "system_disk")
+	target := text(child(written, "system"), "target")
+	if target != "" && disk != "" && target != disk {
+		return false
+	}
+	if !slices.Contains(requested, "nor") {
+		// Legacy system-only executors may omit per-medium details.
+		return written["nor"] == nil
+	}
+	if len(written) != len(requested) {
+		return false
+	}
+	if slices.Contains(requested, "system") {
+		// A live loader can select a disk itself when storage is auto.
+		if !stationflash.IsPhysicalDisk(disk) && !(payload["chip_family"] == "k1" && disk == "active") {
+			return false
+		}
+	} else if disk != "" {
 		return false
 	}
 	for _, medium := range requested {
 		receipt := child(written, medium)
 		writes, _ := receipt["writes"].([]any)
-		if len(writes) == 0 || text(receipt, "partition_table") == "" || text(receipt, "target") == "" ||
-			medium == "system" && receipt["target"] != selected {
+		device := strings.TrimSpace(text(receipt, "target"))
+		if len(writes) == 0 || strings.TrimSpace(text(receipt, "partition_table")) == "" || device == "" ||
+			medium == "nor" && (stationflash.IsPhysicalDisk(device) || device == "active" || device == "auto") {
 			return false
+		}
+		for _, write := range writes {
+			row, _ := write.(object)
+			if strings.TrimSpace(text(row, "partition")) == "" {
+				return false
+			}
 		}
 	}
 	return true
@@ -170,11 +194,15 @@ func (a *diskAttempt) stream(j *job, payload object, inspectSystem bool) error {
 	}
 	if e == nil {
 		media, specified := payload["media"].([]string)
+		// A live loader may skip inventory. Verify any explicit disk before SSH restore.
+		if storage := text(payload, "system_storage"); selected == "" && stationflash.IsPhysicalDisk(storage) {
+			selected = storage
+		}
 		if result["ok"] != true || result["write_result"] != "completed" {
 			e = problem(502, "URL flash executor did not confirm all writes")
 		} else if selected != "" && result["system_disk"] != selected {
 			e = problem(502, "URL flash executor did not confirm the selected system disk")
-		} else if a.k1Write && slices.Contains(media, "nor") && !confirmedStreamMedia(result, media, selected) {
+		} else if !confirmedStreamMedia(result, payload, media) {
 			e = problem(502, "URL flash executor did not confirm the requested media")
 		} else {
 			out := stationtask.StreamResult(result)

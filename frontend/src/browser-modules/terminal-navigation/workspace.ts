@@ -44,7 +44,7 @@ interface Options {
   recordVisible(panel: ToolRecord): boolean;
   toggleRecord(panel: ToolRecord): void;
   openTransfer(): void;
-  openFlash(flow: FlashFlow, discover: boolean): void;
+  openFlash(flow: FlashFlow, discover: boolean | 'usb'): void;
 }
 
 interface SearchActions {
@@ -100,10 +100,10 @@ function icon(name: string) {
   return h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-' + name}));
 }
 
-function FlashLaunchers({discover, open}: {discover: boolean; open(flow: FlashFlow, discover: boolean): void}) {
+function FlashLaunchers({discover, open}: {discover: boolean; open: Options['openFlash']}) {
   const menuId = discover ? 'home-flash-menu' : 'flash-menu';
   const direct = h('button', {id:discover ? 'b-usb-direct-flash' : 'b-device-usb-flash', type:'button',
-    'aria-haspopup':'dialog', title:'从下载模式设备中选择，无需连接串口', onClick:() => open('normal', true)},
+    'aria-haspopup':'dialog', title:'从下载模式设备中选择，无需连接串口', onClick:() => open('normal', 'usb')},
     icon('device-usb'), '仅接 USB 刷机');
   return h(Fragment, null,
     discover && direct,
@@ -112,7 +112,7 @@ function FlashLaunchers({discover, open}: {discover: boolean; open(flow: FlashFl
     h('div', {id:menuId, class:'action-menu', popover:'auto', 'aria-label':'刷机与启动',
       onClick:(event: import('preact').TargetedMouseEvent<HTMLDivElement>) => {
         const menu = event.currentTarget;
-        if ((event.target as Element | null)?.closest?.('button') && menu.matches(':popover-open')) menu.hidePopover();
+        if ((event.target as Element | null)?.closest?.('button')) window.DeckLabUI.hideActionMenu?.(menu);
       }}, flashTools.map(tool =>
       h('button', {key:tool.flow, id:discover ? tool.home : tool.board, type:'button',
         onClick:() => open(tool.flow, discover)}, icon(tool.icon),
@@ -273,7 +273,7 @@ function create(options: Options) {
     }}), tools);
     // Moving the toolbar inside the workspace does not resize the window.
     const menu = $('terminal-view-menu');
-    if (menu.matches?.(':popover-open')) window.DeckLabUI.positionActionMenu?.(menu);
+    window.DeckLabUI.positionActionMenu?.(menu);
   }
 
   function togglePane() {

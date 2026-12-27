@@ -333,13 +333,20 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
   type RecoveryBinding = FlashRecoveryBinding;
   function mountFlashNotices($: (id: string) => HTMLElement) {
     const status = $('fl-status'), task = $('fl-task-status'), skipped = $('fl-result-firmware');
+    const usbErrors = new Map([
+      ['bundled flashing executor is unavailable', '刷机组件不可用。请检查工位安装，恢复后重新检测 USB。'],
+      ['USB discovery is unavailable; retained tasks can still be managed', '暂时无法检测 USB。仍可查看和管理原有任务。'],
+      ['USB connection changed during capability detection', 'USB 连接已变化，请重新检测 USB。'],
+      ['selected USB flash target is missing or ambiguous', '无法确认所选设备。请检查接线，重新检测 USB 后按端口选板。'],
+    ]);
     for (const host of [status, task, skipped]) host.textContent = '';
     return {
       status(message: string, failed = false) {
-        status.dataset.error = failed ? 'true' : '';
+        const usbError = usbErrors.get(message);
+        status.dataset.error = failed || usbError ? 'true' : '';
         // Keep the source text so the page translator can switch back after a
         // preview or task was opened in English, without reissuing the action.
-        render(message, status);
+        render(usbError || message, status);
       },
       task(message: string) { render(message, task); },
       skippedFirmware(tables: Set<string>) {

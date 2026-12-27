@@ -5,6 +5,7 @@ package stationcore
 import (
 	"context"
 	"encoding/base64"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,9 +13,46 @@ import (
 	"decklab/mcp-gateway/internal/stationtask"
 )
 
+// A browser may retry a POST on a new connection before it sees any
+// response headers. Remember recent submissions under the terminal's
+// existing writer lock, including a send whose outcome is uncertain.
+// Never retain the input itself or merge equal keystrokes.
+type terminalInputKey struct {
+	actor, client, id string
+}
+
+type terminalInputHistory struct {
+	recent []terminalInputKey
+	next   int
+}
+
+var errInputRepeated = problem(409, "terminal input already submitted; inspect the original terminal")
+
+func (h *terminalInputHistory) begin(r request) error {
+	id := text(r.data, "request_id")
+	if r.path != "session-send" || id == "" {
+		return nil
+	}
+	k := terminalInputKey{r.actor, r.client, id}
+	if slices.Contains(h.recent, k) {
+		return errInputRepeated
+	}
+	const limit = 64
+	if len(h.recent) < limit {
+		h.recent = append(h.recent, k)
+	} else {
+		h.recent[h.next] = k
+		h.next = (h.next + 1) % limit
+	}
+	return nil
+}
+
 // A terminal is a byte stream. A frame need not end on a UTF-8 boundary.
 // Decode before applying the existing length, ownership and audit checks.
 func terminalInput(data object, limit int) (string, bool) {
+	if _, present := data["request_id"]; present && !requestPattern.MatchString(text(data, "request_id")) {
+		return "", false
+	}
 	plain, hasPlain := data["data"]
 	encoded, hasEncoded := data["data_b64"]
 	if hasPlain == hasEncoded {
@@ -236,6 +274,9 @@ func (h *shell) apply(r request) (object, error) {
 		}
 		if e = h.authorize(r); e != nil {
 			return nil, e
+		}
+		if err := h.inputs.begin(r); err != nil {
+			return object{"outcome": "unknown"}, err
 		}
 		h.output.Lock()
 		h.touched = time.Now()

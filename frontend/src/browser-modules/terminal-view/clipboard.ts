@@ -17,6 +17,8 @@ interface Options {
 type ContextMouse = MouseEvent & {pointerType?: string; sourceCapabilities?: {firesTouchEvents: boolean}};
 export function mountClipboard(options: Options) {
   const $ = options.byId, doc = document;
+  // Without :modal, avoid sending text to a board while any dialog is open.
+  const modal = typeof CSS !== 'undefined' && CSS.supports?.('selector(dialog:modal)') ? 'dialog:modal' : 'dialog[open]';
   const terminal = $('d-term'), status = $('d-clipboard-status');
   const {h, render, Fragment} = browser.preact;
   let pending = 0, timer: number | undefined, editor: HTMLElement | undefined;
@@ -33,9 +35,14 @@ export function mountClipboard(options: Options) {
     host.remove();
   }
   function reset() { pending++; dismiss(); notice(''); }
+  // Clipboard access can complete long after the user changed windows or tabs.
+  browser.addEventListener('blur', reset);
+  doc.addEventListener('visibilitychange', () => {
+    if (doc.visibilityState === 'hidden') reset();
+  });
   function available(ctx: View) {
-    return options.current() === ctx && (ctx.connectionId || '') === (options.connection(ctx.key) || '')
-      && !$('detail').classList.contains('desktop-active') && !doc.querySelector?.('dialog:modal')
+    return doc.visibilityState !== 'hidden' && options.current() === ctx && (ctx.connectionId || '') === (options.connection(ctx.key) || '')
+      && !$('detail').classList.contains('desktop-active') && !doc.querySelector?.(modal)
       && !doc.activeElement?.closest?.('dialog[open]');
   }
   function editing() {

@@ -1,4 +1,4 @@
-import {checkedOffer, installedOffer, releaseNotes, releaseVersion, newer, matches, failedAttempt, preparedAttempt, installedVersion, targetVersion,
+import {checkedOffer, installedOffer, translate, releaseNotes, releaseVersion, newer, matches, failedAttempt, preparedAttempt, installedVersion, targetVersion,
   type Access, type CheckResponse, type Install, type Offer, type Receipt} from './model';
 import {UpdateDialog, RefreshNotice} from './view';
 
@@ -19,7 +19,7 @@ function message(error: unknown) {
 function create(refreshAccess: () => void, openTaskDetails?: (id: string) => void) {
   const {byId: $, fetch, copyText} = window.DeckLabUI;
   const dialog = $('update-dialog') as HTMLDialogElement;
-  const refreshNotice = $('web-refresh-notice'), trigger = $('decklab-version');
+  const refreshNotice = $('web-refresh-notice'), trigger = $('decklab-version') as HTMLButtonElement;
   let offer: Offer = {status:''}, installStatus = '', hidePackage = false;
   let blockingTaskId: string | undefined;
   let checking: AbortController | undefined, starting = false, installing: Install | null = null;
@@ -240,7 +240,22 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
     const packageVersion = access.package_version || access.version;
     const receipt = access.update_install_status, failure = access.update_install_failure;
     const validPackage = typeof packageVersion === 'string' && installedVersion.test(packageVersion);
+    if (packageVersion === 'demo') {
+      backgroundCheck?.abort();
+      pagePackage = stationPackage = undefined;
+      delete trigger.dataset.i18nIgnore;
+      trigger.disabled = true;
+      trigger.removeAttribute('aria-haspopup');
+      trigger.classList.remove('has-update');
+      trigger.title = '演示工位仅使用模拟设备';
+      trigger.setAttribute('aria-label', trigger.title);
+      render('演示工位', trigger);
+      return;
+    }
     if (validPackage && pagePackage === undefined) {
+      trigger.disabled = false;
+      trigger.setAttribute('aria-haspopup', 'dialog');
+      trigger.setAttribute('aria-label', window.DeckLabI18n?.translate('检查 DeckLab 更新') || '检查 DeckLab 更新');
       pagePackage = packageVersion;
       render('v' + (releaseVersion(packageVersion) || packageVersion), trigger);
       trigger.dataset.i18nIgnore = '';
@@ -301,13 +316,19 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
     }
     if (!installing) return;
     const {restart, version} = installing;
-    const matching = matches(receipt, installing) && preparing === !!installing.prepare;
+    const matching = matches(receipt, installing);
     const failed = failedAttempt(failure, installing);
     const prepared = preparedAttempt(receipt, installing);
-    const installed = !installing.prepare && (restart === 'windows' ? packageVersion === version
-      : access.version === version && matching && receipt?.state === 'installed');
+    // Another tab or the CLI can install while this page misses "prepared".
+    // Only accept that transition with the package receipt and both live versions.
+    const confirmed = matching && receipt?.state === 'installed' && access.version === version;
+    const installed = installing.prepare ? confirmed && access.package_version === version
+      : restart === 'windows' ? packageVersion === version : confirmed;
     if (installed || prepared || failed) {
-      if (installed) lastPrepared = undefined;
+      if (installed) {
+        lastPrepared = undefined;
+        offer.status = translate('当前版本') + ' v' + version;
+      }
       blockingTaskId = failed ? blocker(failure) : undefined;
       installStatus = installed ? '更新已安装。' : prepared ? preparedStatus : failure?.error || '更新未完成，可以重试或下载安装包。';
       hidePackage = installed;
@@ -316,7 +337,7 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
       installPoll = undefined;
       draw();
       if (prepared && dialog.open && !offer.pkg) void check();
-    } else if (matching && pending) {
+    } else if (matching && pending && preparing === !!installing.prepare) {
       installing.unconfirmed = false;
       const next = preparing ? preparingStatus : receipt?.state === 'installing'
         ? '正在安装更新，DeckLab 将自动重新启动。' : lastPrepared?.version === version ? verifyingStatus : '正在下载并校验安装包…';

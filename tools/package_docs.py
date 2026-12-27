@@ -11,7 +11,7 @@ LINK = re.compile(r'(!?\[[^\]\n]*\]\()([^\s)]+)(\))')
 
 
 def document_map(platform):
-    if platform not in ('linux', 'windows'):
+    if platform not in ('linux', 'windows', 'darwin'):
         raise ValueError('unsupported documentation layout')
     pairs = {'README.md': 'README.md', 'README.zh-CN.md': 'README.zh-CN.md',
              'LICENSE': 'copyright' if platform == 'linux' else 'LICENSE',
@@ -48,7 +48,7 @@ def document_map(platform):
     pairs['tools/check_station_https.py'] = 'examples/check_station_https.py'
     pairs['tools/render_station_ingress.py'] = 'examples/render_station_ingress.py'
     pairs['tools/ingress_controller_probe.py'] = 'examples/ingress_controller_probe.py'
-    if platform == 'windows':
+    if platform != 'linux':
         pairs['README.md'] = 'README-project.md'
     # Examples run on a separate client or integrator's development host.
     # Keep the complete source and its relative links as documentation.
@@ -88,8 +88,9 @@ def publish(destination, platform):
     pairs = document_map(platform)
     mapping = {(ROOT / source).resolve(): destination / target for source, target in pairs.items()}
     outputs = [(ROOT / source, destination / target) for source, target in pairs.items()]
-    if platform == 'windows':
-        outputs.append((ROOT / 'docs/operations/install-windows.md', destination / 'README.md'))
+    if platform != 'linux':
+        system = 'macos' if platform == 'darwin' else 'windows'
+        outputs.append((ROOT / f'docs/operations/install-{system}.md', destination / 'README.md'))
     if any(not source.is_file() for source, _ in outputs):
         raise ValueError('release documentation source is missing')
     # Validate all links before changing any documentation files.
@@ -110,6 +111,6 @@ def publish(destination, platform):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('destination', type=Path)
-    parser.add_argument('--platform', required=True, choices=('linux', 'windows'))
+    parser.add_argument('--platform', required=True, choices=('linux', 'windows', 'darwin'))
     args = parser.parse_args()
     publish(args.destination, args.platform)

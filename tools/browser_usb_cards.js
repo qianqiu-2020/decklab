@@ -157,6 +157,14 @@ async function run({evaluate,rpc,out,mock,posts,usbBoard}) {
   if (usbBoard) {
     await wait(visible('fl-use-board'));
     assert.equal(await evaluate(el('fl-use-board')+'.getAttribute("aria-pressed")'),'true');
+    for (const [code, heading] of [['en','Flash board'],['zh-CN','刷写板卡']]) {
+      await language(code,heading);
+      for (const id of ['fl-stage-body','fl-footer','flash-dialog']) {
+        assert.ok(await evaluate(el(id)+'.scrollWidth <= '+el(id)+'.clientWidth + 1'),code+' mobile overflow in '+id);
+      }
+      await wait(visible('fl-discover'));
+      assert.equal(await evaluate(el('fl-verify')+'.value'),'none');
+    }
     await resize(1330,820);
     await evaluate('{const d=new DataTransfer();d.items.add(new File([new Uint8Array(32)],"Demo-K3.zip"));const i='+el('fl-files')+
       ';i.files=d.files;i.dispatchEvent(new Event("change",{bubbles:true}));}');

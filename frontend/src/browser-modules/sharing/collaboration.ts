@@ -1,4 +1,4 @@
-import {shareOrigin} from './address';
+import {shareOrigin, shareUnavailable} from './address';
 import type {Access, Role} from './model';
 import {copyShareText, errorText, reply} from './transport';
 
@@ -107,7 +107,7 @@ export function createCollaboration(dialog: HTMLDialogElement, access: () => Acc
   async function submit(action: 'invite' | 'update' | 'revoke', remove?: Member) {
     if (busy || !dialog.open) return;
     const origin = action === 'invite' ? shareOrigin(access()) : '';
-    if (action === 'invite' && !origin) { notice = '请先配置工位的可访问地址'; paint(); return; }
+    if (action === 'invite' && !origin) { notice = shareUnavailable(access(), '请先配置工位的可访问地址'); paint(); return; }
     const request = ++generation;
     busy = true; notice = ''; link = ''; paint();
     try {

@@ -357,3 +357,57 @@ func TestStartHTTPSAfterFirstPassword(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteFirstSetupShowsPrimaryListener(t *testing.T) {
+	for _, tc := range []struct {
+		bind string
+		port int
+		want string
+	}{
+		{"0.0.0.0", 8898, "http://127.0.0.1:8898/"},
+		{"127.0.0.1", 17213, "http://127.0.0.1:17213/"},
+		{"::1", 17214, "http://[::1]:17214/"},
+		{"0.0.0.0", 8443, "https://127.0.0.1:8443/"},
+	} {
+		s := fixture(t, nil, func(c *Config) {
+			c.Password = ""
+			c.LocalBind, c.LocalPort = net.ParseIP(tc.bind), tc.port
+		})
+		r := setupRequest(setupIP, "")
+		r.URL.Path = "/setup"
+		r.Header.Del("Origin")
+		r.Header.Del("Sec-Fetch-Site")
+		body := call(t, s, r, 200).Body.String()
+		if !strings.Contains(body, tc.want) || strings.Contains(body, "<form") || strings.Contains(body, "http://127.0.0.1:8443/") {
+			t.Errorf("remote HTTPS setup should direct the owner to %s", tc.want)
+		}
+	}
+}
+
+func TestShareLocalOnlyUsesRunningListeners(t *testing.T) {
+	for _, tc := range []struct {
+		name, bind, state string
+		https             *webTLS
+		local             bool
+	}{
+		{"default", "127.0.0.1", "active", &webTLS{localOnly: true}, true},
+		{"no-tls", "::1", "disabled", nil, true},
+		{"failed-tls", "127.0.0.1", "failed", nil, true},
+		{"wildcard-http", "0.0.0.0", "active", &webTLS{localOnly: true}, false},
+		{"network-https", "127.0.0.1", "active", &webTLS{dedicated: true}, false},
+		{"network-http", "192.0.2.15", "disabled", nil, false},
+		{"unknown", "", "disabled", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := fixture(t, nil, func(c *Config) {
+				c.LocalBind, c.LocalPort = net.ParseIP(tc.bind), 8898
+				c.HTTPS = object{"state": tc.state, "port": 8443}
+			})
+			s.https = tc.https
+			data := s.access(request("/api/access", ""), principal{owner: true})
+			if (data["share_local_only"] == true) != tc.local || tc.local && len(data["lan_hosts"].([]string)) > 0 {
+				t.Fatal("incorrect LAN sharing status for the current listeners")
+			}
+		})
+	}
+}

@@ -1,4 +1,4 @@
-import {shareOrigin} from './address';
+import {shareOrigin, shareUnavailable} from './address';
 import {roles} from './collaboration';
 import type {Access, Scope, SelectedBoard, ShareLink} from './model';
 import {copyShareText, errorText, reply} from './transport';
@@ -107,8 +107,7 @@ export function createPageSharing(access: () => Access, accessLoaded: () => bool
     paintPageShare();
     try {
       const lan = shareOrigin(access());
-      if (!lan) throw new Error(access().dedicated_https ? '请先配置工位对外 HTTPS 地址'
-        : '未发现局域网 IP，请先确认上位机已连接局域网');
+      if (!lan) throw new Error(shareUnavailable(access(), '未发现局域网 IP，请先确认上位机已连接局域网'));
       let url = new URL('/', lan), lifetime: number | undefined;
       if (!open) {
         const result = await reply<ShareLink>(await window.fetch('/api/share-link', {method:'POST'}), '创建失败');

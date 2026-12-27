@@ -75,6 +75,11 @@ export const {mountStreamSource} = (function (browser: Window) {
       return validURL(value) && (allowNOR() || !firmwareURL(value))
         && (options.extended() || !new URL(value).pathname.toLowerCase().endsWith('.zip'));
     }
+    function normalURL() {
+      const url = draft.url.trim();
+      // Standard downloads accept a known SHA-256 but cannot fetch it on request.
+      return !draft.verify && !allowNOR() && validURL(url) ? url : '';
+    }
     function values() {
       const media: FlashStreamMedium[] = [];
       if (draft.system) media.push('system');
@@ -87,7 +92,8 @@ export const {mountStreamSource} = (function (browser: Window) {
       if (!allowNOR() && (draft.media.includes('nor') || firmwareURL(draft.url)))
         return options.k1DiskWrite() ? '当前执行器不支持在 K1 选盘时从 URL 写入 NOR，请使用普通刷机。' : archiveHint;
       if (options.extended()) return '';
-      if ((validURL(draft.url) && !supports(draft.url)) || draft.media.includes('nor') || draft.verify_archive) return archiveHint;
+      if (draft.verify_archive) return '当前刷机工具无法自动获取整包摘要。使用普通刷机时，请先填写可信的 SHA-256。';
+      if (validURL(draft.url) && !supports(draft.url)) return archiveHint;
       return '';
     }
     function setURL(value: string) {
@@ -133,8 +139,8 @@ export const {mountStreamSource} = (function (browser: Window) {
       const nor = allowNOR();
       const hint = reason || (options.activeOnly() ? '当前 K1 查盘加载器只支持活动系统盘。查盘列表仅供查看，写入前请核对目标。'
         : nor ? '系统盘和 NOR 都从当前 URL 的包读取分区表与载荷。可用固件包单刷 NOR，或用混合包同时写入两种介质。'
-        : options.k1DiskWrite() ? '从 URL 写入系统盘。有多块盘时，请先读取磁盘列表并选择目标。'
-        : next.chipKnown ? '当前刷机工具支持从 TAR 包写入系统盘。' : '连接刷机 USB 后可查看设备支持的写入介质。');
+        : options.k1DiskWrite() && extended ? 'K1 选盘加载器仅支持 URL 刷写系统盘。写入 NOR 请使用普通刷机。'
+        : next.chipKnown ? '当前刷机工具仅支持从 TAR 包写入系统盘。写入 NOR 或使用 ZIP 包请改用普通刷机。' : '连接刷机 USB 后可查看设备支持的写入介质。');
       if (!painted || painted.draft !== draft || painted.locked !== next.locked || painted.extended !== extended || painted.allowNOR !== nor || painted.hint !== hint) {
         painted = {draft, locked:next.locked, extended, allowNOR:nor, catalogue:!!options.openStore, hint, changeCheck, changeURL, pick};
         render(h(DraftControls, painted), host);
@@ -157,7 +163,7 @@ export const {mountStreamSource} = (function (browser: Window) {
       draft = {url:source.source_url, system:source.media.includes('system'), nor:source.media.includes('nor'), verify:source.verify_archive};
       if (view) show(view);
     }
-    return {show, reset, restoreURL, restorePreparation, values, limitation, validURL};
+    return {show, reset, restoreURL, restorePreparation, values, limitation, validURL, normalURL};
   }
   return {mountStreamSource};
 })(window);

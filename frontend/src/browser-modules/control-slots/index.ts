@@ -6,7 +6,7 @@ import {controllerId, number, savedLocal, localDraft, canIdentifyLocal, controlS
   initialAllowAgent, portConnections, wiringLabel, fixedPort,
   localSlotKey, type Binding, type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions,
   type SlotDiagnosis, type WiringDiagnosis, type Pairing, type WiringGuide} from './model';
-import {requestWiring} from './client';
+import {requestWiring, timedWiring} from './client';
 import {RackStorage, type RackPreferences} from './rack-storage';
 import {continueSetupHTTPS, probeSetupHTTPS} from './setup-https';
 import {createBatchPanel, type BatchReceipt} from './batch';
@@ -1464,8 +1464,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       if (!guide || guide.rackStorage) return;
       Object.assign(guide, initialRackPlan(snapshot));
       guide.rackStorage = new RackStorage(snapshot, data =>
-        requestWiring(global.DeckLabUI.fetch.bind(global.DeckLabUI), data,
-          typeof AbortSignal === 'undefined' ? undefined : AbortSignal.timeout(8000)),
+        timedWiring<RackPreferences>(global.DeckLabUI.fetch.bind(global.DeckLabUI), data, 8000),
         () => {
           pendingRack = guide.rackStorage?.pending;
           // A whole-page navigation would drop edits queued behind the first

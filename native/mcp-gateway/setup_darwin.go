@@ -86,7 +86,7 @@ func startMac(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("start", flag.ContinueOnError)
 	base := flags.String("base", os.Getenv("DECKLAB_BASE"), "station data directory (default ~/Library/Application Support/DeckLab)")
 	open := flags.Bool("open", false, "open the local workbench in the default browser")
-	port := flags.Int("port", 8898, "Web port (0 selects a free port)")
+	port := flags.Int("port", 8898, "Web port (0 selects a free port unless a port was saved in Settings)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil

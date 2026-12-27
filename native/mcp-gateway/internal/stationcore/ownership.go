@@ -442,7 +442,12 @@ func (s *Station) control(r request, v view) (object, error) {
 		return object{"code": "input-audit-unavailable"}, problem(503, "input audit unavailable; nothing was sent")
 	}
 	a.preventProbe()
-	n, e := a.device.Write(ctx, []byte(data), stationuart.WriteGuards{BeforeOpen: guard, BeforeWrite: func(c context.Context, off int) error {
+	n, e := a.device.Write(ctx, []byte(data), stationuart.WriteGuards{BeforeOpen: func(c context.Context) error {
+		if err := guard(c); err != nil {
+			return err
+		}
+		return a.inputs.begin(r)
+	}, BeforeWrite: func(c context.Context, off int) error {
 		if err := guard(c); err != nil {
 			return err
 		}
@@ -454,6 +459,9 @@ func (s *Station) control(r request, v view) (object, error) {
 		}
 		return nil
 	}})
+	if errors.Is(e, errInputRepeated) {
+		return object{"outcome": "unknown"}, e
+	}
 	if n > 0 {
 		a.lastTerminalInput = time.Now()
 	}

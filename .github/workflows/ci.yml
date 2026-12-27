@@ -68,6 +68,17 @@ jobs:
         run: |
           go -C native/desktop-worker test -race ./...
           go -C native/mcp-gateway test ./...
+          go -C native/macusb test -count=1 ./...
+      - name: Check Apple silicon station and tests without a USB device
+        if: matrix.group == 'remaining'
+        env:
+          CGO_ENABLED: '0'
+          GOOS: darwin
+          GOARCH: arm64
+        run: |
+          go -C native/macusb vet -p=1 ./...
+          go -C native/desktop-worker vet -p=1 ./...
+          go -C native/mcp-gateway vet -p=1 -tags decklab_registry_slice -modfile=registry-slice.mod ./...
       - name: Compile the native terminal worker
         uses: ./.github/actions/terminal-worker
         with:
@@ -78,7 +89,7 @@ jobs:
           DECKLAB_TEST_TERMINAL_WORKER: ${{ github.workspace }}/build/terminal-worker-linux/decklab-terminal-worker
           LC_ALL: C
           # Complementary filters cover newly added tests too. Keep real PTY timing on both hosts.
-          CONNECTION_TESTS: '^Test(Batch|Slot|Identify|Alias|Hardware|ResolvedBoard|Serial|Collector|EEPROM)'
+          CONNECTION_TESTS: '^Test(Batch|Slot|Identify|Alias|Hardware|ResolvedBoard|Serial|Collector|EEPROM|ManagedPort|USB|Terminal|Interactive|ChannelLease|Desktop|Remote)'
           GROUP: ${{ matrix.group }}
         run: |
           filter="-skip=$CONNECTION_TESTS"
@@ -291,7 +302,10 @@ jobs:
       - name: File transfer input, scoped receipts and cancellation
         run: node tools/browser_smoke.js --file-transfer-only
       - name: Verify package update in Chromium
-        run: node tests/package-update-browser.test.js
+        run: |
+          node tests/package-update-browser.test.js linux
+          node tests/package-update-browser.test.js windows
+          node tests/package-update-browser.test.js darwin
       - name: Image-store categories in desktop and mobile browsers without hardware
         run: node tests/image-store-browser.test.js
       - name: Native mouse dragging previews device positions without hardware

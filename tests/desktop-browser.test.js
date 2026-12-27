@@ -670,6 +670,8 @@ let chrome, ws;
     'dragging the local header sends no remote input');
   const floatingShot = await rpc('Page.captureScreenshot', {format: 'png'});
   fs.writeFileSync(path.join(output, 'floating-agent.png'), Buffer.from(floatingShot.data, 'base64'));
+  const sshFits = `fixture.posts.some(p=>p.url==="/api/session-resize" && p.body.sid==="ssh-fixture" &&
+    p.body.cols===fixture.controller.current.term.cols && p.body.rows===Math.max(5,fixture.controller.current.term.rows))`;
   await rpc('Emulation.setDeviceMetricsOverride', {width: 430, height: 850, deviceScaleFactor: 1, mobile: false});
   try {
     await until(coexist, 'floating viewer and sidebar fit together on a narrow screen');
@@ -678,8 +680,13 @@ let chrome, ws;
       .map(id => [id, $(id).getBoundingClientRect().toJSON()]))`);
     throw new Error(error.message + '\n' + JSON.stringify(geometry), {cause:error});
   }
+  // The sidebar preserves the SSH grid. Close it while narrow and wait for
+  // the new size before hiding the terminal. Equal grids are deduplicated.
+  await evaluate(`$('device-agent-close').click(); fixture.posts.length=0`);
+  await until(sshFits, 'narrow floating terminal geometry');
+  const narrowCols = await evaluate('fixture.controller.current.term.cols');
+  await evaluate(`$('desktop-float').click(); fixture.posts.length=0`);
   await rpc('Emulation.setDeviceMetricsOverride', {width: 1280, height: 900, deviceScaleFactor: 1, mobile: false});
-  await evaluate(`$('device-agent-close').click(); $('desktop-float').click(); fixture.posts.length=0`);
   assert.equal(await evaluate('fixture.sockets.length'), 1, 'floating toggles reuse the current framebuffer stream');
   await evaluate('document.getElementById("desktop-close").click(); document.getElementById("b-desktop").click()');
   assert.equal(await evaluate('fixture.sockets.length'),1,'immediate same-task terminal→desktop return never creates a competing handshake');
@@ -687,10 +694,10 @@ let chrome, ws;
   assert.equal(await evaluate(`$('desktop-image') === fixture.liveCanvas`), true,
     'closing and reopening a view of the same stream retains the painted canvas');
   await evaluate('document.getElementById("desktop-close").click()');
-  await until('fixture.posts.some(p=>p.url==="/api/session-resize" && p.body.sid==="ssh-fixture")','terminal geometry restored');
+  await until(sshFits, 'terminal geometry restored');
   assert.equal(await evaluate('fixture.sockets.length'),1);
   assert.equal(await evaluate('fixture.sockets[0].readyState'),1,'same-page terminal view keeps the original desktop connection');
-  assert.ok(await evaluate('fixture.posts.some(p=>p.url==="/api/session-resize" && p.body.sid==="ssh-fixture")'), 'returning to SSH restores geometry negotiation');
+  assert.ok(await evaluate('fixture.controller.current.term.cols') > narrowCols, 'returning to SSH restores the wider terminal grid');
   await evaluate('fixture.select("serial"); document.getElementById("b-desktop").click()');
   await until('fixture.sockets.length===1 && document.getElementById("desktop-overlay").hidden', 'same desktop transport resumed for serial view');
   await evaluate(`fixture.posts.length=0; fixture.streams.at(-1).emit('background serial\\r\\n', {

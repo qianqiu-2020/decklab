@@ -63,14 +63,25 @@ type readerRetry struct {
 	port    stationuart.Port
 	callout string
 	board   *board
-	until   time.Time
+	lost    time.Time
 	banner  *banner
 	screen  json.RawMessage
 	grid    json.RawMessage
 }
 
+// On some systems (including macOS) the monotonic clock pauses during
+// sleep. Use both clocks so neither a suspend nor a wall clock adjustment
+// can extend automatic identity recovery. A negative age is unusable.
+func interruptionAge(active, wall time.Duration) time.Duration {
+	if active < 0 || wall < 0 {
+		return -1
+	}
+	return max(active, wall)
+}
+
 func (r readerRetry) matches(p stationuart.Port, now time.Time) bool {
-	return r.board != nil && r.port == p && now.Before(r.until)
+	age := interruptionAge(now.Sub(r.lost), now.Round(0).Sub(r.lost))
+	return r.board != nil && r.port == p && age >= 0 && age < adoptionSeconds*time.Second
 }
 
 const briefInterruption = 2 * time.Second
@@ -221,7 +232,7 @@ type briefReconnect struct {
 }
 
 func (d detachedPort) briefReconnect(now time.Time) briefReconnect {
-	gap := now.Sub(d.lost)
+	gap := interruptionAge(now.Sub(d.lost), now.Round(0).Sub(d.lost))
 	if d.lost.IsZero() || gap <= 0 || gap > briefInterruption {
 		return briefReconnect{}
 	}
@@ -292,7 +303,7 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port, missi
 		s.retries = make(map[string]readerRetry)
 	}
 	s.retries[a.port.Key] = readerRetry{
-		port: a.port, callout: a.callout, board: a.board, until: a.readFailedAt.Add(adoptionSeconds * time.Second),
+		port: a.port, callout: a.callout, board: a.board, lost: a.readFailedAt,
 		banner: a.banners.last.Load(), screen: a.snapshot, grid: a.snapshotGeometry(),
 	}
 }

@@ -13,7 +13,6 @@ def stage(root):
         target = root / name
         shutil.copyfile(ROOT / 'packaging/macos' / name, target)
         target.chmod(0o755)
-    shutil.copyfile(ROOT / 'CHANGELOG.md', root / 'CHANGELOG.md')
 
 
 def executables(inventory):

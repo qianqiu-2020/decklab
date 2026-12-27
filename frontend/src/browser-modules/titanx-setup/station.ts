@@ -1,4 +1,4 @@
-import {requestWiring} from '../control-slots/client';
+import {timedWiring} from '../control-slots/client';
 import type {Inventory} from '../control-slots/model';
 import {initialRackPlan} from '../control-slots/station-layout';
 import {positions, type Position} from './slots';
@@ -118,8 +118,7 @@ export async function status(fetcher: typeof fetch, signal: AbortSignal) {
     // Optional local hints. Older stations and restricted callers can still
     // use board serials. Never send credentials to the wiring endpoint.
     try {
-      const wiring = await requestWiring<Inventory>(fetcher, {action:'list'},
-        AbortSignal.any([signal, AbortSignal.timeout(2000)]));
+      const wiring = await timedWiring<Inventory>(fetcher, {action:'list'}, 2000, signal);
       const hints = positions(wiring, initialRackPlan(wiring).plan);
       for (const board of result.boards) board.position = hints.get(board.serial);
       if (result.configured) {

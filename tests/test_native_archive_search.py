@@ -147,7 +147,7 @@ class NativeArchiveSearchTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertFalse(base.exists())
 
-    @unittest.skipUnless(sys.platform == 'linux', 'requires the native Linux demo')
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'requires the native Unix demo')
     def test_delayed_boot_handoffs_and_legacy_cursors_after_append(self):
         rom = (b'2026-03-14 10:00:00  sys: 0x10\n'
                b'2026-03-14 10:00:10  ROM: usb download handler\n')
@@ -180,7 +180,7 @@ class NativeArchiveSearchTests(unittest.TestCase):
             self.assertEqual([row['id'] for row in get('logs')['boots']], [boot_id(path, len(raw)), boot['id']])
             self.assertEqual(get('boot-log', id=boot['id'])['data'].encode(), raw)
 
-    @unittest.skipUnless(sys.platform == 'linux', 'requires the native Linux demo')
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'requires the native Unix demo')
     def test_order_pages_unicode_offsets_time_filters_and_anchors(self):
         with self.archive() as (directory, get):
             first, second = directory / 'serial-20260314.log', directory / 'serial-20260315.log'

@@ -236,6 +236,7 @@ type attachment struct {
 	// Serialize channel admission against the two live operations which
 	// don't have a durable task until after opening.
 	channelAdmission  sync.Mutex
+	inputs            terminalInputHistory
 	lastTerminalInput time.Time // protected by write, scoped to this connection
 	turnPending       *int64    // same lock, last typed setup without a confirmed reply
 	// The reader, private capture and board switch serialize on dispatch. One line
@@ -555,6 +556,22 @@ func (s *Station) Run(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
+}
+
+// Close may wait for workers with scan held. Let callers bound how long
+// they wait for discovery without leaving a goroutine queued for the lock.
+func (s *Station) lockScan(ctx context.Context) error {
+	for ctx.Err() == nil {
+		if s.scan.TryLock() {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	return ctx.Err()
 }
 
 var errHandoff = errors.New("cannot consume collector handoff")

@@ -10,9 +10,14 @@ export function localOrigin(access: Access) {
   return url.origin;
 }
 
+export function shareUnavailable(access: Access, fallback = '') {
+  if (access.share_local_only) return '工位仅限本机访问。若需共享，请在系统配置中检查监听地址。';
+  return access.dedicated_https ? '请先配置工位对外 HTTPS 地址' : fallback;
+}
+
 export function shareOrigin(access: Access) {
   if (access.public_origin) return access.public_origin;
-  if (access.dedicated_https) return '';
+  if (access.share_local_only || access.dedicated_https) return '';
   const current = access.share_host_allowed &&
     !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname) ? new URL(window.location.origin) : null;
   if (current?.protocol === 'https:') return current.origin;
@@ -29,8 +34,8 @@ export function shareOrigin(access: Access) {
 }
 
 function connectionOrigin(access: Access, {address, mode}: ConnectionAddress) {
-  if (access.dedicated_https && mode !== 'local' && !access.public_origin)
-    throw new Error('请先配置工位对外 HTTPS 地址');
+  if (mode !== 'local' && !access.public_origin && (access.dedicated_https || access.share_local_only && !address.trim()))
+    throw new Error(shareUnavailable(access));
   let url: URL;
   try { url = new URL(address.trim()); }
   catch (_) { throw new Error('服务地址应为 http(s)://上位机:端口'); }

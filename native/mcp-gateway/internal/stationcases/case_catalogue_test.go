@@ -133,3 +133,45 @@ func TestCatalogueMissingDiscovery(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestCatalogueMultibyteCode(t *testing.T) {
+	// 100 UTF-16 code units, more than 256 bytes in UTF-8.
+	code := strings.Repeat("测", 98) + "𠀀"
+	const query = "中文 测试 + &"
+	row := object{"caseId": 18, "caseCode": code, "caseName": query}
+	p := personalFixtureCatalog(t, func(name string, args object) any {
+		switch name {
+		case "listProjects":
+			return []object{{"code": "K3", "name": "测试项目"}}
+		case "listCases":
+			if args["caseName"] != query || args["project"] != "K3" {
+				t.Error("wrong search arguments", args)
+			}
+			return object{"pageNo": 1, "total": 1, "list": []object{row}}
+		case "getCase":
+			if args["caseCode"] != code {
+				t.Error("wrong case code", args)
+			}
+			return object{"caseInfo": row}
+		default:
+			t.Error("unexpected operation", name)
+			return nil
+		}
+	}, catalogueTools)
+	data, err := p.Browse(t.Context(), url.Values{"name": {query}})
+	if err != nil || data["cases"].([]object)[0]["code"] != code {
+		t.Fatal(data, err)
+	}
+	for _, ref := range []string{"", code} {
+		item, err := p.DetailWithCode(t.Context(), 18, ref)
+		if err != nil || item["code"] != code || item["name"] != query {
+			t.Fatal(item, err)
+		}
+	}
+	page := object{"pageNo": json.Number("1"), "total": json.Number("1"), "list": []any{
+		object{"caseId": json.Number("19"), "caseName": query, "caseCode": code + "X"},
+	}}
+	if _, err := p.casePage(page, 1); err == nil {
+		t.Fatal("accepted a code over both limits")
+	}
+}

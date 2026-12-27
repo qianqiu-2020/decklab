@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tools import bundle_manifest, macos_install
+from tools import bundle_manifest, macos_install, package_docs
 
 
 class MacInstallerTests(unittest.TestCase):
@@ -19,6 +19,7 @@ class MacInstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / 'DeckLab Station'
             root.mkdir()
+            package_docs.publish(root, 'darwin')
             macos_install.stage(root)
             inventory = bundle_manifest.files(root)
             self.assertEqual(macos_install.executables(inventory), macos_install.LAUNCHERS)
@@ -34,3 +35,21 @@ class MacInstallerTests(unittest.TestCase):
                 with self.subTest(name=name):
                     result = subprocess.check_output([root / name, '--yes'], cwd=directory, text=True)
                     self.assertEqual(result.splitlines(), args)
+
+    @unittest.skipUnless(os.name == 'posix', 'Requires Unix launcher permissions')
+    def test_start_uses_its_own_folder_even_with_an_older_copy_on_cdpath(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path('下载 目录/DeckLab')
+            old = Path(directory) / '旧版本'
+            for name, root in (('new', Path(directory) / folder), ('old', old / folder)):
+                root.mkdir(parents=True)
+                stub = root / 'decklab'
+                stub.write_text(f'#!/bin/sh\necho {name} "$@"\n')
+                stub.chmod(0o755)
+            launcher = folder / 'Start-DeckLab.command'
+            source = Path(__file__).resolve().parents[1] / 'packaging/macos' / launcher.name
+            (Path(directory) / launcher).write_bytes(source.read_bytes())
+            result = subprocess.check_output(
+                ['/bin/sh', launcher, '--port', '0'], cwd=directory,
+                env={**os.environ, 'CDPATH': str(old)}, text=True)
+            self.assertEqual(result.strip(), 'new start --open --port 0')

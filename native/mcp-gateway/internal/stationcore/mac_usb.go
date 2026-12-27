@@ -13,8 +13,8 @@ import (
 
 func macSnapshot(tree *stationusb.MacTree) *usbSnapshot {
 	return &usbSnapshot{
-		mac:   tree,
-		nodes: tree.Nodes, serial: tree.SerialPorts, callouts: macCallouts(tree),
+		mac:    tree,
+		serial: tree.SerialPorts, callouts: macCallouts(tree),
 		warnings: macSerialWarnings(tree),
 		adb:      tree.ADB, sessions: tree.Sessions,
 		device: tree.Device, companion: tree.CompanionHint,

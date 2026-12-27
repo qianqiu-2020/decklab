@@ -10,7 +10,7 @@ import (
 func TestBatchSlotLifecycle(t *testing.T) {
 	for _, mode := range []string{"any", "wired", "rotate", "offline", "lost", "cancel", "silent", "two", "placeholder", "ambiguous", "pair"} {
 		t.Run(mode, func(t *testing.T) {
-			f, req, issued := slotSetup(t, mode)
+			f, req, issued := slotSetup(t, mode, true)
 			body := object{"request_id": req["request_id"], "revision": req["revision"], "scan": req["scan"], "slots": []string{req["slot"].(string)}, "allow_agent": false}
 			if mode == "pair" {
 				f.call(t, "identify-batch", body, 409)

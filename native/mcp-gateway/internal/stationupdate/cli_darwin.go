@@ -98,7 +98,7 @@ func (m *macStation) status(out io.Writer) error {
 			result["previous_version"], result["previous_manifest_sha256"] = state.Previous.Version, state.Previous.Hash
 		}
 		if state.Pending.Hash != "" {
-			result["pending_version"] = state.Pending.Version
+			result["pending_version"], result["pending_manifest_sha256"] = state.Pending.Version, state.Pending.Hash
 		}
 		if instance, err := m.live(state.Current.Hash); err != nil {
 			result["running"] = nil
@@ -157,6 +157,9 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 		return
 	}
 	if state.Current.Hash == "" && args[0] != "install" {
+		if command == "service stop" {
+			return "", false, errors.New("未安装后台工位。要停止前台工位，请回到原启动终端按 Control-C")
+		}
 		return "", false, errors.New("未安装后台工位。请先从完整包打开 Install-DeckLab.command")
 	}
 	if state.Pending.Hash != "" && !(args[0] == "service" && len(args) > 1 && args[1] == "start") {
@@ -205,8 +208,15 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 			if args[1] == "--to" && args[2] != state.Previous.Hash {
 				return "", false, errMacConflict
 			}
-			if args[1] == "--confirm" && !confirmMac(ctx, input, out, fmt.Sprintf("将工位程序由 %s 回退至 %s。配置、数据库和日志保持现状。", state.Current.Version, state.Previous.Version)) {
-				return "", false, ctx.Err()
+			if args[1] == "--confirm" {
+				from, to := state.Current.Version, state.Previous.Version
+				if from == to {
+					from += "（清单 " + state.Current.Hash[:12] + "）"
+					to += "（清单 " + state.Previous.Hash[:12] + "）"
+				}
+				if !confirmMac(ctx, input, out, fmt.Sprintf("将工位程序由 %s 回退至 %s。配置、数据库和日志保持现状。", from, to)) {
+					return "", false, ctx.Err()
+				}
 			}
 			prev, err := m.inspect(state.Previous)
 			if err == nil {

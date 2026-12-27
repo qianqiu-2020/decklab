@@ -28,8 +28,12 @@ node tests/frontend.test.js
 node tests/share.test.js
 node tests/package-update-browser.test.js linux
 node tests/package-update-browser.test.js windows
+node tests/package-update-browser.test.js darwin
+go -C native/macusb test -count=1 ./...
 go -C native/mcp-gateway test -p=1 ./...
-go -C native/mcp-gateway test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod ./...
+connections="$(python3 -c 'from tools.check_changes import CONNECTION_TESTS; print(CONNECTION_TESTS)')"
+go -C native/mcp-gateway test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod -skip "$connections" ./...
+go -C native/mcp-gateway test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod -run "$connections" ./...
 go -C native/fleet-center test -p=1 ./...
 python3 -m unittest discover -s tests
 python3 tools/check_public_docs.py
@@ -39,6 +43,13 @@ node tools/demo_smoke.js --fleet-only
 bash -n rescue.sh
 git diff --check
 ```
+
+For Apple silicon changes, run the Darwin cross-checks from the
+`native_regression` job in `.github/workflows/ci.yml` as well. Linux
+can exercise the simulated USB library and the browser fixtures. Use a
+Mac for serial reconnects, background service changes and the
+[packaged station checks](docs/development/complete-build.md#在-mac-上复测完整包).
+Keep simulated and physical device results separate.
 
 For packaged integrations, set the `DECKLAB_TEST_*` paths shown in `.github/workflows/ci.yml` to the executables and loader manifest from a temporary extraction of the package. Check skipped tests in the report.
 

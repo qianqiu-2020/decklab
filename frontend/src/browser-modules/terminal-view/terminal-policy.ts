@@ -48,20 +48,27 @@ export function install(ctx: View, options: PolicyOptions) {
     if (!options.isCurrent(ctx) || (!pasting && !options.keyboardEnabled())) return;
     options.send(data, ctx, false, pasting);
   });
+  // Search highlights also emit selection changes. Only copy a selection
+  // made in the terminal while the user still has that terminal focused.
+  const terminalFocused = () => document.hasFocus() && document.activeElement?.closest('#d-term');
   ctx.term.onSelectionChange(function () {
     if (!options.isCurrent(ctx)) return;
-    var selection = ctx.term.getSelection();
-    if (!selection) { ctx.lastSel = ''; clearTimeout(ctx.selTimer); return; }
-    if (selection === ctx.lastSel) return;
     clearTimeout(ctx.selTimer);
+    var selection = ctx.term.getSelection();
+    if (!selection) { ctx.lastSel = ''; return; }
+    if (selection === ctx.lastSel || !terminalFocused()) return;
     ctx.selTimer = setTimeout(function () {
-      if (!options.isCurrent(ctx)) return;
+      if (!options.isCurrent(ctx) || !terminalFocused()) return;
       ctx.lastSel = selection;
       options.copyText(selection, true);
+      // Removing the temporary copy field can leave focus on the body.
+      if (document.activeElement === document.body && document.hasFocus()) ctx.term.focus();
     }, 200);
   });
   ctx.term.attachCustomKeyEventHandler(function (event) {
-    if (!options.isCurrent(ctx)) return false;
+    // Some IMEs confirm with Enter (13), not Process (229). Let the browser
+    // finish the composition before xterm sends the committed text.
+    if (!options.isCurrent(ctx) || event.isComposing) return false;
     if (event.type !== 'keydown') return true;
     if (event.ctrlKey && event.code === 'KeyV') return false;
     if (event.ctrlKey && event.shiftKey && event.code === 'KeyC') {

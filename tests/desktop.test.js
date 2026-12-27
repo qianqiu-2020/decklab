@@ -169,6 +169,55 @@ function fixture(configuration = {}) {
     clipboard: () => ({reads, writes, copied}), fireGlobal(name) { for (const fn of listeners[name] || []) fn(); }};
 }
 (async function () {
+  {
+    const mac = fixture(), stream = await mac.open(), image = mac.$('desktop-image');
+    mac.window.navigator.platform = 'MacIntel';
+    mac.window.navigator.keyboard = {lock: async () => {}, unlock() {}};
+    image.focus();
+    mac.$('desktop-fullscreen').fire('click'); await tick(); mac.fireGlobal('fullscreenchange'); await tick();
+    const input = action => {
+      const start = stream.inputs().length;
+      action();
+      stream.ackAll();
+      return stream.inputs().slice(start).map(({event}) => event.code || event.type);
+    };
+    const press = () => image.fire('keydown', {code:'MetaRight',metaKey:true});
+    const lift = () => image.fire('keyup', {code:'MetaRight'});
+    assert.deepEqual(input(() => { press(); lift(); }), ['MetaRight','MetaRight']);
+    assert.deepEqual(input(() => {
+      press();
+      image.fire('keydown', {code:'KeyV',metaKey:true});
+      image.fire('paste', {clipboardData:{getData:() => '中文'}});
+      lift();
+    }), ['clipboard','ControlLeft','KeyV','KeyV','ControlLeft'], 'Command-V must not tap Super first');
+    assert.deepEqual(input(() => {
+      press();
+      image.fire('keydown', {code:'KeyC',metaKey:true});
+      lift();
+    }), ['ControlLeft','KeyC','KeyC','ControlLeft']);
+    await pause(170);
+    assert.equal(stream.inputs().at(-1).event.type, 'clipboard-read');
+    stream.server({type:'clipboard',text:'COPY'}); stream.ackAll(); await tick();
+    // The browser did not send keyup for either shortcut.
+    for (const code of ['KeyC','KeyV']) {
+      image.fire('keydown', {code});
+      image.fire('keyup', {code,stopImmediatePropagation:() => assert.fail(code + ' release was swallowed')});
+    }
+    assert.deepEqual(input(() => {
+      press();
+      image.fire('keydown', {code:'KeyE',metaKey:true});
+      mac.keyboards.at(-1).press(0x65,'KeyE',true);
+      mac.keyboards.at(-1).press(0x65,'KeyE',false);
+      lift();
+    }), ['MetaRight','KeyE','KeyE','MetaRight']);
+    assert.deepEqual(input(() => {
+      press();
+      mac.document.fullscreenElement = null;
+      mac.fireGlobal('fullscreenchange');
+      lift();
+    }), [], 'unlock discards a pending Command');
+    mac.desktop.close();
+  }
   const attached = {key:'board-a',serial:'SERIAL-A',connectionId:'current-link'};
   const networkRDP = {provider:'rdp',transport:'network',host:'192.0.2.21',port:3389,username:'rdp',password_saved:true};
   const denied = {code:'desktop-authentication-failed',error:'denied'};

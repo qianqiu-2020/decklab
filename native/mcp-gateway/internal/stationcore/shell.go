@@ -95,6 +95,7 @@ type shell struct {
 	control              sync.Mutex
 	controller, previous *stationlease.Controller
 	revision             int64
+	inputs               terminalInputHistory
 	commands             commandLines
 	output               sync.Mutex
 	cols, rows           int

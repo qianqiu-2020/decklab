@@ -124,3 +124,45 @@ func TestMacUSBEvidenceCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMacUSBHiddenDownstream(t *testing.T) {
+	// A partial hub cannot prove that the loader attached below it was unplugged.
+	const branch = `<dict><key>IOObjectClass</key><string>IOUSBHostDevice</string>
+		<key>locationID</key><integer>0</integer><key>PortNum</key><integer>1</integer>
+		<key>bDeviceClass</key><integer>9</integer><key>idVendor</key><integer>100</integer>
+		<key>IORegistryEntryChildren</key><array><dict>
+		<key>USB Address</key><integer>8</integer><key>locationID</key><integer>0</integer>
+		<key>PortNum</key><integer>3</integer><key>idVendor</key><integer>100</integer><key>idProduct</key><integer>200</integer>
+		</dict></array></dict>`
+	const peer = `<dict><key>locationID</key><integer>0</integer><key>PortNum</key><integer>2</integer>
+		<key>USB Address</key><integer>9</integer><key>idVendor</key><integer>100</integer><key>idProduct</key><integer>200</integer>
+		<key>IORegistryEntryID</key><integer>201</integer><key>sessionID</key><integer>42</integer></dict>`
+	const start = `<plist><array><dict><key>locationID</key><integer>0</integer><key>IORegistryEntryChildren</key><array>`
+	for _, test := range []struct {
+		name, row  string
+		knownEmpty bool
+	}{
+		{"partial-hub", branch, true},
+		{"vendor-hub", strings.Replace(branch, "IOUSBHostDevice", "FixtureHub", 1), true},
+		{"unlocated-bus", strings.Replace(branch, "locationID", "missing", 1), false},
+		{"unlocated-hub", strings.Replace(branch, "PortNum", "missing", 1), false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := stationusb.MacTopology(strings.NewReader(start + test.row + peer + "</array></dict></array></plist>"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{"1-1", "1-1.3", "1-1.3.4", "2-4"} {
+				if _, ok := sampleEndpoint(tree, path); ok {
+					t.Error("claimed absent", path)
+				}
+			}
+			if d, ok := sampleEndpoint(tree, "1-2"); !ok || d.session != 42 {
+				t.Fatal("unrelated peer lost", d, ok)
+			}
+			if d, ok := sampleEndpoint(tree, "1-10.3"); ok != test.knownEmpty || d.session != 0 {
+				t.Fatal("unrelated path", d, ok)
+			}
+		})
+	}
+}

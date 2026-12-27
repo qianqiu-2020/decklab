@@ -1,4 +1,4 @@
-//go:build decklab_registry_slice
+//go:build decklab_registry_slice && (linux || darwin)
 
 package stationcore
 
@@ -260,5 +260,60 @@ func TestCollectorIdentityHeaders(t *testing.T) {
 		if _, err := parseRequest(r); err == nil {
 			t.Fatalf("unexpected legacy %s header", key)
 		}
+	}
+}
+
+func TestTerminalInputLostReply(t *testing.T) {
+	for _, kind := range []string{"serial", "ssh", "adb"} {
+		t.Run(kind, func(t *testing.T) {
+			f := apiStation(t, false)
+			sid := "serial"
+			var input <-chan string
+			if kind != sid {
+				f.ip()
+				input = f.interactive().input
+				sid = f.openShell(t, f.openArgs(kind))
+			}
+			args := object{"serial": "BOARD-1", "client_id": "first", "connection_id": f.a.id, "sid": sid, "data": "A", "request_id": "same-browser-send"}
+			f.call(t, "session-send", args, 200)
+			// A dropped HTTP response can cause a transport retry. Never
+			// report the retry as a successful write of the submitted bytes.
+			checkRetry := func() {
+				t.Helper()
+				got := f.call(t, "session-send", args, 409)
+				if got["outcome"] != "unknown" || got["written"] != nil {
+					t.Fatalf("duplicate input receipt: %v", got)
+				}
+			}
+			checkRetry()
+			args["request_id"] = "different-send-1"
+			f.call(t, "session-send", args, 200)
+			args["request_id"], args["data"] = "same-browser-send", "\r"
+			checkRetry()
+			for _, invalid := range []any{"", nil, false, "x"} {
+				args["request_id"] = invalid
+				f.call(t, "session-send", args, 400)
+			}
+			if input == nil {
+				f.expect(t, "AA")
+				f.expect(t, "")
+				return
+			}
+			for range 2 {
+				select {
+				case got := <-input:
+					if got != "A" {
+						t.Fatal("unexpected PTY input")
+					}
+				case <-time.After(time.Second):
+					t.Fatal("missing PTY input")
+				}
+			}
+			select {
+			case <-input:
+				t.Fatal("duplicate PTY input")
+			default:
+			}
+		})
 	}
 }

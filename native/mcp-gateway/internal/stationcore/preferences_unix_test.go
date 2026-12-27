@@ -159,3 +159,27 @@ func TestProbeSettingsReadDeadline(t *testing.T) {
 		t.Fatalf("expected read timeout, got %v", err)
 	}
 }
+
+func TestProbeSettingsAfterShortScan(t *testing.T) {
+	f := apiStation(t, false)
+	// A regular poll may be updating other ports when the user clicks Save.
+	// Select the connection only after the scan has released its snapshot.
+	save := func(id, mode string, want int) {
+		t.Helper()
+		f.s.scan.Lock()
+		time.AfterFunc(25*time.Millisecond, f.s.scan.Unlock)
+		f.call(t, "probe-settings", object{"serial": f.a.serial(), "connection_id": id, "mode": mode}, want)
+	}
+	save(f.a.id, "manual", 200)
+	save("old-"+f.a.id, "linux", 404)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	change := object{"serial": f.a.serial(), "connection_id": f.a.id, "mode": "linux"}
+	if _, err := f.s.preferences(request{ctx: ctx, actor: "web", path: "probe-settings", data: change}); err == nil {
+		t.Fatal("accepted a cancelled settings change")
+	}
+	got := f.call(t, "probe-settings?connection_id="+f.a.id, nil, 200)
+	if got["mode"] != "manual" || got["connection_id"] != f.a.id {
+		t.Fatal("a stale or cancelled change overwrote the current settings")
+	}
+}

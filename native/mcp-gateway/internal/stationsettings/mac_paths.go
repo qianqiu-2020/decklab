@@ -1,8 +1,10 @@
 package stationsettings
 
 import (
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationconfig"
@@ -40,17 +42,29 @@ func NewMacWeb(base, data, socket string, previous *MacListenerSettings) *Servic
 
 func (p MacServicePaths) AgentSocket() string { return filepath.Join(p.Base, "agent.sock") }
 
-// CheckMacInstallPaths uses the saved settings and the login item's fixed
-// defaults, never overrides from the installer's shell. Creating a running
-// Service here would also finalize the foreground station's activation receipt.
-func CheckMacInstallPaths(base string) error {
+// MacInstallAddress checks the service paths and returns the HTTP address.
+// Use the login item's defaults, never the installer's shell overrides.
+// Creating a Service would finalize the foreground activation receipt.
+func MacInstallAddress(base string) (string, error) {
 	record, err := stationconfig.Saved(stationconfig.Path(base))
 	if err != nil || shape(record, false) != nil {
-		return invalid("无法读取原工位设置")
+		return "", invalid("无法读取原工位设置")
 	}
 	s := Service{defaults: map[string]string{"BASE": base}}
 	paths := MacServicePaths{Base: base, Managed: true}
-	return paths.Validate(s.effective(&stationconfig.Snapshot{Saved: record}))
+	env := s.effective(&stationconfig.Snapshot{Saved: record})
+	if err := paths.Validate(env); err != nil {
+		return "", err
+	}
+	host := env["BIND"]
+	if strings.EqualFold(host, "localhost") {
+		host = "127.0.0.1"
+	}
+	port, err := strconv.Atoi(env["PORT"])
+	if net.ParseIP(host) == nil || err != nil || port < 1 || port > 65535 {
+		return "", invalid("工位 HTTP 地址或端口无效")
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port)), nil
 }
 
 // Darwin sockaddr_un has 104 bytes including the terminating NUL.

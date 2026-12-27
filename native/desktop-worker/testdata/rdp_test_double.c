@@ -2,6 +2,12 @@
 #include "../../freerdp/decklab_rdp.h"
 #include <stdlib.h>
 #include <string.h>
+#ifdef TRACE_LIVE
+#include <stdio.h>
+#define TRACE(text) fputs(text, stderr)
+#else
+#define TRACE(text) ((void)0)
+#endif
 
 struct dl_rdp {
     dl_rdp_frame_cb paint;
@@ -29,12 +35,15 @@ int dl_rdp_start(dl_rdp* s, uint32_t ms) {
 }
 uint32_t dl_rdp_error(dl_rdp* s,char* p,uint32_t n) { return 0; }
 int dl_rdp_pointer(dl_rdp* s,uint32_t x,uint32_t y,uint32_t b,int32_t steps,uint32_t ms) {
+    if (b == 1) TRACE("left ");
     return x<2 && y<2 && b<=7 && steps>=-20 && steps<=20 && ms==2500;
 }
 int dl_rdp_key(dl_rdp* s,uint32_t v,uint32_t unicode,uint32_t down,uint32_t ms) {
+    if (v == 0x2a && down) TRACE("shift ");
     return v>0 && unicode<=1 && down<=1 && ms==2500;
 }
 uint32_t dl_rdp_keycode(const char* name) {
+    if (!strcmp(name,"VK_LSHIFT")) return 0x2a;
     if (!strcmp(name,"VK_RETURN")) return 0x1c;
     if (!strcmp(name,"VK_LCONTROL")) return 0x1d;
     if (!strcmp(name,"VK_V")) return 0x2f;
@@ -53,5 +62,5 @@ int dl_rdp_clipboard_read(dl_rdp* s,uint16_t* data,uint32_t n,uint32_t* written,
     memcpy(data,s->data,s->length*2); *written=s->length; *avail=1;
     return 1;
 }
-int dl_rdp_release_all(dl_rdp* s,uint32_t ms) { return ms==2500; }
-void dl_rdp_free(dl_rdp* s) { s->closed(s->user); free(s); }
+int dl_rdp_release_all(dl_rdp* s,uint32_t ms) { TRACE("release "); return ms==2500; }
+void dl_rdp_free(dl_rdp* s) { TRACE("close"); s->closed(s->user); free(s); }

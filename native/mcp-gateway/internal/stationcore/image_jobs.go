@@ -447,11 +447,8 @@ func (s *Station) recoverImage(r request) (int, object, error) {
 	if row.Kind != "image-prepare" || json.Unmarshal(row.Flash, &f) != nil || f["native_image_prepare"] != true || f["attempt_id"] != attempt {
 		return 409, nil, problem(409, "image preparation recovery attempt changed")
 	}
-	s.jobs.mu.Lock()
-	active := s.jobs.active[id] != nil
-	s.jobs.mu.Unlock()
-	if active {
-		return 409, nil, problem(409, "image preparation worker is still active")
+	if err := s.requireStopped(row); err != nil {
+		return 0, nil, err
 	}
 	q := stationtask.ImagePrepare{Action: "recover", TaskID: id, AttemptID: attempt, Reason: reason, Stopped: true}
 	q.Actor = "web"

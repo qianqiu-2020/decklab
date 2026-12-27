@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/stationtask"
 )
@@ -474,13 +475,43 @@ func (j *job) launch() (string, error) {
 		return result.TaskID, e
 	}
 	j.id = result.TaskID
-	j.ctx, j.stop = context.WithCancel(j.s.ctx)
+	jobCtx, finish := stationowner.WithTask(j.s.ctx, j.s.config.Base, j.id)
+	j.ctx, j.stop = context.WithCancel(jobCtx)
 	j.r.ctx = j.ctx
 	p.active[j.id] = j
 	p.done.Add(1)
-	go j.execute()
+	go j.execute(finish)
 	return j.id, nil
 }
+
+// A slot or USB-only identification launches the EEPROM reader in its
+// parent's job, even though the USB holds belong to the reader's receipt.
+func (s *Station) requireStopped(task *stationtask.TaskReceipt) error {
+	id := task.ID
+	if task.Kind == "flash-inspect" {
+		var reader struct {
+			Marker string `json:"native_eeprom"`
+			Parent string `json:"parent_task_id"`
+		}
+		if json.Unmarshal(task.Flash, &reader) == nil && reader.Marker == "native-flash-eeprom-read-v1" && reader.Parent != "" {
+			id = reader.Parent
+		}
+	}
+	s.jobs.mu.Lock()
+	active := s.jobs.active[id] != nil
+	s.jobs.mu.Unlock()
+	if active {
+		return problem(409, "task worker is still active; cancel it first")
+	}
+	if err := stationowner.TaskStopped(s.config.Base, id); err != nil {
+		if errors.Is(err, stationowner.ErrBusy) {
+			return problem(409, "原任务的执行程序仍在运行，请等它退出后再确认。")
+		}
+		return problem(503, "无法确认原任务的执行程序是否已退出，请稍后再试。")
+	}
+	return nil
+}
+
 func (s *Station) readJob(r request, id string) (object, error) {
 	q := stationtask.ReceiptQuery{TaskID: &id, Actor: r.actor, HideBatches: !r.owner, ConnectionScope: r.connection != "", ConnectionID: optional(r.connection), Serial: optional(text(r.data, "serial"))}
 	result, e := s.registry.Receipt(r.ctx, q)
@@ -520,10 +551,11 @@ func (s *Station) cancelTask(r request) (object, error) {
 	return s.readJob(r, id)
 }
 
-func (j *job) execute() {
+func (j *job) execute(finish func()) {
 	p := &j.s.jobs
 	defer p.done.Done()
 	defer func() { j.stop(); p.mu.Lock(); delete(p.active, j.id); p.mu.Unlock() }()
+	defer finish()
 	defer j.releaseTemporaryLease()
 	if j.accept != nil {
 		err := j.run(j)

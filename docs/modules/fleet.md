@@ -214,7 +214,7 @@ decklab-center --db "$db" invite team --station-name "Firmware bench" \
   --certificate-addresses "firmware-bench.example.test" > fleet-bootstrap.json
 ```
 
-部署流程把 `fleet-bootstrap.json` 交给对应工位，放在 DeckLab 运行数据目录。Ubuntu 默认在 `/data/decklab-data/`，文件归 `decklab` 所有，权限为 `0600`。Windows 默认为安装目录下的 `data`，文件只授权给运行 DeckLab 的账号及管理员。设置了 `DECKLAB_BASE` 的工位用实际目录。文件包含短期注册码，应在生成后的十五分钟内送达，使用成功后工位会删除它。统一安装包只携带中心地址和信任证书。已登记的工位保留原登记。
+部署流程把 `fleet-bootstrap.json` 交给对应工位，放在 DeckLab 运行数据目录。Ubuntu 默认在 `/data/decklab-data/`，文件归 `decklab` 所有，权限为 `0600`。Mac 默认在 `~/Library/Application Support/DeckLab/`，文件归运行工位的用户所有，权限为 `0600`。Windows 默认为安装目录下的 `data`，文件只授权给运行 DeckLab 的账号及管理员。设置了 `DECKLAB_BASE` 或使用 `--base` 时，以实际运行数据目录为准。文件包含短期注册码，应在生成后的十五分钟内送达，使用成功后工位会删除它。统一安装包只携带中心地址和信任证书。已登记的工位保留原登记。
 
 首次在本机 `http://127.0.0.1:8898/setup` 设置管理员密码后，页面会打开「工位初始化向导」。Windows 在保存密码前仅监听本机，保存后自动启用已配置的 HTTPS。若配置限定本机访问，直接继续接线即可。
 

@@ -23,9 +23,25 @@ from urllib.parse import urlencode
 from urllib.request import build_opener, HTTPCookieProcessor, HTTPSHandler, ProxyHandler, Request
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 from tools.check_macos_binaries import check_bundle
 from tools.check_macos_cases import check_cases
+
+
+def check_clients(app, scratch):
+    """Run the same CLI, archive and runner contracts as other installers."""
+    env = dict(HOME=str(scratch), TMPDIR=str(scratch), PATH=os.defpath,
+               PYTHONPATH=str(ROOT / 'tests'), NO_PROXY='127.0.0.1,localhost',
+               DECKLAB_TEST_NATIVE_GATEWAY=str(app / 'decklab'))
+    tests = ['test_native_cli', 'test_native_archive_search']
+    runner = app / 'decklab-visual-runner'
+    if runner.is_file():
+        env['DECKLAB_TEST_VISUAL_RUNNER'] = str(runner)
+        tests.append('test_device_agent.LightweightAgentTests')
+    subprocess.run([sys.executable, '-B', '-m', 'unittest', *tests],
+                   cwd=ROOT, env=env, check=True, timeout=180)
+    print('OK: packaged ' + ', '.join(tests))
 
 
 @contextmanager
@@ -134,7 +150,7 @@ def agent_pid(base):
             return result['pid']
 
 
-def identify_fixture(api, master, target, *, during=None, after=None):
+def identify_fixture(api, master, target, *, serial='BOARD-A', during=None, after=None):
     """Reply to the normal identification task on a private PTY. Never run its command."""
     def receive(ending):
         data = bytearray()
@@ -166,8 +182,8 @@ def identify_fixture(api, master, target, *, during=None, after=None):
     receive(b'unset __decklab_command\r')
     if during:
         during()
-    os.write(master, b'\r\n__SD_B_' + nonce + b'\r\nHOST=fixture\r\nSERIAL=BOARD-A\r\nMODEL=fixture'
-                     b'\r\nSSHD=inactive\r\n__SD_E_' + nonce + b'\r\n# ')
+    os.write(master, b'\r\n__SD_B_' + nonce + b'\r\nHOST=fixture\r\nSERIAL=' + serial.encode('ascii') +
+                     b'\r\nMODEL=fixture\r\nSSHD=inactive\r\n__SD_E_' + nonce + b'\r\n# ')
     if after:
         after()
     result = retry(lambda: api('/api/task?id=' + task['id'])['task'],
@@ -515,5 +531,6 @@ if __name__ == '__main__':
     check_bundle(args.bundle.resolve())
     # Keep Darwin Unix socket paths short even when the bundle lives in a deep directory.
     with tempfile.TemporaryDirectory(prefix='dl-mac-', dir='/tmp') as temp:
+        check_clients(args.bundle.resolve(), Path(temp).resolve())
         check(args.bundle.resolve(), Path(temp).resolve())
     print('OK: demo, Web setup, CLI, MCP, serial I/O, logs, stale connection, exclusive owner, shutdown and restart')

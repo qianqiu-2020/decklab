@@ -49,16 +49,17 @@ func (p *Platform) withMCPSession(ctx context.Context, run func(*mcp.ClientSessi
 	client := p.client
 	tr := &bearerTransport{base: client.Transport, endpoint: p.origin + "/open/mcp", token: p.token}
 	client.Transport = tr
-	fail := func() error {
+	fail := func(message string) error {
 		if status := tr.denied.Load(); status != 0 {
 			return &Error{502, fmt.Sprintf("TitanX MCP 返回 HTTP %d，请检查个人密钥和权限", status)}
 		}
-		return &Error{502, "未能确认 TitanX MCP 调用结果，请核对平台原记录"}
+		return &Error{502, message}
 	}
 	c := mcp.NewClient(&mcp.Implementation{Name: "DeckLab", Version: "1"}, &mcp.ClientOptions{Logger: discardLogger})
 	session, e := c.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: tr.endpoint, HTTPClient: &client, MaxRetries: -1, DisableStandaloneSSE: true, MaxEventSize: 4 << 20}, &mcp.ClientSessionOptions{ProtocolVersion: "2025-06-18"})
 	if e != nil {
-		return fail()
+		// No tool can have run until the MCP session is established.
+		return fail("无法连接 TitanX MCP，请检查工位网络和 TitanX 服务地址")
 	}
 	defer session.Close()
 	if err := run(session); err != nil {
@@ -67,7 +68,7 @@ func (p *Platform) withMCPSession(ctx context.Context, run func(*mcp.ClientSessi
 		if local, ok := err.(*Error); ok && tr.denied.Load() == 0 {
 			return local
 		}
-		return fail()
+		return fail("未能确认 TitanX MCP 调用结果，请核对平台原记录")
 	}
 	return nil
 }
@@ -208,7 +209,9 @@ func (p *Platform) casePage(data object, page int64) (object, error) {
 	for _, row := range cases {
 		id, code := number(row["caseId"]), str(row["caseCode"])
 		key := caseKey{p.fingerprint, id}
-		if id <= 0 || code == "" || len(code) > 256 || hints[key] != "" || str(row["caseName"]) == "" {
+		// Keep legacy ID-only hints, but do not reject a valid TitanX code
+		// merely because its 100 UTF-16 units exceed 256 UTF-8 bytes.
+		if id <= 0 || code == "" || (len(code) > 256 && !ValidCaseCode(code)) || hints[key] != "" || str(row["caseName"]) == "" {
 			return nil, invalid
 		}
 		hints[key] = code

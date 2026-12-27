@@ -57,6 +57,39 @@ module.exports = async function terminalClipboard({evaluate,rpc,out,posts,writes
   await xtermFocus(); await nativePaste(); await sent('native terminal fixture');
   assert.ok(await evaluate('pasteEvents.at(-1)?.trusted'));
 
+  // Confirming an IME candidate with Enter must not send the draft or Return.
+  await xtermFocus();
+  await rpc('Input.imeSetComposition',{text:'wen',selectionStart:3,selectionEnd:3});
+  await key('keyDown','Enter','Enter',13); await key('keyUp','Enter','Enter',13);
+  await rpc('Input.insertText',{text:'文'});
+  await until(()=>writes.length>expected,'IME text received');
+  assert.deepEqual(writes.slice(expected).map(r=>[r.key,r.sid,r.data]),[['milkv2','serial','文']]);
+  expected++;
+
+  // Search highlights use xterm selections too. A delayed copy must not
+  // take focus from the search field and route the next paste to the board.
+  await setClipboard('search draft');
+  await evaluate('document.getElementById("terminal-search").focus()');
+  await rpc('Input.insertText',{text:'clipboard-fixture'});
+  await key('keyDown','Enter','Enter',13); await key('keyUp','Enter','Enter',13);
+  await visible('fixtureTerms.at(-1).getSelection() === "clipboard-fixture"','search match highlighted');
+  await wait(300); // Cross the selection-to-clipboard debounce.
+  assert.equal(await evaluate('document.activeElement.id'),'terminal-search');
+  assert.equal(await evaluate('nativeClip.readText()'),'search draft');
+  await nativePaste();
+  assert.ok(await evaluate('document.activeElement.value.includes("search draft")'));
+  assert.equal(writes.length,expected);
+  await key('keyDown','Escape','Escape',27); await key('keyUp','Escape','Escape',27);
+  await xtermFocus();
+  await evaluate('fixtureTerms.at(-1).select(0,0,9)');
+  await visible('nativeClip.readText().then(text=>text==="clipboard")','focused selection still copies');
+  assert.ok(await evaluate('document.activeElement === fixtureTerms.at(-1).textarea'));
+  await evaluate('fixtureTerms.at(-1).select(0,0,7); document.getElementById("d-in").focus()');
+  await wait(300);
+  assert.equal(await evaluate('document.activeElement.id'),'d-in');
+  assert.equal(await evaluate('nativeClip.readText()'),'clipboard');
+  await xtermFocus();
+
   await setClipboard('fallback fixture');
   await rpc('Browser.setPermission',{origin,permission:{name:'clipboard-read'},setting:'denied'});
   await visible('navigator.permissions.query({name:"clipboard-read"}).then(p=>p.state==="denied")','real Clipboard API permission denial');

@@ -496,6 +496,41 @@ func TestPersonalPlanRequiresNoImages(t *testing.T) {
 	}
 }
 
+func TestPersonalConnectionBeforeTools(t *testing.T) {
+	for _, status := range []int{0, 401, 403, 503} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			var count atomic.Int32
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct{ Method string }
+				if json.NewDecoder(r.Body).Decode(&req) != nil || req.Method != "initialize" {
+					t.Error("unexpected request before session established")
+				}
+				count.Add(1)
+				http.Error(w, "private upstream message", status)
+			}))
+			defer srv.Close()
+			p, err := NewPersonal(srv.URL, "personal-test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Leave the fixture certificate untrusted in the TLS failure case.
+			var requests int32
+			if status != 0 {
+				p.client.Transport = srv.Client().Transport
+				requests = 1
+			}
+			_, err = p.listPersonalCases(t.Context(), 1, "", "", "")
+			want := "无法连接 TitanX MCP，请检查工位网络和 TitanX 服务地址"
+			if status == 401 || status == 403 {
+				want = fmt.Sprintf("TitanX MCP 返回 HTTP %d，请检查个人密钥和权限", status)
+			}
+			if e, ok := err.(*Error); !ok || e.Status != 502 || e.Message != want || count.Load() != requests {
+				t.Fatal(err, count.Load())
+			}
+		})
+	}
+}
+
 func TestPersonalBoundaries(t *testing.T) {
 	for _, reply := range []string{"denied", "hidden", "drop", "redirect"} {
 		t.Run(reply, func(t *testing.T) {
@@ -505,7 +540,9 @@ func TestPersonalBoundaries(t *testing.T) {
 			if e == nil || strings.Contains(e.Error(), "hidden") || strings.Contains(e.Error(), p.token) || count.Load() != 1 || reply == "denied" && !strings.Contains(e.Error(), "401") {
 				t.Fatal(e, count.Load())
 			}
-
+			if reply == "drop" && e.Error() != "未能确认 TitanX MCP 调用结果，请核对平台原记录" {
+				t.Fatal(e)
+			}
 		})
 	}
 	for _, test := range []string{"wrong-device", "extra-case", "changed-image", "partial", "failed", "cancelled"} {

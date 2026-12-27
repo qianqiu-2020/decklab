@@ -141,7 +141,7 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
   function chooseAddress(current: View, mode: LocationMode) {
     current.mode = mode;
     current.address = mode === 'lan' ? shareOrigin(access()) : localOrigin(access());
-    current.notice = current.address ? '' : access().dedicated_https ? '请先配置工位对外 HTTPS 地址'
+    current.notice = current.address || access().share_local_only ? '' : access().dedicated_https ? '请先配置工位对外 HTTPS 地址'
       : '未发现局域网地址，请在下方填写上位机 IP。';
     paint(current);
   }

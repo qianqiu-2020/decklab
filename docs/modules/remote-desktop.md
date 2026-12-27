@@ -120,8 +120,9 @@ MCP 客户端可以在自己打开的会话中显式读取。文本只送回发�
 连接由私有运行进程持有，不启动主机可见的远程桌面窗口，不向模型提供凭据或主机 shell。
 VNC 的传统认证无法验证服务器证书。请使用管理员认可的控制网络或已有的可信隧道。
 
-完整安装包为 Linux/Ubuntu x86_64 和 Windows x64 提供桌面进程和所需的私有库，控制机无需安装 Python。
-轻量工位需要安装同版桌面组件。Linux 构建保持 Ubuntu 22.04 / glibc 2.35 基线。
+Linux/Ubuntu x86_64、Windows x64 和 Apple 芯片 Mac 的完整包都包含桌面进程和所需的私有库，控制机无需安装 Python。
+Linux 和 Windows 轻量工位需要安装同版桌面组件。Linux 构建保持 Ubuntu 22.04 / glibc 2.35 基线。
+使用 Mac 预览包时，请换用[完整包](../operations/install-macos.md)。
 
 测试适配可用 `provider=helper`、固定绝对路径 `argv` 复用已有受限图形助手：
 助手从标准输入接收单个 JSON，返回 `ok`；`status` 返回显示代次，`screenshot` 返回 PNG，

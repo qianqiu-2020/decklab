@@ -15,6 +15,13 @@ interface Options {
 
 export function createTerminalInput(options: Options) {
   const {isCurrent} = options;
+  // A queued suffix (including Return) can be a different command if the
+  // preceding write was lost. Never continue that queue on a failed receipt.
+  function cancelPending(ctx: View) {
+    if (!ctx.inputQueue.length) return '';
+    ctx.inputQueue.length = 0;
+    return ' 已停止发送剩余输入，请检查终端。';
+  }
   async function flushInput(ctx: View) {
     if (!isCurrent(ctx) || ctx.readonly || ctx.serialStartupPending || ctx.serialSizePending
         || ctx.inputSending || ctx.inputTimer || !ctx.inputQueue.length) return;
@@ -25,8 +32,11 @@ export function createTerminalInput(options: Options) {
     try {
       const receipt = await options.client.send(ctx, item.data);
       if (!isCurrent(ctx)) return;
-      if (!receipt.ok) {
-        const message = ' 写入失败：' + (errorMessage(receipt.error) || '');
+      const incomplete = receipt.written !== undefined && receipt.written !== new TextEncoder().encode(item.data).length;
+      if (receipt.ok !== true || receipt.outcome === 'unknown' || incomplete) {
+        const reason = errorMessage(receipt.error);
+        const uncertain = receipt.outcome === 'unknown' || incomplete || receipt.ok !== false;
+        const message = (uncertain ? ' 写入结果未确认。' : ' 写入失败：') + (reason || '') + cancelPending(ctx);
         const id = receipt.blocking_task_id;
         if (options.showTaskStatus && ctx.sid === 'serial' && id && /^[0-9a-f]{24}$/.test(id)) {
           options.showTaskStatus(ctx, message, id);
@@ -40,8 +50,8 @@ export function createTerminalInput(options: Options) {
         // command. Keep the newline fallback for collectors without this hint.
         options.loadCommands();
       }
-    } catch (error) {
-      if (isCurrent(ctx)) options.showStatus(' 写入失败：' + (error instanceof Error ? error.message : String(error)));
+    } catch {
+      if (isCurrent(ctx)) options.showStatus(' 写入结果未确认。' + cancelPending(ctx));
     } finally {
       ctx.inputSending = false;
       if (isCurrent(ctx)) {

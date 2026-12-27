@@ -712,6 +712,14 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 			}
 		}
 		if req.Action == "serial-access" || req.Action == "serial-write-access" {
+			if req.Action == "serial-access" && req.TaskID == "" {
+				// All three hold checks below read flash_resource_holds in this
+				// transaction. Avoid preparing their joins on each idle UART burst.
+				var held bool
+				if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM flash_resource_holds)").Scan(&held); err != nil || !held {
+					return boardLeaseReply{}, err
+				}
+			}
 			if req.TaskID != "" {
 				if err := checkBootMarkerSerialAccess(ctx, tx, req); err != nil {
 					return boardLeaseReply{}, err

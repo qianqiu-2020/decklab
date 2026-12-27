@@ -57,16 +57,24 @@ type Caller struct {
 	Actor, Scope string
 }
 
-func (s *Server) localOrigin(r *http.Request) string {
-	scheme := "http"
-	port := s.cfg.LocalPort
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	if addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok {
+// Setup uses the primary listener even if a visitor opened the optional
+// HTTPS port. Local clients keep the protocol and port of the current page.
+func (s *Server) localOrigin(r *http.Request, primary bool) string {
+	scheme, port := "http", s.cfg.LocalPort
+	if addr, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr); ok && (!primary || port == 0 || addr.Port == port) {
 		port = addr.Port
+		if r.TLS != nil {
+			scheme = "https"
+		}
 	}
-	return scheme + "://127.0.0.1:" + strconv.Itoa(port)
+	if port == 0 {
+		port = 8898
+	}
+	host := "127.0.0.1"
+	if s.cfg.LocalBind.Equal(net.IPv6loopback) {
+		host = "::1"
+	}
+	return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 func (s *Server) hostAllowed(r *http.Request) bool {
@@ -105,15 +113,16 @@ func (s *Server) access(r *http.Request, p principal) object {
 	maint := p.maintainer() && p.fleet
 	quick := p.owner || maint || p.member != nil && p.member.Allows("POST", "/api/desktop/quick-open", nil, false)
 	_, demo := s.cfg.Backend.transport.(demoTransport)
+	policy, tlsStatus := s.tlsState()
+	localOnly := !demo && s.cfg.LocalBind.IsLoopback() && (policy == nil || policy.localOnly)
 	var lan []string
-	if !demo {
+	if !demo && !localOnly {
 		lan = lanHosts()
 	}
 	if lan == nil {
 		lan = []string{}
 	}
 	origins := s.navigationOrigins()
-	policy, tlsStatus := s.tlsState()
 	if origins == nil {
 		origins = []string{}
 	}
@@ -129,7 +138,7 @@ func (s *Server) access(r *http.Request, p principal) object {
 		"loopback_open": false, "admin_signed_in": admin, "admin_browser_session": p.session,
 		"maintenance_browser_session": maint, "default_language": s.cfg.Language,
 		"public_origin": s.publicOrigin(), "managed_https_origins": origins, "share_https_port": nil, "dedicated_https": policy != nil && policy.dedicated,
-		"local_origin": s.localOrigin(r), "share_host_allowed": s.hostAllowed(r), "lan_hosts": lan,
+		"local_origin": s.localOrigin(r, false), "share_host_allowed": s.hostAllowed(r), "lan_hosts": lan,
 		"mcp_enabled": s.cfg.MCP != nil, "mcp_url": "/mcp", "mcp_error": "",
 	}
 	if p.owner {
@@ -144,6 +153,9 @@ func (s *Server) access(r *http.Request, p principal) object {
 	}
 	if s.cfg.MCP == nil {
 		payload["mcp_error"] = "服务端 MCP 尚未启用"
+	}
+	if localOnly {
+		payload["share_local_only"] = true
 	}
 	if policy != nil && policy.localOnly {
 		payload["https_local_only"] = true

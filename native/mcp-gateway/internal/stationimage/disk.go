@@ -50,7 +50,10 @@ func partitions(d *device) (string, []Doc, error) {
 		return "gpt", parts, nil
 	}
 	boot := d.load(0, 512)
-	if boot == nil || u16(boot, 510) != 0xaa55 {
+	if boot == nil {
+		return "", nil, errImage
+	}
+	if u16(boot, 510) != 0xaa55 {
 		return "", nil, nil
 	}
 	for i := range 4 {

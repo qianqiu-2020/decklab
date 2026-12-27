@@ -46,7 +46,7 @@ interface Rectangle extends Position {
 
 const keysyms: Readonly<Record<string, number | undefined>> = {
   ControlLeft: 0xffe3, AltLeft: 0xffe9, ShiftLeft: 0xffe1,
-  MetaLeft: 0xffeb, ArrowRight: 0xff53, Delete: 0xffff, Tab: 0xff09, Escape: 0xff1b, KeyC: 0x63, KeyV: 0x76
+  MetaLeft: 0xffeb, MetaRight: 0xffec, ArrowRight: 0xff53, Delete: 0xffff, Tab: 0xff09, Escape: 0xff1b, KeyC: 0x63, KeyV: 0x76
 };
 const buttonMasks = [1, 2, 4];
 
@@ -87,7 +87,18 @@ export function createSurface(options: SurfaceOptions) {
   function keyHint(unavailable: boolean) {
     if (options.onKeyLockUnavailable) options.onKeyLockUnavailable(unavailable);
   }
+  // A Super tap opens the remote overview. Defer captured Command until we
+  // know whether it belongs to local copy/paste. Track each side until keyup
+  // so a second chord can reuse a held Command even after pasting.
+  const commandKeys = new Map<string, boolean>();
+  function commandChord(clipboard: boolean) {
+    commandKeys.forEach((_, code) => {
+      commandKeys.set(code, false);
+      if (!clipboard && !keys.has(code)) emitKey(keysyms[code]!, code, true);
+    });
+  }
   function unlockSystemKeys() {
+    commandKeys.clear();
     if (keyboardLock) {
       ['MetaLeft','MetaRight'].forEach(code => {
         const keysym = keys.get(code);
@@ -125,6 +136,7 @@ export function createSurface(options: SurfaceOptions) {
   function pointerDown(event: PointerEvent) {
     if (!writable || event.button > 2 || event.button < 0) return;
     event.preventDefault(); canvas.focus({preventScroll: true}); grab();
+    if (event.metaKey) commandChord(false);
     const point = position(event); if (!point) return;
     flushMove(); pointer = point;
     buttons |= buttonMasks[event.button];
@@ -183,8 +195,10 @@ export function createSurface(options: SurfaceOptions) {
   function clipboardKey(event: KeyboardEvent) {
     const meta = event.code === 'MetaLeft' || event.code === 'MetaRight';
     const captured = keyboardLock && keyboardLock.active;
-    const commandClipboard = /Mac|iPhone|iPad/.test(window.navigator?.platform || '')
-      && event.metaKey && ['KeyC','KeyV'].includes(event.code);
+    const apple = /Mac|iPhone|iPad/.test(window.navigator?.platform || '');
+    const commandClipboard = apple && event.metaKey && ['KeyC','KeyV'].includes(event.code);
+    if (captured && event.metaKey && event.type === 'keydown' && !meta &&
+        event.code !== 'ShiftLeft' && event.code !== 'ShiftRight') commandChord(commandClipboard && !event.altKey);
     if (event.code === 'F8' && (superFromF8 || event.type === 'keydown' && !event.repeat &&
         writable && options.useF8 && options.useF8() && !keys.has('MetaLeft'))) {
       event.preventDefault(); event.stopImmediatePropagation();
@@ -197,11 +211,20 @@ export function createSurface(options: SurfaceOptions) {
     if (meta) {
       event.preventDefault(); event.stopImmediatePropagation();
       if (writable && captured && !(superFromF8 && event.code === 'MetaLeft')) {
+        if (apple && event.type === 'keydown') {
+          if (!event.repeat) commandKeys.set(event.code, true);
+          return;
+        }
+        if (commandKeys.get(event.code)) emitKey(keysyms[event.code]!, event.code, true);
+        commandKeys.delete(event.code);
         if (event.type === 'keydown' && !event.repeat || event.type === 'keyup' && keys.has(event.code))
-          emitKey(event.code === 'MetaLeft' ? 0xffeb : 0xffec, event.code, event.type === 'keydown');
+          emitKey(keysyms[event.code]!, event.code, event.type === 'keydown');
       } else if (writable) keyHint(true);
       return;
     }
+    // macOS may omit keyup for a Command chord. Never consume the release
+    // of a later, independently pressed key.
+    if (event.type === 'keydown' && !event.repeat) clipboardKeys.delete(event.code);
     if (event.type === 'keydown' && event.metaKey && !captured && !commandClipboard) {
       event.preventDefault(); event.stopImmediatePropagation();
       if (!keys.has(event.code)) clipboardKeys.add(event.code);

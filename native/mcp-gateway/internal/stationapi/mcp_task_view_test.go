@@ -157,12 +157,15 @@ func TestMCPTaskFlashResult(t *testing.T) {
 }
 
 func TestMCPTaskLocalFlashPreviewAndFiles(t *testing.T) {
-	plan := Object{"plan_id": taskID, "artifact_id": "system", "firmware_artifact_id": "firmware", "target_storage": "mmc:2", "target_generation": generation,
+	plan := Object{"plan_id": taskID, "artifact_id": "system", "firmware_artifact_id": "firmware", "target_storage": "mmc:2", "target_generation": generation, "board_serial": "BOARD-1",
 		"writes":   []Object{{"storage": "nor", "partition": "uboot", "size": 1024, "path": "secret"}, {"storage": "mmc:2", "partition": "rootfs", "size": 2048}},
 		"warnings": []string{"review"}}
 	out, failed := MCPTaskResult(mcpViewWire(t, Object{"kind": "flash-preview", "state": "completed", "outcome": "observed", "result": Object{"plan": plan}}))
 	p := obj(obj(obj(mcpViewWire(t, out), "task"), "result"), "plan")
 	writes := list(p, "writes")
+	if p["board_serial"] != "BOARD-1" || p["target_generation"] != generation {
+		t.Fatal("preview lost target identity", p)
+	}
 	if failed || p["plan_id"] != taskID || p["firmware_artifact_id"] != "firmware" || p["target_storage"] != "mmc:2" || len(writes) != 2 || has(writes[0].(Object), "path") || len(list(p, "warnings")) != 1 {
 		t.Fatal(out)
 	}

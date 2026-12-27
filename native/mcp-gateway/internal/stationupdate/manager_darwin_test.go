@@ -29,6 +29,7 @@ type macHarness struct {
 	*macStation
 	t                        *testing.T
 	cancel                   context.CancelFunc
+	commandTimeout           time.Duration
 	done                     chan struct{}
 	runErr                   error
 	starts, stops            int
@@ -64,7 +65,8 @@ func newMacHarness(t *testing.T) *macHarness {
 	t.Cleanup(func() { os.RemoveAll(home) })
 	t.Setenv("HOME", home)
 	base := filepath.Join(home, "Library", "Application Support", "DeckLab")
-	h := &macHarness{macStation: macPaths(home, base), t: t}
+	h := &macHarness{macStation: macPaths(home, base), t: t, commandTimeout: 6 * time.Second}
+	h.listen = func(_, _ string) (net.Listener, error) { return net.Listen("tcp4", "127.0.0.1:0") }
 	h.noJob = exec.Command("/bin/sh", "-c", "exit 113").Run()
 	h.launch = h.launchFake
 	h.verify = func(ctx context.Context, b macBundle) error {
@@ -183,7 +185,7 @@ func (h *macHarness) serve(ctx context.Context, ready func(string, string)) erro
 
 func (h *macHarness) call(from, input string, args ...string) (string, error) {
 	h.t.Helper()
-	ctx, cancel := context.WithTimeout(h.t.Context(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(h.t.Context(), h.commandTimeout)
 	defer cancel()
 	addr, _, err := h.command(ctx, from, args, strings.NewReader(input), io.Discard)
 	return addr, err
@@ -228,6 +230,40 @@ func (h *macHarness) writeZip(src string) []string {
 	dst := h.t.TempDir()
 	macFile(h.t, dst, "new build.zip", data, 0600)
 	return []string{"update", "--archive", filepath.Join(dst, "new build.zip"), "--sha256", digest(data)}
+}
+
+func TestMacFirstInstallBusyHTTP(t *testing.T) {
+	h := newMacHarness(t)
+	bundle := macFixture(t, "1.0.0", nil)
+	if _, err := h.call(bundle, "", "service", "stop"); err == nil || !strings.Contains(err.Error(), "Control-C") {
+		t.Fatal("portable stop guidance", err)
+	}
+	busy, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	h.listen = net.Listen
+	port := busy.Addr().(*net.TCPAddr).Port
+	raw := fmt.Appendf(nil, `{"version":1,"environment":{"PORT":"%d"}}`, port)
+	macFile(t, h.base, "web-settings.json", raw, 0600)
+	if _, err = h.call(bundle, "y\n", "install", "--open", "--confirm"); err == nil || !strings.Contains(err.Error(), busy.Addr().String()) {
+		t.Fatal("missing occupied HTTP address", err)
+	}
+	for _, path := range []string{h.root, h.plist, h.statePath()} {
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("installed %s despite occupied port", filepath.Base(path))
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(h.base, "web-settings.json")); err != nil || !bytes.Equal(data, raw) {
+		t.Fatal("preview settings changed", err)
+	}
+	h.expect("", false)
+	if err = busy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h.commandOK(true, bundle, "install", "--open", "--confirm")
+	h.expect("1.0.0", true)
 }
 
 func TestMacInstallOverPreview(t *testing.T) {
@@ -350,8 +386,12 @@ func TestMacLifecycle(t *testing.T) {
 	if h.starts != 2 || h.stops != 1 {
 		t.Fatal("repeated update")
 	}
-	if _, err := h.call(h.root, "n\n", "rollback", "--confirm"); err != nil {
-		t.Fatal(err)
+	if _, err := h.call(h.root, "", h.writeZip(first)...); err == nil || !strings.Contains(err.Error(), "Rollback-DeckLab.command") {
+		t.Fatal("need instructions for installing an older archive", err)
+	}
+	var prompt strings.Builder
+	if _, _, err := h.command(t.Context(), h.root, []string{"rollback", "--confirm"}, strings.NewReader("n\n"), &prompt); err != nil || !strings.Contains(prompt.String(), "由 1.0.1 回退至 1.0.0") {
+		t.Fatal(prompt.String(), err)
 	}
 	h.expect("1.0.1", true)
 	h.commandOK(true, h.root, "rollback", "--to", old)
@@ -401,6 +441,40 @@ func TestMacLifecycle(t *testing.T) {
 	}
 }
 
+func TestMacSameVersionRollback(t *testing.T) {
+	h := newMacHarness(t)
+	const version = "1.0.1"
+	first := macFixture(t, version, nil)
+	next := macFixture(t, version, func(dir string) { macFile(t, dir, "index.html", []byte("revision 2"), 0600) })
+	h.commandOK(true, first, "install")
+	old := get(h.expect(version, true), "manifest_sha256")
+	if _, err := h.call(macFixture(t, "1.0.0", nil), "", "install"); err == nil || !strings.Contains(err.Error(), "没有可回退") {
+		t.Fatal("do not suggest a missing backup", err)
+	}
+	h.commandOK(true, next, "install")
+	info := h.expect(version, true)
+	current := get(info, "manifest_sha256")
+	if len(old) != 64 || len(current) != 64 || old == current || info["previous_manifest_sha256"] != old {
+		t.Fatal(info)
+	}
+	var prompt strings.Builder
+	_, _, err := h.command(t.Context(), h.root, []string{"rollback", "--confirm"}, strings.NewReader("n\n"), &prompt)
+	from, to := strings.Index(prompt.String(), current[:12]), strings.Index(prompt.String(), old[:12])
+	if err != nil || from < 0 || to <= from {
+		t.Fatal("ambiguous rollback", prompt.String(), err)
+	}
+	if _, err = h.call(h.root, "", "rollback", "--to", old[:12]); !errors.Is(err, errMacConflict) {
+		t.Fatal("accepted a truncated manifest", err)
+	}
+	if h.expect(version, true)["manifest_sha256"] != current || h.stops != 1 {
+		t.Fatal("cancelled or stale rollback changed the running package")
+	}
+	h.commandOK(true, h.root, "rollback", "--to", old)
+	if h.expect(version, true)["manifest_sha256"] != old {
+		t.Fatal("wrong rollback target")
+	}
+}
+
 func TestMacFailureRecovery(t *testing.T) {
 	h := newMacHarness(t)
 	first := macFixture(t, "1.0.0", nil)
@@ -438,7 +512,9 @@ func TestMacFailureRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		var pending string
 		if err = h.stage(t.Context(), second, "", func(b macBundle) (bool, error) {
+			pending = b.hash
 			state.Pending = b.ref()
 			state.Starting = afterSwap
 			if afterSwap {
@@ -449,6 +525,9 @@ func TestMacFailureRecovery(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+		if r := h.statusRow(); r["pending_manifest_sha256"] != pending || pending == "" {
+			t.Fatal("missing staged manifest", r)
+		}
 		err = h.run(t.Context(), func(context.Context, func(string, string)) error {
 			t.Fatal("did not reject interrupted install")
 			return nil
@@ -456,10 +535,30 @@ func TestMacFailureRecovery(t *testing.T) {
 		if !errors.Is(err, errMacRollback) {
 			t.Fatal(err)
 		}
-		h.expect("1.0.0", false)
+		if r := h.expect("1.0.0", false); r["pending_manifest_sha256"] != nil {
+			t.Fatal("stale pending manifest", r)
+		}
 	}
 	h.commandOK(true, h.root, "service", "start")
 	h.commandOK(false, h.root, "uninstall", "--yes")
+}
+
+func TestMacVerificationInterrupted(t *testing.T) {
+	verify := macPaths("", "").verify
+	// No executable should start when the verification budget has run out.
+	b := macBundle{dir: t.TempDir()}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, done := context.WithDeadline(t.Context(), time.Unix(0, 0))
+	defer done()
+	for _, ctx := range []context.Context{canceled, expired} {
+		if err := verify(ctx, b); !errors.Is(err, ctx.Err()) || errors.Is(err, errArchive) {
+			t.Errorf("interruption %v returned %v", ctx.Err(), err)
+		}
+	}
+	if err := verify(t.Context(), b); !errors.Is(err, errArchive) {
+		t.Fatalf("missing executable returned %v", err)
+	}
 }
 
 // Optional packaged test. Run only a reviewed archive and its independently
@@ -474,6 +573,9 @@ func TestMacReleaseArchive(t *testing.T) {
 		t.Fatal("supply an absolute archive path and its SHA-256")
 	}
 	h := newMacHarness(t)
+	// Unlike the small fixtures, each command may unpack and hash a complete
+	// distribution under the race detector before launching the verifier.
+	h.commandTimeout = time.Minute
 	h.verify = macPaths("", "").verify
 	root := t.TempDir()
 	b, err := stageMacArchive(archive, sha, root)

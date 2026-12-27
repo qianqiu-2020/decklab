@@ -1,13 +1,13 @@
-//go:build decklab_registry_slice
+//go:build decklab_registry_slice && (linux || darwin)
 
 package main
 
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
@@ -105,7 +105,7 @@ func TestAgentNativeMCP(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestAgentNativeMCP$")
-		cmd.Env = []string{"DECKLAB_AGENT_MCP_CHILD=1", "HOME=" + home, "TMPDIR=" + home, "GOMAXPROCS=2", "NO_PROXY=127.0.0.1"}
+		cmd.Env = []string{"DECKLAB_AGENT_MCP_CHILD=1", "HOME=" + home, "TMPDIR=" + home, "GOMAXPROCS=2", "NO_PROXY=127.0.0.1", "GODEBUG=x509usefallbackroots=1"}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("Agent MCP %v\n%s", err, out)
 		}
@@ -163,12 +163,9 @@ func TestAgentNativeMCP(t *testing.T) {
 		}
 	}))
 	defer provider.Close()
-	cert := filepath.Join(base, "root.pem")
-	if err = os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: provider.Certificate().Raw}), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("SSL_CERT_FILE", cert)
-	t.Setenv("SSL_CERT_DIR", base)
+	roots := x509.NewCertPool()
+	roots.AddCert(provider.Certificate())
+	x509.SetFallbackRoots(roots)
 	t.Setenv("DECKLAB_DEVICE_AGENT_KEY", key)
 	t.Setenv("DECKLAB_DEVICE_AGENT_URL", provider.URL)
 	store, err := stationaccess.Open(t.Context(), filepath.Join(base, "access"))

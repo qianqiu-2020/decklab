@@ -1,4 +1,4 @@
-//go:build decklab_registry_slice
+//go:build decklab_registry_slice && (linux || darwin)
 
 package stationcore
 
@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -256,5 +257,64 @@ func TestSettingsRetentionRaceAndLiveSpeed(t *testing.T) {
 	child(saved, "environment")["FLASH_K3_USB_SPEED"] = "usb2"
 	if tx.Commit(saved, nil) != nil || !s.useUSB2(object{}) {
 		t.Fatal("speed not applied live")
+	}
+}
+
+// The directory spelling on disk need not match the serial in the registry.
+// The same test covers both case-sensitive and case-insensitive volumes.
+func TestSettingsRetentionArchiveSpelling(t *testing.T) {
+	t.Setenv("DECKLAB_LOG_RETENTION_DAYS", "0")
+	f := apiStation(t, false)
+	v := view{a: f.a, b: f.a.board}
+	dir := filepath.Join(f.s.logs.Name(), v.b.archive)
+	other := filepath.Join(f.s.logs.Name(), strings.ToLower(v.b.archive))
+	if dir == other {
+		t.Fatal("fixture must have an upper case serial")
+	}
+	name := "ssh-sample-20030101.log"
+	marked := datedFixture(t, dir, name, "marked")
+	if _, err := f.s.logAlias(request{ctx: t.Context(), data: object{
+		"serial": v.serial(), "kind": "file", "name": name, "alias": "keep",
+	}}, v); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(other, 0700); err != nil {
+		t.Fatal(err)
+	}
+	a, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.Stat(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expired := name
+	if os.SameFile(a, b) {
+		if err := os.Rename(dir, other); err != nil {
+			t.Fatal(err)
+		}
+		expired = "ssh-unmarked-20030102.log"
+	}
+	unmarked := datedFixture(t, other, expired, "expired")
+	got := f.s.pruneLogs(t.Context(), time.Now(), 7, true)
+	if _, err := os.Stat(marked); err != nil {
+		t.Fatalf("marked log lost after pruning: %v, %+v", err, got)
+	}
+	if _, err := os.Stat(unmarked); !os.IsNotExist(err) || got.removed != 1 || got.errors != 0 {
+		t.Fatalf("unmarked log not pruned: %v, %+v", err, got)
+	}
+
+	// If two registry entries resolve to the same directory there is
+	// no single set of aliases that could justify deleting a file.
+	alt := &board{archive: strings.ToLower(v.b.archive)}
+	station := &Station{logs: f.s.logs, boards: map[string]*board{v.b.archive: v.b, alt.archive: alt}}
+	found, err := station.archiveView(alt.archive)
+	if os.SameFile(a, b) {
+		if err != stationlog.ErrMissing {
+			t.Fatal("ambiguous archive allowed cleanup")
+		}
+	} else if err != nil || found.b != alt {
+		t.Fatal("independent archives were treated as aliases")
 	}
 }

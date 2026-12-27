@@ -10,7 +10,6 @@ import (
 	"errors"
 	"html/template"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"runtime"
@@ -89,11 +88,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, setup bool, s
 		title, action = s.loginText(r, "设置管理员密码", "Set an administrator password"), "/setup"
 		hint = s.loginText(r, "这个密码用于管理这台 DeckLab 工位，不会修改开发板密码。登录后就可以连接串口看日志。", "This password manages the DeckLab workstation. Board passwords stay unchanged. After signing in, connect a serial port to view logs.")
 		if !local {
-			port := "8898"
-			if addr, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
-				_, port, _ = net.SplitHostPort(addr.String())
-			}
-			address := "http://127.0.0.1:" + port + "/"
+			address := s.localOrigin(r, true) + "/"
 			hint = s.loginText(r, "请在运行 DeckLab 的电脑打开 "+address+" 完成首次设置。", "On the computer running DeckLab, open "+address+" to finish setup.")
 		}
 	}

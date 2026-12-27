@@ -254,7 +254,7 @@ func mcpFlashResult(row, task, result, data Object) {
 		"priority_source", "value", "effective", "mac", "digest", "handoff", "steps_completed", "control_result"))
 	mcpChild(result, data, "flash_target", "target_id", "target_generation", "serial")
 	mcpStorage(result, data)
-	if plan := mcpChild(result, data, "plan", "id", "plan_id", "digest", "target_id", "target_generation", "binding_revision",
+	if plan := mcpChild(result, data, "plan", "id", "plan_id", "digest", "board_serial", "target_id", "target_generation", "binding_revision",
 		"ready", "requires_prepare", "mode", "artifact_id", "firmware_artifact_id", "firmware_table", "loader_source",
 		"target_storage", "physical_storage", "skip_ec", "verify", "reset_after", "write_layout"); plan != nil {
 		original := obj(data, "plan")

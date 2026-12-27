@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationboard"
+	"decklab/mcp-gateway/internal/stationtask"
 )
 
 func managementFile(t *testing.T, data string) string {
@@ -221,4 +222,84 @@ func TestManagedBoardPluginAccess(t *testing.T) {
 	}
 	f.call(t, "plugins/board-control", object{"id": "unknown"}, 400)
 	f.call(t, "plugins/board-control", object{"id": "modbus-driver", "url": "https://example.test"}, 400)
+}
+
+func TestManagedRegistrationRetriesAfterSerialDiscovery(t *testing.T) {
+	for _, change := range []string{"no-change", "configuration-changed", "cancelled", "registration-rejected"} {
+		t.Run(change, func(t *testing.T) {
+			f := apiStation(t, false)
+			const serial = "BMC-DISCOVERY"
+			managementTarget(t, f, serial, object{
+				"provider": "bmc", "url": "http://127.0.0.1", "board": "node",
+				"module_index": 2, "usb_port": "1-2", "observe_only": true,
+				"credentials_file": managementCredentials(t),
+			})
+			doc := f.s.wiring.Load()
+			control := f.s.managementBook(doc).Targets[serial]
+			status := object{"provider": "bmc", "identity_verified": true, "availability": "offline", "reachable": true}
+			if change == "registration-rejected" {
+				invalid := *control
+				invalid.Resource = ""
+				f.s.recordManagement(t.Context(), doc, serial, &invalid, status)
+				if _, state := f.s.managementStatus(serial); state != nil {
+					t.Fatal("a rejection before registration cached an observation")
+				}
+				return
+			}
+			done := make(chan struct{})
+			observe, stop := context.WithCancel(t.Context())
+			defer stop()
+			f.s.scan.Lock()
+			go func() {
+				defer close(done)
+				f.s.recordManagement(observe, doc, serial, control, status)
+			}()
+
+			// Reproduce a status reply arriving while serial discovery has
+			// the scan lock. Registration must wait without retaining the
+			// registry writer needed by that discovery.
+			select {
+			case <-done:
+				f.s.scan.Unlock()
+				t.Fatal("registration discarded a verified observation while serial discovery was busy")
+			case <-time.After(100 * time.Millisecond):
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+			_, err := f.s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "snapshot"})
+			cancel()
+			switch change {
+			case "configuration-changed":
+				newWiring := object{}
+				f.s.wiring.Store(&newWiring)
+			case "cancelled":
+				stop()
+			}
+			f.s.scan.Unlock()
+			if err != nil {
+				t.Fatalf("serial discovery could not read registry: %v", err)
+			}
+
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("registration did not finish after serial discovery released its lock")
+			}
+			view, err := f.s.selectView("", serial, "")
+			if change != "no-change" {
+				if err == nil {
+					t.Fatal("an expired observation registered a board")
+				}
+				if _, state := f.s.managementStatus(serial); state != nil {
+					t.Fatal("an expired observation updated management status")
+				}
+				return
+			}
+			if err != nil || view.live() || view.b.info["serial_source"] != "bmc" {
+				t.Fatalf("verified observation was not registered: %v", err)
+			}
+			if _, state := f.s.managementStatus(serial); state["identity_verified"] != true {
+				t.Fatal("verified status is missing after registration")
+			}
+		})
+	}
 }

@@ -81,18 +81,44 @@ def fixture_gpt(last_lba):
     return prefix
 
 
-def station_flash(api, directory, targets, content, *, chip, readback, corrupt, card=None):
+def check_stream_limits(api, binding, caps):
+    # Check effective station capabilities, including support inferred for old
+    # executors. A preparation request cannot download an image, and a live
+    # loader cannot start a second preparation even if the feature gate fails.
+    if not caps['stream_flash_supported'] or caps['stream_prepare_only']:
+        raise RuntimeError('Expected URL system support on the live loader')
+    if caps['stream_nor_supported']:
+        if not caps['stream_flash_extended']:
+            raise RuntimeError('URL NOR advertised without extended streaming')
+        return
+    for index, media in enumerate((['nor'], ['system', 'nor'])):
+        preview = dict(binding, request_id=f'{index + 1:024x}', media=media,
+                       prepare_only=True, url='https://images.example.test/board.tar.gz')
+        try:
+            api('/api/flash-stream', preview)
+        except HTTPError as error:
+            with error:
+                if error.code != 409 or '普通刷机' not in json.load(error).get('error', ''):
+                    raise
+        else:
+            raise RuntimeError('Unsupported URL NOR operation admitted')
+    print('OK: URL NOR and combined requests rejected before writing, ordinary mode suggested')
+
+
+def station_flash(api, directory, targets, content, *, chip, readback, corrupt=False, card=None, package='system'):
     def finish(task, state='completed'):
         done = check_macos.retry(lambda: api('/api/task?id=' + task['id'])['task'],
                                  lambda t: t['state'] in ('completed', 'failed', 'cancelled'),
                                  'USB task did not finish')
         if done['state'] != state:
             raise RuntimeError(f"Unexpected USB task state {done['state']}: {done.get('error', '')}")
-        return done['result']
+        return done['result'] if state == 'completed' else done.get('result') or {}
 
     serial = 'test-' + chip + '-001'
     target = targets[serial]
     k1 = chip == 'k1'
+    system = package != 'nor'
+    firmware = package != 'system'
     disk_id = 'mmc:2' if k1 else 'scsi:0'
     expected_path = [256, 4] if k1 else [10, 2, 3]
     expected_instance = 'fedcba9876543212' if k1 else '000000000000000d'
@@ -100,7 +126,8 @@ def station_flash(api, directory, targets, content, *, chip, readback, corrupt, 
     (directory / 'table.raw').write_bytes(fixture_gpt(8191))
     (directory / 'fresh.raw').write_bytes(fixture_gpt(16350))
     # The executor changes byte zero from BootROM (0) to the second loader (2).
-    (directory / 'fixture-stage').write_text('0' + chip[-1] + ('!' if corrupt else ''))
+    stage = '0' + chip[-1] + ('!' if corrupt else '-')
+    (directory / 'fixture-stage').write_text(stage + ('n' if firmware else ''))
     current = dict(target_id=target['id'], target_generation=target['generation'])
     api('/api/flash-target', current)
     identity = dict(current, action='eeprom-read', request_id='560526a0adc844c88fb69681')
@@ -113,7 +140,8 @@ def station_flash(api, directory, targets, content, *, chip, readback, corrupt, 
             or api('/api/flash-target', identity)['task']['id'] != job['id']):
         raise RuntimeError('Unexpected board, stale connection or duplicated RAM handoff')
     binding = dict(target_id=read['target_id'], target_generation=read['target_generation'])
-    live = api('/api/flash-target', binding)['target']
+    reply = api('/api/flash-target', binding)
+    live = reply['target']
     if live['serial'] != serial or not live['supported'] or live['mode'] != 'loader':
         raise RuntimeError('RAM loader did not retain the verified board')
     binding.update(serial=serial, binding_revision=1)
@@ -121,40 +149,79 @@ def station_flash(api, directory, targets, content, *, chip, readback, corrupt, 
         from tools.check_macos_cards import check_card
         return check_card(api, directory, binding, content, finish, chip=chip, slot=card[0], mode=card[1],
                           readback=readback, corrupt=corrupt)
-    disk = dict(binding, kind='nor-backup', request_id='127967cb0d492198be351848', inventory_only=True, read_system=True)
-    inventory = finish(api('/api/task-start', disk)['task'])['storage_inventory']
-    storage, = inventory['storages']
-    if (not inventory['read_only'] or inventory['default_storage'] != ('' if k1 else disk_id)
-            or storage['id'] != disk_id
-            or not storage['capacity_verified'] or storage['size'] != 8 << 20
-            or storage['partitions'] != [dict(name='rootfs', offset=1 << 20, size=3 << 20)]):
-        raise RuntimeError('Unexpected disk inventory')
+    if not firmware:
+        if not readback:
+            check_stream_limits(api, binding, reply['capabilities'])
+        disk = dict(binding, kind='nor-backup', request_id='127967cb0d492198be351848', inventory_only=True, read_system=True)
+        inventory = finish(api('/api/task-start', disk)['task'])['storage_inventory']
+        storage, = inventory['storages']
+        if (not inventory['read_only'] or inventory['default_storage'] != ('' if k1 else disk_id)
+                or storage['id'] != disk_id
+                or not storage['capacity_verified'] or storage['size'] != 8 << 20
+                or storage['partitions'] != [dict(name='rootfs', offset=1 << 20, size=3 << 20)]):
+            raise RuntimeError('Unexpected disk inventory')
 
-    meta = api('/api/artifact-create', dict(binding, name='board.tar.gz', size=len(content)))['artifact']
-    body = dict(id=meta['id'], serial=serial)
-    api('/api/artifact-append', dict(body, offset=0, data_b64=base64.b64encode(content).decode()))
-    api('/api/artifact-seal', body)
-    preview = dict(binding, mode='full', target_storage=disk_id, request_id='b8261d7cf3debc080bf56c78',
-                   artifact_id=meta['id'])
+    def upload(name, data):
+        meta = api('/api/artifact-create', dict(binding, name=name, size=len(data)))['artifact']
+        body = dict(id=meta['id'], serial=serial)
+        api('/api/artifact-append', dict(body, offset=0, data_b64=base64.b64encode(data).decode()))
+        api('/api/artifact-seal', body)
+        return meta['id']
+
+    preview = dict(binding, mode='full', request_id='b8261d7cf3debc080bf56c78')
+    if system:
+        preview['target_storage'] = disk_id
+    if package == 'both':
+        preview['firmware_table'] = 'partition_4M.json' if k1 else 'partition_8M.json'
+        content = fixture_image(chip, firmware=preview['firmware_table'])
+    if package in ('nor', 'separate'):
+        archive = fixture_image(chip, system=False, firmware='partition_nor.json')
+        if system:
+            preview['firmware_artifact_id'] = upload('firmware.tar.gz', archive)
+        else:
+            content = archive
+    preview['artifact_id'] = upload('board.tar.gz', content)
     if readback:
         preview['verify'] = 'required'
-    plan = finish(api('/api/flash-plan', preview)['task'])['plan']
     log = directory / 'fixture-journal'
-    writes = ('UCmd:gpt write ', 'UCmd:scsi write ', 'UCmd:mmc write ', 'flash:')
-    if (not plan['ready'] or plan['physical_storage'] != disk_id or plan['board_serial'] != serial
-            or plan['verify'] != ('required' if readback else 'none')
+    writes = ('UCmd:gpt write ', 'UCmd:scsi write ', 'UCmd:mmc write ', 'flash:', 'UCmd:mtd erase ', 'UCmd:mtd write ')
+    blocked = k1 and firmware and readback  # The fixture needs a new MTD mapping.
+    job = api('/api/flash-plan', preview)['task']
+    plan = finish(job, 'failed' if blocked else 'completed').get('plan') or {}
+    if any(line.startswith(writes) for line in log.read_text().splitlines()):
+        raise RuntimeError('Preview wrote storage')
+    if blocked:
+        failed = api('/api/task?request_id=' + preview['request_id'] + '&serial=' + serial)['task']
+        if (failed['id'] != job['id'] or failed['state'] != 'failed' or plan.get('ready')
+                or '回读' not in failed['error']):
+            raise RuntimeError('Expected K1 layout verification rejection')
+        print(f'OK: K1 {package} with mandatory readback stopped before writing')
+        return
+
+    parts = []
+    if firmware:
+        parts = ['mtd', 'bootinfo', 'fsbl', 'env'] if k1 else ['bootinfo', 'fsbl', 'env', 'esos']
+        parts += ['opensbi', 'uboot']
+    if (not plan['ready'] or plan.get('physical_storage', '') != (disk_id if system else '')
+            or plan['board_serial'] != serial or plan['verify'] != ('required' if readback else 'none')
             or plan['target_generation'] != binding['target_generation']
-            or [w['target'] for w in plan['writes']] != ['gpt', 'rootfs']
-            or any(line.startswith(writes) for line in log.read_text().splitlines())):
-        raise RuntimeError('Preview is not ready, targeted a different disk or wrote storage')
+            or [w['target'] for w in plan['writes']] != parts + (['gpt', 'rootfs'] if system else [])):
+        raise RuntimeError('Unexpected preview, board, disk or firmware layout')
     submit = dict(binding, kind='flash', plan_id=plan['plan_id'], request_id='60005473fe8030a06aface82')
     job = api('/api/task-start', submit)['task']
     receipt = finish(job, 'failed' if corrupt else 'completed')
-    if (receipt['plan_digest'] != plan['digest'] or receipt['plan_id'] != plan['plan_id']
-            or receipt['written_bytes'] != sum(w['write_size'] for w in plan['writes'])
-            or api('/api/task-start', submit)['task']['id'] != job['id']):
-        raise RuntimeError('Unmatched write receipt or repeated submission')
-    if corrupt:
+    original = api('/api/task?request_id=' + submit['request_id'] + '&serial=' + serial)['task']
+    flash = original['flash']
+    if (original['id'] != job['id'] or original['result'] != receipt or not flash['cleanup_confirmed']
+            or flash['request_serial'] != serial or flash['target_id'] != binding['target_id']
+            or flash['target_generation'] != binding['target_generation'] or flash['binding_revision'] != 1
+            or receipt['plan_digest'] != plan['digest'] or receipt['plan_id'] != plan['plan_id']
+            or receipt['written_bytes'] != sum(w['size'] if w['target'] in parts else w['write_size']
+                                               for w in plan['writes'])):
+        raise RuntimeError('Unmatched write receipt')
+    if not corrupt and api('/api/task-start', submit)['task']['id'] != job['id']:
+        raise RuntimeError('Repeated submission created another task')
+    if corrupt and system:
         after = 0
         while True:
             page = api(f"/api/flash-events?id={job['id']}&after={after}")
@@ -168,23 +235,39 @@ def station_flash(api, directory, targets, content, *, chip, readback, corrupt, 
     slot = disk_id.replace(':', ' ')
     address = '8000000' if k1 else '140100000'
     write = 'UCmd:mmc write 8000000 800 aa0' if k1 else 'UCmd:scsi write 140000000 800 aa0'
+    commands = ['flash:' + name if k1 else
+                f"UCmd:mtd erase {name} 0 1000 && mtd write {name} 140000000 0 {row['write_size']:x}"
+                for name, row in zip(parts, plan['writes'])]
+    if system:
+        commands.extend([f"UCmd:gpt write {slot} 'name=rootfs,start=1048576,size=7323136;'", write])
+    actual = [line for line in lines if line.startswith(writes)]
     if (other in lines or lines.count('continue') != 2 or lines.count('oem speed:super-speed') != int(not k1)
-            or [line for line in lines if line.startswith(writes)] != [
-                f"UCmd:gpt write {slot} 'name=rootfs,start=1048576,size=7323136;'", write]
-            or lines.count(f'oem read:mem 0x{address} 0x54000') != int(readback)):
+            or actual != commands or lines.count(f'oem read:mem 0x{address} 0x54000') != int(system and readback)):
         raise RuntimeError('Unexpected USB target, duplicate write or incomplete readback')
+    # K3 can read the original NOR before erasing it. Only the read after
+    # the last NOR write is a verification of the new image.
+    if firmware:
+        after_nor = lines[lines.index(commands[len(parts) - 1]) + 1:]
+        nor_reads = sum(line.startswith(('oem read:mtd ', 'UCmd:mtd read ')) for line in after_nor)
+        if nor_reads != int(readback):
+            raise RuntimeError('Unexpected NOR verification count')
     # Identity and layout checks still read before writing. After the rootfs
     # write, the default path must not request either readback chunk.
-    if not readback and any('mmc read ' in line or 'scsi read ' in line or line.startswith('oem read:mem ')
-                            for line in lines[lines.index(write) + 1:]):
+    if system and not readback and any('mmc read ' in line or 'scsi read ' in line or line.startswith('oem read:mem ')
+                                       for line in lines[lines.index(write) + 1:]):
         raise RuntimeError('Default write triggered a system readback')
-    outcome = receipt['write_result'], receipt['verify_result']
     expected = ('completed', 'verified' if readback else 'not-requested')
-    if outcome != (('unknown', 'unavailable') if corrupt else expected):
-        raise RuntimeError(f'Unexpected system readback outcome {outcome}')
-    print(f'OK: {chip.upper()} station EEPROM, inventory, archive, preview, GPT and rootfs,',
+    if corrupt:
+        expected = ('completed', 'failed') if firmware else ('unknown', 'unavailable')
+    components = receipt.get('component_results', {})
+    if system and firmware and set(components) != {'system', 'nor'}:
+        raise RuntimeError('Missing per-medium receipts')
+    for result in [receipt, *components.values()]:
+        if (result['write_result'], result['verify_result']) != expected:
+            raise RuntimeError('Unexpected write or verification outcome')
+    print(f'OK: {chip.upper()} station EEPROM, preview and {package},',
           'corruption rejected without retry' if corrupt else
-          'verified 1392640 bytes by readback' if readback else 'readback off by default')
+          'readback verified' if readback else 'readback off by default')
 
 
 def check_archive_integrity(call, directory, sample):
@@ -227,9 +310,7 @@ def check_archive_integrity(call, directory, sample):
     print('OK: gzip member chain, cut trailers, CRC, and previous preparation cache')
 
 
-def standard_flash(call, directory, device, chip):
-    directory.mkdir()
-    source = directory / 'board image.tar.gz'
+def fixture_image(chip, *, system=True, firmware=None):
     family = 'k1x' if chip == 'k1' else chip
     recipe = b"""version: 1.0
 support: [CHIP]
@@ -242,15 +323,45 @@ actions:
       timeout: {minutes: 10}
       relate_partition: ['partition_universal.json']
 """.replace(b'CHIP', family.encode())
-    table = dict(version='1.0', format='gpt', partitions=[
-        dict(name='rootfs', offset='1M', size='-', image='rootfs.ext4')])
-    with tarfile.open(source, 'w:gz') as tar:
-        for name, data in [('fastboot.yaml', recipe), ('factory/FSBL.bin', b'stage one'),
-                           ('u-boot.itb', b'stage two'), ('partition_universal.json', json.dumps(table).encode()),
-                           ('rootfs.ext4', b'fixture ' * 174080)]:
+    files = {'fastboot.yaml': recipe, 'factory/FSBL.bin': b'stage one', 'u-boot.itb': b'stage two'}
+    if system:
+        table = dict(version='1.0', format='gpt', partitions=[
+            dict(name='rootfs', offset='1M', size='-', image='rootfs.ext4')])
+        files['partition_universal.json'] = json.dumps(table).encode()
+        files['rootfs.ext4'] = b'fixture ' * 174080
+    if firmware:
+        if not system:
+            recipe = recipe.replace(b'partition_universal.json', firmware.encode())
+            files['fastboot.yaml'] = recipe.replace(b'  - multi_flash:',
+                                                   b'  - getvar: {args: mtd-size}\n  - multi_flash:')
+        k1 = chip == 'k1'
+        layout = [('bootinfo', 'factory/bootinfo_spinor.bin', 128),
+                  ('fsbl', 'factory/FSBL.bin', 256 if k1 else 512), ('env', 'env.bin', 64)]
+        if not k1:
+            layout.append(('esos', 'esos.itb', 1024))
+        layout += [('opensbi', 'fw_dynamic.itb', 192 if k1 else 384), ('uboot', 'edk2.itb', 3456 if k1 else 4096)]
+        partitions = []
+        offset = 0
+        for name, image, kib in layout:
+            files.setdefault(image, (name.encode() + b'\n') * 64)
+            size = f'{kib // 1024}M' if kib % 1024 == 0 else f'{kib}K'
+            partitions.append(dict(name=name, image=image, size=size, offset=f'{offset}K' if offset else '0'))
+            offset += kib
+        files[firmware] = json.dumps(dict(format='mtd', partitions=partitions)).encode()
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode='w:gz') as tar:
+        for name, data in files.items():
             desc = tarfile.TarInfo('bundle/' + name)
             desc.size = len(data)
             tar.addfile(desc, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def standard_flash(call, directory, device, chip):
+    directory.mkdir()
+    source = directory / 'board image.tar.gz'
+    source.write_bytes(fixture_image(chip))
+    family = 'k1x' if chip == 'k1' else chip
     storage = dict(id='mmc0', sector_size=512, size_getvar='blk-size', layout_target='gpt',
                    package_tables=['partition_universal.json'], sparse=True,
                    partitions=[dict(name='rootfs', offset=1 << 20, size=3 << 20, size_getvar='partition-size:rootfs')])
@@ -467,6 +578,7 @@ def check(bundle, probe_only):
                 if not all(flags.get(name) is True for name in INTERNAL_FLASH_CAPABILITIES):
                     raise RuntimeError('Missing internal flashing capability')
                 print(f'OK: {len(INTERNAL_FLASH_CAPABILITIES)} internal executor features')
+        check_macos.check_clients(app, directory)
         check_executor(flash, directory, probe_only=probe_only)
         if probe_only:
             check_macos.check(app, directory, usb_fixture=check_targets)
@@ -474,23 +586,26 @@ def check(bundle, probe_only):
 
         for chip in ('k1', 'k3'):
             content = (directory / chip / 'board image.tar.gz').read_bytes()
-            scenarios = [(False, False, None), (True, False, None), (True, True, None)]
+            scenarios = [dict(package=kind, readback=verify)
+                         for kind in ('system', 'nor', 'both', 'separate') for verify in (False, True)]
+            scenarios.append(dict(readback=True, corrupt=True))
+            if chip == 'k3':
+                scenarios.append(dict(package='nor', readback=True, corrupt=True))
             if sys.platform == 'darwin' and flags.get('removable_media'):
-                scenarios.extend([(False, False, ('mmc:0', 'boot-card')),
-                                  (True, False, ('mmc:0', 'production-card'))])
+                scenarios.extend([dict(card=('mmc:0', 'boot-card'), readback=False),
+                                  dict(card=('mmc:0', 'production-card'), readback=True)])
                 if chip == 'k3':
-                    scenarios.extend([(True, False, ('usb:2', 'boot-card')),
-                                      (False, False, ('usb:2', 'production-card')),
-                                      (True, True, ('usb:2', 'production-card'))])
-            for readback, corrupt, card in scenarios:
-                def exercise(api, work, token, chip=chip, content=content, readback=readback, corrupt=corrupt,
-                             card=card):
+                    scenarios.extend([dict(card=('usb:2', 'boot-card'), readback=True),
+                                      dict(card=('usb:2', 'production-card'), readback=False),
+                                      dict(card=('usb:2', 'production-card'), readback=True, corrupt=True)])
+            for index, options in enumerate(scenarios):
+                def exercise(api, work, token, chip=chip, content=content, options=options):
                     targets = check_targets(api, work, token, internal=internal)
-                    station_flash(api, work, targets, content, chip=chip, readback=readback, corrupt=corrupt, card=card)
+                    station_flash(api, work, targets, content, chip=chip, **options)
 
                 with tempfile.TemporaryDirectory(prefix='dl-web-', dir='/tmp') as work:
                     check_macos.check(app, Path(work).resolve(), usb_fixture=exercise,
-                                      check_plugins=chip == 'k1' and not readback and card is None)
+                                      check_plugins=chip == 'k1' and index == 0)
 
 
 if __name__ == '__main__':

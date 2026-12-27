@@ -421,6 +421,29 @@ async function pageLinkRaces() {
 }
 
 async function originAndAccess() {
+
+  const limited = {share_local_only:true, local_origin:local, share_host_allowed:true};
+  const loopback = await fixture(limited);
+  assert.equal(archiveOrigin(loopback), '');
+  await loopback.click('b-device-share');
+  assert.equal(loopback.count('/api/share-link'), 0);
+  assert.match(loopback.byId('device-share-status').textContent, /仅限本机.*监听地址/);
+  await loopback.click('b-agent-share');
+  assert.equal(loopback.byId('agent-share-address-mode').value, 'local');
+  await loopback.click('agent-share-create');
+  assert.equal(config(loopback).url, local + '/mcp');
+  loopback.change('agent-share-address-mode', 'lan');
+  assert.equal(loopback.byId('agent-share-endpoint').value, '');
+  assert.match(loopback.byId('agent-share-dialog').textContent, /仅限本机.*监听地址/);
+
+  const members = await fixture({...limited, collaboration_enabled:true}, 'https://localhost:8443');
+  await members.click('b-device-share');
+  members.change('collaboration-name', '同事甲', 'input');
+  await members.click('collaboration-save');
+  assert.ok(!members.requests.some(r => r.method === 'POST' && r.route === '/api/collaborators'));
+  assert.match(members.byId('collaboration-dialog').textContent, /仅限本机.*监听地址/);
+  const proxy = await fixture({...limited, public_origin:station});
+  assert.equal(archiveOrigin(proxy), station);
   const open = await fixture({open_access:true, share_enabled:false, mcp_enabled:false});
   assert.equal(open.byId('b-device-share').hidden, false);
   assert.equal(open.byId('b-device-share').disabled, false);

@@ -44,14 +44,14 @@ class FleetCertificatesTests(unittest.TestCase):
         self.token = 'c' * 40
         # Do not inherit extra CA or CSR extensions from a system request template.
         (self.base / 'request.cnf').write_text('[req]\ndistinguished_name=subject\n[subject]\nCN=Name\n')
-        self.key_options = ('-config', 'request.cnf', '-new', '-nodes', '-newkey', 'ec',
-                            '-pkeyopt', 'ec_paramgen_curve:prime256v1')
+        self.key_options = ('-config', 'request.cnf', '-new', '-nodes', '-newkey', 'ec', '-sha256',
+                            '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-pkeyopt', 'ec_param_enc:named_curve')
         self.make_issuer()
         self.openssl('req', *self.key_options, '-subj', '/CN=Loopback', '-out', 'tls.csr', '-keyout', 'tls.key')
         (self.base / 'tls.cnf').write_text(
             'basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\nkeyUsage=critical,digitalSignature\n'
             'subjectAltName=IP:127.0.0.1\nauthorityKeyIdentifier=keyid:always\n')
-        self.openssl('x509', '-req', '-in', 'tls.csr', '-CA', 'root.pem', '-CAkey', 'root.key',
+        self.openssl('x509', '-req', '-sha256', '-in', 'tls.csr', '-CA', 'root.pem', '-CAkey', 'root.key',
                      '-set_serial', '3', '-days', '2', '-extfile', 'tls.cnf', '-out', 'tls.pem')
         self.context = ssl.create_default_context(cafile=str(self.base / 'root.pem'))
         self.issuer_args = ('--station-ca-chain', self.base / 'chain.pem', '--station-ca-key', self.base / 'issuer.key',
@@ -101,7 +101,7 @@ class FleetCertificatesTests(unittest.TestCase):
             'keyUsage=critical,keyCertSign,cRLSign\n'
             'nameConstraints=critical,permitted;DNS:.stations.example.test,'
             'permitted;IP:192.0.2.0/255.255.255.128,excluded;DNS:reserved.stations.example.test\n')
-        self.openssl('x509', '-req', '-in', 'issuer.csr', '-CA', 'root.pem', '-CAkey', 'root.key',
+        self.openssl('x509', '-req', '-sha256', '-in', 'issuer.csr', '-CA', 'root.pem', '-CAkey', 'root.key',
                      '-set_serial', '2', '-days', '20', '-extfile', 'issuer.cnf', '-out', 'issuer.pem')
         (self.base / 'chain.pem').write_bytes((self.base / 'issuer.pem').read_bytes() +
                                               (self.base / 'root.pem').read_bytes())
@@ -114,6 +114,22 @@ class FleetCertificatesTests(unittest.TestCase):
                 return 'DNS:' + name
         return self.openssl('req', *self.key_options, '-subj', '/', '-keyout', 'leaf.key',
                             '-addext', 'subjectAltName=critical,' + ','.join(map(entry, names)))
+
+    def verify_endpoint(self, server_ctx, name):
+        # Test the actual TLS chain and endpoint identity without DNS or a socket.
+        # LibreSSL's command line does not provide verify_ip / verify_hostname.
+        to_server, to_client = ssl.MemoryBIO(), ssl.MemoryBIO()
+        client = self.context.wrap_bio(to_client, to_server, server_hostname=name)
+        server = server_ctx.wrap_bio(to_server, to_client, server_side=True)
+        for _ in range(10):
+            for peer in (client, server):
+                try:
+                    peer.do_handshake()
+                except ssl.SSLWantReadError:
+                    continue
+                if peer is client:
+                    return
+        self.fail('TLS peer did not finish its handshake')
 
     def test_issue_renew_and_stop_after_revocation(self):
         self.names.insert(1, 'pico.lab.stations.example.test')
@@ -138,11 +154,10 @@ class FleetCertificatesTests(unittest.TestCase):
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.load_cert_chain(self.base / 'leaf.pem', self.base / 'leaf.key')
             for name in self.names:
-                self.openssl('verify', '-CAfile', 'root.pem', '-untrusted', 'issuer.pem',
-                             '-verify_ip' if name.startswith('192.') else '-verify_hostname', name, 'leaf.pem')
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.openssl('verify', '-CAfile', 'root.pem', '-untrusted', 'issuer.pem',
-                             '-verify_hostname', 'unassigned.stations.example.test', 'leaf.pem')
+                self.verify_endpoint(ctx, name)
+            for name in ('unassigned.stations.example.test', '192.0.2.16'):
+                with self.assertRaises(ssl.SSLCertVerificationError):
+                    self.verify_endpoint(ctx, name)
         self.command('revoke-node', self.node_id)
         self.request(route, self.token, {}, 401)
 

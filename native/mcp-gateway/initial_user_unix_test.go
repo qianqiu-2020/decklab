@@ -1,4 +1,4 @@
-//go:build decklab_registry_slice
+//go:build decklab_registry_slice && (linux || darwin)
 
 package main
 
@@ -43,7 +43,12 @@ func testInitialUserNative(t *testing.T, split bool, role string) {
 	const serial = "DEMO-BOARD"
 	const connection = "current"
 	const boot = "01234567-89ab-cdef-0123-456789abcdef"
-	base := t.TempDir()
+	// Keep both socket paths below Darwin's limit even with a long TMPDIR.
+	base, err := os.MkdirTemp("", "iu-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
 	builtin := `{"gui_checks":[{"id":"PANEL","title":"Panel","steps":"Observe","assertion":"Visible","session":"desktop","desktop":"observe"},{"id":"GUI-25","title":"Login","steps":"Sign in","assertion":"Desktop","session":"login","desktop":"interact","login_action":"sign-in"}]}`
 	if err := os.WriteFile(filepath.Join(base, "visual-cases.json"), []byte(builtin), 0600); err != nil {
 		t.Fatal(err)
@@ -157,7 +162,7 @@ func testInitialUserNative(t *testing.T, split bool, role string) {
 	cfg := stationweb.Config{Store: store, Password: owner, RequireLogin: true, Backend: link, StaticRoot: base, PublicOrigin: "https://example.test"}
 	options := stationweb.AgentOptions{Base: base, Root: base}
 	if split {
-		options.Socket = filepath.Join(base, "agent.sock")
+		options.Socket = filepath.Join(base, "a.sock")
 	}
 	if gateway := os.Getenv("DECKLAB_TEST_NATIVE_GATEWAY"); split && gateway != "" {
 		runInitialUserAgent(t, gateway, options, collector)
@@ -431,7 +436,7 @@ func testInitialUserNative(t *testing.T, split bool, role string) {
 // is available. Both sockets and all settings belong to this test.
 func runInitialUserAgent(t *testing.T, gateway string, o stationweb.AgentOptions, collector http.Handler) {
 	t.Helper()
-	socket := filepath.Join(o.Base, "collector.sock")
+	socket := filepath.Join(o.Base, "c.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)

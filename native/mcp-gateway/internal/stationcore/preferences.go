@@ -207,7 +207,12 @@ func (s *Station) preferences(r request) (object, error) {
 			}
 			return data, err
 		}
-		if !s.scan.TryLock() {
+		// Allow a routine device poll to finish. Only the wait is bounded;
+		// probeSettings will re-select the connection and save once.
+		ctx, cancel := context.WithTimeout(r.ctx, 150*time.Millisecond)
+		err := s.lockScan(ctx)
+		cancel()
+		if err != nil {
 			return nil, problem(423, "工位正在更新设备，未保存探测设置。请稍后重试。")
 		}
 		defer s.scan.Unlock()

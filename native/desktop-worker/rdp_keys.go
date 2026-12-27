@@ -114,10 +114,14 @@ func (r *rdp) liveKey(code string, keysym uint32) (key, error) {
 		}
 		return k, nil
 	}
+	// Untagged 0xffxx keysyms are X11 function keys. Tagged U+FFxx
+	// characters include fullwidth punctuation and fit one RDP key event.
 	if keysym>>24 == 1 {
 		keysym &= 0xffffff
+	} else if keysym >= 0xff00 {
+		return key{}, errInput
 	}
-	if keysym == 0 || keysym >= 0xff00 || keysym >= 0xd800 && keysym <= 0xdfff {
+	if keysym == 0 || keysym > 0xffff || keysym >= 0xd800 && keysym <= 0xdfff {
 		return key{}, errInput
 	}
 	return key{value: keysym, unicode: true}, nil

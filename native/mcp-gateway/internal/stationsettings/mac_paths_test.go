@@ -21,6 +21,8 @@ func TestMacInstallPathsReadOnly(t *testing.T) {
 	}
 	t.Setenv("DECKLAB_BASE", filepath.Join(base, "other"))
 	t.Setenv("DECKLAB_SOCKET", "foreground-only")
+	t.Setenv("DECKLAB_BIND", "127.0.0.2")
+	t.Setenv("DECKLAB_PORT", "19222")
 	settings := stationconfig.Path(base)
 	receipt := settings + ".activation-web.json"
 	applying := `{"phase":"restarting-web","steps":[{"phase":"restarting-web","at_ms":1}],"mode":"web","state":"applying","revision":"` + strings.Repeat("a", 64) + `"}`
@@ -29,21 +31,25 @@ func TestMacInstallPathsReadOnly(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		saved string
-		valid bool
+		addr  string
 	}{
-		{"", true},
-		{`{"version":1}`, true},
-		{`{"version":1,"environment":{"BASE":"other"}}`, false},
-		{`{"version":1,"environment":{"SOCKET":"relative"}}`, false},
-		{`{"version":1,`, false},
+		{"", "127.0.0.1:8898"},
+		{`{"version":1}`, "127.0.0.1:8898"},
+		{`{"version":1,"environment":{"BIND":"::1","PORT":"10989"}}`, "[::1]:10989"},
+		{`{"version":1,"environment":{"BIND":"localhost"}}`, "127.0.0.1:8898"},
+		{`{"version":1,"environment":{"BIND":"example.test"}}`, ""},
+		{`{"version":1,"environment":{"PORT":"0"}}`, ""},
+		{`{"version":1,"environment":{"BASE":"other"}}`, ""},
+		{`{"version":1,"environment":{"SOCKET":"relative"}}`, ""},
+		{`{"version":1,`, ""},
 	} {
 		if tc.saved != "" {
 			if err := os.WriteFile(settings, []byte(tc.saved), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := CheckMacInstallPaths(base); (err == nil) != tc.valid {
-			t.Fatalf("saved=%q valid=%v, got %v", tc.saved, tc.valid, err)
+		if addr, err := MacInstallAddress(base); addr != tc.addr || (err == nil) != (tc.addr != "") {
+			t.Fatalf("saved=%q want=%q, got %q err=%v", tc.saved, tc.addr, addr, err)
 		}
 	}
 	if data, err := os.ReadFile(receipt); err != nil || string(data) != applying {

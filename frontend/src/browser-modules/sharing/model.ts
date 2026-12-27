@@ -13,6 +13,7 @@ export interface Access {
   mcp_url?: string;
   mcp_error?: string;
   lan_hosts?: string[];
+  share_local_only?: boolean;
   public_origin?: string;
   share_https_port?: number | null;
   dedicated_https?: boolean;

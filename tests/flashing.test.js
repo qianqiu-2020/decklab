@@ -679,7 +679,7 @@ async function restoreUSBCard(task, loader, request, write, supported=true) {
   const storage=new Map([['decklab-flash-task:'+loader.target_id,(write?'write/':'')+request]]);
   const h=harness(storage);
   // The no-device entry discovers the single target, just like a page reload.
-  h.api.open(null,null,true,'normal');
+  h.api.open(null,null,'usb','normal');
   h.take('/api/flash-discover').resolve({targets:[{...loader,supported:true}]}); await drain();
   const lookup=h.take('/api/task?request_id=');
   assert.ok(lookup.url.includes(request));
@@ -2824,6 +2824,39 @@ test('late USB discovery does not replace another board and absent devices keep 
   assert.equal(empty.get('fl-files').disabled, false);
 });
 
+test('USB-only setup can rescan after a missing component, failed probe or lost preview target', async () => {
+  const h = harness(), target = {target_id:'usb-a', target_generation:'first'};
+  h.api.discover();
+  h.take('/api/flash-discover').resolve({available:false, targets:[], reason:'bundled flashing executor is unavailable'}); await drain();
+  assert.match(h.get('fl-status').textContent, /刷机组件不可用/);
+  assert.equal(h.get('fl-status').dataset.error, 'true');
+  for (const generation of ['first', 'second', 'third']) {
+    assert.equal(h.get('fl-discover').hidden, false);
+    assert.equal(h.get('fl-discover').disabled, false);
+    assert.equal(h.get('fl-start').disabled, true);
+    h.get('fl-discover').click();
+    const current = {...target, target_generation:generation};
+    h.take('/api/flash-discover').resolve({available:true, targets:[current]}); await drain();
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    const probe = h.take('/api/flash-target');
+    assert.equal(probe.payload.target_generation, generation);
+    if (generation === 'first') {
+      probe.resolve({error:'USB connection changed during capability detection'}, 409); await drain();
+      assert.match(h.get('fl-status').textContent, /连接已变化.*重新检测 USB/);
+    } else {
+      probe.resolve({target:current, capabilities}); await drain();
+      if (generation === 'second') {
+        h.get('fl-artifact').value = artifact.id; h.get('fl-artifact').emit('change');
+        h.get('fl-plan').click();
+        h.take('/api/flash-plan').resolve({error:'selected USB flash target is missing or ambiguous'}, 409); await drain();
+        assert.match(h.get('fl-status').textContent, /重新检测 USB.*端口/);
+      }
+    }
+  }
+  assert.equal(h.get('fl-start').disabled, true);
+  assert.equal(h.requests.some(r => r.url === '/api/flash-plan' || r.url === '/api/task-start'), false);
+});
+
 test('select and stage an image on the controller before detecting a board', async () => {
   const h = harness(); await h.api.open();
   assert.equal(h.requests.length, 0);
@@ -4697,10 +4730,89 @@ test('a USB helper with fewer capabilities retains the requested checksum and ne
   assert.equal(h.get('fl-fast-start').disabled,true);
   assert.equal(h.get('fl-fast-checksum-field').hidden,false); assert.equal(verify.checked,true);
   assert.equal(verify.disabled,false); assert.equal(h.requests.some(r=>r.url==='/api/flash-stream'),false);
+  assert.match(h.get('fl-fast-media-hint').textContent,/SHA-256/);
+  assert.equal(h.get('fl-stream-use-normal').hidden,true);
   verify.checked = false; verify.emit('change');
   assert.equal(h.get('fl-fast-checksum-field').hidden,true);
   assert.equal(h.get('fl-fast-start').disabled,false);
   assert.equal(h.requests.some(r=>r.url==='/api/flash-stream'),false);
+});
+
+test('limited URL helpers offer a normal download without submitting a flash', async () => {
+  for (const [chip,extended,file] of [['k1',false,'os.zip'],['k3',false,'os.zip'],['k1',true,'Debian-13-Firmware-K1-v1.tar.gz']]) {
+    const h = harness(), target = {...scopedUSB,chip};
+    const caps = {...usbCapabilities,chip,k1_disk_write:chip === 'k1',stream_flash_extended:extended,stream_nor_supported:false};
+    h.api.open(target,null,false,'fast'); h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    h.take('/api/flash-target').resolve({target,capabilities:caps}); await drain();
+    const start = h.get('fl-fast-start'), url = h.get('fl-fast-url'), normal = h.get('fl-stream-use-normal');
+    assert.equal(normal.hidden,true);
+    if (!extended) assert.match(h.get('fl-fast-media-hint').textContent,/TAR.*系统盘/);
+    url.value = 'https://images.example.test/'; url.emit('input');
+    assert.equal(normal.hidden,true);
+    const selected = 'https://images.example.test/'+file;
+    url.value = selected; url.emit('input');
+    assert.equal(start.disabled,true);
+    assert.equal(normal.hidden,false);
+    assert.equal(h.requests.length,0);
+    normal.click(); normal.click();
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    h.take('/api/flash-target').resolve({target,capabilities:caps}); await drain();
+    const request = h.take('/api/image-download');
+    assert.equal(request.payload.url,selected);
+    assert.equal(h.get('flash-dialog').dataset.flow,'normal');
+    assert.equal(h.requests.length,0);
+  }
+});
+
+test('an older helper cannot continue a stale URL or an uncertain write in standard mode', async () => {
+  const h = harness(), source = 'https://images.example.test/os.zip';
+  const caps = {...usbCapabilities,stream_flash_extended:false,stream_nor_supported:false};
+  h.api.open(scopedUSB,null,false,'fast'); h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target:scopedUSB,capabilities:caps}); await drain();
+  h.get('fl-fast-url').value=source; h.get('fl-fast-url').emit('input');
+  h.get('fl-stream-use-normal').click();
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  const pending = h.take('/api/flash-target');
+  h.get('fl-close').click();
+  pending.resolve({target:scopedUSB,capabilities:caps}); await drain();
+  assert.equal(h.requests.length,0);
+  h.api.open(scopedUSB,{id:'bad-digest',kind:'flash',state:'failed',error:'镜像无效: image-invalid',
+    flash:{operation:'stream',source_url:'https://images.example.test/os.tar',write_result:'partial-or-unknown',
+      verify_result:'not-completed'}},null,'fast'); await drain();
+  h.take('/api/flash-events?id=bad-digest').resolve({events:[],next_after:0});
+  h.take('/api/flash-capabilities').resolve(caps); await drain();
+  assert.equal(h.get('fl-stream-use-normal').hidden,true);
+  assert.match(h.get('fl-task-status').textContent,/介质可能只写入了一部分.*image-invalid/);
+  h.get('fl-stream-use-normal').click(); await drain();
+  assert.equal(h.requests.length,0);
+});
+
+test('stream integrity failures distinguish partial writes from rejected inputs on reopen', async () => {
+  for (const [code,stored,result,partial] of [
+    ['archive-checksum-mismatch','partial-or-unknown','not-started',true],
+    ['checksum-mismatch','not-started',{status:'unknown-or-partial'},true],
+    ['image-invalid','not-started','not-started',false],
+  ]) {
+    const h = harness();
+    h.api.open(scopedUSB,{id:'check',kind:'flash',state:'failed',error:'URL flash executor failed: '+code,
+      flash:{operation:'stream',source_url:'https://images.example.test/test.zip',write_result:stored,
+        verify_result:'not-completed'},result:{write_result:result}},null,'fast'); await drain();
+    h.take('/api/flash-events?id=check').resolve({events:[],next_after:0});
+    h.take('/api/flash-capabilities').resolve(usbCapabilities); await drain();
+    const message = h.get('fl-task-status').textContent;
+    assert.ok(message.includes(code));
+    assert.equal(message.includes('介质可能只写入了一部分'),partial);
+    assert.equal(h.get('fl-stream-use-normal').hidden,partial);
+  }
+});
+
+test('partial package checks never imply a verified archive', async () => {
+  const h = harness();
+  h.api.open(scopedUSB,{id:'partial',kind:'flash',state:'completed',
+    flash:{operation:'stream',write_result:'completed',verify_result:'partial-package-digests'}},null,'fast'); await drain();
+  const summary = h.get('fl-results').textContent;
+  assert.match(summary,/包内文件摘要未全部核实/);
+  assert.doesNotMatch(summary,/整包.*通过|partial-package-digests/);
 });
 
 test('a rejected streaming archive carries its original URL into standard flashing', async () => {
@@ -6908,6 +7020,25 @@ const liveDevice = {key:'dev-live', serial:'SN-EXAMPLE-1', label:'Pico', by_path
   port_alias:'PORT_A', port_addressable:true, alive:true, present:true, connection_id:'connection-1'};
 const usbDevice = {key:'dev-usb', serial:'SN-EXAMPLE-2', label:'Muse', by_path:'1.2',
   port_alias:'PORT_B', port_addressable:true, alive:false, present:true, connection_id:''};
+
+test('the USB shortcut starts with the picker and leaves slot controls to the regular workspace', async () => {
+  const h = harness(undefined, panelControls);
+  h.api.open(null, null, 'usb', 'normal');
+  h.take('/api/flash-discover').resolve({targets:[]});
+  await drain();
+  const setup = h.get('fl-setup');
+  const pickerBeforeImage = () => setup.children.indexOf(h.get('fl-connect')) < setup.children.indexOf(h.get('fl-image-section'));
+  assert.equal(pickerBeforeImage(), true);
+  assert.equal(boundPanel(h).hidden, true);
+  assert.equal(h.paths.includes('/api/control-slots'), false);
+  assert.equal(h.get('fl-discover').disabled, false);
+  assert.equal(h.requests.some(row => row.payload), false);
+  h.get('fl-close').click();
+  await openBoundHome(h, [liveDevice], [{serial:liveDevice.serial, slot:0}]);
+  assert.equal(pickerBeforeImage(), false);
+  assert.equal(boundPanel(h).hidden, false);
+  assert.equal(boundRows(h).length, 1);
+});
 
 test('bound boards list port aliases, slots and serials in port order; a live board opens the existing flow', async () => {
   const h = harness(undefined, panelControls);

@@ -396,11 +396,12 @@
   .menu-trigger::after{content:"";width:5px;height:5px;border-right:1px solid currentColor;
     border-bottom:1px solid currentColor;transform:translateY(-2px) rotate(45deg);margin-left:4px}
   .menu-trigger[aria-expanded="true"]{background:var(--accent-soft);color:var(--accent)}
-  .action-menu{position:fixed;inset:auto;margin:0;padding:6px;width:max-content;
+  .action-menu{display:none;flex-direction:column;gap:2px;position:fixed;inset:auto;margin:0;padding:6px;width:max-content;
     min-width:min(200px,var(--action-menu-width,calc(100vw - 16px)));
     max-width:var(--action-menu-width,calc(100vw - 16px));max-height:calc(100dvh - 16px);overflow:auto;
     border:1px solid var(--line-strong);border-radius:8px;background:var(--surface);color:var(--ink);box-shadow:var(--shadow)}
-  .action-menu:popover-open{display:flex;flex-direction:column;gap:2px}
+  .action-menu:popover-open{display:flex}
+  .action-menu[data-menu-open]{display:flex;z-index:10}
   .action-menu button{width:100%;min-height:34px;justify-content:flex-start;text-align:left;
     white-space:normal;padding:7px 10px}
   .action-menu hr{width:100%;margin:4px 0;border:0;border-top:1px solid var(--line)}
@@ -761,7 +762,7 @@
   #fl-package-contents:empty{display:none}
   @media(min-width:900px){
     .flash-dialog[data-flow="normal"] #fl-setup:not([hidden]){display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);align-items:start;gap:12px;padding-block:12px}
-    .flash-dialog[data-flow="normal"][data-entry="device"] #fl-setup:not([hidden]){grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
+    .flash-dialog[data-flow="normal"]:is([data-entry="device"],[data-entry="usb"]) #fl-setup:not([hidden]){grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
     .flash-dialog[data-flow="normal"] #fl-setup>*{grid-column:1/-1;margin:0;min-width:0}
     .flash-dialog[data-flow="normal"] #fl-setup>:is(#fl-image-section,#fl-connect){grid-column:auto}
     #fl-sources{margin-block:0}
@@ -900,9 +901,11 @@
   .fl-actions{position:sticky;bottom:0;z-index:2;display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:14px -22px 0;padding:12px 22px;background:var(--surface);border-top:1px solid var(--line);box-shadow:0 -8px 20px -16px rgba(0,0,0,.35)}
   #fl-target-storage-field{display:flex;align-items:center;gap:6px;max-width:100%}
   #fl-target-storage{min-width:0;max-width:clamp(12em,24vw,24em)}
-  #fl-confirm-options{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;margin:0;padding:4px 12px;border-inline-start:2px solid var(--accent)}
+  /* Keep the selected option's intrinsic width inside the native control in WebKit. */
+  .fl-discovery select,#fl-target-storage{overflow:hidden}
+  #fl-confirm-options{display:flex;align-items:center;flex-wrap:wrap;max-width:100%;gap:6px 14px;margin:0;padding:4px 12px;border-inline-start:2px solid var(--accent)}
   #fl-confirm-options[hidden]{display:none}
-  #fl-confirm-options label{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+  #fl-confirm-options label{display:inline-flex;align-items:center;gap:5px}
   #fl-write-partition{margin-top:14px}
   #fl-stream-progress:not([hidden]){display:grid;gap:6px;margin-top:14px}
   #fl-stream-progress .fl-progress-heading{flex-direction:row;align-items:baseline;font-size:13px}
@@ -1262,6 +1265,7 @@
   .top h1{font-size:20px;letter-spacing:-.035em}
   .top .brand-logo{width:28px;height:28px}
   .top #decklab-version{color:#b6c8dc;margin-right:auto;font-size:11px}
+  .top #decklab-version:disabled{opacity:1}
   .top #decklab-version.has-update{color:#e5edf7}
   .top #decklab-version.has-update::after{content:attr(data-update-label);display:inline-block;margin-inline-start:8px;
     padding:3px 7px;font:600 12px/1.35 system-ui,sans-serif;border-radius:5px;background:#ffe4a3;color:#49330d}
@@ -1378,7 +1382,7 @@
     body.detail-open .workspace.selected .pane-head{display:block;padding:0 6px;margin:0 0 8px;font-size:14px}
     .workspace.selected .device-pane>.toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px}
     .workspace.selected .toolbar input,.workspace.selected #device-clear-filters,.workspace.selected #device-number-ports{grid-column:1/-1}
-    .workspace.selected .toolbar :is(#b-batch-input,#b-serial-identify,#b-usb-topology){
+    .workspace.selected .toolbar :is(#b-batch-input,#b-serial-identify,#b-usb-topology,#b-usb-direct-flash){
       grid-column:1/-1;justify-content:flex-start;padding:3px 8px}
     .workspace.selected .device-pane>.grid{gap:2px}
     .workspace.selected .dev{padding:7px 8px;gap:2px;border-bottom-color:var(--line)}

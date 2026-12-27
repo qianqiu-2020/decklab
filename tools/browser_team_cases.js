@@ -613,6 +613,16 @@ async function checkProjectFilter({evaluate,until,rpc,saveScreenshot,boardKey,se
   assert.ok(await evaluate(`!document.getElementById('team-lookup') && !teamNode('project-filter') &&
     document.getElementById('case-new-offline').textContent === '新建本地用例'`));
   if (saveScreenshot) await saveScreenshot('titanx-first-error.png');
+  await evaluate("teamFixture.firstError='无法连接 TitanX MCP，请检查工位网络和 TitanX 服务地址'; teamNode('retry').click()");
+  await until(() => evaluate("teamNode('status')?.textContent.includes('检查工位网络和 TitanX 服务地址') && !!teamNode('retry')"),
+    'an unreachable TitanX service offers a connection check');
+  if (saveScreenshot) await saveScreenshot('titanx-unreachable.png');
+  await evaluate("window.DeckLabI18n.setLocale('en')");
+  await until(() => evaluate("teamNode('status')?.textContent.includes('Check the workstation network and the TitanX service URL')"),
+    'localized connection check');
+  if (saveScreenshot) await saveScreenshot('titanx-unreachable-en.png');
+  await evaluate("window.DeckLabI18n.setLocale('zh-CN')");
+  await until(() => evaluate("teamNode('status')?.textContent.includes('检查工位网络')"), 'restore connection check locale');
   await evaluate("delete teamFixture.firstError; teamFixture.offline = true; teamNode('retry').click()");
   await until(() => evaluate("teamNode('connect')?.checkVisibility()"),'a station owner can connect directly without a board');
   assert.ok(await evaluate("!teamNode('search') && !teamNode('next').checkVisibility() && !document.getElementById('team-lookup')"));

@@ -144,3 +144,30 @@ func TestMacDiscoveryBeforeHangup(t *testing.T) {
 		t.Fatal("later discovery must not extend the original deadline")
 	}
 }
+
+func TestReconnectAcrossSuspend(t *testing.T) {
+	short := 100 * time.Millisecond
+	limit := adoptionSeconds * time.Second
+	for _, tc := range []struct {
+		active, wall, want time.Duration
+	}{
+		{short, short, short},
+		{short, briefInterruption, briefInterruption},
+		{short, briefInterruption + time.Nanosecond, briefInterruption + time.Nanosecond},
+		{short, time.Hour, time.Hour},
+		{time.Minute, short, time.Minute},
+		{short, -time.Second, -1},
+		{-time.Second, short, -1},
+	} {
+		if age := interruptionAge(tc.active, tc.wall); age != tc.want {
+			t.Errorf("active=%s wall=%s: got %s, want %s", tc.active, tc.wall, age, tc.want)
+		}
+	}
+	// An I/O retry of the original reader uses the longer adoption window.
+	now := time.Now()
+	r := readerRetry{board: &board{}, port: stationuart.Port{Key: "usb-1"}, lost: now}
+	if !r.matches(r.port, now.Add(short)) || r.matches(r.port, now.Add(-short)) ||
+		!r.matches(r.port, now.Add(limit-time.Nanosecond)) || r.matches(r.port, now.Add(limit)) {
+		t.Fatal("reader retry extended or shortened its recovery window")
+	}
+}

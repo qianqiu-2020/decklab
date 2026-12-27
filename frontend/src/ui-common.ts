@@ -86,15 +86,25 @@
     }
     return ok;
   }
-  // Native popovers own Escape, focus and outside-click dismissal; top-layer
-  // menus stay usable inside the scrolling header and terminal toolbars.
   const menuDocument = global.document;
+  const actionMenu = '.action-menu[popover]';
+  const nativeMenus = typeof HTMLElement !== 'undefined' && typeof HTMLElement.prototype.showPopover === 'function';
+  const open = nativeMenus ? ':popover-open' : '[data-menu-open]';
+  const menuTrigger = (menu: HTMLElement) => menuDocument.querySelector?.<HTMLElement>('[popovertarget="' + menu.id + '"]');
+  function hideActionMenu(menu: HTMLElement | null) {
+    if (!menu || menu.isConnected === false) return;
+    if (typeof menu.hidePopover === 'function') menu.hidePopover();
+    else if (menu.matches?.(open)) {
+      menu.removeAttribute('data-menu-open');
+      menuTrigger(menu)?.setAttribute('aria-expanded', 'false');
+    }
+  }
   function positionActionMenu(menu: HTMLElement) {
-    const trigger = menuDocument.querySelector('[popovertarget="' + menu.id + '"]');
+    const trigger = menuTrigger(menu);
     if (!trigger) return;
-    const open = menu.matches(':popover-open');
-    trigger.setAttribute('aria-expanded', String(open));
-    if (!open) return;
+    const visible = menu.matches(open);
+    trigger.setAttribute('aria-expanded', String(visible));
+    if (!visible) return;
 
     const margin = 8, gap = 4;
     const viewport = global.visualViewport;
@@ -113,14 +123,38 @@
     menu.style.top = (placeBelow ? below : above - menu.offsetHeight) + 'px';
   }
   if (menuDocument && menuDocument.querySelectorAll) {
-    const actionMenu = '.action-menu[popover]';
     // Workspaces can mount or replace the trigger and menu after this script.
-    menuDocument.addEventListener('toggle', event => {
-      const menu = event.target as HTMLElement | null;
-      if (menu?.matches?.(actionMenu)) positionActionMenu(menu);
-    }, true);
+    if (nativeMenus) {
+      menuDocument.addEventListener('toggle', event => {
+        const menu = event.target as HTMLElement | null;
+        if (menu?.matches?.(actionMenu)) positionActionMenu(menu);
+      }, true);
+    } else {
+      // A selector containing an unsupported :popover-open throws, even during startup.
+      const current = () => menuDocument.querySelector?.<HTMLElement>(actionMenu + open);
+      menuDocument.addEventListener('click', event => {
+        const target = event.target as Element | null;
+        const shown = current();
+        if (shown?.contains(target)) return;
+        if (shown) hideActionMenu(shown);
+        const id = target?.closest?.('button[popovertarget]')?.getAttribute('popovertarget');
+        const menu = id && menuDocument.getElementById(id);
+        if (!menu || menu === shown || !menu.matches(actionMenu)) return;
+        menu.setAttribute('data-menu-open', '');
+        positionActionMenu(menu);
+      }, true);
+      menuDocument.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || event.defaultPrevented) return;
+        const shown = current();
+        if (!shown) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        hideActionMenu(shown);
+        menuTrigger(shown)?.focus();
+      }, true);
+    }
     const positionOpenMenus = () => {
-      menuDocument.querySelectorAll<HTMLElement>(actionMenu + ':popover-open').forEach(positionActionMenu);
+      menuDocument.querySelectorAll<HTMLElement>(actionMenu + open).forEach(positionActionMenu);
     };
     global.addEventListener('resize', positionOpenMenus);
     global.addEventListener('scroll', positionOpenMenus, {capture:true, passive:true});
@@ -128,10 +162,10 @@
     global.visualViewport?.addEventListener('scroll', positionOpenMenus);
     menuDocument.querySelectorAll<HTMLElement>(actionMenu).forEach(menu => {
       menu.addEventListener('click', function (event) {
-        if ((event.target as Element | null)?.closest?.('button') && menu.matches(':popover-open')) menu.hidePopover();
+        if ((event.target as Element | null)?.closest?.('button')) hideActionMenu(menu);
       });
     });
   }
   global.DeckLabUI = { byId: byId, formatBytes: formatBytes, age: age, copyText: copyText, showTerminalStatus,
-                      fetch: clientFetch, clientId: clientId, loadMarkdown: loadMarkdown, positionActionMenu };
+                      fetch: clientFetch, clientId: clientId, loadMarkdown: loadMarkdown, positionActionMenu, hideActionMenu };
 })(window);

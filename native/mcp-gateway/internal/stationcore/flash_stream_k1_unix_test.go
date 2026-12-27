@@ -173,12 +173,10 @@ func TestK1StreamFromBootROM(t *testing.T) {
 						if string(check) != string(expected) {
 							t.Errorf("wrong media: %s", check)
 						}
-						written := object{"nor": object{"target": "nor0", "partition_table": "partition_nor.json", "writes": []any{object{"partition": "fsbl"}}}}
-						if both {
-							written["system"] = object{"target": disk, "partition_table": "partition_universal.json", "writes": []any{object{"partition": "rootfs"}}}
-						} else {
+						if !both {
 							delete(result, "system_disk")
 						}
+						written := streamWrittenFixture(text(result, "system_disk"))
 						if strings.HasSuffix(scenario, "-incomplete") {
 							delete(written, "nor")
 						}

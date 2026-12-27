@@ -100,6 +100,9 @@ func (c command) replacePassword(ctx context.Context, prompt passwordPrompt, def
 		ownerPath = base
 	}
 	if !stationowner.OwnsSettings(ownerPath) {
+		if runtime.GOOS == "darwin" {
+			return nil, errors.New("请核对 --base 启动目录，并使用运行 DeckLab 的原 macOS 账户重置密码")
+		}
 		return nil, errPasswordOwner
 	}
 	current, err := stationconfig.Load(path)

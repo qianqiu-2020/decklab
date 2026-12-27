@@ -178,6 +178,29 @@ func TestTitanXPCRoundUsesOriginalBoardLeaseOnce(t *testing.T) {
 	}
 }
 
+func TestSerialAccessRechecksIdleHolds(t *testing.T) {
+	conn, claim := boardLeaseFixture(t)
+	ctx := t.Context()
+	req := boardLeaseRequest{Action: "serial-access", Actor: "service", Serial: claim.Serial}
+	if _, err := mutateBoardLease(ctx, conn, req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "INSERT INTO tasks(id,kind,state) VALUES('held','serial-command','interrupted')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "INSERT INTO flash_resource_holds VALUES(?,'held','recovery',1)", "board:"+claim.Serial); err != nil {
+		t.Fatal(err)
+	}
+	_, err := mutateBoardLease(ctx, conn, req)
+	checkDesktopFailure(t, err, 423)
+	if _, err = conn.ExecContext(ctx, "DROP TABLE flash_resource_holds"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = mutateBoardLease(ctx, conn, req); err == nil {
+		t.Fatal("unavailable holds treated as idle")
+	}
+}
+
 func TestSerialWriteAccessChecksCurrentAttachmentHoldAndLease(t *testing.T) {
 	conn, claim := boardLeaseFixture(t)
 	ctx := t.Context()

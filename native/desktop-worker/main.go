@@ -10,9 +10,11 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/signal"
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 	"unicode/utf8"
 )
 
@@ -229,6 +231,11 @@ func run(in io.Reader, out io.Writer) error {
 	done := make(chan struct{})
 	started := false
 	defer func() {
+		// Release live input while the native transport can still send UP.
+		// Closing RDP first interrupts the connection.
+		if s.live {
+			_ = s.releaseInput()
+		}
 		s.frames.close()
 		if s.transport != nil {
 			s.close()
@@ -283,7 +290,21 @@ func main() {
 		fmt.Fprintln(os.Stderr, "expected --desktop-worker")
 		os.Exit(2)
 	}
-	if run(os.Stdin, os.Stdout) != nil {
+	// An event written to a vanished collector must not interrupt key release.
+	if runtime.GOOS != "windows" {
+		signal.Ignore(syscall.SIGPIPE)
+	}
+	// Commands are serialized. Keep watching the private pipe while a
+	// handshake, native call or snapshot is blocked. Give normal cleanup
+	// the same grace period as the collector's Worker.Close.
+	r, w := io.Pipe()
+	go func() {
+		_, err := io.Copy(w, os.Stdin)
+		_ = w.CloseWithError(err)
+		time.Sleep(1500 * time.Millisecond)
+		os.Exit(1)
+	}()
+	if run(r, os.Stdout) != nil {
 		os.Exit(1)
 	}
 }

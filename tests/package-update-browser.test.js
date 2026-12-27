@@ -473,6 +473,27 @@ const server = http.createServer(async (request, response) => {
   await readAccess('installed');
   await until(`/更新已安装/.test(${installStatus})`, 'manual installation after preparation');
   await press('update-close');
+  // Another tab or the CLI installs the prepared package while this tab
+  // misses the intermediate receipt. Only the actual package can finish it.
+  const updatingPage = await evaluate('DeckLabUI.clientId');
+  packageStatus = 'preparing';
+  accessOverride = {};
+  await rpc('Page.navigate', {url:address});
+  await until(`window.DeckLabUI && DeckLabUI.clientId !== ${JSON.stringify(updatingPage)} &&
+    ${element('decklab-version')}?.textContent === 'v${baseline}'`, 'rejoin external preparation');
+  await press('decklab-version');
+  await until(`/不会自动安装/.test(${installStatus})`, 'visible external preparation');
+  await readAccess('installed', {package_version:baseline});
+  assert.equal(await evaluate(progressButton + '.textContent'), '检查进度', 'a receipt cannot override the old package');
+  await readAccess('installed', {update_install_status:{version:latest, state:'installed', component:'desktop'}});
+  assert.equal(await evaluate(progressButton + '.textContent'), '检查进度', 'a desktop update is unrelated');
+  await readAccess('installed');
+  await until(`/更新已安装/.test(${installStatus})`, 'an external installation supersedes the missed preparation');
+  assert.equal(await evaluate(status), '当前版本 v' + latest);
+  await screenshot('external-install.png');
+  assert.equal(installs.length, 4);
+  assert.equal(preparations.length, 1);
+  await press('update-close');
   historyMode = 'local';
   packageStatus = '';
   const localVersion = platform === 'linux' ? previous + '+local.g0123456789abcdef' : previous;
@@ -528,7 +549,7 @@ const server = http.createServer(async (request, response) => {
   assert.equal(preparations.length, 1);
   assert.deepEqual(errors, []);
   fs.writeFileSync(path.join(evidence, 'acceptance.json'), JSON.stringify({platform, checks, preparations, installs, access, lostReplyRecovered:true, markdown:{preloadedByShell:eager,beforeOffer,afterOffer:1},
-    browser:(await rpc('Browser.getVersion')).product, screenshots:[...(platform === 'darwin' ? ['offline.png'] : []), 'choices.png','access-denied.png','refresh.png','prepared.png','available.png','history.png','history-mobile.png','remote.png','installed.png']}, null, 2) + '\n');
+    browser:(await rpc('Browser.getVersion')).product, screenshots:[...(platform === 'darwin' ? ['offline.png'] : []), 'choices.png','access-denied.png','refresh.png','prepared.png','external-install.png','available.png','history.png','history-mobile.png','remote.png','installed.png']}, null, 2) + '\n');
   console.log(`ok - Chromium validates ${platform} package updates, stale offers and interrupted installer responses`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
   if (socket) socket.close();

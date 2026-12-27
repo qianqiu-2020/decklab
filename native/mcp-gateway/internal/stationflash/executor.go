@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/strictjson"
 )
 
@@ -169,6 +170,9 @@ func Executor(program, base string) Execute {
 			defer detach()
 		}
 		cmd := exec.Command(program, operation, "--request", file.Name())
+		if err := stationowner.InheritTask(ctx, cmd); err != nil {
+			return nil, &Failure{Status: 503, notStarted: true, Code: "host-process-start-failed", Message: "could not secure the flashing executor"}
+		}
 		return recorded(ctx, program, operation, q, report, func(sink EventSink) (Document, error) {
 			return runProgram(ctx, cmd, func(r io.Reader) (Document, error) { return readEvents(r, operation, sink) })
 		})

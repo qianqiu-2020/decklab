@@ -62,7 +62,7 @@ static int high_speed(void) {
 // The station launches a fresh executor per request and filters its environment.
 // Only share the handoff and command trace inside its private test directory.
 static char station_log[4096];
-static int corrupt, use_k1;
+static int corrupt, use_k1, with_nor;
 static void fixture_stage(int update) {
     const char *temp = getenv("TMPDIR");
     if (!temp) return;
@@ -76,6 +76,7 @@ static void fixture_stage(int update) {
         if (fgetc(stage)=='2') next_stage=2;
         use_k1=fgetc(stage)=='1';
         corrupt=fgetc(stage)=='!';
+        with_nor=fgetc(stage)=='n';
         snprintf(station_log, sizeof(station_log), "%s/fixture-journal", temp);
     }
     assert(fclose(stage)==0);
@@ -207,7 +208,7 @@ static const char *console;
 static int upload_ready;
 static unsigned char nonce[32];
 static unsigned upload_size;
-static unsigned char upload_data[1 << 20];
+static unsigned char upload_data[8 << 20];
 static unsigned upload_offset;
 static int new_layout, written;
 static unsigned char rootfs[0x154000]; // 0xaa0 sectors at LBA 0x800
@@ -251,11 +252,13 @@ static const struct response k1_responses[] = {
                                         "Part\tStart LBA\tEnd LBA\t\tName\n 1\t0x800\t0x1fff\t\"rootfs\"\n")},
 };
 
+#include "nor.h"
 #ifdef __APPLE__
 #include "card.h"
 #endif
 
 static int loader_command(const char *cmd) {
+    if (with_nor && nor_command(cmd)) return 1;
     if (!strcmp(cmd, "oem speed:super-speed")) {
         strcpy(reply, mode("speed-reject") ? "FAILunsupported" : "OKAY");
         return 1;
@@ -374,6 +377,7 @@ static void command(struct device *dev, const char *cmd) {
     if (!strcmp(cmd, "flash:fixture")) answer="OKAY";
     if (!strncmp(cmd, "download:", 9)) {
         remaining=(unsigned)strtoul(cmd+9, NULL, 16);
+        nor_size=with_nor && remaining<=sizeof(nor_payload) ? remaining : 0;
         snprintf(reply, sizeof(reply), "DATA%08x", remaining);
         return;
     }
@@ -410,6 +414,7 @@ int libusb_bulk_transfer(struct device *handle, uint8_t endpoint, void *data, in
     if (remaining) {
         assert(remaining>=(unsigned)length);
         trace("payload");
+        if (nor_size) memcpy(nor_payload + nor_size - remaining, data, length);
         if (use_k1 && remaining==sizeof(nonce) && length==(int)sizeof(nonce)) {
             // The K1 executor verifies its RAM download buffer before selecting a disk.
             memcpy(nonce, data, sizeof(nonce));

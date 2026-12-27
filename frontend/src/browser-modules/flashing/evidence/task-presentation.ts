@@ -128,6 +128,13 @@ export const {createTaskPresentation, failedBeforeWriting} = (function (browser:
           : '写入结果需要核对，请查看原任务后再操作。';
         return translate(hint) + ' ' + error;
       }
+      // Archive checks can finish after the first write. Never infer an
+      // untouched disk from an invalid image or a conflicting summary.
+      if (task.state === 'failed' && evidence?.operation === 'stream' &&
+          [written, writeOutcome(evidence.write_result)].some(value => value === 'partial-or-unknown' || value === 'unknown-or-partial')) {
+        const hint = translate('介质可能只写入了一部分。请先核对镜像和原任务。');
+        return [hint, evidence.recovery_required && translate('请先处理恢复占用。'), error].filter(Boolean).join(' ');
+      }
       return error;
     }
 

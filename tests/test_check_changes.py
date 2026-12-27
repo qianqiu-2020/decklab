@@ -11,7 +11,9 @@ class FocusedChecks(unittest.TestCase):
     def test_macos_build_checks_cover_individual_components_and_shared_callers(self):
         for path, required in {
             'tools/build_macos.py': ['macos', 'macos_desktop', 'macos_install', 'macos_cases',
-                                     'macos_platform_tools', 'modbus_driver_package'],
+                                     'macos_platform_tools', 'modbus_driver_package', 'package_docs'],
+            'tools/package_docs.py': ['package_docs', 'macos_install'],
+            'docs/operations/install-macos.md': ['package_docs'],
             'packaging/macos/Install-DeckLab.command': ['macos_install', 'macos'],
             'tools/check_macos_cases.py': ['macos_cases'],
             'tools/build_visual_runner.py': ['macos_cases'],

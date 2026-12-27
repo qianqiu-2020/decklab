@@ -119,7 +119,8 @@ func TestBundleScopeAndPresentation(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	record, e := PlanRecord("web", Document{}, strings.Repeat("0", 64), Document{"mode": "full"}, bundle, nil)
+	binding := Document{"board_serial": "BOARD-1", "target_id": "port-a", "target_generation": "first"}
+	record, e := PlanRecord("web", binding, strings.Repeat("0", 64), Document{"mode": "full"}, bundle, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -131,6 +132,23 @@ func TestBundleScopeAndPresentation(t *testing.T) {
 	writes := out["writes"].([]any)
 	if len(writes) != 2 || writes[0].(Document)["storage"] != "NOR" || writes[1].(Document)["component"] != "OS" {
 		t.Fatal("combined range labels")
+	}
+	for key, expected := range binding {
+		if out[key] != expected {
+			t.Errorf("bundle preview lost %s", key)
+		}
+		for _, component := range []Document{fw, system} {
+			step := sub(component, "plan")
+			step[key] = "different"
+			bad, err := Bundle(Document{}, image, fw, system)
+			if err == nil {
+				_, err = PlanRecord("web", binding, "digest", Document{"mode": "full"}, bad, nil)
+			}
+			if err == nil {
+				t.Errorf("accepted mismatched %s in bundle", key)
+			}
+			delete(step, key)
+		}
 	}
 	delete(system, "inspection")
 	if _, e = Bundle(Document{}, image, fw, system); e == nil {

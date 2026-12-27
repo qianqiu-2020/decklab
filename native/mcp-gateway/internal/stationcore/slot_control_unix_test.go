@@ -16,7 +16,7 @@ import (
 	"decklab/mcp-gateway/internal/stationflash"
 )
 
-func slotSetup(t *testing.T, mode string) (*apiFixture, object, *atomic.Int32) {
+func slotSetup(t *testing.T, mode string, batch bool) (*apiFixture, object, *atomic.Int32) {
 	t.Helper()
 	verify := mode == "verify" || mode == "wrong" || mode == "wired" || mode == "rotate"
 	var f *apiFixture
@@ -24,6 +24,12 @@ func slotSetup(t *testing.T, mode string) (*apiFixture, object, *atomic.Int32) {
 		f = apiStation(t, false)
 	} else {
 		f = pendingStation(t)
+	}
+	// Let waitTarget observe one empty scan before the loader appears.
+	// A batch also scans at acknowledgement to exclude existing devices.
+	emptyScans := int32(1)
+	if batch {
+		emptyScans++
 	}
 	var reads, issued atomic.Int32
 	entity := "button.demo_board_0_fastboot_mode"
@@ -95,7 +101,7 @@ func slotSetup(t *testing.T, mode string) (*apiFixture, object, *atomic.Int32) {
 	f.s.config.Flash = func(ctx context.Context, op string, m object, _ stationflash.EventSink) (object, error) {
 		switch op {
 		case "discover":
-			if issued.Load() == 0 || reads.Add(1) == 1 || mode == "cancel" {
+			if issued.Load() == 0 || reads.Add(1) <= emptyScans || mode == "cancel" {
 				return object{"devices": []any{}}, nil
 			}
 			if mode == "two" {
@@ -132,7 +138,7 @@ func slotSetup(t *testing.T, mode string) (*apiFixture, object, *atomic.Int32) {
 func TestSlotLifecycle(t *testing.T) {
 	for _, mode := range []string{"any", "fixed", "pair", "pair-any", "verify", "wired", "wrong", "ambiguous", "silent", "placeholder", "two", "cancel", "offline", "lost"} {
 		t.Run(mode, func(t *testing.T) {
-			f, req, issued := slotSetup(t, mode)
+			f, req, issued := slotSetup(t, mode, false)
 			id := text(child(f.call(t, "control-slots", req, 200), "task"), "id")
 			if mode == "cancel" {
 				for end := time.Now().Add(time.Second); issued.Load() == 0 && time.Now().Before(end); {
@@ -178,6 +184,20 @@ func TestSlotLifecycle(t *testing.T) {
 			}
 			if mode == "pair" || mode == "pair-any" {
 				login := text(child(f.call(t, "task-start", f.identifyParams(), 202), "task"), "id")
+				// Admission returns 202 before the worker has checked the
+				// profile and acquired the console. Start the PTY deadline
+				// at the original task's shell check, as it waits for us.
+				for end := time.Now().Add(4 * time.Second); ; {
+					row := child(f.call(t, "task?id="+login, nil, 200), "task")
+					phase := child(row, "progress")["phase"]
+					if row["state"] == "running" && phase == "checking-shell" {
+						break
+					}
+					if time.Now().After(end) || row["state"] != "queued" && row["state"] != "running" {
+						t.Fatalf("identify did not reach the shell check: %v %v %v", row["state"], phase, row["error"])
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
 				f.sendProbe(t, login, "BOARD-1")
 				bound := f.waitJob(t, login)
 				if bound["state"] != "completed" || child(bound, "result", "slot_binding")["state"] != "saved" {

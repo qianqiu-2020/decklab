@@ -100,7 +100,7 @@ function DeviceMenu({options, infoAvailable, infoExpanded, degraded, portMode}: 
     h('div', {id:'device-menu', className:'action-menu', popover:'auto', 'aria-label':'设备',
       onClick:(event: import('preact').TargetedMouseEvent<HTMLDivElement>) => {
         const menu = event.currentTarget;
-        if ((event.target as Element | null)?.closest?.('button') && menu.matches(':popover-open')) menu.hidePopover();
+        if ((event.target as Element | null)?.closest?.('button')) window.DeckLabUI.hideActionMenu?.(menu);
       }},
       h('button', {id:'b-info', type:'button', disabled:!infoAvailable,
         'aria-controls':'d-info', 'aria-expanded':String(infoExpanded), onClick:options.toggleInfo}, icon('info'), '设备信息'),

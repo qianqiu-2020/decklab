@@ -10,6 +10,7 @@ interface Window {
     clientId: string;
     loadMarkdown?: () => Promise<boolean>;
     positionActionMenu?(menu: HTMLElement): void;
+    hideActionMenu?(menu: HTMLElement | null): void;
   };
   DeckLabI18n: {
     readonly locale: DeckLabLocale;

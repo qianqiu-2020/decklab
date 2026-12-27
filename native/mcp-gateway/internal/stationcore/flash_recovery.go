@@ -68,11 +68,8 @@ func (s *Station) recoverFlash(r request) (object, error) {
 	if !matched {
 		return nil, problem(409, "USB flash recovery requires the original attachment")
 	}
-	s.jobs.mu.Lock()
-	active := s.jobs.active[id] != nil
-	s.jobs.mu.Unlock()
-	if active {
-		return nil, problem(409, "task worker is still active; cancel it first")
+	if err := s.requireStopped(row); err != nil {
+		return nil, err
 	}
 	q := stationtask.FlashPrepare{Actor: lookup.Actor, TaskID: id, TargetID: target, Attempt: attempt, Reason: reason, Stopped: true, Generation: generation}
 	if q.Actor != "web" {

@@ -187,10 +187,10 @@ func (d *controlledDownload) macSourceGone(snap *usbSnapshot) bool {
 	// A missing property on an occupied port is inconclusive.
 	if d.adb != nil {
 		id, _ := snap.inspect(d.adb.Port)
-		return snap.nodes[d.adb.Port] == nil || (id.Known() && id != d.adb.Generation)
+		return snap.mac.KnownEmpty(d.adb.Port) || (id.Known() && id != d.adb.Generation)
 	}
 	if d.previous != nil {
-		return snap.nodes[d.previous.port] == nil || (snap.sessions[d.previous.port] != 0 && !snap.matchSession(d.previous.port, d.previous.instance))
+		return snap.mac.KnownEmpty(d.previous.port) || (snap.sessions[d.previous.port] != 0 && !snap.matchSession(d.previous.port, d.previous.instance))
 	}
 	return false
 }

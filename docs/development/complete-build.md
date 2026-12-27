@@ -317,9 +317,46 @@ python3 -m unittest discover -s tests -p 'test_macos*.py'
 
 地址和证书由打包环境提供。证书文件只放 PEM 证书。社区版和预览包不接受上述预置参数。
 
+### 在 Mac 上复测完整包
+
+准备同一提交的源码、完整包和独立解压目录。先按[模拟验收](../operations/install-macos.md)核对完整包。然后在仓库根目录开一个干净的终端，按实际路径设置下列变量。使用本机短临时路径，避免 Unix 套接字路径过长。
+
+```sh
+export TMPDIR=/tmp
+app=/path/to/DeckLab
+export DECKLAB_TEST_NATIVE_GATEWAY="$app/decklab"
+export DECKLAB_TEST_FLASH_EXECUTOR="$app/flash/decklab-flash"
+export DECKLAB_TEST_RAM_MANIFEST="$app/flash-loaders/manifest.json"
+export DECKLAB_TEST_RAM_ASSETS="$app"
+export DECKLAB_TEST_K3_RAM_ARCHIVE=/path/to/k3.zip
+PYTHONPATH=tests python3 -m unittest -v test_native_cli test_native_station_web test_native_archive_search
+```
+
+`k3.zip` 是小型合成测试包，不能使用发行镜像。可先在具备 GNU cpio、dtc 和 mke2fs 的 Linux 机器上从仓库根目录生成，复制到 Mac，两边用同一份。如果没有样本，省略 `DECKLAB_TEST_K3_RAM_ARCHIVE` 这一行。本机也无法生成样本时，检查报告会标明跳过的 RAM 启动测试。
+
+```sh
+PYTHONPATH=tests python3 -c 'from pathlib import Path; from test_native_station_web import k3_ram_archive; Path("k3.zip").write_bytes(k3_ram_archive())'
+```
+
+Go 测试还可以覆盖包内桌面、终端、图形执行器和升级回退。`DECKLAB_TEST_MAC_SHA256` 使用构建记录中的 64 位十六进制摘要，请预先赋给 `EXPECTED_SHA256`。使用内网版检查团队用例时，加上 `export DECKLAB_TEST_MAC_CASES="$app"`。
+
+```sh
+export DECKLAB_TEST_MAC_ARCHIVE=/path/to/complete.zip
+export DECKLAB_TEST_MAC_SHA256="${EXPECTED_SHA256:?请提供构建记录中的摘要}"
+export DECKLAB_TEST_MAC_GATEWAY="$app/decklab"
+export DECKLAB_TEST_TERMINAL_WORKER="$app/terminal-worker/decklab-terminal-worker"
+export DECKLAB_TEST_DESKTOP_WORKER="$app/desktop-worker/decklab-mcp-worker"
+export DECKLAB_TEST_FREERDP="$app/desktop-worker/_internal/desktop-runtime/freerdp/libdecklab-freerdp.dylib"
+export DECKLAB_TEST_VISUAL_RUNNER="$app/decklab-visual-runner"
+CGO_ENABLED=1 go -C native/desktop-worker test -p=1 -count=1 ./...
+CGO_ENABLED=1 go -C native/macusb test -p=1 -count=1 ./...
+CGO_ENABLED=0 go -C native/mcp-gateway test -p=1 -count=1 ./...
+CGO_ENABLED=0 go -C native/mcp-gateway test -p=1 -count=1 -timeout=20m \
+  -tags decklab_registry_slice -modfile=registry-slice.mod ./...
+```
 ## 原生 Go 终端解析器
 
-串口、SSH、ADB 和网页会话沿用原来的入口。两平台的完整包和工位包都需要对应平台的 Go 终端解析器。两个渠道可复用同一份已核对的目录。
+串口、SSH、ADB 和网页会话沿用原来的入口。完整包和工位包都需要对应平台的 Go 终端解析器。两个渠道可复用同一份已核对的目录。
 
 在构建机准备带有固定提交的 xterm-go Git 仓库。正式构建使用 `native/mcp-gateway/go.mod` 指定的 Go 工具链。构建器从固定 Git 对象读取源码并应用仓库内的补丁。[xterm-go 源仓库](https://github.com/gitpod-io/xterm-go)
 
@@ -330,6 +367,6 @@ python3 tools/build_terminal_worker.py --platform linux-amd64 \
   --xterm-go /tmp/xterm-go --output build/terminal-worker-linux
 ```
 
-Linux 的文件名为 `decklab-terminal-worker`。Windows 构建时改用 `--platform windows-amd64 --output build/terminal-worker-windows`，程序名带 `.exe`。`source.json` 记录工具链、源码版本、可执行文件和许可证摘要。将整个输出目录传给 Linux 的 `--terminal-worker` 或 Windows 的 `-TerminalWorker`。升级时由安装包更新解析器。
+Linux 和 macOS 的文件名均为 `decklab-terminal-worker`。Mac 完整包使用 `--xterm-go` 自动构建 `darwin-arm64` 版本。Windows 构建时改用 `--platform windows-amd64 --output build/terminal-worker-windows`，程序名带 `.exe`。`source.json` 记录工具链、源码版本、可执行文件和许可证摘要。将整个输出目录传给 Linux 的 `--terminal-worker` 或 Windows 的 `-TerminalWorker`。升级时由安装包更新解析器。
 
 交付前检查屏幕与原始字节游标、Vim 控制回复、鼠标模式恢复、浏览器重连和终端接管。按[工位性能文档](workstation-performance.md)测量长期并发与端到端延迟。

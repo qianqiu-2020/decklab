@@ -104,15 +104,12 @@ func TestVNCWorkerProtocolAndInputs(t *testing.T) {
 	}
 }
 
-// Run the same RFB exchange through a packaged executable. This also checks
-// stdin/stdout framing, process shutdown and loading the native dependencies.
-func TestVNCPackagedWorker(t *testing.T) {
+func packagedWorker(t *testing.T, ctx context.Context) (*exec.Cmd, io.WriteCloser, io.ReadCloser) {
+	t.Helper()
 	path := os.Getenv("DECKLAB_TEST_DESKTOP_WORKER")
 	if path == "" {
 		t.Skip("set DECKLAB_TEST_DESKTOP_WORKER to a locally built desktop-worker")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--desktop-worker")
 	commands, err := cmd.StdinPipe()
 	if err != nil {
@@ -125,12 +122,99 @@ func TestVNCPackagedWorker(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	return cmd, commands, answers
+}
+
+// Run the same RFB exchange through a packaged executable. This also checks
+// stdin/stdout framing, process shutdown and loading the native dependencies.
+func TestVNCPackagedWorker(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd, commands, answers := packagedWorker(t, ctx)
 	defer func() {
 		if err := cmd.Wait(); err != nil {
 			t.Errorf("desktop worker exit: %v", err)
 		}
 	}()
 	checkVNCWorker(t, commands, answers)
+}
+
+// A lost collector closes both pipes, even with a pending command.
+func TestVNCLostCollector(t *testing.T) {
+	for _, phase := range []string{"handshake", "key-down"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+			defer cancel()
+			listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer listener.Close()
+			deadline, _ := ctx.Deadline()
+			_ = listener.SetDeadline(deadline)
+			cmd, commands, answers := packagedWorker(t, ctx)
+			enc, dec := json.NewEncoder(commands), json.NewDecoder(answers)
+			if err := enc.Encode(object{"id": 1, "config": object{"provider": "vnc", "secret_url": "vnc+plain://" + listener.Addr().String()}}); err != nil {
+				t.Fatal(err)
+			}
+			peer, err := listener.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			observed := make(chan []byte, 4)
+			if phase == "key-down" {
+				go func() { _ = fakeVNC(peer, observed); close(observed) }()
+				await := func(id float64) {
+					t.Helper()
+					for {
+						var msg object
+						if err := dec.Decode(&msg); err != nil {
+							t.Fatal(err)
+						}
+						if msg["type"] == "event" {
+							continue
+						}
+						if msg["ok"] != true || msg["id"] != id {
+							t.Fatal("missing worker reply")
+						}
+						return
+					}
+				}
+				await(1)
+				if err := enc.Encode(object{"id": 2, "action": "start_live"}); err != nil {
+					t.Fatal(err)
+				}
+				await(2)
+				if err := enc.Encode(object{"id": 3, "action": "live_input", "input": object{"type": "key", "keysym": 65, "down": true}}); err != nil {
+					t.Fatal(err)
+				}
+				await(3)
+			}
+			answers.Close()
+			commands.Close()
+			err = cmd.Wait()
+			if ctx.Err() != nil {
+				t.Fatal("worker remained connected without collector")
+			}
+			if phase == "key-down" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, down := range []byte{1, 0} {
+					if !bytes.Equal(<-observed, []byte{4, down, 0, 0, 0, 0, 0, 65}) {
+						t.Fatal("missing key press or release")
+					}
+				}
+			}
+		})
+	}
 }
 
 func checkVNCWorker(t *testing.T, commands io.WriteCloser, answers io.ReadCloser) {
@@ -285,5 +369,52 @@ func TestPrivateConfigAndFaults(t *testing.T) {
 		if strings.Contains(out.String(), "private-marker") || !strings.Contains(out.String(), `"ok":false`) {
 			t.Fatal("unsafe error response")
 		}
+	}
+}
+
+// A reply to the last framebuffer request can still be queued when the
+// collector disconnects. Closing both halves at once resets such a socket
+// on Linux. Hold back the reader until the peer sees the end of our input.
+func TestVNCCloseWithPendingFrame(t *testing.T) {
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	deadline := time.Now().Add(4 * time.Second)
+	_ = ln.SetDeadline(deadline)
+	conn, err := net.DialTCP("tcp4", nil, ln.Addr().(*net.TCPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	peer, err := ln.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	_ = peer.SetDeadline(deadline)
+	_ = conn.SetReadDeadline(deadline)
+	if err = write(peer, []byte{7, 8}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = read(conn, 1); err != nil {
+		t.Fatal(err)
+	}
+	v := &vnc{conn: conn, done: make(chan struct{}), held: map[uint32]bool{65: true}}
+	closed := make(chan struct{})
+	go func() {
+		v.close()
+		close(closed)
+	}()
+	got, inputErr := io.ReadAll(peer)
+	last, frameErr := read(conn, 1)
+	close(v.done)
+	<-closed
+	if inputErr != nil || !bytes.Equal(got, []byte{4, 0, 0, 0, 0, 0, 0, 65}) {
+		t.Fatalf("release and EOF: %x, %v", got, inputErr)
+	}
+	if frameErr != nil || !bytes.Equal(last, []byte{8}) {
+		t.Fatalf("response lost during release: %x, %v", last, frameErr)
 	}
 }

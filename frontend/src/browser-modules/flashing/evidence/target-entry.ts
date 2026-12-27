@@ -317,7 +317,8 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       options.picker({board, pageBoard:page, discovered:targets.targets, manual:targets.manual,
         linked:hasAttachment(view), chip:capabilities?.chip, loaderSpeed, ram:view.flow === 'ram', busy, preparing,
         locked:pending || active(task) || view.transferring,
-        canDiscover:(!page && !board?.target_id || !!board?.target_id && capabilities?.supported === false)
+        // A failed probe or preview can leave a selected USB target with a stale generation.
+        canDiscover:(!page && (!board?.target_id || !task) || !!board?.target_id && capabilities?.supported === false)
           && !uncertain && !options.preparationPending(),
         offerBinding:!!page?.connection_id && !view.wired && !!options.canBind?.(), bindLocked:pending || !!task});
     }

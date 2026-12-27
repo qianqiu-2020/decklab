@@ -61,10 +61,14 @@ func TestLoginKeepsDocumentFragment(t *testing.T) {
 }
 
 func TestLogSharingUsesInstalledChannel(t *testing.T) {
-	if runtime.GOARCH != "amd64" || runtime.GOOS != "linux" && runtime.GOOS != "windows" {
-		t.Skip("installation channels require Ubuntu or Windows amd64")
+	channels := []string{"community", "internal", "incomplete"}
+	mac := runtime.GOOS == "darwin" && runtime.GOARCH == "arm64"
+	if mac {
+		channels = append(channels, "internal-offline")
+	} else if runtime.GOARCH != "amd64" || runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("no workstation installation channel")
 	}
-	for _, channel := range []string{"community", "internal", "incomplete"} {
+	for _, channel := range channels {
 		t.Run(channel, func(t *testing.T) {
 			root := t.TempDir()
 			write := func(dir, file, data string) {
@@ -73,7 +77,12 @@ func TestLogSharingUsesInstalledChannel(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			write(root, "installation.json", `{"version":"1.2.3","profile":"complete"}`)
+			record := `{"version":"1.2.3","profile":"complete"}`
+			if mac {
+				record = fmt.Sprintf(`{"version":"1.2.3","profile":"macos-complete","platform":"darwin-arm64","offline_updates":%t,"titanx_worker":%t}`,
+					channel == "community" || channel == "internal-offline", channel != "community")
+			}
+			write(root, "installation.json", record)
 			config := root
 			if runtime.GOOS == "windows" {
 				write(root, "package-version.txt", "1.2.3")
@@ -88,6 +97,8 @@ func TestLogSharingUsesInstalledChannel(t *testing.T) {
 			}
 			if channel == "internal" {
 				write(config, "update-channel.json", `{"nexus_base":"https://example.test/repository/example/packages"}`)
+			}
+			if channel == "internal" || channel == "internal-offline" {
 				role = "operator"
 			}
 			write(config, "release-edition.txt", edition)
@@ -98,7 +109,7 @@ func TestLogSharingUsesInstalledChannel(t *testing.T) {
 			})
 			owner := func(path, body string) *http.Request { return bearer(request(path, body), s.admin()) }
 			if access := output(t, call(t, s, owner("/api/access", ""), 200)); access["log_share_role"] != role ||
-				access["prefer_internal_images"] != (channel == "internal") {
+				access["prefer_internal_images"] != (role == "operator") {
 				t.Fatalf("wrong default for %s", channel)
 			}
 			body := fmt.Sprintf(`{"action":"invite","name":"Log","role":%q,"ttl":604800,"delegate":false}`, role)

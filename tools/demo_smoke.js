@@ -593,6 +593,13 @@ async function until(check, description) {
   const contents = `Array.from({length: demoTerm.buffer.active.length}, (_,i) =>
     demoTerm.buffer.active.getLine(i).translateToString()).join('\\n')`;
   await until(() => evaluate('!!window.demoTerm && ' + contents + '.includes("DeckLab demo")'), 'serial output');
+  assert.ok(await evaluate(`(() => {
+    const version = document.querySelector('#decklab-version');
+    const direct = document.querySelector('#b-usb-direct-flash');
+    const topology = document.querySelector('#b-usb-topology');
+    return version.textContent === '演示工位' && version.disabled &&
+      (innerWidth <= 1000 || direct.offsetWidth === topology.offsetWidth);
+  })()`), 'demo label and full-width USB action');
   await evaluate('document.querySelector("#b-device-diagnostics").click()');
   await until(() => evaluate('document.querySelector("#diagnostics-body").textContent.includes("DEMO-001")'), 'device diagnostics');
   await evaluate('document.querySelector("#diagnostics-close").click()');
@@ -790,6 +797,7 @@ async function until(check, description) {
   await until(() => evaluate('document.querySelector("#b-input-owner").textContent.includes("Reserve input")'), 'English UI');
   assert.equal(await evaluate('demoTerm===originalDemoTerm && DeckLabUI.clientId===originalClientId'), true);
   assert.equal(await evaluate('document.querySelector("#b-agent-share").textContent.includes("AI access")'), true);
+  assert.equal(await evaluate('document.querySelector("#decklab-version").textContent'), 'Demo station');
   await saveScreenshot('demo-overview-en.png');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   // Two independent page instances use the production ownership API and UI.

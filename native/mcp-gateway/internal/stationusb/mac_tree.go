@@ -81,13 +81,17 @@ func (tree *MacTree) rootPorts(root macEntry, bus int) {
 
 // CompanionHint only shortens the delay before an independent UART check.
 func (tree *MacTree) CompanionHint(path string) string {
-	if !ValidPath(path) || tree.Nodes[path] == nil {
+	if !ValidPath(path) || len(tree.Nodes[path]) == 0 {
 		return ""
 	}
-	if peer := tree.companions[path]; peer != "" && tree.Nodes[peer] == nil {
+	peer := tree.companions[path]
+	if peer == "" {
+		peer = hubCompanion(tree.Buses, tree.Nodes, nil, path)
+	}
+	if tree.KnownEmpty(peer) {
 		return peer
 	}
-	return hubCompanion(tree.Buses, tree.Nodes, nil, path)
+	return ""
 }
 
 // MacSerialChip labels known USB-to-serial adapters before a BSD callout
@@ -147,27 +151,34 @@ func (tree *MacTree) walk(parent macEntry, owner node, bus int) error {
 	for _, entry := range parent.children {
 		branch := owner
 		vendor, product := entry.number("idVendor"), entry.number("idProduct")
-		if vendor >= 0 && product >= 0 && entry.number("bInterfaceClass") < 0 &&
-			(entry.number("bDeviceClass") >= 0 || entry.number("USB Address") >= 0) {
+		deviceClass, ifaceClass := entry.number("bDeviceClass"), entry.number("bInterfaceClass")
+		complete := vendor >= 0 && product >= 0 && ifaceClass < 0 && (deviceClass >= 0 || entry.number("USB Address") >= 0)
+		class := entry.values["IOObjectClass"]
+		hub := deviceClass == 9 && ifaceClass < 0
+		if complete || class == "IOUSBHostDevice" || class == "IOUSBDevice" || hub {
 			// Match libusb on both sides of the macOS 26 port key change.
 			// PortNumber may describe the connector, not the bus hop.
 			port := cmp.Or(entry.port("PortNum"), parent.port("usb-port-number", "port"))
-			if port == 0 || vendor > 65535 || product > 65535 || entry.bus() != bus {
-				return errMacInventory
-			}
 			prefix := path + "."
 			if path == "" {
 				prefix = strconv.Itoa(bus) + "-"
+			}
+			if !complete && (port == 0 || entry.bus() != bus) {
+				// This child could be on any apparently empty port of
+				// the parent. Keep the independently enumerated siblings.
+				tree.hidden = append(tree.hidden, prefix)
+				if loc, ok := entry.location(); ok && loc != 0 {
+					tree.addAddress(fmt.Sprintf("usb:%dX", loc), "")
+				}
+				continue
+			}
+			if port == 0 || vendor > 65535 || product > 65535 || entry.bus() != bus {
+				return errMacInventory
 			}
 			p := prefix + strconv.Itoa(port)
 			if tree.Nodes[p] != nil || !ValidPath(p) {
 				return errMacInventory
 			}
-			id := fmt.Sprintf("%04x:%04x", vendor, product)
-			if id == "303a:1001" {
-				tree.controllerIDs[p] = entry.controllerID
-			}
-			branch = node{"path": p, "usb_id": id, "hub_ports": 0, "children": []node{}, "bindings": []node{}}
 			// The macOS ADB backend prints the location as decimal followed
 			// by literal 'X'. Its optional libusb backend uses zero-based buses.
 			if loc, ok := entry.location(); ok && loc != 0 {
@@ -175,6 +186,18 @@ func (tree *MacTree) walk(parent macEntry, owner node, bus int) error {
 			}
 			_, suffix, _ := strings.Cut(p, "-")
 			tree.addAddress(fmt.Sprintf("usb:%d-%s", bus-1, suffix), p)
+			if !complete {
+				// Keep the port occupied but do not let an incomplete device
+				// lend its callouts, ADB or storage interfaces to the hub.
+				tree.Nodes[p] = node{}
+				tree.hidden = append(tree.hidden, p+".")
+				continue
+			}
+			id := fmt.Sprintf("%04x:%04x", vendor, product)
+			if id == "303a:1001" {
+				tree.controllerIDs[p] = entry.controllerID
+			}
+			branch = node{"path": p, "usb_id": id, "hub_ports": 0, "children": []node{}, "bindings": []node{}}
 			if session := entry.unsigned("sessionID"); session != 0 {
 				tree.Sessions[p] = session
 			}
@@ -198,7 +221,7 @@ func (tree *MacTree) walk(parent macEntry, owner node, bus int) error {
 			if speed := entry.number("USBSpeed"); speed > 0 && speed <= 6 {
 				branch["speed_mbps"] = [...]float64{0, 12, 1.5, 480, 5000, 10000, 20000}[speed]
 			}
-			if entry.number("bDeviceClass") == 9 {
+			if hub {
 				branch["hub"] = true
 				if n := entry.port("bNbrPorts"); n > 0 {
 					branch["hub_ports"] = n
@@ -224,9 +247,9 @@ func (tree *MacTree) walk(parent macEntry, owner node, bus int) error {
 				units[id] = *entry.storage
 			}
 			tree.Storage[path] = units
-		} else if path != "" && entry.number("bInterfaceClass") == 2 && entry.number("bInterfaceSubClass") == 2 && owner["serial_state"] == nil {
+		} else if path != "" && ifaceClass == 2 && entry.number("bInterfaceSubClass") == 2 && owner["serial_state"] == nil {
 			owner["serial_state"] = "no_callout"
-		} else if path != "" && entry.number("bInterfaceClass") == 0xff &&
+		} else if path != "" && ifaceClass == 0xff &&
 			entry.number("bInterfaceSubClass") == 0x42 && entry.number("bInterfaceProtocol") == 1 {
 			if gen := tree.Instances[path]; gen.Known() {
 				tree.ADB[path] = gen

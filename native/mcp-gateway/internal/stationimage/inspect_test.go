@@ -93,6 +93,25 @@ func TestSparseMetadata(t *testing.T) {
 		t.Fatal(image, e)
 	}
 }
+func TestTruncatedDiskHeader(t *testing.T) {
+	for _, tc := range []struct {
+		data          []byte
+		format, state string
+	}{
+		{nil, "raw", "invalid-format"},
+		{make([]byte, 511), "raw", "invalid-format"},
+		{make([]byte, 512), "raw", "unknown"},
+		{[]byte{0x1f, 0x8b}, "compressed", "unknown"},
+	} {
+		for _, metadata := range []bool{true, false} {
+			doc, err := Inspect(bytes.NewReader(tc.data), int64(len(tc.data)), metadata, 0)
+			if err != nil || doc["format"] != tc.format || doc["version_state"] != tc.state {
+				t.Errorf("%d bytes, metadata=%v: %v, %v", len(tc.data), metadata, doc, err)
+			}
+		}
+	}
+}
+
 func TestMetadataBounds(t *testing.T) {
 	d := fixture(t)
 	r := rand.New(rand.NewPCG(10, 23))

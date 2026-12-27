@@ -32,7 +32,7 @@ func TestFlashProfileOnlyKnownTemplates(t *testing.T) {
 	}
 }
 func TestExecutorUpdatesCapabilities(t *testing.T) {
-	if runtime.GOOS != "linux" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("shell fixture")
 	}
 	path := filepath.Join(t.TempDir(), "executor")

@@ -136,12 +136,39 @@ func CheckScope(intent, plan Document) error {
 	return nil
 }
 
+// A legacy executor may omit target fields. Never present the collector's
+// binding over a conflicting board or attachment in either write plan.
+func matchesTarget(binding, plan Document) bool {
+	for _, key := range []string{"board_serial", "target_id", "target_generation"} {
+		if value, present := plan[key]; present && value != str(binding, key) {
+			return false
+		}
+	}
+	return true
+}
+
 // PlanRecord is stored privately. Only Preview receives a filtered copy.
 // The registry inserts the record and completes its preview task atomically.
 func PlanRecord(actor string, binding Document, digest string, intent, result Document, selection any) (Document, error) {
 	p := sub(result, "plan")
 	if err := CheckScope(intent, p); err != nil {
 		return nil, err
+	}
+	if !matchesTarget(binding, p) {
+		return nil, badPlan("flash preview target changed")
+	}
+	if p["image_type"] == "bundle" {
+		steps, _ := p["steps"].([]any)
+		if len(steps) != 2 {
+			return nil, badPlan("invalid flash bundle")
+		}
+		for _, entry := range steps {
+			step, _ := entry.(Document)
+			component := sub(sub(step, "result"), "plan")
+			if component == nil || !matchesTarget(binding, component) {
+				return nil, badPlan("flash bundle target changed")
+			}
+		}
 	}
 	if CardMode(str(intent, "mode")) && (!CardBinding(binding, p) || selection != nil || result["execution_profile"] != nil || result["execution_device"] != nil || result["requires_prepare"] != false || result["inspection"] != nil) {
 		return nil, badPlan("card preview board or loader changed")
@@ -273,6 +300,9 @@ func Preview(record Document, id, digest string) Document {
 		out["storage_layouts"] = Public(layouts)
 	}
 	out["id"], out["plan_id"], out["digest"] = id, id, digest
+	if serial := str(record, "serial"); serial != "" {
+		out["board_serial"] = serial
+	}
 	for _, k := range []string{"target_id", "target_generation", "binding_revision", "requires_prepare", "pending_checks", "payload_metadata"} {
 		out[k] = Public(record[k])
 	}

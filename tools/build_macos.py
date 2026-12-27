@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools import build_native_gateway, build_terminal_worker, bundle_manifest, macos_flash
 from tools import build_desktop_worker, build_modbus_driver, macos_install, stage_platform_tools
-from tools import native_catalog, native_station_assets
+from tools import native_catalog, native_station_assets, package_docs
 from tools.frontend_assets import prepare_frontend
 from tools.release_inputs import __version__, fleet_defaults, station_defaults as packaged_defaults, updates
 from tools.release_inputs.hermes_component import image_inputs
@@ -216,9 +216,7 @@ def build(platform, output, *, xterm_go=None, terminal_worker=None, flash_compon
             shutil.copyfile(ROOT / 'packaging/macos' / name, root / name)
         for name in EXECUTABLES:
             (root / name).chmod(0o755)
-        for name in ('LICENSE', 'NOTICE', 'THIRD_PARTY.md'):
-            shutil.copyfile(ROOT / name, root / name)
-        shutil.copyfile(ROOT / 'docs/operations/install-macos.md', root / 'README.md')
+        package_docs.publish(root, 'darwin')
         metadata = {'version': __version__, 'profile': 'macos-' + profile, 'platform': platform}
         if complete:
             metadata['offline_updates'] = not nexus_update_base

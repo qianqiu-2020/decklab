@@ -14,12 +14,13 @@ GO_MODULES = {'native/mcp-gateway', 'native/fleet-center', 'native/desktop-worke
 STATION = ('-timeout=15m', '-tags', 'decklab_registry_slice', '-modfile=registry-slice.mod')
 # Same complementary filters as the native station CI. Real terminal tests and
 # the flash/task integration tests together can exceed one package timeout.
-CONNECTION_TESTS = '^Test(Batch|Slot|Identify|Alias|Hardware|ResolvedBoard|Serial|Collector|EEPROM)'
+CONNECTION_TESTS = '^Test(Batch|Slot|Identify|Alias|Hardware|ResolvedBoard|Serial|Collector|EEPROM|ManagedPort|USB|Terminal|Interactive|ChannelLease|Desktop|Remote)'
 WEB_SUITES = ('frontend', 'share', 'image-store', 'desktop', 'browser-process')
 FRONTEND_SUITES = ('serial-progress', 'board-control', 'board-links', 'flashing', 'device-order',
                    'i18n', 'session-list', 'station-plan', 'station-status')
 MAC_BUILD_TESTS = {
     'tools/macos_install.py': ('test_macos_install.py',),
+    'tools/package_docs.py': ('test_package_docs.py', 'test_macos_install.py'),
     'tools/macos_cases.py': ('test_macos_cases.py',),
     'tools/check_macos_cases.py': ('test_macos_cases.py',),
     'tools/build_visual_runner.py': ('test_macos_cases.py',),
@@ -82,6 +83,8 @@ def plan(root, paths):
             workflows = True
         elif name.endswith('.md'):
             docs = True
+            if name.startswith('docs/') or name.startswith('README'):
+                suites.add('test_package_docs.py')
         elif name == 'rescue.sh':
             commands.append(('bash', '-n', name))
         elif name in ('tools/build_deb.py', 'packaging/postinst', 'packaging/prerm', 'packaging/postrm'):

@@ -220,6 +220,8 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await click('is-close');
   await replaceURL(zipURL);
   assert.equal(await evaluate(el('fl-fast-start')+'.disabled'),true);
+  await wait('!!'+el('fl-stream-use-normal')+'.offsetWidth && !'+el('fl-stream-use-normal')+'.disabled','standard download for unsupported ZIP');
+  await shot('standard-download');
   await click('fl-fast-start');
   assert.equal(mock.starts.length,1);
   await replaceURL(systemURL);

@@ -91,6 +91,11 @@ class Element {
     delete this.attributes[name];
     if (name.startsWith('data-')) delete this.dataset[dataKey(name)];
   }
+  matches(selector) {
+    if (selector.includes(':popover-open')) throw new SyntaxError('Popover not supported');
+    return selector === '.action-menu[popover]' && this.getAttribute('popover') !== null
+      || selector === '[data-menu-open]' && this.getAttribute('data-menu-open') !== null;
+  }
   querySelector() { return this.head ||= new Element(); }
   show() { this.open = true; }
   showModal() { this.open = true; }
@@ -331,6 +336,7 @@ function harness(options = {}) {
     } },
     performance: { now: options.performanceNow || (() => Date.now()) },
     Uint8Array, AbortController, Event, TextDecoder, TextEncoder, URL, URLSearchParams, Headers, crypto: require('node:crypto').webcrypto,
+    AbortSignal: options.abortSignal,
     navigator: options.clipboard ? {clipboard: options.clipboard} : undefined,
     localStorage: options.storage ? {getItem:key=>options.storage.get(key) ?? null,
       setItem:(key,value)=>options.storage.set(key,String(value))} : undefined,
@@ -356,10 +362,11 @@ function harness(options = {}) {
   sandbox.window = sandbox;
   if (options.i18n) sandbox.DeckLabI18n = options.i18n;
   loadPreact(sandbox);
-  const resizeListeners = [];
+  const resizeListeners = [], blurListeners = [];
   const unload = new Set();
   sandbox.addEventListener = function (type, listener) {
     if (type === 'resize') resizeListeners.push(listener);
+    if (type === 'blur') blurListeners.push(listener);
     if (type === 'beforeunload') unload.add(listener);
   };
   sandbox.removeEventListener = function (type, listener) {
@@ -427,6 +434,7 @@ function harness(options = {}) {
   const fire = id => { const t = timers.get(id); timers.delete(id); assert.ok(t); t.fn(); };
   return { get, findId, check, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
     resize: () => resizeListeners.forEach(fn => fn()), unload,
+    blur: () => blurListeners.forEach(fn => fn()),
     clientId: sandbox.DeckLabUI.clientId, clientFetch:sandbox.DeckLabUI.fetch,
     showTerminalStatus:sandbox.DeckLabUI.showTerminalStatus, transfer: sandbox.DeckLabFileTransfer,
     wiring: sandbox.DeckLabControlSlots, diagnosis: sandbox.DeckLabWiringDiagnosis,
@@ -584,8 +592,10 @@ test('TitanX shows only the selected board in the case library and every slot in
   const data = {configured:true, personal:true, node_id:'pc-fixture', slots:{1:'BOARD-A',3:'BOARD-C'}, registered:['BOARD-A','BOARD-C']};
   let component = null;
   const requests = [], timers = new Map();
+  let wiringSignal;
   let nextTimer = 0;
   const sandbox = {
+    AbortSignal: class { static timeout() {} }, // No AbortSignal.any
     document:{getElementById:id => id === 'titanx-setup' ? dialog : byId(id), createElement:tag => new Element(tag),
       createElementNS:(_, tag) => new Element(tag)},
     AbortController,
@@ -593,6 +603,10 @@ test('TitanX shows only the selected board in the case library and every slot in
     clearTimeout:id => timers.delete(id),
     DeckLabUI:{fetch:async (url, options) => {
       requests.push({url, body:JSON.parse(options.body)});
+      if (url === '/api/control-slots') {
+        wiringSignal = options.signal;
+        return new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(new Error('cancelled'))));
+      }
       return {ok:true, json:async () => component ? {component} : data};
     }},
     fetch:async (url, options) => {
@@ -681,6 +695,16 @@ test('TitanX shows only the selected board in the case library and every slot in
   await view();
   assert.ok(byId('titanx-message').textContent.includes(data.worker_warning));
   assert.match(byId('titanx-message').textContent, /确认硬件身份/);
+  // Closing the setup window cancels only the optional wiring hints.
+  data.boards = [{serial:'BOARD-C',label:'C',online:true}];
+  await view();
+  assert.deepEqual(requests.at(-1), {url:'/api/control-slots', body:{action:'list'}});
+  assert.equal(wiringSignal.aborted, false);
+  dialog.open = false;
+  dialog.emit('close');
+  await drain();
+  assert.equal(wiringSignal.aborted, true);
+  assert.equal(timers.size, 0);
   component = {version:'1.19.116', local_install:false};
   await view();
   assert.equal(byId('titanx-component-install').hidden, true);
@@ -705,6 +729,18 @@ test('TitanX shows only the selected board in the case library and every slot in
   poll.fn();
   await drain();
   assert.equal(requests.length,count,'an already queued installer poll cannot read a closed dialog');
+});
+
+test('demo identifies simulated devices without offering a package update', async () => {
+  const h = harness();
+  h.take('/api/access').resolve({version:'demo',admin_signed_in:true});
+  await drain();
+  const tag = h.get('decklab-version');
+  assert.equal(tag.textContent, '演示工位');
+  assert.equal(tag.getAttribute('aria-label'), '演示工位仅使用模拟设备');
+  assert.equal(tag.disabled, true);
+  tag.click();
+  assert.ok(!h.get('update-dialog').open);
 });
 
 test('header shows the running Web version from the existing access response', async () => {
@@ -814,6 +850,7 @@ test('batch input pins each UART, limits concurrency, skips swapped boards and n
   assert.equal(sends().length,0);
   button('确认发送').click();
   assert.equal(sends().length,4);
+  assert.equal(new Set(sends().map(send => send.body.request_id)).size,4);
   h.intervals.find(i=>i.delay===3000).fn();
   h.take('/api/devices').resolve({devices:devices.map((d,i)=>i===4 ? {...d,connection_id:'new-board'}:d)});
   await drain();
@@ -1558,6 +1595,19 @@ test('rejected serial interrupt opens only the blocking identification and never
   assert.match(h.get('diagnostics-body').textContent, /确认停止并释放串口/);
   assert.deepEqual(h.sends().map(r => r.body.data), ['\x03']);
   assert.ok(!h.requests.some(r => r.url === '/api/task-recovery'));
+});
+
+test('terminal input gives intentional repeats distinct request IDs', async () => {
+  const h = await setup(), terminal = h.select('A');
+  for (const key of ['x', 'x']) {
+    terminal.data(key);
+    const sent = h.take('/api/session-send');
+    assert.equal(sent.body.data, key);
+    assert.match(sent.body.request_id, /^[0-9a-f]{32}$/);
+    sent.resolve({ok:true, written:1});
+    await drain();
+  }
+  assert.equal(new Set(h.sends().map(request => request.body.request_id)).size, 2);
 });
 
 test('command refresh follows the acknowledged write, including split input and legacy collectors', async () => {
@@ -2890,7 +2940,9 @@ test('SSH identification adopts the canonical label before reading or sending', 
   assert.equal(query.get('serial'), 'SN001');
   assert.equal(query.get('sid'), 'ssh123');
   h.terminals.at(-1).data('uname -a\r'); await drain();
-  assert.deepEqual(h.sends().at(-1).body, {
+  const {request_id, ...payload} = h.sends().at(-1).body;
+  assert.match(request_id, /^[0-9a-f]{32}$/);
+  assert.deepEqual(payload, {
     key: 'musepi2', serial: 'SN001', sid: 'ssh123', data: 'uname -a\r',
   });
 });
@@ -3715,6 +3767,73 @@ test('a native rebind refreshes discovery after a UART generation change without
   assert.equal(h.get('b-rescue').disabled, false);
 });
 
+test('terminal IME confirmation stays in the browser until text is committed', async () => {
+  const h = await setup(), term = h.select('A');
+  for (const type of ['keydown', 'keypress']) {
+    assert.equal(term.key({type, isComposing:true, key:'Enter', keyCode:13}), false);
+  }
+  assert.equal(term.key({type:'keydown', key:'Enter', keyCode:13}), true);
+  assert.equal(term.key({type:'keydown', ctrlKey:true, key:'c', code:'KeyC'}), true);
+  assert.equal(h.sends().length, 0);
+});
+
+test('losing focus cancels pending paste even when the tab returns before the read settles', async () => {
+  for (const state of ['hidden', 'restored', 'unfocused']) {
+    let finish;
+    const h = await setup({clipboard:{readText:() => new Promise(resolve => { finish = resolve; })}});
+    h.select('A');
+    h.get('b-paste').click();
+    if (state === 'unfocused') h.blur();
+    else {
+      h.document.visibilityState = 'hidden'; h.document.emit('visibilitychange');
+      if (state === 'restored') { h.document.visibilityState = 'visible'; h.document.emit('visibilitychange'); }
+    }
+    finish('old paste'); await drain();
+    assert.equal(h.sends().length, 0);
+    h.document.visibilityState = 'visible'; h.document.emit('visibilitychange');
+    h.get('b-paste').click(); finish('new paste'); await drain();
+    assert.deepEqual(h.sends().map(r => r.body.data), ['new paste']);
+  }
+});
+
+test('a rejected, incomplete or lost terminal write cancels the queued tail and Return', async () => {
+  for (const receipt of [null, {ok:false, error:'busy'}, {ok:true, outcome:'unknown'}, {ok:true, written:1}]) {
+    const h = await setup(), term = h.select('A');
+    term.data('字'); term.data('tail'); term.data('\r');
+    const first = h.take('/api/session-send');
+    if (receipt) first.resolve(receipt);
+    else first.reject(new Error('disconnected'));
+    await drain();
+    assert.deepEqual(h.sends().map(r => r.body.data), ['字']);
+    assert.match(h.get('d-status').textContent, /停止发送剩余输入/);
+    term.data('新'); term.data('行');
+    h.take('/api/session-send').resolve({ok:true, written:3});
+    await drain();
+    assert.deepEqual(h.sends().map(r => r.body.data), ['字', '新', '行']);
+  }
+});
+
+test('an HTTP retry stops pending input and warns that the first write may have arrived', async () => {
+  const h = await setup(), term = h.select('A');
+  term.data('A'); term.data('\r');
+  h.take('/api/session-send').resolve({ok:false, outcome:'unknown',
+    error:'terminal input already submitted; inspect the original terminal'}, 409);
+  await drain();
+  assert.match(h.get('d-status').textContent, /写入结果未确认.*未重复写入.*原终端.*停止发送/);
+  assert.doesNotMatch(h.get('d-status').textContent, /写入失败/);
+  assert.deepEqual(h.sends().map(r => r.body.data), ['A']);
+});
+
+test('a missing firmware paste receipt leaves no delayed bytes or automatic retries', async () => {
+  const h = await setup(); h.select('A');
+  h.check('d-slow-paste', true);
+  h.document.emit('paste', {clipboardData:{getData:() => 'abc\r'}, preventDefault() {}, stopPropagation() {}});
+  h.take('/api/session-send').reject(new Error('disconnected'));
+  await drain();
+  assert.equal(h.timer(50), undefined);
+  assert.deepEqual(h.sends().map(r => r.body.data), ['a']);
+});
+
 test('Ctrl+V is handed back to the browser so native paste can reach the terminal', async () => {
   const h = await setup(); const term = h.select('A');
   const key = e => term.key(Object.assign({ type: 'keydown' }, e));
@@ -3735,6 +3854,25 @@ test('Ctrl+V is handed back to the browser so native paste can reach the termina
   await drain();
   assert.deepEqual(h.sends().map(r => r.body.data), ['ls\r']);
   assert.ok(h.get('d-clipboard-status').textContent.includes('已粘贴'));
+});
+
+test('a browser without :modal can paste into a terminal only after the dialog closes', async () => {
+  const h = await setup();
+  h.select('A');
+  let shown = true;
+  h.document.querySelector = selector => {
+    assert.doesNotMatch(selector, /:modal/);
+    return shown && selector === 'dialog[open]' ? {} : null;
+  };
+  const paste = text => h.document.emit('paste', {clipboardData:{getData:() => text},
+    preventDefault() {}, stopPropagation() {}});
+  paste('in dialog');
+  await drain();
+  assert.equal(h.sends().length, 0);
+  shown = false;
+  paste('in terminal');
+  await drain();
+  assert.deepEqual(h.sends().map(r => r.body.data), ['in terminal']);
 });
 
 test('both paste entry points preserve Vim indentation with keyboard passthrough disabled', async () => {
@@ -6935,6 +7073,46 @@ test('flash wiring shortcuts locate only a freshly matched network origin, contr
   }
 });
 
+test('without native popovers the workbench still starts and flash menus open and dismiss', async () => {
+  const h = await setup({flashCapture:true});
+  const trigger = h.get('b-home-flash-menu'), menu = h.get('home-flash-menu');
+  const open = () => menu.matches('[data-menu-open]');
+  let focused = false, positions = 0;
+  menu.id = 'home-flash-menu';
+  menu.contains = target => target === menu;
+  trigger.focus = () => { focused = true; };
+  trigger.closest = selector => selector === 'button[popovertarget]' ? trigger : null;
+  trigger.getBoundingClientRect = () => { positions++; return {top:32, bottom:54, right:320}; };
+  h.document.querySelector = selector => {
+    assert.doesNotMatch(selector, /:popover-open/);
+    if (selector === '[popovertarget="home-flash-menu"]') return trigger;
+    return selector === '.action-menu[popover][data-menu-open]' && open() ? menu : null;
+  };
+  h.document.querySelectorAll = selector => {
+    assert.doesNotMatch(selector, /:popover-open/);
+    return selector === '.action-menu[popover][data-menu-open]' && open() ? [menu] : [];
+  };
+  const click = target => h.document.emit('click', {target});
+  click(trigger);
+  assert.equal(open(), true);
+  assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+  h.resize();
+  assert.ok(positions >= 2);
+  click(menu);
+  assert.equal(open(), true);
+  h.document.emit('keydown', {key:'Escape', preventDefault() {}, stopImmediatePropagation() {}});
+  assert.ok(focused);
+  assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+  click(trigger); click(trigger);
+  assert.equal(open(), false);
+  click(trigger); click(h.document.body);
+  assert.equal(open(), false);
+  assert.deepEqual(h.flashCalls, []);
+  click(trigger);
+  menu.emit('click', {type:'click', currentTarget:menu, target:{closest:() => h.get('b-flash-discover')}});
+  assert.equal(open(), false);
+});
+
 test('workbench launchers preserve USB-only and selected-board flashing scopes', async () => {
   const h = harness({flashCapture:true});
   const devices = ['A', 'B'].map(key => ({
@@ -6944,10 +7122,10 @@ test('workbench launchers preserve USB-only and selected-board flashing scopes',
   await drain();
   h.get('b-usb-direct-flash').click();
   await drain();
-  assert.deepEqual(h.flashCalls.splice(0)[0], [null, null, true, 'normal']);
+  assert.deepEqual(h.flashCalls.splice(0)[0], [null, null, 'usb', 'normal']);
   h.select('B');
   h.get('b-device-usb-flash').click();
-  assert.deepEqual(h.flashCalls.splice(0)[0], [null, null, true, 'normal'], 'USB-only entry must forget the selected serial device');
+  assert.deepEqual(h.flashCalls.splice(0)[0], [null, null, 'usb', 'normal'], 'USB-only entry must forget the selected serial device');
   h.get('b-home').click();
   for (const [home, board, flow] of [
     ['b-flash-discover', 'b-flash', 'normal'],
@@ -9466,7 +9644,7 @@ test('the rack editor uses station layout, serializes changes and reads back a l
   const stale = {bays:['Pico','empty','empty','empty'],acrylic:[true,true,true,true],slot0:1};
   const saved = {bays:['empty','CoM260','Pico','empty'],acrylic:[false,false,true,false],slot0:2};
   const storage = new Map([[key,JSON.stringify(stale)]]);
-  const h = harness({wiring:true, storage});
+  const h = harness({wiring:true, storage, abortSignal: class {}});
   const inventory = {revision:'wiring-9', connections:[], controllers:[], bindings:[], boards:[],
     serial_bindings:[], serial_controllers:[], rack_revision:'layout-1', rack_layout:saved};
   const request = action => h.take('/api/control-slots', r => r.body.action === action);
@@ -9517,9 +9695,14 @@ test('the rack editor uses station layout, serializes changes and reads back a l
   await drain();
   begin();
   assert.equal(h.requests.filter(r => r.body?.action === 'list' && !r.taken).length,0);
+  // Older browsers have AbortSignal but no static timeout helper.
+  h.fire(h.timer(8000)[0]);
+  assert.equal(last.options.signal.aborted, true);
+  assert.equal(first.options.signal.aborted, false);
   last.reject(new Error('lost'));
   await drain();
   const recovery = request('list');
+  assert.equal(recovery.options.signal.aborted, false);
   assert.deepEqual(recovery.body,{action:'list'});
   recovery.resolve(latest);
   await drain();
@@ -11150,7 +11333,7 @@ test('setup opens USB-only flashing without a UART and ignores stale callbacks',
   buttons('仅接 USB 刷机')[0].click();
   await drain();
   assert.ok(!dialog.open);
-  assert.deepEqual(h.flashCalls, [[null, null, true, 'normal']]);
+  assert.deepEqual(h.flashCalls, [[null, null, 'usb', 'normal']]);
   stale.click();
   await drain();
   assert.equal(h.flashCalls.length, 1);

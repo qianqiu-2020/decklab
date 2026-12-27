@@ -145,8 +145,18 @@ func (m *macStation) download(ctx context.Context, svc *Service, state macState,
 func (m *macStation) fresh(next macBundle) error {
 	// Check the preview's settings under both station locks, before
 	// registering a login item that could otherwise fail on every start.
-	if err := stationsettings.CheckMacInstallPaths(m.base); err != nil {
+	addr, err := stationsettings.MacInstallAddress(m.base)
+	if err != nil {
 		return fmt.Errorf("未安装后台工位。%w。要沿用原数据，请在原解压目录按原命令前台启动", err)
+	}
+	// Avoid a KeepAlive crash loop on a port already in use. Only the
+	// worker's later readiness signal counts as a successful startup.
+	listener, err := m.listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("未安装后台工位。HTTP 地址 %s 不可用，请检查端口占用后重试。%w", addr, err)
+	}
+	if err = listener.Close(); err != nil {
+		return err
 	}
 	if err := unix.RenamexNp(next.dir, m.root, unix.RENAME_EXCL); err != nil {
 		return err
@@ -202,8 +212,15 @@ func (m *macStation) apply(ctx context.Context, state macState, next macBundle, 
 			addr, e := m.start(ctx, current.hash)
 			return false, addr, e
 		}
-		if current.channel != next.channel || (stationrelease.Newer(current.version, next.version) && next.ref() != state.Previous) {
+		if current.channel != next.channel {
 			return false, "", errVersion
+		}
+		if stationrelease.Newer(current.version, next.version) && next.ref() != state.Previous {
+			reason := fmt.Sprintf("所选安装包 %s 早于当前版本 %s，无法直接降级。", next.version, current.version)
+			if state.Previous.Hash == "" {
+				return false, "", errors.New(reason + "没有可回退的上一个安装包")
+			}
+			return false, "", errors.New(reason + "如需恢复上一个安装包，请在 ~/Applications/DeckLab Station 双击 Rollback-DeckLab.command")
 		}
 		svc := New(m.root, m.base, current.version)
 		req := request{version: next.version}

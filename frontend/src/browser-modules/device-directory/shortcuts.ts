@@ -120,7 +120,7 @@ export function bindDeviceShortcuts(byId: (id: string) => HTMLElement, jump: Jum
     const position = numberMatches(combo, bindings.number) ? Number(key) - 1 : null;
     if (!direction && position === null) return;
     const target = event.target as HTMLElement | null;
-    if (document.querySelector('dialog[open], :popover-open') || target?.closest && !target.closest('#d-term')
+    if (document.querySelector('dialog[open], [popovertarget][aria-expanded="true"]') || target?.closest && !target.closest('#d-term')
       && (target.isContentEditable || target.closest('input, textarea, select, #desktop-panel'))) return;
     consume();
     if (!event.repeat) jump(direction, position);

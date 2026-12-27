@@ -72,6 +72,130 @@ func TestK1MaintenanceStreamScope(t *testing.T) {
 	}
 }
 
+func streamWrittenFixture(disk string) object {
+	written := object{"nor": object{"target": "nor0", "partition_table": "partition_nor.json", "writes": []any{object{"partition": "fsbl"}}}}
+	if disk != "" {
+		written["system"] = object{"target": disk, "partition_table": "partition_universal.json", "writes": []any{object{"partition": "rootfs"}}}
+	}
+	return written
+}
+
+// A live loader can choose the disk itself without a prior storage inventory.
+func TestStreamMediaReceipts(t *testing.T) {
+	for _, chip := range []string{"k1", "k3"} {
+		cases := []string{"both", "explicit", "wrong-explicit", "missing", "system-only", "wrong-system", "wrong-nor",
+			"empty-write", "missing-table", "missing-disk", "active",
+			"nor", "nor-missing", "nor-wrong", "nor-with-disk", "legacy-omitted", "legacy-system", "legacy-conflict", "legacy-extra"}
+		if chip == "k3" {
+			cases = append(cases, "old-auto", "old-explicit", "old-missing", "old-wrong")
+		}
+		for _, tc := range cases {
+			t.Run(chip+"/"+tc, func(t *testing.T) {
+				f := apiStation(t, false)
+				old := strings.HasPrefix(tc, "old-")
+				f.s.config.FlashFlags = func(context.Context) map[string]bool {
+					if old {
+						return nil
+					}
+					return map[string]bool{"stream_flash_v2": true}
+				}
+				var writes atomic.Int32
+				disk := "mmc:0"
+				media := []string{"system", "nor"}
+				if tc == "active" {
+					disk = "active"
+				} else if strings.HasPrefix(tc, "nor") {
+					media, disk = []string{"nor"}, ""
+				} else if old || strings.HasPrefix(tc, "legacy-") {
+					media = []string{"system"}
+				}
+				f.s.config.Flash = func(_ context.Context, op string, q object, _ stationflash.EventSink) (object, error) {
+					if op == "discover" {
+						if q["probe"] == true {
+							d := testUSB(43, "BOARD-1")
+							child(d, "profile")["chip_family"] = chip
+							return singleUSB(d), nil
+						}
+						return singleUSB(testUSB(43, "")), nil
+					}
+					if op != "stream-flash" || writes.Add(1) != 1 {
+						t.Errorf("unexpected call %s", op)
+						return nil, context.Canceled
+					}
+					written := streamWrittenFixture(disk)
+					if chip == "k3" {
+						child(written, "nor")["target"] = "test-nor"
+					}
+					result := object{"ok": true, "write_result": "completed", "media_written": written}
+					if disk != "" {
+						result["system_disk"] = disk
+					}
+					if old {
+						delete(result, "media_written")
+					}
+					switch tc {
+					case "old-wrong":
+						result["system_disk"] = "mmc:1"
+					case "missing", "nor-missing", "legacy-omitted":
+						delete(result, "media_written")
+					case "missing-disk", "old-missing", "old-auto":
+						delete(result, "system_disk")
+					case "system-only":
+						delete(written, "nor")
+					case "wrong-system":
+						child(written, "system")["target"] = "mmc:1"
+					case "wrong-nor", "nor-wrong":
+						child(written, "nor")["target"] = "mmc:0"
+					case "empty-write":
+						child(written, "nor")["writes"] = []any{nil}
+					case "missing-table":
+						delete(child(written, "nor"), "partition_table")
+					case "nor-with-disk":
+						result["system_disk"] = "mmc:0"
+					case "legacy-system", "legacy-conflict":
+						delete(written, "nor")
+						written["system"] = object{"target": disk}
+						if tc == "legacy-conflict" {
+							child(written, "system")["target"] = "usb:0"
+						}
+					}
+					return result, nil
+				}
+				p := usbParams(f.discoverOne(t))
+				f.call(t, "flash-target", p, 200)
+				p["serial"], p["request_id"], p["url"], p["media"] = "BOARD-1", randomID(), streamLink, media
+				if tc == "explicit" || old && tc != "old-auto" {
+					p["system_storage"] = disk
+				} else if tc == "wrong-explicit" {
+					p["system_storage"] = "mmc:1"
+				}
+				run := func() string { return text(child(f.call(t, "flash-stream", p, 202), "task"), "id") }
+				id := run()
+				task := f.waitJob(t, id)
+				if run() != id || writes.Load() != 1 {
+					t.Fatal("stream replayed")
+				}
+				state, write := "failed", "partial-or-unknown"
+				if tc == "both" || tc == "explicit" || tc == "nor" || tc == "legacy-system" || tc == "legacy-omitted" ||
+					tc == "old-auto" || tc == "old-explicit" || tc == "active" && chip == "k1" {
+					state, write = "completed", "completed"
+				}
+				flash, result := child(task, "flash"), child(task, "result")
+				if task["state"] != state || flash["write_result"] != write || result["write_result"] != write || flash["builtin_layout"] != nil {
+					t.Fatalf("got %v, %v, %v", task["state"], flash["write_result"], result["write_result"])
+				}
+				if old && state == "failed" && !strings.Contains(text(task, "error"), "selected system disk") {
+					t.Fatalf("expected disk check before post-flash work, got %v", task["error"])
+				}
+				if state == "completed" && !old && tc != "legacy-omitted" && len(child(result, "media_written")) != len(media) ||
+					state == "failed" && task["outcome"] != "unknown" {
+					t.Fatalf("wrong media or outcome %v", task["outcome"])
+				}
+			})
+		}
+	}
+}
+
 func TestStreamThroughCollector(t *testing.T) {
 	for _, tc := range []string{"system", "mixed", "layout", "lost", "invalid", "old", "wrong-disk", "no-write", "spoof-preflight"} {
 		t.Run(tc, func(t *testing.T) {
@@ -119,7 +243,11 @@ func TestStreamThroughCollector(t *testing.T) {
 				if tc == "wrong-disk" {
 					disk = "mmc:1"
 				}
-				return object{"ok": true, "system_disk": disk, "write_result": "completed", "verify_result": "archive-sha256", "internal": "discard"}, nil
+				result := object{"ok": true, "system_disk": disk, "write_result": "completed", "verify_result": "archive-sha256", "internal": "discard"}
+				if tc == "mixed" {
+					result["media_written"] = streamWrittenFixture(disk)
+				}
+				return result, nil
 			})
 			for _, k := range []string{"kind", "binding_revision", "inventory_only", "read_system"} {
 				delete(p, k)
@@ -135,6 +263,9 @@ func TestStreamThroughCollector(t *testing.T) {
 				f.call(t, "flash-stream", bad, 400)
 			}
 			if tc == "old" {
+				mixed := maps.Clone(p)
+				mixed["media"] = []string{"system", "nor"}
+				f.call(t, "flash-stream", mixed, 409)
 				for k, v := range (object{"media": []string{"nor"}, "verify_archive": true, "url": "https://images.example.test/k1/image.zip"}) {
 					bad := maps.Clone(p)
 					bad[k] = v
@@ -306,6 +437,9 @@ func TestStreamUsesCurrentStorageInventory(t *testing.T) {
 						return nil, &stationflash.Failure{Code: "stream-layout-builtin-available", Outcome: object{
 							"system_disk": "nvme:0", "recommended_layout": sha,
 							"builtin_layouts": []any{object{"name": "layout.bin", "family": "debian", "archive_sha256": sha}}}}
+					}
+					if tc == "nor-only" {
+						return object{"ok": true, "write_result": "completed", "media_written": streamWrittenFixture("")}, nil
 					}
 					if tc == "wrong-receipt" {
 						disk = "nvme:0"

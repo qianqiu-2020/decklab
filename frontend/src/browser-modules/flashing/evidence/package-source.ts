@@ -49,7 +49,7 @@ export const {createPackageSource} = (function (browser: Window) {
     diskStatus(artifact: Artifact): string;
     capabilityReason(): string;
     translate(message: string): string;
-    canFallback(): boolean;
+    fallbackSource(): Task['flash'];
     openNormal(board: Board): Promise<unknown>;
     download(url: string, sha?: string): Promise<void>;
   }
@@ -203,9 +203,8 @@ export const {createPackageSource} = (function (browser: Window) {
     }
 
     async function useNormalFlash() {
-      if (!options.canFallback()) return;
-      const view = options.view(), origin = view.page || view.board, source = view.task?.flash;
-      if (!origin || !source?.source_url) return;
+      const view = options.view(), origin = view.page || view.board, source = options.fallbackSource();
+      if (!view.open || !origin || !source?.source_url) return;
       const connection = JSON.stringify(attachment(origin)), opening = options.openNormal(origin), workspace = options.view().workspace;
       await opening;
       const next = options.view(), target = origin.key ? next.page : next.board;

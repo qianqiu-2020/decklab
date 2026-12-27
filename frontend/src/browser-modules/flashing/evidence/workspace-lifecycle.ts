@@ -101,7 +101,7 @@ export const {createWorkspaceLifecycle} = (function (browser: Window) {
       byId('fl-image-title').textContent = flow === 'ram' ? '启动镜像' : '待刷镜像';
     }
 
-    function beginWorkspace(selected: Board, page: Board | null, preserveDownload: boolean, flow: Flow) {
+    function beginWorkspace(selected: Board, page: Board | null, preserveDownload: boolean, flow: Flow, directUSB: boolean) {
       targets.prefer(selected.target_id || '');
       state.newSession();
       prepareDownload.reset(true);
@@ -115,8 +115,8 @@ export const {createWorkspaceLifecycle} = (function (browser: Window) {
       if (!preserveDownload) reset.downloadControl.reset();
       state.usePage(page);
       if (page) reset.downloadControl.restore(page);
-      dialog.dataset.entry = page ? 'device' : 'home';
-      byId('fl-setup').insertBefore(byId('fl-connect'), byId(page ? 'fl-image-section' : 'fl-fast'));
+      dialog.dataset.entry = page ? 'device' : directUSB ? 'usb' : 'home';
+      byId('fl-setup').insertBefore(byId('fl-connect'), byId(page || directUSB ? 'fl-image-section' : 'fl-fast'));
       state.setWiring(null);
       state.busy(false);
       state.clearPreview();
@@ -207,7 +207,7 @@ export const {createWorkspaceLifecycle} = (function (browser: Window) {
       reset.status('选择下载模式设备');
     }
 
-    async function open(requested: Board | null = null, task: Task | null = null, detect = false, requestedFlow?: Flow) {
+    async function open(requested: Board | null = null, task: Task | null = null, detect: boolean | 'usb' = false, requestedFlow?: Flow) {
       const token = {};
       opening = token;
       try {
@@ -226,13 +226,16 @@ export const {createWorkspaceLifecycle} = (function (browser: Window) {
         const page = selected.key && !selected.target_id ? {...selected} : null;
         const preserveDownload = !!page && !!view.page && identity(page) === identity(view.page)
           && page.connection_id === view.page.connection_id;
-        const sequence = beginWorkspace(selected, page, preserveDownload, flow);
+        // The dedicated shortcut is for boards already in download mode.
+        // Keep slot controls in the general workspace, including after returning from this shortcut.
+        const directUSB = detect === 'usb' && !requested && !task && flow === 'normal';
+        const sequence = beginWorkspace(selected, page, preserveDownload, flow, directUSB);
         if (options.recoverableDownload()) {
           await options.resumeDownload();
           const current = options.view();
           if (options.recoverableDownload() || current.board !== selected || current.sequence !== sequence) return;
         }
-        await options.loadTarget(selected, sequence, task, detect);
+        await options.loadTarget(selected, sequence, task, !!detect);
       } finally {
         if (opening === token) opening = null;
       }

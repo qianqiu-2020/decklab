@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,7 +24,7 @@ const macLabel = "io.decklab.station"
 
 var (
 	errMacConflict = errors.New("安装目录、回退副本或登录项已变化。已保留原文件，请检查安装状态")
-	errMacRunning  = errors.New("当前账号已有工位运行。请先退出前台窗口或等待工位启动完成")
+	errMacRunning  = errors.New("当前账号已有工位运行。请回到原启动终端按 Control-C 停止前台工位，或等待后台启动完成")
 	errMacSession  = errors.New("请在 Mac 上登录当前账号后再操作，并检查系统设置中的登录项")
 	errMacPending  = errors.New("上次切换尚未确认。请先运行以下命令查看状态。\n" + macInstalledCommand + " service status")
 	errMacRollback = errors.New("新版本未能启动，已恢复原程序。请核对工位运行状态")
@@ -32,6 +33,7 @@ var (
 
 type macStation struct {
 	apps, root, base, dir, plist, domain string
+	listen                               func(string, string) (net.Listener, error)
 	launch                               func(context.Context, ...string) error
 	verify                               func(context.Context, macBundle) error
 }
@@ -42,6 +44,7 @@ func macPaths(home, base string) *macStation {
 		apps: apps, root: filepath.Join(apps, "DeckLab Station"), base: base, dir: filepath.Join(base, ".macos"),
 		plist:  filepath.Join(home, "Library", "LaunchAgents", macLabel+".plist"),
 		domain: "gui/" + strconv.Itoa(os.Geteuid()),
+		listen: net.Listen,
 		launch: func(ctx context.Context, args ...string) error {
 			ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 			defer cancel()
@@ -53,6 +56,12 @@ func macPaths(home, base string) *macStation {
 			// Confirm that macOS can actually run this binary and that it
 			// supports our startup contract before asking a station to stop.
 			out, err := exec.CommandContext(ctx, filepath.Join(b.dir, "decklab"), "service", "verify").Output()
+			if cause := ctx.Err(); cause != nil {
+				if errors.Is(cause, context.DeadlineExceeded) {
+					return fmt.Errorf("安装包运行验证超时，请稍后重试（%w）", cause)
+				}
+				return fmt.Errorf("安装包运行验证已取消（%w）", cause)
+			}
 			if err != nil || string(out) != b.hash+"\n" {
 				return errArchive
 			}

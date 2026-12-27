@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"image/color"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRDPConfig(t *testing.T) {
@@ -70,7 +72,8 @@ func TestNativeFailureReason(t *testing.T) {
 	}
 }
 
-func TestRDPCallbacksAndClipboard(t *testing.T) {
+func buildRDPFixture(t *testing.T, root string, trace bool) string {
+	t.Helper()
 	link, suffix := "-shared", ".so"
 	switch runtime.GOOS {
 	case "linux":
@@ -79,10 +82,38 @@ func TestRDPCallbacksAndClipboard(t *testing.T) {
 	default:
 		t.Skip("test shared object is built on Linux and macOS")
 	}
-	lib := filepath.Join(t.TempDir(), "fixture"+suffix)
-	if b, err := exec.Command("cc", "-fPIC", link, "-o", lib, "testdata/rdp_test_double.c").CombinedOutput(); err != nil {
+	lib := filepath.Join(root, "_internal", "desktop-runtime", "freerdp", "libdecklab-freerdp"+suffix)
+	if err := os.MkdirAll(filepath.Dir(lib), 0700); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"-fPIC", link, "-o", lib, "testdata/rdp_test_double.c"}
+	if trace {
+		args = append(args, "-DTRACE_LIVE")
+	}
+	if b, err := exec.Command("cc", args...).CombinedOutput(); err != nil {
 		t.Fatalf("cc: %v %s", err, b)
 	}
+	return lib
+}
+
+func TestRDPLiveUnicodeKeysyms(t *testing.T) {
+	r := new(rdp)
+	// noVNC tags Unicode characters from keyboards without a physical key code.
+	for _, value := range []uint32{'中', '，', '－', '！', 'Ａ'} {
+		k, err := r.liveKey("Unidentified", 0x01000000|value)
+		if err != nil || k.value != value || !k.unicode {
+			t.Fatalf("U+%04X: %+v %v", value, k, err)
+		}
+	}
+	for _, sym := range []uint32{0xff0d, 0xffe1, 0x01000000, 0x0100d800, 0x01010000, 0x0200ff0c} {
+		if _, err := r.liveKey("Unidentified", sym); err == nil {
+			t.Fatalf("accepted unsupported keysym %#x", sym)
+		}
+	}
+}
+
+func TestRDPCallbacksAndClipboard(t *testing.T) {
+	lib := buildRDPFixture(t, t.TempDir(), false)
 	c := config{URL: "rdp+ntlm-password://LAB%5Coperator:demo@example.test", TextInput: "clipboard"}
 	options, err := parseRDP(c)
 	if err != nil {
@@ -122,6 +153,46 @@ func TestRDPCallbacksAndClipboard(t *testing.T) {
 	}
 	if err := r.release(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Exercise stdin EOF in the real command loop. Only the native SDK is a
+// fixture, which reports the calls it saw before the worker unloaded it.
+func TestRDPLostCollector(t *testing.T) {
+	root := t.TempDir()
+	buildRDPFixture(t, root, true)
+	worker := filepath.Join(root, "worker")
+	if b, err := exec.Command("go", "build", "-buildvcs=false", "-o", worker, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v %s", err, b)
+	}
+	const held = `{"id":1,"config":{"provider":"rdp","secret_url":"rdp+ntlm-password://LAB%5Coperator:demo@example.test"}}
+{"id":2,"action":"start_live"}
+{"id":3,"action":"live_input","input":{"type":"key","code":"ShiftLeft","keysym":65505,"down":true}}
+{"id":4,"action":"live_input","input":{"type":"pointer","x":1,"y":1,"buttons":1}}
+`
+	for _, phase := range []string{"eof", "stop_live"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, worker, "--desktop-worker")
+			requests := held
+			if phase == "stop_live" {
+				requests += `{"id":5,"action":"stop_live"}` + "\n"
+			}
+			cmd.Stdin = strings.NewReader(requests)
+			var trace strings.Builder
+			cmd.Stderr = &trace
+			replies, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(replies), `"release_confirmed":true`) != (phase == "stop_live") {
+				t.Fatal("unexpected live release receipt")
+			}
+			if got := trace.String(); got != "shift left release close" {
+				t.Fatalf("expected one release before disconnect, got %q", got)
+			}
+		})
 	}
 }
 

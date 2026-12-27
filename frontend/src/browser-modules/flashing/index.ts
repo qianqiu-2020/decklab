@@ -177,7 +177,7 @@ function create(options: FlashingOptions) {
     openStore:options.openImageStore, openFastbootSequence:directory => sequences.open(directory),
     select:addSource, fullMode:function () { imageInputs.setMode('full'); },
     ramStatus:ramImageStatus, waitingStatus:imageWaitingForBoard, diskStatus:diskSelectionMessage, capabilityReason:capabilityReason,
-    canFallback:function () { return !!streamLayoutFallback() && !$('fl-stream-use-normal').disabled; },
+    fallbackSource:function () { return $('fl-stream-use-normal').disabled ? undefined : streamFallbackSource(); },
     openNormal:function (origin) { return open(origin, null, false, 'normal'); },
     download:function (url, sha) { imageInputs.restoreDownload(url, sha); return imageTransfer.downloadImage(true); }
   });
@@ -668,7 +668,7 @@ function create(options: FlashingOptions) {
     preparedStream:function (current, selected) { return !!preparedStream(current, selected); },
     prepareOnly:function (candidate) { return !!prepareOnly(candidate); },
     reviewAvailable:review.available, cancellingTask:function () { return taskObservation.cancelling; },
-    streamLayoutFallback:function () { return !!streamLayoutFallback(); },
+    streamLayoutFallback:function () { return !!streamFallbackSource(); },
     streamMediaMismatch:function () { return !!streamMediaMismatch(); },
     canUseStreamBuiltinLayout:function () { return !!canUseStreamBuiltinLayout(); },
     canReenter:function () { return !!canReenter(); },
@@ -989,7 +989,12 @@ function create(options: FlashingOptions) {
   function renderTask(current: Task) { taskPresentation.renderTask(current); }
   function missingFlashTarget(current: Task) { return workspaceControls.missingFlashTarget(current); }
   function taskError(current: Task) { return taskPresentation.taskError(current); }
-  function streamLayoutFallback() { return taskPresentation.streamLayoutFallback(); }
+  function streamFallbackSource() {
+    if (task) return taskPresentation.streamLayoutFallback() ? task.flash : undefined;
+    if (flow !== 'fast' || !capabilities?.stream_flash_supported || board?.observingTask || busy || preparingBoard || submissionUnknown) return;
+    const url = fastSource.normalURL();
+    if (url) return {source_url:url};
+  }
   function streamMediaMismatch() { return taskPresentation.streamMediaMismatch(); }
   function canUseStreamBuiltinLayout() { return taskPresentation.canUseStreamBuiltinLayout(); }
   function hasBuiltinLayoutOffer(current: Task | null) { return taskPresentation.hasBuiltinLayoutOffer(current); }

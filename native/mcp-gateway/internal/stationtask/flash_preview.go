@@ -424,7 +424,7 @@ func previewFailureHint(code string) string {
 	case "system-disk-unavailable":
 		return "所选系统盘不可用，请核对板卡的存储连接和盘号。"
 	case "verify-unavailable":
-		return "当前加载器或目标存储不支持所需的回读校验。"
+		return "当前加载器或目标存储不支持所需的回读校验。未开始刷写。请换用支持回读的加载器或目标存储后重新预览。"
 	case "capacity-mismatch":
 		return "请核对镜像与目标盘的容量和扇区大小。"
 	case "target-changed":

@@ -122,6 +122,30 @@ func TestFlashPreviewSealsOriginalPlanOnlyAfterLiveCheck(t *testing.T) {
 	}
 }
 
+func TestFlashPreviewMissingReadbackStopsBeforePlan(t *testing.T) {
+	db, req, _ := flashPreviewFixture(t)
+	ctx := t.Context()
+	for _, action := range []string{"accept", "issue", "finish"} {
+		req.Action = action
+		if action == "finish" {
+			req.Cleanup, req.Result, req.Error, req.FailureCode = true, nil, "preview failed", "verify-unavailable"
+		}
+		if _, err := flashPreviewJournal(ctx, db, req); err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+	}
+	read := ReadReceipt(ctx, db, ReceiptQuery{Actor: "web", RequestID: &req.RequestID})
+	if read.Status != 200 || read.Task == nil || read.Task.State != "failed" ||
+		!strings.Contains(read.Task.Error, "未开始刷写") || !strings.Contains(read.Task.Error, "重新预览") ||
+		!strings.Contains(string(read.Task.Flash), `"error_code":"verify-unavailable"`) {
+		t.Fatalf("missing actionable failure: %+v", read.Task)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM flash_plans WHERE id=?", req.PlanID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unexpected write plan: %d %v", count, err)
+	}
+}
+
 func TestFlashPreviewCancellationAndRestartRetainOnlyUncertainWork(t *testing.T) {
 	for _, mode := range []string{"cancel", "restart before check-plan", "restart during check-plan"} {
 		t.Run(mode, func(t *testing.T) {
