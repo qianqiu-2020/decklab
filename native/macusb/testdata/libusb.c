@@ -235,6 +235,7 @@ static const struct response k3_responses[] = {
     {CONSOLE("scsi device 0"), ANSWER("Capacity: 8 MB (16384 x 512)\n")},
 };
 static const struct response k1_responses[] = {
+    {CONSOLE("i2c bus"), ANSWER("Bus 1: i2c\n  50: eeprom@50, offset len 1, flags 0\n")},
     {CONSOLE("nvme scan"), ANSWER("")},
     {CONSOLE("tlv_eeprom read"), ANSWER("")},
     {CONSOLE("tlv_eeprom"), ANSWER("Product Name 0x21 16 k1-x_MUSE-Pi-Pro\n"
@@ -257,6 +258,23 @@ static int loader_command(const char *cmd) {
     }
     if (!strncmp(cmd, "UCmd:", 5)) {
         strcpy(reply, "OKAY");
+        // Both loaders can return the physical EEPROM via the I2C console.
+        if (!strcmp(cmd, CONSOLE("i2c dev 1 && i2c md 50 0.1 100"))) {
+            static char dump[1024];
+            load_fixture(mode("other-eeprom") ? "other.tlv" : "board.tlv", 256);
+            int n=snprintf(dump, sizeof(dump), "SERIALD_BEGIN\n");
+            for (unsigned i=0; i<256; i+=16) {
+                n+=snprintf(dump+n, sizeof(dump)-n, "%04x:", i);
+                for (unsigned j=0; j<16; j++)
+                    n+=snprintf(dump+n, sizeof(dump)-n, " %02x", upload_data[i+j]);
+                dump[n++]='\n';
+            }
+            assert(n+sizeof("SERIALD_END\n")<=sizeof(dump));
+            strcpy(dump+n, "SERIALD_END\n");
+            console=dump;
+            upload_size=0;
+            return 1;
+        }
         const struct response *responses=use_k1 ? k1_responses : k3_responses;
         size_t bytes=use_k1 ? sizeof(k1_responses) : sizeof(k3_responses);
         for (size_t i=0; i<bytes/sizeof(*responses); i++) {

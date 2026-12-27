@@ -5,6 +5,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -41,6 +43,10 @@ func pluginArchive(t *testing.T, target, kind string) ([]byte, string) {
 	}
 	for i, name := range names {
 		data := []byte("fixture")
+		if target == "darwin" && name == binary && kind != "wrong-cpu" {
+			data = make([]byte, 32)
+			copy(data, []byte{0xcf, 0xfa, 0xed, 0xfe, 12, 0, 0, 1, 0, 0, 0, 0, 2})
+		}
 		if name == "manifest.example.json" {
 			id := "modbus-relay"
 			if kind == "mismatch" {
@@ -93,7 +99,7 @@ func pluginArchive(t *testing.T, target, kind string) ([]byte, string) {
 }
 
 func TestBoardPluginArchive(t *testing.T) {
-	for _, target := range []string{"linux", "windows"} {
+	for _, target := range []string{"linux", "windows", "darwin"} {
 		for _, kind := range []string{"valid", "missing", "duplicate", "link", "traversal"} {
 			data, binary := pluginArchive(t, target, kind)
 			_, err := unpack(data, binary, target)
@@ -132,6 +138,68 @@ func TestBoardPluginInstallsAtomically(t *testing.T) {
 		matches, _ := filepath.Glob(filepath.Join(filepath.Dir(p.path(root, version)), ".install-*"))
 		if len(matches) != 0 {
 			t.Fatal("left staging files")
+		}
+	}
+}
+
+func TestBundledAppleBoardDriver(t *testing.T) {
+	const v = "1.2.3"
+	p := plugins[1]
+	root, base := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "drivers"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := "drivers/" + p.macName(v)
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, path), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archive := func(data []byte) {
+		t.Helper()
+		sum := sha256.Sum256(data)
+		doc, err := json.Marshal(object{"schema": 1, "scope": "complete-distribution-files", "files": object{
+			path: object{"size": len(data), "sha256": hex.EncodeToString(sum[:])},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		write("bundle-manifest.json", doc)
+		write(path, data)
+	}
+	data, _ := pluginArchive(t, "darwin", "valid")
+	write(path, data)
+	if _, _, err := p.macArchive(root, v); err == nil {
+		t.Fatal("accepted missing inventory")
+	}
+	archive(data)
+	for _, bad := range []string{"", "2.3.4", "../" + v} {
+		if _, _, err := p.macArchive(root, bad); err == nil {
+			t.Fatal("accepted wrong version")
+		}
+	}
+	altered := bytes.Clone(data)
+	altered[len(altered)-1] ^= 1
+	for _, modified := range [][]byte{altered, data[1:], append(bytes.Clone(data), 0)} {
+		write(path, modified)
+		if _, _, err := p.macArchive(root, v); err == nil {
+			t.Fatal("accepted modified archive")
+		}
+	}
+	for _, kind := range []string{"wrong-cpu", "mismatch", "valid"} {
+		data, _ := pluginArchive(t, "darwin", kind)
+		archive(data)
+		pkg, got, err := p.macArchive(root, v)
+		if err != nil || !bytes.Equal(got, data) || pkg.Name != p.macName(v) {
+			t.Fatalf("archive %q: %v", kind, err)
+		}
+		if runtime.GOOS == "windows" {
+			continue
+		} // Darwin manifests require absolute POSIX paths.
+		err = p.installArchive(t.Context(), base, v, "darwin", pkg, got, func(string) {})
+		if (err == nil) != (kind == "valid") {
+			t.Fatalf("install %q: %v", kind, err)
 		}
 	}
 }

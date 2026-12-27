@@ -37,7 +37,7 @@ func (c *Client) WiringScan(ctx context.Context) (*Client, error) {
 		}
 		probes.Store(ids[0], &probe{port: port, generation: c.Generation(port)})
 	}
-	scan := &Client{Windows: c.Windows, Generation: c.Generation}
+	scan := &Client{Windows: c.Windows, Generation: c.Generation, requireInstance: c.requireInstance}
 	scan.Listing = func(context.Context) (string, error) { return listing, nil }
 	var once sync.Once
 	var extra []string

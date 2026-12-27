@@ -75,7 +75,7 @@ func readCatalogue(dir, root string) (object, error) {
 // Never write the selection back or combine different catalogue revisions.
 func InstalledCatalogue(base, root string) (object, error) {
 	paths := []string{base}
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS == "linux" {
 		paths = append(paths, "/etc/decklab")
 	}
 	for _, dir := range append(paths, root) {

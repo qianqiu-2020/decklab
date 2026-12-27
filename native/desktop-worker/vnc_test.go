@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"image/color"
 	"io"
 	"net"
+	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -91,6 +94,49 @@ func fakeVNC(peer net.Conn, got chan<- []byte) error {
 }
 
 func TestVNCWorkerProtocolAndInputs(t *testing.T) {
+	in, commands := io.Pipe()
+	answers, out := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- run(in, out); out.Close() }()
+	checkVNCWorker(t, commands, answers)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Run the same RFB exchange through a packaged executable. This also checks
+// stdin/stdout framing, process shutdown and loading the native dependencies.
+func TestVNCPackagedWorker(t *testing.T) {
+	path := os.Getenv("DECKLAB_TEST_DESKTOP_WORKER")
+	if path == "" {
+		t.Skip("set DECKLAB_TEST_DESKTOP_WORKER to a locally built desktop-worker")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--desktop-worker")
+	commands, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("desktop worker exit: %v", err)
+		}
+	}()
+	checkVNCWorker(t, commands, answers)
+}
+
+func checkVNCWorker(t *testing.T, commands io.WriteCloser, answers io.ReadCloser) {
+	t.Helper()
+	defer commands.Close()
+	defer answers.Close()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -105,12 +151,6 @@ func TestVNCWorkerProtocolAndInputs(t *testing.T) {
 		}
 		finished <- err
 	}()
-	in, commands := io.Pipe()
-	answers, out := io.Pipe()
-	done := make(chan error, 1)
-	go func() { done <- run(in, out); out.Close() }()
-	defer commands.Close()
-	defer answers.Close()
 	decode := json.NewDecoder(answers)
 	id := 0
 	var frames []object
@@ -168,9 +208,6 @@ func TestVNCWorkerProtocolAndInputs(t *testing.T) {
 	}
 	commands.Close()
 	io.Copy(io.Discard, answers)
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
 	if err := <-finished; err != nil && !errors.Is(err, io.EOF) {
 		t.Fatal(err)
 	}

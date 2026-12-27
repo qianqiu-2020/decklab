@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise an unpacked macOS preview with private PTYs and no physical devices."""
+"""Exercise an unpacked macOS workstation with private PTYs and no physical devices."""
 import argparse
 import errno
 import fcntl
@@ -173,7 +173,7 @@ def check_usb_topology(api, operator):
     print('OK: macOS USB tree via HTTP and MCP, owner scope, private PTY separate')
 
 
-def check(root, directory, *, usb_fixture=None):
+def check(root, directory, *, usb_fixture=None, check_plugins=False):
     base = directory / 'Station Data'
     ports = directory / 'ports'
     ports.mkdir()
@@ -259,18 +259,28 @@ def check(root, directory, *, usb_fixture=None):
             access = api('/api/access')
             capabilities = api('/api/capabilities')
             features = capabilities['features']
-            if access.get('flashing_enabled') is not flash or any(access.get(k) is not False for k in (
-                    'desktop_preview_enabled', 'desktop_quick_connect_enabled')):
-                raise RuntimeError('Unsupported workstation actions are visible')
+            desktop = (root / 'desktop-worker/decklab-mcp-worker').is_file()
+            adb = all((root / 'platform-tools' / f).is_file() for f in ('adb', 'fastboot'))
+            if (access.get('flashing_enabled') is not flash or access.get('adb_enabled') is not adb or
+                    features.get('adb') is not adb or features.get('desktop') is not desktop or
+                    ('desktop' in capabilities) != desktop or
+                    any(access.get(k) is not desktop for k in ('desktop_preview_enabled', 'desktop_quick_connect_enabled'))):
+                raise RuntimeError('Web actions and collector capabilities differ from installed components')
             if access.get('usb_topology_enabled') is not True or features.get('usb_topology') is not True:
                 raise RuntimeError('USB topology unavailable')
             if features.get('serial') is not True or any(features.get(k) is not flash for k in (
                     'flashing', 'nor_workspace', 'usb_only_download')):
                 raise RuntimeError('Unexpected macOS collector capabilities')
             kinds = set(capabilities['tasks']['kinds'])
-            if (not {'serial-command', 'ssh-command'} <= kinds or 'adb-command' in kinds
-                    or any((k in kinds) != flash for k in ('flash', 'nor-backup'))):
-                raise RuntimeError('Unexpected macOS task list')
+            if (not {'serial-command', 'ssh-command'} <= kinds or
+                    capabilities['tasks']['submission'].get('/api/rescue') != ['serial-rescue'] or
+                    'serial-rescue' in kinds or
+                    any((k in kinds) != adb for k in ('adb-command', 'adb-connect'))
+                    or any((k in kinds) != flash for k in ('flash', 'nor-backup', 'ram-boot'))):
+                raise RuntimeError(f'Unexpected macOS task list {sorted(kinds)!r}')
+            if check_plugins and (root / 'drivers').is_dir():
+                from tools.check_macos_drivers import check_market
+                check_market(api, root, base, retry)
         original = current()
         check_owner(ports / 'fixture', pid)
         exchange(master, original, b'first-pty')

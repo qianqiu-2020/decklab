@@ -244,6 +244,7 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 	devices := make([]object, 0, len(rows))
 	degraded := s.degrading()
 	var presence map[string]usbPresence
+	var usb *usbSnapshot
 	var owners map[string]stationtask.LeaseReply
 	var logins map[string]stationtask.DisplayLogin
 	// Check all input owners before optional link metadata can consume the
@@ -255,11 +256,15 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 		stop()
 		degraded = err != nil
 	}
+	if !degraded && !restricted {
+		// A missing serial driver may leave the entire directory empty.
+		usb = s.directoryUSB(ctx)
+	}
 	if !degraded && !restricted && len(rows) > 0 {
 		// Login suggestions do not grant access. Withhold them on a read
 		// failure without revoking an unrelated live serial console.
 		logins, _ = s.registry.DisplayLogins(ctx)
-		presence = s.usbFlashPresence(ctx)
+		presence = s.flashPresence(ctx, usb)
 	}
 	for _, v := range rows {
 		var inputOwner any
@@ -284,7 +289,7 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 			}
 		}
 		if !restricted && !v.byPort() {
-			s.applyUSB(v, r, presence[v.serial()])
+			s.applyUSBSnapshot(v, r, presence[v.serial()], usb)
 			if owner && !degraded {
 				s.describeRuntime(v, r, presence[v.serial()])
 			}
@@ -341,7 +346,9 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 	}
 	slices.SortFunc(devices, func(i, j object) int { return strings.Compare(text(i, "key"), text(j, "key")) })
 	warnings := []object{}
-	if list := s.serialWarnings.Load(); !restricted && list != nil {
+	if usb != nil && !restricted {
+		warnings = append(warnings, usb.warnings...)
+	} else if list := s.serialWarnings.Load(); !restricted && list != nil {
 		warnings = *list
 	}
 	return object{"devices": devices, "registry_degraded": degraded, "by_path": s.config.Directory, "storage": s.storage(), "usb_serial_warnings": warnings, "server_time": epoch()}

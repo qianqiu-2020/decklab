@@ -104,10 +104,13 @@ func (s *Station) startUsage(parent context.Context) {
 				}
 				// As in the original collector, Windows can display and expire history
 				// but does not originate automatic board samples.
-				if runtime.GOOS == "linux" && !s.config.simulated && len(live) > 0 && !now.Before(next) {
+				if !s.config.simulated && len(live) > 0 && !now.Before(next) &&
+					(runtime.GOOS == "linux" || runtime.GOOS == "darwin" && s.config.ADB.Ready()) {
 					next = now.Add(usageInterval * time.Second)
 					devices := map[string]stationusb.Instance{}
-					if s.config.ADB != nil && s.config.ADB.Usage != nil {
+					if runtime.GOOS == "darwin" {
+						devices = s.directoryUSB(ctx).adb
+					} else if s.config.ADB != nil && s.config.ADB.Usage != nil {
 						entries, _ := os.ReadDir("/sys/bus/usb/devices")
 						for _, entry := range entries {
 							if path := entry.Name(); stationusb.ADBInterface(path) {

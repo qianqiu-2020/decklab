@@ -2863,6 +2863,21 @@ function sshAuthFailure(request, user = 'root') {
     result: {code: 'ssh-authentication-failed', ssh_user: user}}});
 }
 
+test('a station without ADB withdraws its tab, including a stale connect action', async () => {
+  const h = await sshCredentialFixture();
+  const connect = () => h.get('d-tabs').children.find(button => button.textContent === 'ADB');
+  const stale = connect();
+  assert.ok(stale);
+  h.take('/api/access').resolve({adb_enabled: false});
+  await drain();
+  assert.equal(connect(), undefined);
+  stale.click();
+  await drain();
+  assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 0);
+  h.select('B');
+  assert.equal(connect(), undefined);
+});
+
 test('ADB tabs open independent terminals on the selected USB board', async () => {
   const h = await sshCredentialFixture();
   const tabs = () => h.get('d-tabs').children;
@@ -3508,6 +3523,21 @@ test('split CJK bytes use one streaming xterm decoder per view', async () => {
   h.fire(h.timer(10)[0]);
   h.take('/api/session').resolve(readResponse('A', bytes.subarray(2), bytes.length));
   await drain(); term.flush(); assert.equal(term.parsed, '中文');
+});
+
+test('a Mac serial reconnect names the reader and preserves the original request scope', async () => {
+  const h = harness();
+  h.take('/api/devices').resolve({devices:[{key:'A', label:'A', serial:'SN-A', dev:'/dev/cu.usbserial-A', alive:true, connection_id:'mac-reader'}]});
+  await drain(); h.select('A');
+  assert.match(h.get('b-rescue').title, /重新打开串口/);
+  h.get('b-rescue').click();
+  const request = h.take('/api/rescue');
+  assert.match(h.get('d-status').textContent, /正在重新打开串口/);
+  assert.equal(request.body.connection_id, 'mac-reader');
+  request.resolve({ok:true, recovered:false, note:'已在原设备上重新打开串口，正在等待板卡输出。'});
+  await drain();
+  assert.match(h.get('d-status').textContent, /等待板卡输出/);
+  assert.doesNotMatch(h.get('d-status').textContent, /采集已恢复|软拔插/);
 });
 
 test('a present adapter whose collector is not reading can still request a scoped USB rebind', async () => {

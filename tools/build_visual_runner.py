@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'native/visual-runner'
 RUST = '1.94.1'
 TARGETS = {'linux-amd64': 'x86_64-unknown-linux-gnu', 'linux-arm64': 'aarch64-unknown-linux-gnu',
-           'linux-riscv64': 'riscv64gc-unknown-linux-gnu', 'windows-amd64': 'x86_64-pc-windows-msvc'}
+           'linux-riscv64': 'riscv64gc-unknown-linux-gnu', 'windows-amd64': 'x86_64-pc-windows-msvc',
+           'darwin-arm64': 'aarch64-apple-darwin'}
 NOTICES = 'third-party/visual-runner'
 # The two published PraisonAI crates omit their upstream license file.
 PRAISON_LICENSE = ROOT / 'packaging/third-party/praisonai-0.2.0/LICENSE'
@@ -38,13 +39,36 @@ def build(platform, destination, *, target=None):
     target = target or TARGETS[platform]
     target_dir = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'build/visual-runner')).resolve()
     command = ['cargo', '+' + RUST]
+    if sys.platform == 'darwin' and not shutil.which('rustup'):
+        # A standalone, pinned toolchain can be installed into a disposable
+        # build directory. The +version syntax is specific to rustup.
+        for program in ('cargo', 'rustc'):
+            version = subprocess.check_output([program, '--version'], text=True).split()
+            if version[:2] != [program, RUST]:
+                raise ValueError(f'Expected {program} {RUST}')
+        command = ['cargo']
+
+    env = {**os.environ, 'CARGO_TARGET_DIR': str(target_dir)}
+    if platform == 'darwin-arm64' and not (env.get('RUSTFLAGS') or env.get('CARGO_ENCODED_RUSTFLAGS')):
+        # Avoid embedding the builder's user name or disposable package paths
+        # in panic locations. Cargo may expand a /tmp symlink on macOS.
+        home = Path(env.get('CARGO_HOME') or Path.home() / '.cargo').absolute()
+        remaps = {home: '/cargo', home.resolve(): '/cargo', SOURCE: '/visual-runner', target_dir: '/target'}
+        env['CARGO_ENCODED_RUSTFLAGS'] = '\x1f'.join(
+            f'--remap-path-prefix={directory}={name}' for directory, name in remaps.items())
 
     def cargo(action, *args, capture=False):
         return subprocess.run([*command, action, '--locked', *args], cwd=SOURCE, check=True,
-                              env={**os.environ, 'CARGO_TARGET_DIR': str(target_dir)},
+                              env=env,
                               capture_output=capture, text=True).stdout
 
-    cargo('build', '--release', '--target', target)
+    if platform == 'darwin-arm64':
+        # The Apple linker can hash object paths into LC_UUID even when
+        # rustc strips debug symbols afterwards. Discard those paths at
+        # link time too, keeping a stable UUID and valid ad-hoc signature.
+        cargo('rustc', '--release', '--target', target, '--', '-C', 'link-arg=-Wl,-S')
+    else:
+        cargo('build', '--release', '--target', target)
     source = target_dir / target / 'release' / binary_name(platform)
     verify_binary(source, platform)
     destination.mkdir(parents=True, exist_ok=True)
@@ -101,6 +125,8 @@ def verify(directory, platform, *, expected_sources=None):
         if any(name in imports for name in (b'vcruntime140.dll\0', b'vcruntime140_1.dll\0')):
             raise ValueError('Windows graphical case runner needs the Microsoft C runtime linked statically')
     data = json.loads((notices / 'source.json').read_text(encoding='ascii'))
+    if (platform == 'darwin-arm64' and (data.get('target') != TARGETS[platform] or data.get('rust') != RUST)):
+        raise ValueError('Apple silicon graphical runner requires the pinned Rust target and version')
     if (data['schema'] != 1 or data['engine'] != 'praisonai-rust' or data['platform'] != platform
             or data['binary_sha256'] != sha256(binary)
             or data['sources'] != (source_digests() if expected_sources is None else expected_sources)
@@ -121,6 +147,7 @@ def verify(directory, platform, *, expected_sources=None):
 
 def stage(bundle, destination, platform):
     verify(bundle, platform)
+    destination.mkdir(parents=True, exist_ok=True)
     name = binary_name(platform)
     shutil.copy2(bundle / name, destination / name)
     shutil.copytree(bundle / NOTICES, destination / NOTICES)

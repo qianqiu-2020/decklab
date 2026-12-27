@@ -62,3 +62,22 @@ func TestMacUSBAccessFollowsCollector(t *testing.T) {
 		t.Fatal("stale capability result", calls)
 	}
 }
+
+func TestMacDesktopAccessRequiresComponentAndGrant(t *testing.T) {
+	var feature any
+	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, object{"features": object{"desktop": feature, "adb": feature}})
+	}, nil)
+	for _, feature = range []any{false, true, "true", nil} {
+		for _, preview := range []bool{true, false} {
+			for _, quick := range []bool{true, false} {
+				out := object{"desktop_preview_enabled": preview, "desktop_quick_connect_enabled": quick}
+				s.applyPlatformAccess(t.Context(), out, "darwin", false)
+				if out["desktop_preview_enabled"] != (feature == true && preview) ||
+					out["desktop_quick_connect_enabled"] != (feature == true && quick) || out["adb_enabled"] != (feature == true) {
+					t.Fatal("incorrect Mac component access", feature, out)
+				}
+			}
+		}
+	}
+}

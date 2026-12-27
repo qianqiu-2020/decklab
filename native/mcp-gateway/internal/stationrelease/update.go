@@ -54,7 +54,7 @@ func (c *Channel) Latest(ctx context.Context) (*Release, error) {
 func (r *Release) Package(key, name string) (Package, error) {
 	var group string
 	switch key {
-	case "linux", "windows":
+	case "linux", "windows", "darwin":
 		group = "packages"
 	case "linux-station", "windows-station", "linux-desktop", "windows-desktop", "linux-titanx", "windows-titanx":
 		group = "components"

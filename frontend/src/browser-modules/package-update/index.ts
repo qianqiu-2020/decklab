@@ -203,7 +203,7 @@ function create(refreshAccess: () => void, openTaskDetails?: (id: string) => voi
     blockingTaskId = undefined;
     installStatus = prepare ? preparingStatus : lastPrepared?.version === version ? verifyingStatus : '正在下载并校验安装包…';
     draw();
-    const attempt: Install = {version, prepare, restart:offer.pkg?.windows ? 'windows' : 'linux',
+    const attempt: Install = {version, prepare, restart:offer.pkg?.platform || 'linux',
       earlierFailure:lastFailure, earlierPrepared:lastPrepared};
     try {
       // The local installer accepts an exact payload with no board client ID.

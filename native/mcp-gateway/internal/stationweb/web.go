@@ -194,9 +194,13 @@ func (s *Server) applyPlatformAccess(ctx context.Context, payload object, platfo
 		features, _ := doc["features"].(object)
 		available := err == nil && status == http.StatusOK
 		payload["flashing_enabled"] = available && features["flashing"] == true
+		payload["adb_enabled"] = available && features["adb"] == true
+		for _, key := range []string{"desktop_preview_enabled", "desktop_quick_connect_enabled"} {
+			payload[key] = available && payload[key] == true && features["desktop"] == true
+		}
 		payload["usb_topology_enabled"] = available && payload["usb_topology_enabled"] == true && features["usb_topology"] == true
 	}
-	if demo || platform == "darwin" {
+	if demo {
 		payload["desktop_preview_enabled"], payload["desktop_quick_connect_enabled"] = false, false
 	}
 }

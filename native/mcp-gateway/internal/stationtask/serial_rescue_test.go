@@ -10,6 +10,22 @@ import (
 	"testing"
 )
 
+func TestSerialRescueMacCallout(t *testing.T) {
+	binding := serialRescueAttachment{
+		uartIdentifyAttachment: uartIdentifyAttachment{Path: "cu.usbserial-A", Device: "/dev/cu.usbserial-A"},
+		USBPort:                "3-4.2", TTYIdentity: "1:2:bc:0", USBIdentity: "3:4:12",
+	}
+	if !binding.valid() {
+		t.Fatal("valid USB serial callout was rejected")
+	}
+	for _, invalid := range []string{"/dev/tty.usbserial-A", "/dev/cu.debug-console", "/dev/cu.Bluetooth-Incoming-Port", "/dev/cu.foo/bar", "/dev/cu.wlan-debug"} {
+		binding.Device = invalid
+		if binding.valid() {
+			t.Errorf("accepted %q as a USB serial callout", invalid)
+		}
+	}
+}
+
 func TestSerialRescuePersistedScopeAndRecovery(t *testing.T) {
 	for _, test := range []struct {
 		name, status, wantState, wantOutcome  string

@@ -20,9 +20,14 @@ type boardPause struct {
 }
 type serialHandoff struct {
 	directory string
+	verify    func() bool
 	released  chan struct{}
 	resume    chan bool
 	done      chan error
+}
+
+func (r *serialHandoff) attached(p stationuart.Port) bool {
+	return (r.verify == nil || r.verify()) && stationuart.Attached(r.directory, p)
 }
 
 func (p *boardPause) interrupt() {
@@ -59,9 +64,9 @@ func (a *attachment) readManaged(buf []byte) (int, bool, error) {
 			p.mu.Unlock()
 			permit := <-req.resume
 			var err error
-			if permit && !a.stopping.Load() && stationuart.Attached(req.directory, a.port) {
+			if permit && !a.stopping.Load() && req.attached(a.port) {
 				a.device, err = stationuart.OpenLine(a.port, a.settings.request())
-				if err == nil && !stationuart.Attached(req.directory, a.port) {
+				if err == nil && !req.attached(a.port) {
 					a.device.Close()
 					a.device = nil
 				}
@@ -101,8 +106,14 @@ func (a *attachment) readManaged(buf []byte) (int, bool, error) {
 
 // The caller holds a.write until the matching reader acknowledges resume.
 func (a *attachment) pauseForHelper(ctx context.Context, directory string) (func(bool) error, error) {
+	return a.pauseChecked(ctx, directory, nil)
+}
+
+// On a platform which recycles device numbers, verify the USB registration
+// on the reader itself, before and after open, including cancellation.
+func (a *attachment) pauseChecked(ctx context.Context, directory string, verify func() bool) (func(bool) error, error) {
 	p := &a.pause
-	req := &serialHandoff{directory, make(chan struct{}), make(chan bool, 1), make(chan error, 1)}
+	req := &serialHandoff{directory, verify, make(chan struct{}), make(chan bool, 1), make(chan error, 1)}
 	p.mu.Lock()
 	if p.request != nil || a.stopping.Load() {
 		p.mu.Unlock()

@@ -4,6 +4,7 @@ import type {Session, View} from './model';
 interface AdbFailure extends Error {taskId?: string; task?: Task; submissionUnknown?: boolean}
 interface AdbResult {ok?: boolean; sid?: string; ip?: string; error?: string; share_creator?: string; collaborator?: Session['collaborator']}
 interface AdbOptions {
+  supported?(): boolean;
   current(): View | null;
   currentConnection(view: View, connectionId: string): boolean;
   canRecover(): boolean;
@@ -21,7 +22,8 @@ export function createAdbConnection(options: AdbOptions) {
   const pending = new Set<string>();
   function canConnect(view: View) {
     const connection = view.connectionId;
-    return !!(view.serial && connection && options.currentConnection(view, connection) && !pending.has(connection));
+    return options.supported?.() !== false && !!(view.serial && connection &&
+      options.currentConnection(view, connection) && !pending.has(connection));
   }
   function mayRecover(view: View, task: Task) {
     return options.canRecover() && options.recoverable(task, view);

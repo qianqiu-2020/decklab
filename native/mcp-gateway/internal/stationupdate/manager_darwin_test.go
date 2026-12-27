@@ -1,0 +1,394 @@
+//go:build arm64
+
+package stationupdate
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationowner"
+)
+
+// Exercise the real install paths, Unix locks, application journal, plist
+// parser, Mac filesystem swaps and service callback with an isolated HOME.
+// Only simulated endpoints are created. No test calls launchctl.
+type macHarness struct {
+	*macStation
+	t                        *testing.T
+	cancel                   context.CancelFunc
+	done                     chan struct{}
+	runErr                   error
+	starts, stops            int
+	failBoot, refuseBoot     bool
+	noDomain                 bool
+	agentBusy, collectorBusy atomic.Bool
+	leases                   atomic.Int64
+}
+
+func newMacHarness(t *testing.T) *macHarness {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("user LaunchAgent only")
+	}
+	for _, pair := range os.Environ() {
+		k, v, _ := strings.Cut(pair, "=")
+		if strings.HasPrefix(k, "DECKLAB_") || strings.HasPrefix(k, "SERIALD_") {
+			t.Setenv(k, v)
+			if err := os.Unsetenv(k); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	home, err := os.MkdirTemp("", "h & ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	t.Setenv("HOME", home)
+	base := filepath.Join(home, "Library", "Application Support", "DeckLab")
+	h := &macHarness{macStation: macPaths(home, base), t: t}
+	h.launch = h.launchFake
+	h.verify = func(ctx context.Context, b macBundle) error {
+		verified, err := macDirectory(b.dir, "")
+		if err != nil || verified != b {
+			return errArchive
+		}
+		return nil
+	}
+	t.Cleanup(func() {
+		if h.cancel != nil {
+			h.cancel()
+			<-h.done
+		}
+	})
+	return h
+}
+
+func (h *macHarness) launchFake(ctx context.Context, args ...string) error {
+	switch strings.Join(args, " ") {
+	case "print " + h.domain:
+		if h.noDomain {
+			return os.ErrNotExist
+		}
+		return nil
+	case "print " + h.domain + "/" + macLabel:
+		if h.cancel == nil {
+			return os.ErrNotExist
+		}
+		return nil
+	case "bootout " + h.domain + " " + h.plist:
+		if h.cancel == nil {
+			return os.ErrNotExist
+		}
+		h.cancel()
+		<-h.done
+		h.cancel = nil
+		h.stops++
+		return h.runErr
+	case "bootstrap " + h.domain + " " + h.plist:
+		if h.refuseBoot {
+			return os.ErrPermission
+		}
+		if h.cancel != nil {
+			return os.ErrExist
+		}
+		if data, err := exec.CommandContext(ctx, "/usr/bin/plutil", "-lint", h.plist).CombinedOutput(); err != nil {
+			h.t.Errorf("invalid plist: %s", data)
+			return err
+		}
+		h.starts++
+		start, cancel := context.WithCancel(h.t.Context())
+		h.cancel = cancel
+		h.done = make(chan struct{})
+		go func() { defer close(h.done); h.runErr = h.run(start, h.serve) }()
+		return nil
+	}
+	h.t.Errorf("unexpected control call %q", args)
+	return os.ErrInvalid
+}
+
+const macFakeURL = "http://127.0.0.1:8898/"
+
+func (h *macHarness) serve(ctx context.Context, ready func(string)) error {
+	if h.failBoot {
+		return errors.New("test startup failure")
+	}
+	for _, acquire := range []func(string) (*stationowner.Lock, error){stationowner.Acquire, stationowner.AcquireWeb} {
+		lock, err := acquire(h.base)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+	}
+	for _, name := range []string{"agent.sock", "decklab.sock"} {
+		ln, err := net.Listen("unix", filepath.Join(h.base, name))
+		if err != nil {
+			return err
+		}
+		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case name == "agent.sock" && r.URL.Path == "/healthz":
+				fmt.Fprintf(w, `{"ok":true,"pid":%d,"idle":%t,"role":"agent"}`, os.Getpid(), !h.agentBusy.Load())
+			case name == "decklab.sock" && r.URL.Path == "/api/local-update-lease":
+				h.leases.Add(1)
+				if !New(h.root, h.base, "").AgentBlocked() {
+					h.t.Error("agent admission left open")
+				}
+				if h.collectorBusy.Load() {
+					w.WriteHeader(http.StatusLocked)
+					io.WriteString(w, `{"ok":false}`)
+				} else {
+					io.WriteString(w, `{"ok":true}`)
+				}
+			default:
+				http.NotFound(w, r)
+			}
+		})}
+		go server.Serve(ln)
+		defer server.Close()
+	}
+	ready(macFakeURL)
+	<-ctx.Done()
+	return nil
+}
+
+func (h *macHarness) call(from, input string, args ...string) (string, error) {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(h.t.Context(), 6*time.Second)
+	defer cancel()
+	addr, _, err := h.command(ctx, from, args, strings.NewReader(input), io.Discard)
+	return addr, err
+}
+
+func (h *macHarness) commandOK(working bool, from string, args ...string) {
+	h.t.Helper()
+	addr, err := h.call(from, "y\n", args...)
+	if err != nil || working && addr != macFakeURL || !working && addr != "" {
+		if h.cancel != nil {
+			select {
+			case <-h.done:
+				h.t.Log("service result", h.runErr)
+			default:
+			}
+		}
+		h.t.Fatal(args, addr, err)
+	}
+}
+
+func (h *macHarness) statusRow() object {
+	h.t.Helper()
+	var b bytes.Buffer
+	if err := h.status(&b); err != nil {
+		h.t.Fatal(err)
+	}
+	return decode(b.Bytes())
+}
+
+func (h *macHarness) expect(version string, running bool) object {
+	h.t.Helper()
+	data := h.statusRow()
+	if get(data, "version") != version || data["installed"] != (version != "") || data["running"] != running || version != "" && data["login_item"] != true {
+		h.t.Fatal("service state", data, version, running)
+	}
+	return data
+}
+
+func (h *macHarness) writeZip(src string) []string {
+	h.t.Helper()
+	data := macZip(h.t, src)
+	dst := h.t.TempDir()
+	macFile(h.t, dst, "new build.zip", data, 0600)
+	return []string{"update", "--archive", filepath.Join(dst, "new build.zip"), "--sha256", digest(data)}
+}
+
+func TestMacLifecycle(t *testing.T) {
+	h := newMacHarness(t)
+	first := macFixture(t, "1.0.0", nil)
+	second := macFixture(t, "1.0.1", nil)
+	h.expect("", false)
+	if _, err := h.call(first, "n\n", "install", "--open", "--confirm"); err != nil {
+		t.Fatal(err)
+	}
+	h.expect("", false)
+	h.noDomain = true
+	if _, err := h.call(first, "", "install"); !errors.Is(err, errMacSession) {
+		t.Fatal(err)
+	}
+	h.noDomain = false
+	macFile(t, h.base, "saved.txt", []byte("persist"), 0600)
+	for _, acquire := range []func(string) (*stationowner.Lock, error){stationowner.Acquire, stationowner.AcquireWeb} {
+		owner, err := acquire(h.base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = h.call(first, "", "install")
+		owner.Close()
+		if !errors.Is(err, errMacRunning) {
+			t.Fatal("must not take over foreground station", err)
+		}
+		h.expect("", false)
+	}
+	h.commandOK(true, first, "install", "--open", "--confirm")
+	old := get(h.expect("1.0.0", true), "manifest_sha256")
+	h.commandOK(true, first, "install")
+	h.commandOK(true, h.root, "service", "start")
+	if h.starts != 1 || h.stops != 0 {
+		t.Fatal("duplicate start")
+	}
+	h.commandOK(false, h.root, "update")
+	lock, err := h.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.call(h.root, "", "service", "stop")
+	lock.Close()
+	if !errors.Is(err, errBusy) {
+		t.Fatal("concurrent stop", err)
+	}
+	upgrade := h.writeZip(second)
+	h.agentBusy.Store(true)
+	if _, err := h.call(h.root, "", upgrade...); err == nil {
+		t.Fatal("active agent")
+	}
+	h.agentBusy.Store(false)
+	h.collectorBusy.Store(true)
+	if _, err := h.call(h.root, "", "service", "stop"); err == nil {
+		t.Fatal("active collector")
+	}
+	h.collectorBusy.Store(false)
+	if h.stops != 0 || h.leases.Load() != 2 || New(h.root, h.base, "").AgentBlocked() {
+		t.Fatal("admission or stop", h.stops, h.leases.Load())
+	}
+	h.expect("1.0.0", true)
+	h.commandOK(true, h.root, upgrade...)
+	r := h.expect("1.0.1", true)
+	if r["previous_manifest_sha256"] != old || child(r, "update_install_status")["state"] != "installed" {
+		t.Fatal(r)
+	}
+	h.commandOK(true, h.root, upgrade...)
+	if h.starts != 2 || h.stops != 1 {
+		t.Fatal("repeated update")
+	}
+	if _, err := h.call(h.root, "n\n", "rollback", "--confirm"); err != nil {
+		t.Fatal(err)
+	}
+	h.expect("1.0.1", true)
+	h.commandOK(true, h.root, "rollback", "--to", old)
+	h.expect("1.0.0", true)
+	if _, err := h.call(h.root, "", "rollback", "--to", old); err == nil {
+		t.Fatal("replayed rollback")
+	}
+	h.commandOK(false, h.root, "service", "stop")
+	h.commandOK(false, h.root, "service", "stop")
+	h.expect("1.0.0", false)
+	owner, err := stationowner.Acquire(h.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.call(h.root, "", "service", "start")
+	owner.Close()
+	if !errors.Is(err, errMacRunning) || h.cancel != nil {
+		t.Fatal("must not launch alongside a portable station", err)
+	}
+	h.commandOK(true, h.root, "service", "start")
+	if _, err := h.call(h.root, "", "uninstall", "--confirm"); err != nil {
+		t.Fatal(err)
+	}
+	h.expect("1.0.0", true)
+	macFile(t, h.root, "unexpected", []byte("user file"), 0600)
+	if _, err := h.call(h.root, "", "uninstall", "--yes"); err == nil {
+		t.Fatal("unexpected file")
+	}
+	if err := os.Remove(filepath.Join(h.root, "unexpected")); err != nil {
+		t.Fatal(err)
+	}
+	h.expect("1.0.0", true)
+	h.commandOK(false, h.root, "uninstall", "--confirm")
+	h.expect("", false)
+	if line(filepath.Join(h.base, "saved.txt")) != "persist" {
+		t.Fatal("lost data")
+	}
+	for _, dir := range []string{h.apps, filepath.Dir(h.plist)} {
+		if entries, err := os.ReadDir(dir); err != nil || len(entries) > 0 {
+			t.Fatal("residual files", entries, err)
+		}
+	}
+	for _, root := range []string{first, second} {
+		if _, err := macDirectory(root, ""); err != nil {
+			t.Fatal("modified portable bundle", err)
+		}
+	}
+}
+
+func TestMacFailureRecovery(t *testing.T) {
+	h := newMacHarness(t)
+	first := macFixture(t, "1.0.0", nil)
+	second := macFixture(t, "1.0.1", nil)
+	h.commandOK(true, first, "install")
+	old := h.expect("1.0.0", true)
+	wrong := macFixture(t, "1.0.1", func(path string) { macFile(t, path, "release-edition.txt", []byte("community"), 0600) })
+	if _, err := h.call(wrong, "", "install"); !errors.Is(err, errVersion) {
+		t.Fatal("changed edition", err)
+	}
+	h.refuseBoot = true
+	if _, err := h.call(second, "", "install"); !errors.Is(err, errMacSession) || !errors.Is(err, errMacRollback) {
+		t.Fatal("failed registration left a pending replacement", err)
+	}
+	if status := h.expect("1.0.0", false); status["pending_version"] != nil || child(status, "update_install_failure")["version"] != "1.0.1" {
+		t.Fatal(status)
+	}
+	h.refuseBoot = false
+	h.commandOK(true, h.root, "service", "start")
+	h.failBoot = true
+	if _, err := h.call(second, "", "install"); !errors.Is(err, errMacRollback) {
+		t.Fatal("rollback", err)
+	}
+	<-h.done
+	h.cancel = nil
+	h.failBoot = false
+	h.commandOK(true, h.root, "service", "start")
+	status := h.expect("1.0.0", true)
+	if status["manifest_sha256"] != old["manifest_sha256"] || child(status, "update_install_failure")["version"] != "1.0.1" {
+		t.Fatal(status)
+	}
+	h.commandOK(false, h.root, "service", "stop")
+	for _, afterSwap := range []bool{false, true} {
+		state, err := h.load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = h.stage(t.Context(), second, "", func(b macBundle) (bool, error) {
+			state.Pending = b.ref()
+			state.Starting = afterSwap
+			if afterSwap {
+				state.Pending = macCopy{}
+				return h.swap(state, b)
+			}
+			return true, h.save(state)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		err = h.run(t.Context(), func(context.Context, func(string)) error {
+			t.Fatal("did not reject interrupted install")
+			return nil
+		})
+		if !errors.Is(err, errMacRollback) {
+			t.Fatal(err)
+		}
+		h.expect("1.0.0", false)
+	}
+	h.commandOK(true, h.root, "service", "start")
+	h.commandOK(false, h.root, "uninstall", "--yes")
+}

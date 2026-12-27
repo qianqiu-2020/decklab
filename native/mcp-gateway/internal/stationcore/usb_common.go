@@ -45,15 +45,24 @@ func usbFlashPath(selector object) string {
 }
 
 func (s *Station) usbFlashPresence(ctx context.Context) map[string]usbPresence {
+	return s.flashPresence(ctx, nil)
+}
+
+func (s *Station) flashPresence(ctx context.Context, snap *usbSnapshot) map[string]usbPresence {
+	if s.registry == nil {
+		return nil
+	}
 	reply, e := s.registry.Flash(ctx, stationtask.FlashQuery{Action: "presence"})
 	if e != nil || reply.Targets == nil {
 		return nil
 	}
 	var device func(string) (stationusb.Instance, float64)
-	if runtime.GOOS == "linux" {
+	if snap != nil {
+		device = snap.inspect
+	} else if runtime.GOOS == "linux" {
 		device = stationusb.Device
 	}
-	result := usbObservations(*reply.Targets, epoch(), device)
+	result := snap.observations(*reply.Targets, epoch(), device)
 	for serial, p := range result {
 		if !p.Verified || p.Connection == "" {
 			continue
@@ -73,6 +82,10 @@ func (s *Station) usbFlashPresence(ctx context.Context) map[string]usbPresence {
 }
 
 func usbObservations(rows []flashRow, now float64, device func(string) (stationusb.Instance, float64)) map[string]usbPresence {
+	return (*usbSnapshot)(nil).observations(rows, now, device)
+}
+
+func (snap *usbSnapshot) observations(rows []flashRow, now float64, device func(string) (stationusb.Instance, float64)) map[string]usbPresence {
 	out := map[string]usbPresence{}
 	for _, row := range rows {
 		doc, e := usbDoc(row)
@@ -91,11 +104,14 @@ func usbObservations(rows []flashRow, now float64, device func(string) (stationu
 		path := usbFlashPath(selector)
 		connected := row.Present && row.Seen <= now && now-row.Seen <= 15
 		p := usbPresence{Path: path, Mode: cmp.Or(text(doc, "mode"), text(doc, "scan_mode"), "unknown"), Seen: row.Seen, Selector: selector, Connected: connected, Verified: connected}
-		if connected && device != nil && path != "" {
+		if snap != nil && (!snap.matchSession(path, text(selector, "usb_instance")) || device == nil) {
+			p.Verified = false
+		}
+		if p.Verified && device != nil && path != "" {
 			generation, speed := device(path)
 			p.Verified = generation.Known()
 			for k, v := range map[string]uint64{"usb_address": generation.Address, "vendor_id": generation.Vendor, "product_id": generation.Product} {
-				if _, ok := selector[k]; ok && usbNumber(selector, k) != int(v) {
+				if _, ok := selector[k]; (ok || snap != nil) && usbNumber(selector, k) != int(v) {
 					p.Verified = false
 				}
 			}

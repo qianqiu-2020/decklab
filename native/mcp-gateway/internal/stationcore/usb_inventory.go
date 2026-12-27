@@ -58,15 +58,21 @@ func serialUSBPath(dev, byPath string) string {
 }
 
 func (s *Station) usbWiringSnapshot(v view, d object, p usbPresence) object {
+	return s.usbWiringWithSnapshot(v, d, p, nil)
+}
+func (s *Station) usbWiringWithSnapshot(v view, d object, p usbPresence, snap *usbSnapshot) object {
 	rows := object{}
 	sn := v.serial()
 	if dev := text(d, "dev"); dev != "" && v.live() {
 		path := serialUSBPath(dev, text(d, "by_path"))
+		if snap != nil {
+			path = snap.serialPath(v.a)
+		}
 		row := object{"state": "identified", "current": true, "device": dev, "attachment": d["by_path"], "path": path}
 		if sn == "" {
 			row["state"] = "unidentified"
 		}
-		if _, speed := stationusb.Device(path); speed > 0 {
+		if _, speed := snap.inspect(path); speed > 0 {
 			row["speed_mbps"] = speed
 		}
 		rows["serial"] = row
@@ -77,9 +83,9 @@ func (s *Station) usbWiringSnapshot(v view, d object, p usbPresence) object {
 	var adb object
 	if v.live() {
 		a := v.a.verifiedADB.Load()
-		if a != nil && a.Serial == sn && a.Generation.Known() && stationusb.ValidPath(a.Port) && s.config.ADB != nil && s.config.ADB.Generation != nil && s.config.ADB.Verify(*a) {
+		if a != nil && a.Serial == sn && stationusb.ValidPath(a.Port) && snap.matchADB(s.config.ADB, *a) {
 			adb = object{"state": "verified", "path": a.Port, "current": true}
-			if id, speed := stationusb.Device(a.Port); id == a.Generation && speed > 0 {
+			if id, speed := snap.inspect(a.Port); id == a.Generation && speed > 0 {
 				adb["speed_mbps"] = speed
 			}
 		}
@@ -119,9 +125,12 @@ func (s *Station) usbWiringSnapshot(v view, d object, p usbPresence) object {
 }
 
 func (s *Station) applyUSB(v view, d object, p usbPresence) {
+	s.applyUSBSnapshot(v, d, p, nil)
+}
+func (s *Station) applyUSBSnapshot(v view, d object, p usbPresence, snap *usbSnapshot) {
 	d["flash_mode_current"] = ""
 	delete(d, "serial_evidence")
-	w := s.usbWiringSnapshot(v, d, p)
+	w := s.usbWiringWithSnapshot(v, d, p, snap)
 	d["usb_wiring"] = w
 	adb, flash := child(w, "adb"), child(w, "flash")
 	d["flash_connected"], d["flash_mode"], d["flash_last_seen"] = p.Connected, p.Mode, p.Seen
@@ -158,7 +167,7 @@ func (s *Station) discoverADB(ctx context.Context, rows []view, devices map[stri
 	return s.discoverADBWith(ctx, rows, devices, nil)
 }
 func (s *Station) discoverADBWith(ctx context.Context, rows []view, devices map[string]stationusb.Instance, batch *usageBatch) map[string]string {
-	if len(devices) == 0 || s.config.ADB == nil || s.degrading() {
+	if len(devices) == 0 || !s.config.ADB.Ready() || s.degrading() {
 		return nil
 	}
 	current, initial := map[string]string{}, map[string]*stationadb.Device{}
@@ -218,7 +227,11 @@ func (s *Station) discoverADBWith(ctx context.Context, rows []view, devices map[
 				return false
 			}
 			defer s.mu.RUnlock()
-			return v.live() && s.ports[v.a.port.Key] == v.a && v.a.board == v.b && v.a.verifiedADB.Load() == &d && s.config.ADB.Verify(d)
+			// On macOS Verify takes a fresh IORegistry snapshot. It was
+			// already taken before publishing this exact pointer. Never launch
+			// a process while holding the journal and station locks. Only a
+			// historical search hint is recorded here.
+			return v.live() && s.ports[v.a.port.Key] == v.a && v.a.board == v.b && v.a.verifiedADB.Load() == &d && (runtime.GOOS == "darwin" || s.config.ADB.Verify(d))
 		}
 		if _, e := s.registry.Bind(ctx, stationtask.IdentityRequest{Action: "record-adb-path", Serial: sn, Path: d.Port}, valid); e == nil {
 			v.b.adbRecent.Store(&d.Port)

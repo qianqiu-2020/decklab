@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -101,7 +102,11 @@ func serveCollector(parent context.Context, args []string, restart, ready func()
 	if *socket == "" {
 		*socket = filepath.Join(o.Base, "decklab.sock")
 	}
-	o.Checkpoint = collectorCheckpoint(os.Getenv("RUNTIME_DIRECTORY"))
+	dir := os.Getenv("RUNTIME_DIRECTORY")
+	if runtime.GOOS == "darwin" {
+		dir = o.Base
+	}
+	o.Checkpoint = collectorCheckpoint(dir)
 	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	o.Settings.Restart = func() {

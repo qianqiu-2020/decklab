@@ -20,11 +20,12 @@ func startGroup(cmd *exec.Cmd) (func() bool, error) {
 		if errors.Is(e, syscall.ESRCH) {
 			return true
 		}
-		if e != nil {
+		// On Darwin an exiting group can briefly return EPERM before
+		// Wait reaps the last member. Never treat EPERM as proof of exit
+		// or send another signal. Only ESRCH releases the USB reservation.
+		if e != nil && !errors.Is(e, syscall.EPERM) {
 			return false
 		}
-		// Wait runs concurrently, so zombies in the root group have a
-		// chance to disappear before releasing the USB reservation.
 		for range 100 {
 			if errors.Is(syscall.Kill(pg, 0), syscall.ESRCH) {
 				return true

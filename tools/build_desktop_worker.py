@@ -12,6 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from tools.build_native_gateway import macho_header
 from tools.install_components import executor_metadata, tree_inventory
 from tools.package_desktop_runtime import MANIFEST, RESOURCE_PATH, WRAPPERS, publish, validate
 
@@ -25,6 +26,7 @@ NOTICES = {
 }
 FIELDS = {'schema', 'role', 'platform', 'architecture', 'executable', 'go_version', 'source_files', 'files'}
 EXECUTABLE = 'decklab-mcp-worker'
+MACOS_MINIMUM = '13.0'
 
 
 def sources():
@@ -73,8 +75,15 @@ def verify(directory, target):
                                     for name in files):
         raise ValueError('unexpected desktop worker payload')
     worker = directory / exe
-    executor_metadata(worker, target)
-    if system == 'linux' and not worker.stat().st_mode & 0o111:
+    if system == 'darwin':
+        with worker.open('rb') as stream:
+            if not macho_header(stream.read(64), target, 2) or worker.stat().st_size > 64 * 1024 ** 2:  # MH_EXECUTE
+                raise ValueError('desktop executable architecture or type mismatch')
+        if any(name != sdk['wrapper'] and not name.startswith('third-party/') for name in sdk['files']):
+            raise ValueError('macOS requires a self-contained desktop SDK')
+    else:
+        executor_metadata(worker, target)
+    if system != 'windows' and not worker.stat().st_mode & 0o111:
         raise ValueError('desktop worker is not executable')
     info = json.loads(go('version', '-m', '-json', str(worker.resolve())))
     settings = {v['Key']: v['Value'] for v in info['Settings']}
@@ -89,6 +98,8 @@ def verify(directory, target):
 def build(output, target, sdk, cc=None):
     name = binary_name(target)
     system, arch = target.split('-')
+    if system == 'darwin' and (platform.system() != 'Darwin' or platform.machine() != 'arm64'):
+        raise ValueError('build the native macOS desktop worker on Apple silicon')
     if system == 'linux' and (platform.system() != 'Linux' or platform.machine() != 'x86_64'
                               or platform.libc_ver() != ('glibc', '2.35')):
         raise ValueError('build the native Linux desktop worker on the Ubuntu 22.04 baseline')
@@ -96,6 +107,11 @@ def build(output, target, sdk, cc=None):
         raise ValueError('desktop worker destination already exists')
     output.parent.mkdir(parents=True, exist_ok=True)
     env = {'GOOS': system, 'GOARCH': arch, 'CGO_ENABLED': '1'}
+    if system == 'darwin':
+        # The environment variable alone does not invalidate cached cgo
+        # objects compiled against the build machine's deployment target.
+        flags = '-O2 -g -mmacosx-version-min=' + MACOS_MINIMUM
+        env.update(MACOSX_DEPLOYMENT_TARGET=MACOS_MINIMUM, CGO_CFLAGS=flags, CGO_LDFLAGS=flags)
     if cc:
         env['CC'] = cc
     with tempfile.TemporaryDirectory(prefix='.desktop-', dir=output.parent) as temp:

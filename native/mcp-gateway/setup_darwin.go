@@ -15,14 +15,49 @@ import (
 	"syscall"
 
 	"decklab/mcp-gateway/internal/stationpath"
+	"decklab/mcp-gateway/internal/stationupdate"
 )
 
-// A user station has no systemd-owned tmpfs for collector observations.
-func collectorCheckpoint(string) string { return "" }
+// Keep crash observations with this user's station, never in a shared
+// temporary directory or in a location from an inherited service environment.
+func collectorCheckpoint(base string) string {
+	if !filepath.IsAbs(base) || os.MkdirAll(base, 0700) != nil {
+		return ""
+	}
+	fi, err := os.Lstat(base)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0022 != 0 || fi.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return ""
+	}
+	return filepath.Join(base, "collector-observed.json")
+}
 
 func init() {
 	platformCommand = func(args []string, out io.Writer) (bool, error) {
-		if len(args) == 0 || args[0] != "start" {
+		if len(args) == 0 {
+			return false, nil
+		}
+		switch args[0] {
+		case "start", "install", "uninstall", "service", "update", "rollback":
+			exe, err := os.Executable()
+			if err != nil {
+				return true, err
+			}
+			base, err := stationpath.UserData()
+			if err != nil {
+				return true, err
+			}
+			syscall.Umask(0077)
+			root := filepath.Dir(exe)
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+			defer stop()
+			handled, err := stationupdate.MacCommand(ctx, root, base, args, out, func(work context.Context, ready func(string)) error {
+				return serveMacStation(work, root, base, nil, ready)
+			})
+			if handled {
+				return true, err
+			}
+		}
+		if args[0] != "start" {
 			return false, nil
 		}
 		return true, startMac(args[1:], out)

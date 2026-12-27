@@ -11,5 +11,8 @@
       "bottle": "arm64_sonoma",
       "bottle_sha256": "74fa9ed0291e2d3e7827a06ea836a57c96d8861a7079544d47be231f08eb4c02"
     }
+  },
+  "internal_executors": {
+    "darwin-arm64": "b1d01578a86bb2f4bfa463ae7a7b5a7dd543545f9b024a9a43113ae3748c93a2"
   }
 }

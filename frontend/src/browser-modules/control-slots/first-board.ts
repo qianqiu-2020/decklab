@@ -82,7 +82,9 @@ function AdapterWarnings({rows}:{rows:SerialWarning[]}) {
     rows.map(row => h('div', {className:'first-port-id'},
       h('span', {'data-i18n-ignore':''}, row.chip + ' · USB ' + row.port),
       row.brltty_rule && h('span', null, '匹配了 brltty 盲文设备规则'))),
-    h('p', null, '已检测到转接器，但串口驱动未绑定。关闭向导后，在设备列表展开「USB 串口未就绪」查看详情。'));
+    h('p', null, rows.some(row => row.platform === 'darwin')
+      ? '已发现串口转换器，macOS 尚未列出串口。请核对芯片型号和驱动。'
+      : '已检测到转接器，但串口驱动未绑定。关闭向导后，在设备列表展开「USB 串口未就绪」查看详情。'));
 }
 
 function Help({connected}:{connected:boolean}) {

@@ -71,7 +71,7 @@ type Options struct {
 	OpenSSH                    func(context.Context, stationadb.SSHOptions, string) (stationadb.Channel, error)
 	Version                    string
 	Base, Directory, Handoff   string
-	Checkpoint                 string // optional Linux service tmpfs file
+	Checkpoint                 string // optional private observation file
 	Ports                      map[string]Settings
 	Profiles                   *Profiles
 	Default                    Settings
@@ -113,6 +113,8 @@ type Station struct {
 	registry       *stationtask.LocalRegistry
 	logs           *os.Root
 	prior          handoff
+	callouts       calloutObserver
+	lastCheckpoint checkpointState
 	scanStarted    bool // guarded by scan
 	leaseHandoff   bool // checked only on the first scan, even if discovery fails
 	ctx            context.Context
@@ -201,6 +203,7 @@ type attachment struct {
 	watch                *autoProbe
 	probeEdited          atomic.Bool
 	port                 stationuart.Port
+	callout              string // immutable registration of the open macOS callout and its USB parent
 	id, temporary, label string
 	settings             Settings
 	board                *board
@@ -418,7 +421,7 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	if opts.ADB == nil {
 		opts.ADB = stationadb.Local()
 	}
-	s = &Station{config: opts, owner: lock, ports: map[string]*attachment{}, boards: map[string]*board{}}
+	s = &Station{config: opts, owner: lock, ports: map[string]*attachment{}, boards: map[string]*board{}, callouts: platformCallouts}
 	s.readerLost = make(chan watchedReader, 32)
 	s.filterSerialPorts(nil)
 	s.streams = make(chan struct{}, 128)
@@ -684,6 +687,20 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 			a.conflict.Store(readers[a.port])
 		}
 	}
+	// Snapshot all opening ports together. Idle scans and checkpoints never
+	// launch a hardware inventory process.
+	var instances map[string]string
+	if s.callouts != nil {
+		var opening []stationuart.Port
+		for _, v := range plan {
+			if v.Next == "create" || v.Next == "replace" {
+				opening = append(opening, byKey[v.Key])
+			}
+		}
+		if len(opening) != 0 {
+			instances = s.callouts(ctx, opening)
+		}
+	}
 	var first error
 	for _, v := range plan {
 		if v.Next != "create" && v.Next != "replace" {
@@ -699,7 +716,7 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 		if previous := s.failed[v.Key]; previous != nil && time.Now().Before(previous.retryAt) {
 			continue
 		}
-		if e := s.attach(ctx, p, readers[p]); e != nil && first == nil {
+		if e := s.attach(ctx, p, readers[p], instances[p.Device]); e != nil && first == nil {
 			first = e
 		}
 	}
@@ -717,7 +734,7 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 	return first
 }
 
-func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stationuart.Conflict) error {
+func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stationuart.Conflict, instance string) error {
 	// Never follow a conflicting reader or a failed first open with an
 	// automatic board assignment. Retain only the owner's display hint.
 	old := s.detached[p.Key]
@@ -739,6 +756,7 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 	}
 	hash := sha256.Sum256([]byte(p.Key))
 	a := &attachment{echo: &s.echo, port: p, id: randomID(), temporary: hex.EncodeToString(hash[:8]), label: *alias.Label, started: epoch()}
+	a.callout = instance
 	if a.portID, e = s.registry.OpenPort(ctx, p.Key, a.id); e != nil {
 		return e
 	}
@@ -843,8 +861,9 @@ func (s *Station) close(publish bool) error {
 			}
 		}
 		for _, a := range s.ports {
-			if runtime.GOOS != "windows" && publish && a.serial() != "" && !a.stopping.Load() && stationuart.Attached(s.config.Directory, a.port) {
-				records = append(records, priorConnection{Key: a.port.Key, Device: a.port.Device, Serial: a.serial(), Identity: a.port.Identity[:]})
+			if runtime.GOOS != "windows" && publish && a.serial() != "" && !a.stopping.Load() &&
+				(s.callouts == nil || s.checkpointEligible(a)) && stationuart.Attached(s.config.Directory, a.port) {
+				records = append(records, a.priorObservation())
 			}
 			a.halt()
 		}

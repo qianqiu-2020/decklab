@@ -15,6 +15,7 @@ import (
 type rescueHelper struct {
 	snapshot func(string, stationuart.Port) *stationtask.RescueAttachment
 	run      func(context.Context, *stationtask.RescueAttachment) object
+	reopen   bool
 }
 
 func rebindResult(state, note string, setup bool) object {
@@ -29,8 +30,8 @@ func (s *Station) reconnect(r request) (int, object, error) {
 	if !r.owner || r.actor != "web" {
 		return 403, nil, problem(403, "只有主访问身份可以重连串口")
 	}
-	if runtime.GOOS != "linux" {
-		d := rebindResult("not-issued", "当前系统不支持 Linux USB 自愈", false)
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		d := rebindResult("not-issued", "当前控制机不支持串口重连", false)
 		delete(d, "status")
 		return 200, d, nil
 	}
@@ -72,11 +73,11 @@ func (j *job) prepareRescue() error {
 	if helper.snapshot == nil {
 		helper = s.platformRescue()
 	}
-	if helper.snapshot == nil || helper.run == nil {
+	if helper.snapshot == nil || !helper.reopen && helper.run == nil {
 		return problem(409, "当前控制机不支持串口重连")
 	}
 	target := helper.snapshot(s.config.Directory, v.a.port)
-	if target == nil {
+	if target == nil || helper.reopen && target.USBIdentity != v.a.callout {
 		return problem(409, "原串口没有可重连的 USB 设备或连接已变化")
 	}
 	j.admission.SerialRescue = target
@@ -100,12 +101,15 @@ func (j *job) runRescue(h rescueHelper, target *stationtask.RescueAttachment) er
 	if busy {
 		return problem(423, "串口已被占用")
 	}
-	valid := func() bool {
-		if j.ctx.Err() != nil || s.degrading() || !s.current(v) || !stationuart.Attached(s.config.Directory, a.port) {
+	same := func() bool {
+		if !s.current(v) || !stationuart.Attached(s.config.Directory, a.port) {
 			return false
 		}
 		observed := h.snapshot(s.config.Directory, a.port)
 		return observed != nil && *observed == *target
+	}
+	valid := func() bool {
+		return j.ctx.Err() == nil && !s.degrading() && same()
 	}
 	refuse := func() error {
 		return j.change("complete", rebindResult("not-issued", "原串口或 USB 设备已变化，未执行重连", false), "")
@@ -114,6 +118,28 @@ func (j *job) runRescue(h rescueHelper, target *stationtask.RescueAttachment) er
 		return refuse()
 	}
 	defer a.begin(j.ctx, j.stop, j.kind, j.r.actor, 35*time.Second)()
+	if h.reopen {
+		// On macOS closing and reopening the reader is itself the requested
+		// operation. Persist intent before releasing the descriptor. If the
+		// client goes away after that, still restore this reader if safe.
+		if err := j.change("issue", nil, ""); err != nil {
+			return err
+		}
+		if !valid() || a.conflict.Load() != nil {
+			return refuse()
+		}
+		reopen := func() bool {
+			return same() && stationuart.ExternalReaders([]stationuart.Port{a.port})[a.port] == nil
+		}
+		finish, err := a.pauseChecked(j.ctx, s.config.Directory, reopen)
+		result := rebindResult("unknown", "未能确认原串口已重新打开，请检查设备连接和串口占用。", false)
+		if err == nil && finish(true) == nil {
+			result = rebindResult("rebound", "已在原设备上重新打开串口，正在等待板卡输出。", false)
+		}
+		note := text(result, "note")
+		a.rescueNote.Store(&note)
+		return j.change("complete", result, "")
+	}
 	finish, e := a.pauseForHelper(j.ctx, s.config.Directory)
 	if e != nil {
 		return e

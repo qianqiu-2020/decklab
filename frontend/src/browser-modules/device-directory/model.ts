@@ -91,7 +91,7 @@ export interface CaptureEvent {
   from?: number;
   to?: number;
 }
-export interface SerialWarning {chip: string; port: string; brltty_rule?: boolean}
+export interface SerialWarning {chip: string; port: string; brltty_rule?: boolean; platform?: string}
 export interface DeviceReply {
   server_time?: number;
   registry_degraded?: boolean;

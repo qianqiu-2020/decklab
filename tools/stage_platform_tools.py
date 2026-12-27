@@ -13,6 +13,10 @@ INPUTS = {
               ('adb', 'fastboot')),
     'win': ('89d108360a3bf2924d3bea837239edaccc22fd6ff5befd3787c4348a9fe4f09d',
             ('adb.exe', 'fastboot.exe', 'AdbWinApi.dll', 'AdbWinUsbApi.dll')),
+    # Both unmodified upstream executables include native arm64 slices. Their
+    # arm64 load commands reference only macOS system libraries and frameworks.
+    'darwin': ('df21339b9371fef9b19264404338dc686f59a88a1dce634b963da344909001d6',
+               ('adb', 'fastboot')),
 }
 
 

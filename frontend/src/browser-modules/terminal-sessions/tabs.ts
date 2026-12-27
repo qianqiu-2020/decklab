@@ -14,6 +14,7 @@ interface TabsProps {
   closing: boolean;
   closable: number;
   serialOnly: boolean;
+  adbSupported: boolean;
   adbEnabled: boolean;
   adbAvailable: boolean;
   sshBusy: boolean;
@@ -26,7 +27,7 @@ interface TabsProps {
   configureSsh(): void;
 }
 
-export function Tabs({tabs, closing, closable, serialOnly, adbEnabled, adbAvailable, sshBusy, ssh,
+export function Tabs({tabs, closing, closable, serialOnly, adbSupported, adbEnabled, adbAvailable, sshBusy, ssh,
     open, close, closeAll, connectAdb, connectSsh, configureSsh}: TabsProps) {
   return h(Fragment, null,
     tabs.map(tab => h(Fragment, {key:tab.id},
@@ -34,7 +35,7 @@ export function Tabs({tabs, closing, closable, serialOnly, adbEnabled, adbAvaila
         title:tab.hint, onClick:() => open(tab.id)}, tab.label),
       tab.closeHint && h('button', {type:'button', className:'x', title:tab.closeHint, disabled:closing,
         onClick:(event: MouseEvent) => { event.stopPropagation(); close(tab.id); }}, '×'))),
-    !serialOnly && h('button', {type:'button', disabled:!adbAvailable,
+    !serialOnly && adbSupported && h('button', {type:'button', disabled:!adbAvailable,
       title:adbEnabled ? '打开独立的 USB ADB 终端' : '请先连接并识别板卡',
       onClick:connectAdb}, tabs.some(tab => tab.kind === 'adb') ? '+ ADB 会话' : 'ADB'),
     h('span', {className:'sp'}, closable > 1 &&

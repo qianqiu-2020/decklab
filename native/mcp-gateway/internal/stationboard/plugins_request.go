@@ -7,8 +7,8 @@ import (
 
 // The collector owns the catalog and the lifetime of every installation.
 func (m *Market) Request(ctx context.Context, workers *sync.WaitGroup, base, version string, data object) (int, object) {
-	if !Supported() {
-		const reason = "板控插件在线安装仅支持 Linux 和 Windows 的 x86-64 工位。"
+	if !Supported() || !driversAvailable(version) {
+		const reason = "请使用 Apple 芯片的 macOS 完整包或 x86-64 的 Linux、Windows 工位安装板控插件。"
 		if data == nil {
 			return 200, object{"available": false, "plugins": []object{}, "unavailable_reason": reason}
 		}

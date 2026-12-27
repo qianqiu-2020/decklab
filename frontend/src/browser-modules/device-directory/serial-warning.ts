@@ -4,9 +4,12 @@ export function SerialWarningContent({rows}: {rows: SerialWarning[]}) {
   const {h, Fragment} = window.preact;
   const matched = rows.filter(row => row.brltty_rule);
   const ports = (items: SerialWarning[]) => items.map(row => row.chip + ' · USB ' + row.port).join(' / ');
-  return h(Fragment, null,
-    h('summary', null, h('strong', null, 'USB 串口未就绪'), ' ',
-      h('span', {id:'serial-warning-ports', 'data-i18n-ignore':''}, ports(rows))),
+  const summary = h('summary', null, h('strong', null, 'USB 串口未就绪'), ' ',
+    h('span', {id:'serial-warning-ports', 'data-i18n-ignore':''}, ports(rows)));
+  if (rows.some(row => row.platform === 'darwin')) {
+    return h(Fragment, null, summary, h('p', null, '已发现串口转换器，macOS 尚未列出串口。请核对芯片型号和驱动。'));
+  }
+  return h(Fragment, null, summary,
     h('p', null, '控制机已识别转接器，但串口驱动未绑定。可在控制机查看内核日志：'),
     h('code', {'data-i18n-ignore':''}, "journalctl -k -b | grep -Ei 'ttyUSB|brltty|ch341|ftdi_sio' | tail -40"),
     h('div', {id:'serial-warning-brltty', hidden:!matched.length},

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"decklab/mcp-gateway/internal/stationcore"
 	"decklab/mcp-gateway/internal/stationflash"
@@ -42,18 +43,19 @@ func configureCollector(o *stationcore.Options, socket *string, overrides map[st
 	bundled := o.FlashProgram
 	o.FlashProgram = flashPath("FLASH_EXECUTOR", o.FlashProgram)
 	o.Loaders = flashPath("FLASH_LOADERS", o.Loaders)
+	// An extracted Mac station can contain test plans without a flash executor.
+	if o.BundleRoot == "" && (runtime.GOOS == "darwin" || o.FlashProgram != "") {
+		// An extracted station must use its own assets even if another
+		// edition is installed on this machine.
+		executable, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		o.BundleRoot = filepath.Dir(executable)
+	}
 	if o.FlashProgram != "" {
 		if !filepath.IsAbs(o.FlashProgram) {
 			return errors.New("invalid flash executor path")
-		}
-		if o.BundleRoot == "" {
-			// An extracted station must use its own assets even if another
-			// edition is installed on this machine.
-			executable, err := os.Executable()
-			if err != nil {
-				return err
-			}
-			o.BundleRoot = filepath.Dir(executable)
 		}
 		if o.Loaders == "" {
 			root := os.Getenv("DECKLAB_STATIC")

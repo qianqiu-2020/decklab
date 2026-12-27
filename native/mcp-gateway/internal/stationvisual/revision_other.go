@@ -1,4 +1,4 @@
-//go:build decklab_registry_slice && !linux && !windows
+//go:build decklab_registry_slice && !linux && !windows && !darwin
 
 package stationvisual
 

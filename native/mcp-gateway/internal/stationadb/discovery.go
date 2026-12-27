@@ -138,17 +138,52 @@ type Search struct {
 	Stage    func(phase, port string) error
 }
 type Client struct {
-	Usage      UsageProbe
-	Prepare    func(context.Context, Device) (Channel, error)
-	Listing    func(context.Context) (string, error)
-	Identify   func(context.Context, string) (Device, error)
-	ExtraUSB   func(context.Context) ([]string, error)
-	Generation func(string) stationusb.Instance
-	Windows    bool
+	Usage           UsageProbe
+	Prepare         func(context.Context, Device) (Channel, error)
+	Listing         func(context.Context) (string, error)
+	Identify        func(context.Context, string) (Device, error)
+	ExtraUSB        func(context.Context) ([]string, error)
+	Generation      func(string) stationusb.Instance
+	Windows         bool
+	requireInstance bool
+	available       func() bool
 }
+
+// Ready is also checked after matching a submitted request against previous
+// receipts. A removed tool must never invalidate those receipts.
+func (c *Client) Ready() bool {
+	return c != nil && (c.available == nil || c.available())
+}
+
+// Bundled checks the complete pair alongside the workstation. In particular a
+// partially extracted macOS ZIP must not start an unrelated adb from PATH.
+func Bundled(root string) bool {
+	dir := filepath.Join(root, "platform-tools")
+	if st, err := os.Lstat(dir); !filepath.IsAbs(root) || err != nil || !st.IsDir() {
+		return false
+	}
+	for _, name := range []string{"adb", "fastboot"} {
+		if runtime.GOOS == "windows" {
+			name += ".exe"
+		}
+		st, err := os.Lstat(filepath.Join(dir, name))
+		if err != nil || !st.Mode().IsRegular() || st.Size() == 0 || runtime.GOOS != "windows" && st.Mode()&0111 == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func Available() bool { return Executable() != "" }
 
 func Executable() string {
 	exe, _ := os.Executable()
+	if runtime.GOOS == "darwin" {
+		if runtime.GOARCH != "arm64" || !Bundled(filepath.Dir(exe)) {
+			return ""
+		}
+		return filepath.Join(filepath.Dir(exe), "platform-tools", "adb")
+	}
 	file := "adb"
 	if runtime.GOOS == "windows" {
 		file += ".exe"
@@ -173,7 +208,12 @@ func (b *bounded) Write(p []byte) (int, error) {
 }
 
 func Local() *Client {
-	return clientFor(Executable())
+	path := Executable()
+	c := clientFor(path)
+	if runtime.GOOS == "darwin" {
+		c.available = func() bool { return path != "" && Executable() == path }
+	}
+	return c
 }
 func clientFor(path string) *Client {
 	run := func(ctx context.Context, args ...string) (string, error) {
@@ -191,7 +231,7 @@ func clientFor(path string) *Client {
 		}
 		return out.buffer.String(), nil
 	}
-	return &Client{
+	c := &Client{
 		Usage:   usageProbe(run),
 		Prepare: func(ctx context.Context, d Device) (Channel, error) { return prepareADB(ctx, d, path, localDial) },
 		Listing: func(ctx context.Context) (string, error) { return run(ctx, "devices", "-l") },
@@ -213,6 +253,8 @@ func clientFor(path string) *Client {
 		Generation: func(port string) stationusb.Instance { id, _ := stationusb.Device(port); return id },
 		Windows:    runtime.GOOS == "windows",
 	}
+	configurePlatform(c)
+	return c
 }
 
 func (s Search) stage(phase, port string) error {
@@ -264,6 +306,9 @@ func parseList(raw string) listing {
 }
 
 func (c *Client) Verify(d Device) bool {
+	if c.requireInstance && (!d.Generation.Known() || !stationusb.ValidPath(d.Port)) {
+		return false
+	}
 	return !stationusb.ValidPath(d.Port) || d.Generation == c.Generation(d.Port)
 }
 
@@ -343,7 +388,7 @@ func (c *Client) Find(parent context.Context, s Search) (Device, error) {
 		generation := stationusb.Instance{}
 		if stationusb.ValidPath(port) {
 			generation = c.Generation(port)
-			if s.Strict && !generation.Known() {
+			if (s.Strict || c.requireInstance) && !generation.Known() {
 				return ErrUnknown
 			}
 			instances[port] = generation

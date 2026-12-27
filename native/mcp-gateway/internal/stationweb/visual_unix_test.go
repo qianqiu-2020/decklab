@@ -1,4 +1,4 @@
-//go:build decklab_registry_slice
+//go:build decklab_registry_slice && (linux || darwin)
 
 package stationweb
 
@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"image"
 	"image/color"
@@ -87,7 +86,7 @@ func TestVisualNativeRust(t *testing.T) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, binary, "-test.run=^TestVisualNativeRust$", "-test.v")
 		cmd.Dir = home
-		cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "DECKLAB_TEST_VISUAL_RUNNER=" + path, "DECKLAB_TEST_RUST_CHILD=1", "GOMAXPROCS=2", "NO_PROXY=127.0.0.1"}
+		cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "DECKLAB_TEST_VISUAL_RUNNER=" + path, "DECKLAB_TEST_RUST_CHILD=1", "GOMAXPROCS=2", "NO_PROXY=127.0.0.1", "GODEBUG=x509usefallbackroots=1"}
 		if out, e := cmd.CombinedOutput(); e != nil {
 			t.Fatalf("isolated visual test: %v\n%s", e, out)
 		}
@@ -149,11 +148,7 @@ func TestVisualNativeRust(t *testing.T) {
 		reply(w, 200, object{"id": "test", "object": "chat.completion", "created": 1, "model": body["model"], "choices": []object{{"index": 0, "message": object{"role": "assistant", "content": "", "tool_calls": []object{tool}}, "finish_reason": "tool_calls"}}})
 	}))
 	defer endpoint.Close()
-	cert := filepath.Join(root, "local.crt")
-	if e = os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: endpoint.Certificate().Raw}), 0600); e != nil {
-		t.Fatal(e)
-	}
-	t.Setenv("SSL_CERT_FILE", cert)
+	trustTestProvider(endpoint)
 	t.Setenv("DECKLAB_DEVICE_AGENT_URL", endpoint.URL+"/v1")
 	t.Setenv("DECKLAB_DEVICE_AGENT_KEY", key)
 	board := object{"key": "demo", "serial": "BOARD", "connection_id": "current", "alive": true}

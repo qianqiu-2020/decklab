@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -348,6 +349,9 @@ func (s *Station) desktopRoute(r request) (int, object, error) {
 		data, e := s.desktopList(r, v, c, rev)
 		return 200, data, e
 	case "discover":
+		if s.missingMacDesktop() {
+			return 409, object{"code": "desktop-component-missing"}, problem(409, "此工位尚未安装桌面组件")
+		}
 		if !r.owner && (r.data["host"] != nil || r.data["provider"] != nil || r.data["port"] != nil) {
 			return 403, nil, problem(403, "只能检测该设备已识别的 IP 和固定端口")
 		}
@@ -428,6 +432,13 @@ func (s *Station) desktopRoute(r request) (int, object, error) {
 	return 404, nil, problem(404, "unknown desktop route")
 }
 
+// Only a complete Mac bundle can start a new desktop. Always leave
+// session lookup and closing available, even during a component change.
+func (s *Station) missingMacDesktop() bool {
+	return runtime.GOOS == "darwin" && s.config.DesktopWorker == "" &&
+		s.config.DesktopWorkerResolver == nil && stationdesktop.MacExecutable(s.config.BundleRoot) == ""
+}
+
 func (s *Station) desktopSetup(r request, v view, c object, rev string) (object, error) {
 	hosts := stationdesktop.Hosts(v.b.info)
 	m := object{"revision": rev, "connection": stationdesktop.Fields(c), "hosts": hosts, "os_family": "", "suggested_user": "", "protocols": []string{"vnc", "rdp"}, "quick_connect": v.live() && stationadb.Executable() != "" && stationdesktop.Eligible(c, hosts)}
@@ -476,6 +487,13 @@ func (s *Station) desktopList(r request, v view, c object, rev string) (object, 
 			}
 		}
 		d.mu.Unlock()
+	}
+	if s.missingMacDesktop() && len(data["sessions"].([]object)) == 0 {
+		data["reason"] = "此工位尚未安装桌面组件"
+		if setup, ok := data["setup"].(object); ok {
+			setup["quick_connect"], setup["auto_detect"], setup["usb_recovery"] = false, false, false
+		}
+		return data, nil
 	}
 	if c == nil && r.actor != "web" {
 		// Capability only. Do not start ADB or infer an endpoint from a cached IP.
@@ -831,6 +849,10 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	}
 	if e := check(); e != nil {
 		return nil, e
+	}
+	if s.missingMacDesktop() {
+		failedOpen = object{"code": "desktop-component-missing"}
+		return failedOpen, problem(409, "此工位尚未安装桌面组件")
 	}
 	savedEntry := saved != nil && saved["provider"] == "rdp" && !usb
 	if quick {

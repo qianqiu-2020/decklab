@@ -71,11 +71,16 @@ func TestNativeFailureReason(t *testing.T) {
 }
 
 func TestRDPCallbacksAndClipboard(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("test shared object is built on Linux")
+	link, suffix := "-shared", ".so"
+	switch runtime.GOOS {
+	case "linux":
+	case "darwin":
+		link, suffix = "-dynamiclib", ".dylib"
+	default:
+		t.Skip("test shared object is built on Linux and macOS")
 	}
-	lib := filepath.Join(t.TempDir(), "fixture.so")
-	if b, err := exec.Command("cc", "-fPIC", "-shared", "-o", lib, "testdata/rdp_test_double.c").CombinedOutput(); err != nil {
+	lib := filepath.Join(t.TempDir(), "fixture"+suffix)
+	if b, err := exec.Command("cc", "-fPIC", link, "-o", lib, "testdata/rdp_test_double.c").CombinedOutput(); err != nil {
 		t.Fatalf("cc: %v %s", err, b)
 	}
 	c := config{URL: "rdp+ntlm-password://LAB%5Coperator:demo@example.test", TextInput: "clipboard"}

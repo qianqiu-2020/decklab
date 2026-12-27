@@ -18,6 +18,15 @@ func characterIdentity(path string) ([3]uint64, bool, error) {
 	return [3]uint64{uint64(info.Dev), info.Ino, uint64(info.Rdev)}, info.Mode&syscall.S_IFMT == syscall.S_IFCHR, nil
 }
 
+// PortIdentity identifies an existing character device before exclusive use.
+func PortIdentity(path string) ([3]uint64, bool) {
+	identity, ok, err := characterIdentity(path)
+	if err != nil || !ok {
+		return [3]uint64{}, false
+	}
+	return identity, true
+}
+
 func unixSnapshot(directory string, preferred []string, resolve func(key, path string) (string, error)) ([]Port, error) {
 	ports := []Port{}
 	if !filepath.IsAbs(directory) {

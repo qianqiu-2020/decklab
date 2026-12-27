@@ -1,4 +1,5 @@
-interface PackageOffer {version: string; url: string; windows: boolean; local: boolean; prepare: boolean}
+type Platform = 'linux' | 'windows' | 'darwin';
+interface PackageOffer {version: string; url: string; platform: Platform; local: boolean; prepare: boolean}
 export type Notes = {text: string} | {html: string};
 interface ReleaseNote {version: string; date?: string; notes: string}
 export interface Offer {
@@ -22,7 +23,7 @@ export interface CheckResponse {
   install_blocker?: string;
   latest?: string;
   available?: boolean;
-  platform?: 'linux' | 'windows';
+  platform?: Platform;
   channel?: string;
   notes?: string;
   package?: {url?: string};
@@ -45,7 +46,7 @@ export interface Access {
 interface Markdown {disable(plugins: string[]): Markdown; render(markdown: string): string}
 export interface Install {
   version: string;
-  restart: 'linux' | 'windows';
+  restart: Platform;
   unconfirmed?: boolean;
   earlierFailure?: Receipt;
   prepare?: boolean;
@@ -133,21 +134,26 @@ export function checkedOffer(update: CheckResponse, installed?: string): Offer {
   if (current && (current !== update.current || update.package_version && update.package_version !== installed)) {
     throw new Error('工位版本已变化，请刷新页面后重新检查更新。');
   }
+  if (update.platform === 'darwin' && update.channel === 'offline') {
+    return {status:translate('此版本只支持离线更新。请获取适用于 Apple 芯片的完整包，解压后打开 Install-DeckLab.command。')};
+  }
   const release = update.channel === 'nexus' ? 'Nexus 内部版' : 'GitHub 正式版';
   const offer: Offer = {status:translate('当前版本') + ' v' + update.current + ' · ' + translate(release) + ' v' + update.latest};
-  const platform = update.platform === 'windows' || update.platform === 'linux';
+  const platform = update.platform;
   const url = update.package?.url;
-  if (update.available !== true || !newer(update.latest, update.current)) {
+  if (platform === 'darwin' && newer(update.latest, update.current) && !update.package) {
+    offer.status += ' · ' + translate('当前平台暂无可校验的安装包');
+  } else if (update.available !== true || !newer(update.latest, update.current)) {
     offer.status += ' · ' + translate('暂无更新');
   } else {
     offer.availableVersion = update.latest;
     addHistory(offer, update, update.current, update.latest);
-    if (!platform || typeof url !== 'string' || !secureUrl.test(url)) {
+    if ((platform !== 'windows' && platform !== 'linux' && platform !== 'darwin') || typeof url !== 'string' || !secureUrl.test(url)) {
       offer.status += ' · ' + translate(!update.package && !update.package_version && installed?.includes('+local.g')
         ? '此本地构建仅支持检查更新，请在控制机上手动安装正式版。' : '当前平台暂无可校验的安装包');
     } else {
       const local = update.local_install === true;
-      offer.pkg = {version:update.latest, url, windows:update.platform === 'windows', local,
+      offer.pkg = {version:update.latest, url, platform, local,
         prepare:local && update.local_prepare === true};
       if (!local && update.install_blocker === 'local-browser-required') {
         offer.blocker = '要一键更新，请在运行 DeckLab 的控制机上直接打开工位网页并登录管理账号。';

@@ -45,6 +45,13 @@ func executable(path string) string {
 	if path != "" {
 		return path
 	}
+	if runtime.GOOS == "darwin" {
+		self, err := os.Executable()
+		if err != nil || runtime.GOARCH != "arm64" {
+			return ""
+		}
+		return MacExecutable(filepath.Dir(self))
+	}
 	if p := os.Getenv("DECKLAB_DESKTOP_WORKER"); p != "" {
 		return p
 	}

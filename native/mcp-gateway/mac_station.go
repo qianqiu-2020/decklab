@@ -6,10 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 
 	"decklab/mcp-gateway/internal/stationweb"
@@ -58,6 +56,7 @@ func serveMacStation(parent context.Context, root, base string, webArgs []string
 		return err
 	}
 	env := cfg.Settings.Environment()
+	stationweb.ConfigureUpdates(&cfg, root, env["BASE"])
 	agentSocket := filepath.Join(base, "agent.sock")
 	// Darwin sockaddr_un has 104 bytes including the terminating NUL.
 	// Validate both services before starting a collector or opening a UART.
@@ -96,15 +95,7 @@ func serveMacStation(parent context.Context, root, base string, webArgs []string
 	}) && start("agent", func(up func()) error {
 		return stationweb.ServeAgent(ctx, opts, cfg, up)
 	}) {
-		err = serveConfigured(func(restart func()) error {
-			return serveStationWebWith(ctx, webArgs, restart, nil, func(web stationweb.Config, bind string) error {
-				if net.ParseIP(bind).IsUnspecified() {
-					bind = "127.0.0.1"
-				}
-				ready("http://" + net.JoinHostPort(bind, strconv.Itoa(web.LocalPort)) + "/")
-				return nil
-			})
-		})
+		err = serveMacStationWeb(ctx, root, env["BASE"], cfg, webArgs, ready)
 		stop()
 	}
 	wg.Wait()

@@ -115,8 +115,11 @@ func libraryPath() (string, error) {
 		return "", errRuntime
 	}
 	name := "libdecklab-freerdp.so"
-	if runtime.GOOS == "windows" {
+	switch runtime.GOOS {
+	case "windows":
 		name = "decklab-freerdp.dll"
+	case "darwin":
+		name = "libdecklab-freerdp.dylib"
 	}
 	return filepath.Join(filepath.Dir(exe), "_internal", "desktop-runtime", "freerdp", name), nil
 }

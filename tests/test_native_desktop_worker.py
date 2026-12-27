@@ -1,4 +1,4 @@
-"""Offline validation of the native Linux desktop worker and its SDK."""
+"""Offline validation of native desktop workers and their SDKs."""
 import json
 from pathlib import Path
 import shutil
@@ -84,6 +84,43 @@ class NativeWorkerTests(unittest.TestCase):
         self.publish()
         with self.assertRaisesRegex(ValueError, 'sources'):
             self.verify()
+
+    def test_apple_silicon_worker_and_self_contained_sdk(self):
+        def macho(kind, cpu=0x0100000C):
+            return struct.pack('<IIII', 0xFEEDFACF, cpu, 0, kind) + bytes(48)
+
+        target = 'darwin-arm64'
+        self.inventory.update(platform=target, architecture='arm64')
+        self.info['Settings'][0]['Value'] = 'darwin'
+        self.info['Settings'][1]['Value'] = 'arm64'
+        libdir = self.runtime / desktop_sdk.RESOURCE_PATH
+        manifest = libdir / desktop_sdk.MANIFEST
+        sdk = json.loads(manifest.read_text())
+        sdk.update(platform=target, wrapper=desktop_sdk.WRAPPERS[target])
+        sdk['source_files'] = {name: desktop_sdk.digest(desktop_sdk.ROOT / name)
+                               for name in desktop_sdk.source_paths(target)}
+        (libdir / 'libdecklab-freerdp.so').unlink()
+        (libdir / 'libfreerdp3.so.3').unlink()
+        (libdir / sdk['wrapper']).write_bytes(macho(6))
+
+        def verify():
+            manifest.unlink()
+            sdk['files'] = desktop_sdk.tree_inventory(libdir)
+            manifest.write_text(json.dumps(sdk))
+            self.publish()
+            with patch.object(worker, 'go', return_value=json.dumps(self.info)):
+                return worker.verify(self.runtime, target)
+
+        exe = self.runtime / worker.EXECUTABLE
+        for header in (macho(2, 0x01000007), macho(6), macho(2)[:32]):
+            exe.write_bytes(header)
+            with self.assertRaisesRegex(ValueError, 'architecture'):
+                verify()
+        exe.write_bytes(macho(2))
+        self.assertEqual(verify(), self.inventory)
+        (libdir / 'extra.dylib').write_bytes(macho(6))
+        with self.assertRaisesRegex(ValueError, 'self-contained'):
+            verify()
 
     def test_repacked_extra_files_and_changed_notices(self):
         for name in ['extra.dll', 'python3', 'bootstrap.pyc', 'third-party/Go-LICENSE']:

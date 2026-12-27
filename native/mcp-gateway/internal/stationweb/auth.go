@@ -30,6 +30,7 @@ import (
 type Config struct {
 	Updates                             *stationupdate.Service
 	Agent                               AgentOptions
+	TitanXWorker                        *TitanXWorker
 	Fleet                               *stationfleet.Node
 	Settings                            *stationsettings.Service
 	Store                               *stationaccess.Store

@@ -88,3 +88,58 @@ func TestUSBTopologyADBProof(t *testing.T) {
 		t.Fatal("ambiguous ADB identity", observed())
 	}
 }
+
+func TestMacTopologyRechecksGenerationAfterDiscovery(t *testing.T) {
+	f := apiStation(t, false)
+	channel := &simulatedCommand{}
+	f.s.config.ADB = channel.client()
+	for _, replaced := range []bool{false, true} {
+		count := 0
+		var n object
+		read := func(context.Context) (*stationusb.MacTree, error) {
+			count++
+			gen := f.s.config.ADB.Generation("2-3")
+			if replaced && count > 1 {
+				gen.Node++
+			}
+			n = object{"path": "2-3", "bindings": []object{}, "children": []object{}}
+			return &stationusb.MacTree{Nodes: map[string]object{"2-3": n}, Instances: map[string]stationusb.Instance{"2-3": gen},
+				Buses: []object{{"bus": 2, "children": []object{n}}}, ADB: map[string]stationusb.Instance{"2-3": gen}}, nil
+		}
+		out := f.s.macTopology(t.Context(), read)
+		if out["available"] != true || count != 2 {
+			t.Fatal(out, count)
+		}
+		active := n["bindings"].([]object)
+		history := out["recorded"].([]object)
+		if replaced {
+			if len(active) != 0 || len(history) != 1 || history[0]["state"] != "last_verified" || n["adb_state"] != nil {
+				t.Fatal(out)
+			}
+		} else if len(active) != 1 || active[0]["serial"] != "BOARD-1" || active[0]["kind"] != "adb" || n["adb_state"] != "device" || len(history) != 0 {
+			t.Fatal(out)
+		}
+	}
+	if channel.probes.Load() != 1 {
+		t.Fatal("same generation should reuse the fresh snapshot")
+	}
+}
+
+func TestADBPriorReceiptSurvivesToolRemoval(t *testing.T) {
+	f := apiStation(t, false)
+	channel := &simulatedCommand{sent: make(chan string, 1)}
+	f.s.config.ADB = channel.client()
+	args := f.serialArgs(t)
+	args["kind"] = "adb-command"
+	first := f.call(t, "task-start", args, 202)["task"].(object)
+	f.waitJob(t, text(first, "id"))
+	f.s.config.ADB = nil
+	if got := f.call(t, "task-start", args, 202)["task"].(object); got["id"] != first["id"] {
+		t.Fatal(got)
+	}
+	args["request_id"] = "new-adb-command"
+	f.call(t, "task-start", args, 503)
+	if channel.count.Load() != 1 {
+		t.Fatal("reissued command")
+	}
+}

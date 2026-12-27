@@ -214,7 +214,8 @@ function bind(options: Options) {
         onClick:() => switchBoard(managed ? 'board' : 'port')},
         icon('switch'), managed ? '切换为板卡模式' : '切换为接口模式'),
       h('button', {id:'b-rescue', type:'button', disabled:busy('rescue'),
-        title:'执行 USB 软解绑与重新绑定，会暂时中断该设备连接', onClick:rescueSerial},
+        title:board?.port.startsWith('/dev/cu.') ? translate('在原设备上重新打开串口，期间会暂停采集')
+          : '执行 USB 软解绑与重新绑定，会暂时中断该设备连接', onClick:rescueSerial},
         icon('plug-connected'), '重新连接串口')), reconnectHost);
   }
 
@@ -410,7 +411,8 @@ function bind(options: Options) {
     const {view, key, serial, connectionId, lock} = target;
     pending.add(lock);
     paint();
-    const waiting = showTerminalStatus(' 正在重新连接串口（USB 软拔插）…');
+    const waiting = showTerminalStatus(heading?.port.startsWith('/dev/cu.')
+      ? ' ' + translate('正在重新打开串口…') : ' 正在重新连接串口（USB 软拔插）…');
     const requestId = Array.from(window.crypto.getRandomValues(new Uint8Array(16)),
       value => value.toString(16).padStart(2, '0')).join('');
     try {

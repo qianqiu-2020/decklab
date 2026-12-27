@@ -45,6 +45,9 @@ func titanXStation(base string, link *Link) stationtitanx.Station {
 		return out, nil
 	}
 	s.State = func(ctx context.Context) string {
+		if runtime.GOOS == "darwin" {
+			return "inactive"
+		}
 		if runtime.GOOS == "windows" {
 			raw, e := stationowner.ReadProcessReceipt(ctx, base)
 			if e != nil {
@@ -67,6 +70,10 @@ func titanXStation(base string, link *Link) stationtitanx.Station {
 	return s
 }
 func titanXInstalledWorker(w stationcases.Workbench, version string) string {
+	if runtime.GOOS == "darwin" {
+		// The foreground launcher supplies the component and its live state.
+		return ""
+	}
 	if runtime.GOOS == "windows" {
 		executable, e := os.Executable()
 		if e != nil {
@@ -134,7 +141,16 @@ func (s *Server) titanxSettings(w http.ResponseWriter, r *http.Request, body obj
 	base := s.cfg.Settings.Environment()["BASE"]
 	station := titanXStation(base, s.cfg.Backend)
 	station.OwnerSetup = owner
-	worker := titanXInstalledWorker(station.Workbench, s.cfg.Version)
+	var worker string
+	if host := s.cfg.TitanXWorker; host != nil {
+		if host.station.Base == base {
+			station.Workbench = host.station.Workbench
+			station.State = host.State
+			worker = host.component()
+		}
+	} else {
+		worker = titanXInstalledWorker(station.Workbench, s.cfg.Version)
+	}
 	if base == "" || worker == "" {
 		if action == "titanx-status" {
 			if status := s.titanxInstallStatus(r); status != nil {

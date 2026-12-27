@@ -17,7 +17,6 @@ import (
 
 var (
 	usbBusName       = regexp.MustCompile(`^usb([1-9][0-9]*)$`)
-	usbDeviceName    = regexp.MustCompile(`^[1-9][0-9]*-[1-9][0-9]*(?:\.[1-9][0-9]*)*$`)
 	usbInterfaceName = regexp.MustCompile(`^(.+):[0-9]+\.[0-9]+$`)
 	usbTypeCName     = regexp.MustCompile(`^port[0-9]+$`)
 )

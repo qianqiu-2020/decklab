@@ -10,7 +10,8 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from tools import build_macos, build_native_gateway, build_terminal_worker, bundle_manifest, macos_flash
+from tools import build_macos, build_native_gateway, build_terminal_worker, bundle_manifest
+from tools import macos_cases, macos_flash, macos_install
 
 
 class MacPackageTests(unittest.TestCase):
@@ -39,6 +40,45 @@ class MacPackageTests(unittest.TestCase):
         self.assertEqual(set(manifest['targets']), {'darwin-arm64'})
         with self.assertRaisesRegex(ValueError, 'Unsupported macOS USB'):
             macos_flash.publish('unused', Path('unused'), 'darwin-amd64')
+
+    def test_complete_requires_all_inputs_and_explicit_edition(self):
+        inputs = dict(flash_components='flash', desktop_worker='desktop', case_components='runner')
+        options = dict(platform='darwin-arm64', output='unused', terminal_worker='terminal')
+        for name in inputs:
+            partial = {key: value for key, value in inputs.items() if key != name}
+            with self.subTest(missing=name), self.assertRaisesRegex(ValueError, 'complete workstation'):
+                build_macos.build(**options, **partial, complete=True)
+        for extra in (dict(internal=True), dict(case_components='runner'), dict(desktop_worker='desktop')):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, 'require --complete'):
+                build_macos.build(**options, **extra)
+        pins = json.loads((macos_flash.COMPONENTS / 'macos/manifest.json').read_bytes())
+        self.assertEqual({'darwin-arm64'}, set(pins['internal_executors']))
+        self.assertNotEqual(pins['internal_executors']['darwin-arm64'],
+                            pins['targets']['darwin-arm64']['decklab-flash'])
+
+    def test_complete_bundle_rejects_missing_components_and_partial_team_tools(self):
+        # All three profiles have deterministic executable bits. In particular
+        # no desktop dylib, package data or driver archive is an entry point.
+        entrypoints = {*build_macos.EXECUTABLES, macos_flash.PROGRAM, *macos_install.LAUNCHERS,
+                       *build_macos.PLATFORM_PROGRAMS, build_macos.DESKTOP, macos_cases.RUNNER}
+        components = {*macos_install.LAUNCHERS, 'CHANGELOG.md', 'installation.json',
+                      *macos_cases.PUBLIC, *build_macos.driver_files(), build_macos.DESKTOP,
+                      'desktop-worker/runtime-manifest.json', *build_macos.PLATFORM_PROGRAMS,
+                      'platform-tools/NOTICE.txt', 'platform-tools/source.properties',
+                      'desktop-worker/_internal/desktop-runtime/freerdp/libdecklab-freerdp.dylib',
+                      'desktop-worker/_internal/desktop-runtime/freerdp/runtime-manifest.json'}
+        public = {*build_macos.EXECUTABLES, *build_macos.FLASH_FILES, *components}
+        self.assertEqual(set(build_macos.executables(dict.fromkeys(public))), entrypoints)
+        extra = macos_cases.WORKER | macos_cases.TEAM
+        team = public | extra
+        self.assertEqual(set(build_macos.executables(dict.fromkeys(team))),
+                         entrypoints | set(macos_cases.PROGRAMS))
+        for item in components | extra | build_macos.FLASH_FILES:
+            with self.subTest(missing=item), self.assertRaises(ValueError):
+                build_macos.executables(dict.fromkeys(team - {item}))
+        for item in extra:
+            with self.subTest(orphan=item), self.assertRaises(ValueError):
+                build_macos.executables(dict.fromkeys({*build_macos.EXECUTABLES, item}))
 
     @unittest.skipUnless(os.name == "posix", "Unix permission bits required")
     def test_archive_integrity_permissions_and_failed_rebuild(self):
@@ -125,6 +165,9 @@ class MacPackageTests(unittest.TestCase):
             component(macos_flash.PROGRAM, 2)
             component(macos_flash.LIBRARY, 6)
             with patch.object(macos_flash, 'COMPONENTS', components):
+                with self.assertRaisesRegex(ValueError, 'digest'):
+                    macos_flash.publish(inputs, temp, platform, internal=True)
+                shutil.rmtree(temp / 'flash')
                 macos_flash.publish(inputs, stage, platform)
                 archive = build_macos.package(stage, temp / 'usb.zip')
                 with ZipFile(archive) as z:

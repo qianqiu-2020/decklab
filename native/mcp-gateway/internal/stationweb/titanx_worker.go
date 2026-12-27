@@ -8,29 +8,51 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationaccess"
+	"decklab/mcp-gateway/internal/stationcases"
 	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationtitanx"
 )
 
-// TitanXWorker belongs to the Windows supervisor. It holds the board grants
-// and the Edge process across Web child replacements at the same origin.
+// TitanXWorker belongs to the station supervisor. It holds the board grants
+// and the Edge process across Web replacements at the same origin.
 type TitanXWorker struct {
-	mu                    sync.Mutex
-	root, version, origin string
-	station               stationtitanx.Station
-	cancel                context.CancelFunc
-	done                  chan struct{}
-	state                 atomic.Value
-	retired               atomic.Bool
+	mu        sync.Mutex
+	origin    string
+	component func() string
+	station   stationtitanx.Station
+	cancel    context.CancelFunc
+	done      chan struct{}
+	state     atomic.Value
+	retired   atomic.Bool
 }
 
 func NewTitanXWorker(root, base, version string, link *Link) *TitanXWorker {
-	return &TitanXWorker{root: root, version: version, station: titanXStation(base, link)}
+	return &TitanXWorker{station: titanXStation(base, link), component: func() string { return stationtitanx.WindowsWorker(root, version) }}
+}
+
+// NewMacTitanXWorker never starts a personal worker for serial or USB previews.
+// A configured node outlives the Web loop, but not its station process.
+func NewMacTitanXWorker(root, base, version string, link *Link) *TitanXWorker {
+	component := func() string { return stationtitanx.MacWorker(root, version) }
+	if component() == "" {
+		return nil
+	}
+	station := titanXStation(base, link)
+	station.Workbench = stationcases.LocalPaths(base)
+	return &TitanXWorker{station: station, component: component}
+}
+
+func (w *TitanXWorker) State(context.Context) string {
+	if value, ok := w.state.Load().(string); ok {
+		return value
+	}
+	return "inactive"
 }
 func (w *TitanXWorker) stop() {
 	if w.cancel != nil {
@@ -39,7 +61,12 @@ func (w *TitanXWorker) stop() {
 		w.cancel = nil
 	}
 }
-func (w *TitanXWorker) Close() { w.mu.Lock(); defer w.mu.Unlock(); w.stop() }
+func (w *TitanXWorker) Close() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stop()
+	w.state.Store("inactive")
+}
 func (w *TitanXWorker) Tick(origin string) string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -50,6 +77,7 @@ func (w *TitanXWorker) Tick(origin string) string {
 			if w.state.Load() == "inactive" {
 				return "inactive"
 			}
+			w.state.Store("failed")
 			return "failed"
 		default:
 		}
@@ -60,9 +88,12 @@ func (w *TitanXWorker) Tick(origin string) string {
 	}
 	var path string
 	if origin != "" {
-		path = stationtitanx.WindowsWorker(w.root, w.version)
+		path = w.component()
 	}
 	if path == "" || !stationtitanx.SupportsPersonal(path) {
+		// An origin change can stop an active worker without immediately
+		// starting another. Do not expose the last process as still running.
+		w.state.Store("inactive")
 		// Retirement only needs the collector, even if no personal
 		// component or usable loopback listener is available.
 		if w.retired.Load() {
@@ -95,12 +126,34 @@ func (p *edgeProcess) close() {
 }
 func (p *edgeProcess) start(path, config string) error {
 	cmd := exec.Command(path, config)
+	if runtime.GOOS == "darwin" {
+		// The .app or extracted installation can be read-only. Do not pass
+		// Web credentials, agent settings or the user's shell environment.
+		cmd.Dir = filepath.Dir(config)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + cmd.Dir}
+		if tmp, err := filepath.EvalSymlinks(os.TempDir()); err == nil {
+			cmd.Env = append(cmd.Env, "TMPDIR="+tmp)
+		}
+	}
 	stop, e := stationflash.StartBoardHelper(cmd)
 	if e != nil {
 		return e
 	}
 	done := make(chan struct{})
 	p.stop, p.done = stop, done
+	if runtime.GOOS == "darwin" {
+		// Let Edge cancel its own task groups before reaping the worker.
+		p.stop = func() bool {
+			if cmd.Process.Signal(os.Interrupt) == nil {
+				select {
+				case <-done:
+					return true
+				case <-time.After(3 * time.Second):
+				}
+			}
+			return stop()
+		}
+	}
 	go func() { _ = cmd.Wait(); close(done) }()
 	return nil
 }
@@ -177,7 +230,7 @@ func (w *TitanXWorker) run(ctx context.Context, path, origin string) {
 			return "inactive"
 		}
 		if process.stop == nil {
-			if !stationtitanx.PersonalConfig(config) || process.start(path, config) != nil {
+			if !stationtitanx.PersonalConfig(config) || w.component() != path || process.start(path, config) != nil {
 				return "failed"
 			}
 		}

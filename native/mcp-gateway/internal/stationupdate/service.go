@@ -18,6 +18,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"decklab/mcp-gateway/internal/stationdesktop"
+	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationrelease"
 	"decklab/mcp-gateway/internal/stationtitanx"
 	"decklab/mcp-gateway/internal/strictjson"
@@ -35,6 +37,7 @@ const (
 var (
 	digestPattern   = regexp.MustCompile("^[a-f0-9]{64}$")
 	localSuffix     = regexp.MustCompile(`\+local\.g[0-9a-f]{8,40}$`)
+	errOfflineMac   = errors.New("当前 macOS 包仅支持离线更新")
 	errInstallation = errors.New("安装配置损坏，请使用原渠道安装包修复")
 	errVersion      = errors.New("安装包与所选版本或发行渠道不符，请重新检查更新")
 	errComponent    = errors.New("此工位无需安装该组件或缺少同版本的配套安装包")
@@ -177,16 +180,46 @@ func New(root, base, version string) *Service {
 			s.cache = filepath.Join(dir, "decklab-update-"+digest([]byte(root))[:16])
 		}
 	}
-	if runtime.GOARCH != "amd64" || !filepath.IsAbs(root) || platform != "linux" && platform != "windows" {
+	if platform == "darwin" {
+		dir := filepath.Join(base, ".macos")
+		s.statusPath = filepath.Join(dir, "status.json")
+		s.cache = filepath.Join(dir, "cache")
+		s.temporary = dir
+		s.socket, s.collector = "", ""
+	}
+	if !filepath.IsAbs(root) {
+		return s
+	}
+	return s.configure(runtime.GOARCH)
+}
+
+func (s *Service) configure(arch string) *Service {
+	root, platform := s.Root, s.Platform
+	if platform == "darwin" {
+		if arch != "arm64" || !filepath.IsAbs(s.Base) {
+			return s
+		}
+	} else if arch != "amd64" || platform != "linux" && platform != "windows" {
 		return s
 	}
 	record := installationRecord(root)
-	switch record["profile"] {
-	case "station":
-		s.thin = true
-	case "complete", "core":
-	default:
-		return s
+	if platform == "darwin" {
+		if record["platform"] != "darwin-arm64" {
+			return s
+		}
+		switch record["profile"] {
+		case "macos-complete", "macos-preview", "macos-usb-preview":
+		default:
+			return s
+		}
+	} else {
+		switch record["profile"] {
+		case "station":
+			s.thin = true
+		case "complete", "core":
+		default:
+			return s
+		}
 	}
 	installed := get(record, "version")
 	if platform == "windows" {
@@ -208,6 +241,22 @@ func New(root, base, version string) *Service {
 	} else if installed != s.Version {
 		return s
 	}
+	if platform == "darwin" && stationrelease.ValidVersion(channelVersion) {
+		// A preview or an unchannelled local build cannot select a remote
+		// edition on its own. Damaged channel metadata must still fail.
+		if _, e := os.Lstat(filepath.Join(root, "release-edition.txt")); errors.Is(e, os.ErrNotExist) {
+			for _, name := range []string{"update-channel.json", "update-nexus-ca.pem"} {
+				if _, err := os.Lstat(filepath.Join(root, name)); !errors.Is(err, os.ErrNotExist) {
+					return s
+				}
+			}
+			s.setupErr = errOfflineMac
+			return s
+		}
+		if record["profile"] != "macos-complete" {
+			return s
+		}
+	}
 	s.channel, s.setupErr = stationrelease.Open(configDir(root, platform), channelVersion)
 	s.internalEdition = s.setupErr == nil && s.channel.Internal()
 	return s
@@ -226,11 +275,17 @@ func (s *Service) releaseVersion() string {
 func (s *Service) Installed(kind string) bool {
 	switch kind {
 	case "desktop":
+		if s.Platform == "darwin" {
+			return stationdesktop.MacExecutable(s.Root) != ""
+		}
 		if s.Platform == "windows" {
 			return DesktopWorker(s.Root, s.Version) != ""
 		}
 		return regular(filepath.Join(s.Root, "desktop-worker", "decklab-mcp-worker"))
 	case "titanx":
+		if s.Platform == "darwin" {
+			return stationtitanx.MacWorker(s.Root, s.Version) != ""
+		}
 		if s.Platform == "windows" {
 			return stationtitanx.WindowsWorker(s.Root, s.Version) != ""
 		}
@@ -242,6 +297,26 @@ func (s *Service) Needed(kind string) bool {
 	return s != nil && s.setupErr == nil && s.localBase == "" && s.thin && (kind == "desktop" || kind == "titanx" && s.channel.Internal()) && !s.Installed(kind)
 }
 func (s *Service) Available() bool { return s != nil && s.setupErr == nil && s.available() }
+
+// AgentBlocked closes write admission while checking idleness. macOS can
+// also be stopped from the installed launcher without an update receipt.
+func (s *Service) AgentBlocked() bool {
+	if s == nil {
+		return false
+	}
+	if s.Platform == "darwin" {
+		path := filepath.Join(s.temporary, "cutover.lock")
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			gate, err := stationowner.AcquireFile(path)
+			if err != nil {
+				return true
+			}
+			gate.Close()
+		}
+	}
+	return child(s.Receipt(false), "update_install_status")["state"] == "installing"
+}
+
 func (s *Service) Receipt(includeError bool) object {
 	data := object{}
 	if s == nil {

@@ -37,7 +37,8 @@ type Market struct {
 }
 
 func Supported() bool {
-	return runtime.GOARCH == "amd64" && (runtime.GOOS == "linux" || runtime.GOOS == "windows")
+	return runtime.GOARCH == "amd64" && (runtime.GOOS == "linux" || runtime.GOOS == "windows") ||
+		runtime.GOARCH == "arm64" && runtime.GOOS == "darwin"
 }
 func installed(path string) bool { fi, e := os.Lstat(path); return e == nil && fi.Mode().IsRegular() }
 func (p plugin) path(base, version string) string {
@@ -117,6 +118,14 @@ func (p plugin) install(ctx context.Context, base, version string, progress func
 		return err
 	}
 	root := filepath.Dir(exe)
+	if runtime.GOOS == "darwin" {
+		pkg, data, err := p.macArchive(root, version)
+		if err != nil {
+			return err
+		}
+		progress("unpacking")
+		return p.installArchive(ctx, base, version, "darwin", pkg, data, progress)
+	}
 	if runtime.GOOS == "windows" && filepath.Base(root) != "_internal" {
 		if _, e := os.Stat(filepath.Join(root, "_internal")); e == nil {
 			root = filepath.Join(root, "_internal")
@@ -151,7 +160,7 @@ func (p plugin) installArchive(ctx context.Context, base, version, target string
 		binary += ".exe"
 	}
 	entries, e := unpack(data, binary, target)
-	if e != nil {
+	if e != nil || target == "darwin" && !macDriverBinary(entries[binary]) {
 		return errInstall
 	}
 	root := p.path(base, version)

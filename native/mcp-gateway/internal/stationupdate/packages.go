@@ -20,6 +20,12 @@ type packages struct {
 }
 
 func filename(platform, kind, version string) string {
+	if platform == "darwin" {
+		if kind == "" {
+			return "decklab-" + version + "-macos-arm64-complete.zip"
+		}
+		return ""
+	}
 	if platform == "linux" {
 		prefix := "decklab"
 		if kind != "" {
@@ -92,6 +98,11 @@ func (s *Service) component(ctx context.Context, kind string) (packages, error) 
 	return packages{source: s.channel, main: item}, e
 }
 func (s *Service) Desktop(ctx context.Context, onlyStatus, local bool) (object, error) {
+	if s.setupErr == errOfflineMac {
+		// The complete offline package already includes its desktop worker.
+		// A portable preview cannot install optional components.
+		return object{"needed": false}, nil
+	}
 	if s.setupErr != nil {
 		return nil, s.setupErr
 	}
@@ -134,6 +145,9 @@ func (s *Service) InstalledHistory(from string) (object, error) {
 }
 
 func (s *Service) check(ctx context.Context, local, history bool) (object, error) {
+	if s.setupErr == errOfflineMac {
+		return object{"current": s.Version, "latest": s.Version, "available": false, "platform": s.Platform, "channel": "offline", "local_install": false}, nil
+	}
 	if s.setupErr != nil {
 		return nil, s.setupErr
 	}
@@ -148,6 +162,10 @@ func (s *Service) check(ctx context.Context, local, history bool) (object, error
 	}
 	pkg := s.upgrade(r).metadata()
 	available := stationrelease.Newer(r.Version, current)
+	if s.Platform == "darwin" && pkg == nil {
+		// A newer release may not include an Apple Silicon package.
+		available = false
+	}
 	canInstall := local && pkg != nil && available
 	m := object{"current": current, "latest": r.Version, "available": available, "platform": s.Platform,
 		"channel": ch, "release_url": r.Link, "notes": r.Notes, "local_install": canInstall, "package": pkg}

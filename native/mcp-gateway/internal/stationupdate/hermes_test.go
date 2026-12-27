@@ -10,8 +10,13 @@ import (
 )
 
 func TestUpdateHermesImageBinding(t *testing.T) {
+	for arch, host := range map[string]string{"amd64": "x86_64", "arm64": "aarch64"} {
+		t.Run(arch, func(t *testing.T) { testHermesImage(t, arch, host) })
+	}
+}
+func testHermesImage(t *testing.T, arch, host string) {
 	name := "decklab/hermes-agent:123456789abc"
-	config := []byte("{\"os\":\"linux\",\"architecture\":\"amd64\"}")
+	config, _ := json.Marshal(object{"os": "linux", "architecture": arch})
 	hash := digest(config)
 	fixture := func(tag string) *bytes.Reader {
 		var buf bytes.Buffer
@@ -44,7 +49,7 @@ func TestUpdateHermesImageBinding(t *testing.T) {
 			if args[2] == "{{.OSType}}" {
 				return "linux", nil
 			}
-			return "x86_64", nil
+			return host, nil
 		case "image inspect":
 			return observed, nil
 		case "image load":

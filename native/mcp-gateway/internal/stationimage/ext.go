@@ -51,9 +51,17 @@ type ext struct {
 	inodes                         map[int64][]byte
 	dirs                           map[int64][]node
 	entries                        int
+	boot                           bool
 }
 
 func extFilesystem(d *device) *filesystem {
+	if x := openExt(d); x != nil {
+		return x.fs
+	}
+	return nil
+}
+
+func openExt(d *device) *ext {
 	sb := d.load(1024, 1024)
 	if sb == nil || u16(sb, 56) != 0xef53 || u32(sb, 24) > 6 {
 		return nil
@@ -78,7 +86,7 @@ func extFilesystem(d *device) *filesystem {
 	f.lookup = x.lookup
 	f.children = x.children
 	f.data = x.data
-	return f
+	return x
 }
 func (x *ext) inode(num int64) []byte {
 	if b := x.inodes[num]; b != nil {
@@ -133,11 +141,17 @@ func (x *ext) data(n node, limit int64) []byte {
 			return false
 		}
 		count := min(length*x.block, size-start)
-		payload := x.load(block*x.block, count)
-		if payload == nil {
-			return false
+		// A single initialized extent can be larger than the preview
+		// reader's per-read limit. Keep allocations small for boot assets.
+		for offset := block * x.block; count > 0; {
+			n := min(count, 4<<20)
+			payload := x.load(offset, n)
+			if payload == nil {
+				return false
+			}
+			copy(out[start:], payload)
+			start, offset, count = start+n, offset+n, count-n
 		}
-		copy(out[start:], payload)
 		return true
 	}
 	if flags&extExtents != 0 {
@@ -215,6 +229,14 @@ func (x *ext) children(n node) []node {
 	}
 	var rows []node
 	b := x.data(n, maxDir)
+	var seen map[string]bool
+	if x.boot {
+		if len(b) == 0 {
+			x.fs.bad = true
+			return nil
+		}
+		seen = map[string]bool{}
+	}
 	for len(b) >= 8 {
 		num, length, k := u32(b, 0), int(u16(b, 4)), int(b[6])
 		if length < 8 || length > len(b) || k > length-8 {
@@ -223,6 +245,13 @@ func (x *ext) children(n node) []node {
 		if num != 0 && k > 0 {
 			name := strings.ToValidUTF8(string(b[8:8+k]), "�")
 			if name != "." && name != ".." {
+				if x.boot {
+					if seen[name] || strings.ContainsAny(name, "/\x00") {
+						x.fs.bad = true
+						return nil
+					}
+					seen[name] = true
+				}
 				if x.entries >= maxEntries {
 					x.fs.bad = true
 					break

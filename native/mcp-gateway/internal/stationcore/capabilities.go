@@ -5,7 +5,9 @@ package stationcore
 import (
 	"slices"
 
+	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationartifact"
+	"decklab/mcp-gateway/internal/stationdesktop"
 )
 
 func hardwareAdapter(platform string) string {
@@ -15,27 +17,44 @@ func hardwareAdapter(platform string) string {
 	return platform + "-process-group"
 }
 
+type stationComponents struct {
+	adb, desktop, flash, rescue bool
+}
+
 // Discovery describes the protocol. Drivers and permissions are checked by
 // the per-target endpoints, without opening a device during discovery.
 func (s *Station) executionContract(platform string) object {
+	var c stationComponents
+	if !s.config.simulated {
+		c = stationComponents{adb: true, desktop: true, flash: true, rescue: platform == "linux" || platform == "darwin"}
+		if platform == "darwin" {
+			c.adb = stationadb.Bundled(s.config.BundleRoot)
+			c.desktop = stationdesktop.MacExecutable(s.config.BundleRoot) != ""
+			c.flash = s.config.Flash != nil
+		}
+	}
+	return s.describeExecution(platform, c)
+}
+
+func (s *Station) describeExecution(platform string, c stationComponents) object {
 	demo := s.config.simulated
-	flashing := !demo && (platform != "darwin" || s.config.Flash != nil)
+	flashing := c.flash
 	features := object{
 		"serial": true, "ssh": true, "sse_offsets": true, "shared_terminal": true,
 		"bounded_terminal_output": true, "bounded_terminal_wait": true,
 		"boot_archives": true, "boot_compare": true, "terminal_stream": true,
 		"custom_probe_commands": !demo, "unidentified_terminal_access": true,
 		"operation_status": !demo, "operation_cancel": true, "durable_tasks": true,
-		"desktop": !demo && platform != "darwin", "flashing": flashing, "nor_workspace": flashing,
+		"adb": c.adb, "desktop": c.desktop, "flashing": flashing, "nor_workspace": flashing,
 		"usb_only_download": !demo && s.config.Flash != nil, "usb_topology": !demo,
 		"image_catalog": !demo, "managed_artifacts": true, "durable_controller_image_import": !demo,
 		"controller_archive_import_mode": !demo, "durable_controller_image_download": !demo, "image_workspace_edit_lookup": !demo,
 	}
-	if platform == "linux" && !demo {
+	if c.rescue {
 		features["serial_reconnect_task"] = true
 	}
 	channels := []string{"serial", "adb", "ssh"}
-	if demo || platform == "darwin" {
+	if !c.adb {
 		channels = []string{"serial", "ssh"}
 	}
 	doc := object{
@@ -50,7 +69,7 @@ func (s *Station) executionContract(platform string) object {
 			"hardware_location":        "configured-local-or-remote-endpoints",
 			"cross_platform_exclusive": false, "remote_executor_nodes": false, "fleet_scheduling": false, "high_availability": false,
 		},
-		"features": features, "tasks": taskContract(demo, platform, flashing), "execution_lease": leaseContract(),
+		"features": features, "tasks": taskContract(demo, c), "execution_lease": leaseContract(channels),
 		"authorization": object{
 			"grants": []string{"all", "device", "connection"},
 			"revocation": object{
@@ -74,14 +93,14 @@ func (s *Station) executionContract(platform string) object {
 	}
 	doc["ssh_provisioning"] = "profile-controlled"
 	doc["hardware"] = object{"actions": slices.Clone(hardwareActions), "configuration": "explicit-serial", "host_adapter": hardwareAdapter(platform),
-		"default": "disabled", "availability_endpoint": "/api/hardware", "adb_discovery_scan": platform != "darwin"}
+		"default": "disabled", "availability_endpoint": "/api/hardware", "adb_discovery_scan": c.adb}
 	images := object{
 		"catalog_endpoint": "/api/image-catalog", "library_endpoint": "/api/image-library",
 		"import_endpoint": "/api/image-download", "import_task_kind": "image-download",
 		"workspace_endpoint": "/api/image-workspace", "workspace_owner_only": true,
 		"directory_location": "control-host", "editable_revisions": true, "companion_firmware_field": "firmware_artifact_id",
 	}
-	if platform != "darwin" {
+	if c.desktop {
 		doc["desktop"] = desktopContract()
 	}
 	if flashing {
@@ -97,13 +116,13 @@ func recoveryContract(endpoint string) object {
 	return object{"endpoint": endpoint, "human_owner_only": false, "authorized": []string{"station-owner", "board-maintainer"}, "center_allocations": "center-only"}
 }
 
-func leaseContract() object {
+func leaseContract(channels []string) object {
 	recovery := recoveryContract("/api/input-release")
 	recovery["requires_expected_generation"], recovery["requires_stop_confirmation"] = true, true
 	return object{
 		"supported": true, "scope": "collector", "resource": "board", "optional": true,
-		"channel_lease": object{"version": 1, "scope": "channel", "channels": []string{"serial", "adb", "ssh"}, "bound_to": "connection_id",
-			"restart": "recovery", "commands_only": true, "parallel_channels": []string{"adb", "ssh"}, "session_parameter": "session_name"},
+		"channel_lease": object{"version": 1, "scope": "channel", "channels": slices.Clone(channels), "bound_to": "connection_id",
+			"restart": "recovery", "commands_only": true, "parallel_channels": slices.Clone(channels[1:]), "session_parameter": "session_name"},
 		"claim_endpoint": "/api/input-claim", "claim_scope": "board", "renew_endpoint": "/api/input-renew",
 		"release_endpoint": "/api/input-release", "query_endpoint": "/api/input-owner",
 		"ttl_seconds": object{"min": 30, "max": 3600}, "proof_fields": []string{"id", "generation", "token"}, "generation_type": "integer",
@@ -114,11 +133,8 @@ func leaseContract() object {
 
 // A task can be created by a dedicated endpoint, or produced internally.
 // Neither makes its kind an accepted /api/task-start value.
-func taskContract(demo bool, platform string, flashing bool) object {
+func taskContract(demo bool, c stationComponents) object {
 	dedup := taskKinds()
-	if platform != "linux" {
-		dedup = slices.DeleteFunc(dedup, func(k string) bool { return k == "ram-boot" || k == "serial-rescue" })
-	}
 	required := []string{"flash", "nor-backup", "desktop-input", "image-download", "board-test", "adb-command", "ssh-command", "serial-command"}
 	submission := map[string][]string{
 		"/api/desktop/input":   {"desktop-input"},
@@ -127,27 +143,33 @@ func taskContract(demo bool, platform string, flashing bool) object {
 		"/api/image-workspace": {"image-prepare"},
 		"/api/flash-plan":      {"flash-preview"},
 	}
-	if platform == "linux" {
+	// Workspace edits also produce image-prepare without the USB executor.
+	// External hardware actions are configured independently.
+	dedup = slices.DeleteFunc(dedup, func(k string) bool {
+		switch k {
+		case "ram-boot":
+			return !c.rescue || !c.flash
+		case "serial-rescue":
+			return !c.rescue
+		case "flash", "nor-backup", "flash-preview":
+			return !c.flash
+		case "desktop-input":
+			return !c.desktop
+		case "adb-command", "adb-connect":
+			return !c.adb
+		}
+		return false
+	})
+	required = slices.DeleteFunc(required, func(k string) bool { return !slices.Contains(dedup, k) })
+	if c.rescue {
 		submission["/api/rescue"] = []string{"serial-rescue"}
 	}
-	if platform == "darwin" {
-		// Keep configured external hardware actions separate from the
-		// bundled USB executor. Workspace edits also produce image-prepare.
-		dedup = slices.DeleteFunc(dedup, func(k string) bool {
-			switch k {
-			case "flash", "nor-backup", "flash-preview":
-				return !flashing
-			case "desktop-input", "adb-command", "adb-connect":
-				return true
-			}
-			return false
-		})
-		required = slices.DeleteFunc(required, func(k string) bool { return !slices.Contains(dedup, k) })
+	if !c.desktop {
 		delete(submission, "/api/desktop/input")
-		if !flashing {
-			delete(submission, "/api/flash-plan")
-			delete(submission, "/api/image-prepare")
-		}
+	}
+	if !c.flash {
+		delete(submission, "/api/flash-plan")
+		delete(submission, "/api/image-prepare")
 	}
 	if demo {
 		dedup = []string{"identify", "ssh-connect", "ssh-command", "serial-command", "file-copy", "file-upload", "file-download"}

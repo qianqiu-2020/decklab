@@ -9,11 +9,13 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from tools.build_native_gateway import macho_header
 from tools.install_components import digest, executor_metadata, regular, tree_inventory
 
 MANIFEST = 'runtime-manifest.json'
 WRAPPERS = {'linux-amd64': 'libdecklab-freerdp.so',
-            'windows-amd64': 'decklab-freerdp.dll'}
+            'windows-amd64': 'decklab-freerdp.dll',
+            'darwin-arm64': 'libdecklab-freerdp.dylib'}
 RESOURCE_PATH = '_internal/desktop-runtime/freerdp'
 SOURCES = ('native/freerdp/CMakeLists.txt', 'native/freerdp/decklab_rdp.c',
            'native/freerdp/decklab_rdp.h')
@@ -71,6 +73,17 @@ def reject_local_paths(source, names, build_roots):
             raise ValueError('desktop SDK contains a local build path')
 
 
+def source_paths(platform):
+    if platform == 'darwin-arm64':
+        return (*SOURCES, 'native/freerdp/macos_trust.c', 'tools/build_macos_desktop.py')
+    return SOURCES
+
+
+def native_library(name, header):
+    return (name.endswith(('.so', '.dylib')) or '.so.' in name or name.lower().endswith('.dll')
+            or header[:4] in (b'\x7fELF', b'\xcf\xfa\xed\xfe') or header[:2] == b'MZ')
+
+
 def validate(source, platform, *, reject_build_roots=()):
     """Check exact ABI sources, upstream inputs, native architecture and every byte."""
     if platform not in WRAPPERS:
@@ -84,7 +97,7 @@ def validate(source, platform, *, reject_build_roots=()):
             or type(manifest['abi']) is not int or manifest['abi'] != 1
             or manifest['platform'] != platform or manifest['wrapper'] != WRAPPERS[platform]):
         raise ValueError('desktop runtime schema, platform, ABI or wrapper mismatch')
-    sources = {name: digest(regular(ROOT / name)) for name in SOURCES}
+    sources = {name: digest(regular(ROOT / name)) for name in source_paths(platform)}
     if manifest['source_files'] != sources:
         raise ValueError('desktop wrapper source differs from this checkout; rebuild the SDK')
     if manifest['sources'] != reviewed_sources():
@@ -107,9 +120,13 @@ def validate(source, platform, *, reject_build_roots=()):
     for name in files:
         path = source / name
         with path.open('rb') as stream:
-            magic = stream.read(4)
-        library = name.endswith('.so') or '.so.' in name or name.lower().endswith('.dll')
-        if name == manifest['wrapper'] or library or magic == b'\x7fELF' or magic[:2] == b'MZ':
+            header = stream.read(64)
+        if name != manifest['wrapper'] and not native_library(name, header):
+            continue
+        if platform == 'darwin-arm64':
+            if not macho_header(header, platform, 6) or files[name]['size'] > 64 * 1024 ** 2:  # MH_DYLIB
+                raise ValueError('desktop library architecture or type mismatch')
+        else:
             executor_metadata(path, platform)
     notices = manifest['notices']
     if not isinstance(notices, dict) or set(notices) != set(manifest['sources']):
@@ -178,8 +195,7 @@ def notice_inventory(bundle, platform, destination=None):
     for name, row in manifest['files'].items():
         with (source / name).open('rb') as stream:
             magic = stream.read(4)
-        if (name.lower().endswith('.dll') or name.endswith('.so') or '.so.' in name
-                or magic == b'\x7fELF' or magic[:2] == b'MZ'):
+        if native_library(name, magic):
             providers[RESOURCE_PATH + '/' + name] = row['sha256']
     if destination is not None and validate(source, platform) != manifest:
         raise ValueError('desktop runtime changed during notice collection')

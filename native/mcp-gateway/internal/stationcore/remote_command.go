@@ -47,6 +47,9 @@ func (s *Station) searchADB(ctx context.Context, v view, q stationadb.Search) (s
 	if !v.live() || v.b == nil || !s.current(v) {
 		return stationadb.Device{}, problem(409, "板卡串口连接已变化")
 	}
+	if !s.config.ADB.Ready() {
+		return stationadb.Device{}, stationadb.ErrListing
+	}
 	hint := v.b.rememberedADB()
 	previous := v.a.verifiedADB.Load()
 	if previous != nil && previous.Serial == v.serial() {

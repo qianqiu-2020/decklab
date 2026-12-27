@@ -289,10 +289,9 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port, missi
 
 // Only an observed connection can select a board profile before opening.
 // Last-path history and stale handoff records remain display hints.
-func (s *Station) readerBoard(ctx context.Context, p stationuart.Port, old detachedPort) (*board, *priorConnection, func() bool, error) {
-	// A Mac may resume only a measured disconnect in this collector.
-	// Recycled devfs numbers alone cannot establish continuity on startup.
-	if p.Identity == [3]uint64{} || runtime.GOOS == "darwin" && old.confirmed == nil ||
+func (s *Station) readerBoard(ctx context.Context, a *attachment, old detachedPort) (*board, *priorConnection, func() bool, error) {
+	p := a.port
+	if p.Identity == [3]uint64{} ||
 		runtime.GOOS == "windows" && transientCOM.MatchString(p.Key) {
 		return nil, nil, nil, nil
 	}
@@ -302,6 +301,11 @@ func (s *Station) readerBoard(ctx context.Context, p stationuart.Port, old detac
 		return nil, nil, nil, stationtask.ErrRegistryLost
 	}
 	v, ok := s.prior.match(p, epoch(), uptime())
+	if s.callouts != nil {
+		// This applies only to cross-process adoption. A measured two-second
+		// disconnect below may legitimately have a new registration.
+		ok = ok && a.callout != "" && v.Callout == a.callout
+	}
 	eligible := func() bool { return s.prior.eligible(epoch(), uptime()) }
 	if old.confirmed != nil {
 		// Restore the board profile and archive only. The previous terminal,
@@ -335,11 +339,15 @@ func (s *Station) readerBoard(ctx context.Context, p stationuart.Port, old detac
 		old.confirmed != nil && row.Record.Board.LastPath != p.Key {
 		return nil, nil, nil, nil
 	}
-	if s.config.Checkpoint != "" && s.prior.path == s.config.Checkpoint && v.Key != "" {
+	checkpoint := s.config.Checkpoint != "" && s.prior.path == s.config.Checkpoint
+	if v.Key != "" && (checkpoint || s.callouts != nil) &&
+		(row.Record.Board.LastPath != p.Key || row.Record.Board.LastDev != p.Device || text(b.info, "identity_status") != "confirmed") {
+		return nil, nil, nil, nil
+	}
+	if checkpoint && v.Key != "" {
 		// A board switch retires the old connection even if the USB adapter
 		// never moved. Check the journal before selecting any board profile.
-		if v.Previous == "" || row.Record.Board.LastPath != p.Key || row.Record.Board.LastDev != p.Device ||
-			text(b.info, "identity_status") != "confirmed" {
+		if v.Previous == "" {
 			return nil, nil, nil, nil
 		}
 		if bound, err := s.registry.ObservedAttachment(ctx, v.Serial, v.Previous); err != nil || !bound {
@@ -360,7 +368,7 @@ func (s *Station) readerBoard(ctx context.Context, p stationuart.Port, old detac
 func (s *Station) openReader(ctx context.Context, a *attachment, pending bool, old detachedPort) (*stationuart.Line, *priorConnection, error) {
 	p := a.port
 	if !pending {
-		b, screen, valid, err := s.readerBoard(ctx, p, old)
+		b, screen, valid, err := s.readerBoard(ctx, a, old)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -368,6 +376,15 @@ func (s *Station) openReader(ctx context.Context, a *attachment, pending bool, o
 			line, err := s.openProfile(a, b.record.Serial)
 			if err != nil {
 				return nil, nil, err
+			}
+			// Only a restart candidate needs the second registration check.
+			// Verify the opened device before entering the registry transaction.
+			if s.callouts != nil && screen.Key != "" && s.callouts(ctx, []stationuart.Port{p})[p.Device] != a.callout {
+				line.Close()
+				s.mu.Lock()
+				delete(s.prior.byPath, p.Key)
+				s.mu.Unlock()
+				return nil, nil, errors.New("serial registration changed while opening")
 			}
 			reopened := time.Now()
 			var port *stationtask.ReopenedPort

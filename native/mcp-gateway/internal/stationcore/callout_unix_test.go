@@ -1,0 +1,250 @@
+//go:build decklab_registry_slice && (linux || darwin)
+
+package stationcore
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationowner"
+	"decklab/mcp-gateway/internal/stationuart"
+	"decklab/mcp-gateway/internal/stationusb"
+)
+
+func TestMacCalloutInstances(t *testing.T) {
+	const dev, slot = "/dev/cu.usbserial-A", "1-2.3"
+	tree := &stationusb.MacTree{
+		SerialPorts: map[string]string{dev: slot, "/dev/tty.usbserial-A": slot, "/dev/cu.usbserial-B": slot, "/dev/cu.debug-console": slot},
+		CalloutIDs:  map[string]uint64{dev: 180, "/dev/tty.usbserial-A": 181, "/dev/cu.debug-console": 182},
+		Instances:   map[string]stationusb.Instance{slot: {Node: 171, Address: 7}},
+	}
+	got := macCallouts(tree)
+	if got[dev] != "180:171:7" || len(got) != 1 {
+		t.Fatal(got)
+	}
+	delete(tree.Instances, slot)
+	if len(macCallouts(tree)) != 0 {
+		t.Fatal("accepted an unbound client")
+	}
+}
+
+func TestMacRapidReconnect(t *testing.T) {
+	for _, kind := range []string{"quick", "late", "switched"} {
+		t.Run(kind, func(t *testing.T) {
+			opts, p, s := calloutFixture(t)
+			a := s.ports[p.port.Key]
+			if kind == "switched" {
+				if _, err := s.prepareSwitch(request{ctx: t.Context(), actor: "web", owner: true, data: object{
+					"key": a.key(), "connection_id": a.id, "serial": a.serial(), "client_id": "mine",
+				}}); err != nil {
+					t.Fatal(err)
+				}
+				a = s.ports[p.port.Key]
+			}
+			a.halt()
+			<-a.done
+			if err := os.Remove(filepath.Join(opts.Directory, p.port.Key)); err != nil {
+				t.Fatal(err)
+			}
+			other := virtualPort(t, opts.Directory, p.port.Key)
+			s.callouts = func(context.Context, []stationuart.Port) map[string]string {
+				return map[string]string{other.port.Device: "181:172:9"}
+			}
+			a.readFailedAt = time.Now().Add(-250 * time.Millisecond)
+			if kind == "late" {
+				a.readFailedAt = time.Now().Add(-briefInterruption - time.Millisecond)
+			}
+			if err := s.Scan(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			b := s.ports[p.port.Key]
+			if b == nil || b.id == a.id || b.callout == a.callout {
+				t.Fatal("did not replace the old reader")
+			}
+			if kind == "quick" {
+				if b.serial() != "BOARD-1" || b.brief.elapsedMS < 250 || b.brief.elapsedMS > 2000 {
+					t.Fatal("brief reconnect lost known board")
+				}
+			} else if b.serial() != "" {
+				t.Fatal("unexpected board restoration")
+			}
+			other.feed(t, "new reader\r\n")
+			awaitBytes(t, b, "new reader\r\n")
+		})
+	}
+}
+
+const fixtureCallout = "180:171:7"
+
+func openCalloutStation(t *testing.T, opts Options, p testPort, instance string) *Station {
+	t.Helper()
+	s := newTestStation(t, opts)
+	s.callouts = func(ctx context.Context, ports []stationuart.Port) map[string]string {
+		if len(ports) != 1 || ports[0] != p.port {
+			t.Fatalf("unexpected port inventory: %v", ports)
+		}
+		return map[string]string{p.port.Device: instance}
+	}
+	return s
+}
+
+func prepareCallout(t *testing.T) (Options, testPort) {
+	t.Helper()
+	opts := Options{Base: t.TempDir(), Directory: t.TempDir(), Checkpoint: filepath.Join(t.TempDir(), "observed")}
+	p := virtualPort(t, opts.Directory, "serial-A")
+	records := prepareStation(t, opts, p)
+	records[0].Callout = fixtureCallout
+	if err := saveHandoff(filepath.Join(opts.Base, "collector-handoff.json"), records); err != nil {
+		t.Fatal(err)
+	}
+	return opts, p
+}
+
+func calloutFixture(t *testing.T) (Options, testPort, *Station) {
+	t.Helper()
+	opts, p := prepareCallout(t)
+	s := openCalloutStation(t, opts, p, fixtureCallout)
+	if err := s.Scan(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if a := s.ports[p.port.Key]; a == nil || a.serial() != "BOARD-1" {
+		t.Fatal("failed to restore saved registration")
+	}
+	return opts, p, s
+}
+
+func TestMacCollectorAbruptExit(t *testing.T) {
+	type fixture struct {
+		Base, Directory, Checkpoint string
+		Port                        stationuart.Port
+	}
+	const childExit = 22
+	if os.Getenv("DECKLAB_TEST_PTY_EXIT") == "1" {
+		var f fixture
+		if err := json.NewDecoder(os.Stdin).Decode(&f); err != nil {
+			t.Fatal(err)
+		}
+		opts := Options{Base: f.Base, Directory: f.Directory, Checkpoint: f.Checkpoint}
+		s := openCalloutStation(t, opts, testPort{port: f.Port}, fixtureCallout)
+		if err := s.Scan(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if a := s.ports[f.Port.Key]; a == nil || a.serial() != "BOARD-1" {
+			t.Fatal("initial reader missing")
+		}
+		os.Exit(childExit) // do not run Close, handoff, cleanup or SQLite shutdown
+	}
+	opts, p := prepareCallout(t)
+	data, err := json.Marshal(fixture{opts.Base, opts.Directory, opts.Checkpoint, p.port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestMacCollectorAbruptExit$")
+	cmd.Env = append(os.Environ(), "DECKLAB_TEST_PTY_EXIT=1")
+	cmd.Stdin = bytes.NewReader(data)
+	out, err := cmd.CombinedOutput()
+	var exited *exec.ExitError
+	if !errors.As(err, &exited) || exited.ExitCode() != childExit {
+		t.Fatalf("reader failed: %v %s", err, out)
+	}
+	s := openCalloutStation(t, opts, p, fixtureCallout)
+	if s.prior.path != opts.Checkpoint {
+		t.Fatal("expected only a fresh crash observation")
+	}
+	if err := s.Scan(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	a := s.ports[p.port.Key]
+	if a == nil || a.serial() != "BOARD-1" {
+		t.Fatal("lost reader after collector exit")
+	}
+	p.feed(t, "new process\r\n")
+	awaitBytes(t, a, "new process\r\n")
+}
+
+func TestMacCollectorRestart(t *testing.T) {
+	for _, kind := range []string{"normal", "crash", "new-client", "new-adapter", "missing", "replaced-at-open", "switched"} {
+		t.Run(kind, func(t *testing.T) {
+			opts, p, s := calloutFixture(t)
+			a := s.ports[p.port.Key]
+			p.feed(t, "last screen\r\n")
+			awaitBytes(t, a, "last screen\r\n")
+			before, err := os.Stat(opts.Checkpoint)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Scan(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			after, err := os.Stat(opts.Checkpoint)
+			if err != nil || !os.SameFile(before, after) {
+				t.Fatal("rewrote unchanged disk observation", err)
+			}
+			var r restartRecord
+			raw, err := stationowner.ReadPrivate(opts.Checkpoint, 4096)
+			if err != nil || json.Unmarshal(raw, &r) != nil || len(r.Connections) != 1 {
+				t.Fatal("missing private observation", err)
+			}
+			c := r.Connections[0]
+			if c.Callout != fixtureCallout || c.Previous != a.id || c.Screen != nil || c.Banner != nil || c.Geometry != nil {
+				t.Fatal("unexpected crash observation")
+			}
+			if kind == "switched" {
+				_, err := s.prepareSwitch(request{ctx: t.Context(), actor: "web", owner: true, data: object{"key": a.key(), "connection_id": a.id, "serial": a.serial(), "client_id": "mine"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.close(kind == "normal" || kind == "new-client"); err != nil {
+				t.Fatal(err)
+			}
+			id := fixtureCallout
+			switch kind {
+			case "new-client":
+				id = "181:171:7"
+			case "new-adapter":
+				id = "180:172:7"
+			case "missing":
+				id = ""
+			}
+			next := openCalloutStation(t, opts, p, id)
+			if kind == "replaced-at-open" {
+				read := next.callouts
+				next.callouts = func(ctx context.Context, ports []stationuart.Port) map[string]string {
+					next.callouts = func(context.Context, []stationuart.Port) map[string]string { return nil }
+					return read(ctx, ports)
+				}
+				if err := next.Scan(t.Context()); err == nil || len(next.ports) != 0 {
+					t.Fatal("accepted replacement during open")
+				}
+			}
+			if err := next.Scan(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			b := next.ports[p.port.Key]
+			if b == nil || b.id == a.id {
+				t.Fatal("expected an independent reader")
+			}
+			want := ""
+			if kind == "normal" || kind == "crash" {
+				want = "BOARD-1"
+			}
+			if b.serial() != want {
+				t.Fatalf("restored %q, want %q", b.serial(), want)
+			}
+			p.feed(t, "restarted\r\n")
+			awaitBytes(t, b, "restarted\r\n")
+		})
+	}
+}

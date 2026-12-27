@@ -45,6 +45,12 @@ func (p property) image() bool {
 	return strings.HasPrefix(p.node, "/images/") && strings.Count(p.node, "/") == 2
 }
 func parseFIT(data []byte) (*fitFile, error) {
+	return parseFDT(data, nil)
+}
+
+// FIT and the board description both use the FDT wire format. A prepared
+// boot tree also needs every empty node and the original property offsets.
+func parseFDT(data []byte, tree *BootTree) (*fitFile, error) {
 	if len(data) < 40 || be(data, 0) != 0xd00dfeed || be(data, 20) != 17 || be(data, 24) > 17 {
 		return nil, errImage
 	}
@@ -53,10 +59,17 @@ func parseFIT(data []byte) (*fitFile, error) {
 		return nil, errImage
 	}
 	f := &fitFile{data: data, total: total, remaining: 64 << 20}
+	nodeLimit, propLimit := 2048, 8192
+	if tree != nil {
+		if !tree.header(data[:total], start, names, ns, sz) {
+			return nil, errImage
+		}
+		nodeLimit, propLimit = 16384, 65536
+	}
 	b := data[start : start+sz]
 	table := data[names : names+ns]
 	var stack []string
-	nodes := 0
+	nodes, props := 0, 0
 	prefix := ""
 	for i := 0; i+4 <= len(b); {
 		op := be(b, i)
@@ -64,7 +77,10 @@ func parseFIT(data []byte) (*fitFile, error) {
 		switch op {
 		case 1:
 			n := bytes.IndexByte(b[i:min(len(b), i+256)], 0)
-			if n < 0 || !nameOK(b[i:i+n]) || len(stack) >= 32 || nodes >= 2048 || nodes > 0 && len(stack) == 0 {
+			if n < 0 || !nameOK(b[i:i+n]) || len(stack) >= 32 || nodes >= nodeLimit || nodes > 0 && len(stack) == 0 {
+				return nil, errImage
+			}
+			if tree != nil && !tree.begin(prefix, string(b[i:i+n]), start+((i+n+4)&^3)) {
 				return nil, errImage
 			}
 			stack = append(stack, string(b[i:i+n]))
@@ -78,9 +94,10 @@ func parseFIT(data []byte) (*fitFile, error) {
 			stack = stack[:len(stack)-1]
 			prefix = strings.Join(stack, "/")
 		case 3:
-			if len(stack) == 0 || i+8 > len(b) || len(f.props) >= 8192 {
+			if len(stack) == 0 || i+8 > len(b) || props >= propLimit {
 				return nil, errImage
 			}
+			props++
 			sz, off := be(b, i), be(b, i+4)
 			i += 8
 			if off >= ns || sz > len(b)-i {
@@ -90,7 +107,12 @@ func parseFIT(data []byte) (*fitFile, error) {
 			if n < 0 || !nameOK(table[off:off+n]) {
 				return nil, errImage
 			}
-			f.props = append(f.props, property{prefix, string(table[off : off+n]), b[i : i+sz]})
+			prop := property{prefix, string(table[off : off+n]), b[i : i+sz]}
+			if tree == nil {
+				f.props = append(f.props, prop)
+			} else if !tree.add(prop, start+i-12) {
+				return nil, errImage
+			}
 			i = (i + sz + 3) &^ 3
 		case 4:
 		case 9:

@@ -248,6 +248,10 @@ func (s *Service) agentIdle(ctx context.Context, socket string) bool {
 }
 
 func (s *Service) lease(ctx context.Context) (net.Conn, error) {
+	return s.acquireLease(ctx, func(check context.Context) bool { return s.agentIdle(check, agentSocket) })
+}
+
+func (s *Service) acquireLease(ctx context.Context, idle func(context.Context) bool) (net.Conn, error) {
 	c, e := connect(ctx, s.collector)
 	if e != nil {
 		return nil, e
@@ -274,7 +278,7 @@ func (s *Service) lease(ctx context.Context) (net.Conn, error) {
 	}
 	check, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if !s.agentIdle(check, agentSocket) {
+	if !idle(check) {
 		c.Close()
 		return nil, errors.New("设备助手或图形用例仍在运行，请结束后再升级")
 	}
@@ -282,6 +286,10 @@ func (s *Service) lease(ctx context.Context) (net.Conn, error) {
 	return c, nil
 }
 func (s *Service) installPackages(ctx context.Context, req request, mark func() error, online bool) error {
+	if s.Platform == "darwin" {
+		// macOS swaps the complete user installation via its own lifecycle.
+		return errUnavailable
+	}
 	p, e := s.resolveInstall(ctx, req)
 	if e != nil {
 		return e

@@ -180,3 +180,26 @@ func hubSlots(b []branch, paths []string, single bool) []node {
 	}
 	return slots
 }
+
+func hubCompanion(buses []node, nodes map[string]node, groups map[string]string, path string) string {
+	if !ValidPath(path) || nodes[path] == nil {
+		return ""
+	}
+	for _, hub := range Physical(buses, false, groups) {
+		slots, _ := hub["slots"].([]node)
+		for _, slot := range slots {
+			if field(slot, "device_path") != path {
+				continue
+			}
+			paths, _ := slot["paths"].([]string)
+			if len(paths) == 2 && slices.Contains(paths, path) {
+				for _, other := range paths {
+					if other != path && nodes[other] == nil && ValidPath(other) {
+						return other
+					}
+				}
+			}
+		}
+	}
+	return ""
+}

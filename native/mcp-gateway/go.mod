@@ -12,6 +12,8 @@ require (
 )
 
 require (
+	github.com/klauspost/compress v1.20.0
+	github.com/pierrec/lz4/v4 v4.1.26
 	github.com/segmentio/asm v1.1.3 // indirect
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/ulikunitz/xz v0.5.15

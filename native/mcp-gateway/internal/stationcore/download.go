@@ -24,6 +24,7 @@ type controlledDownload struct {
 }
 type flashSource struct {
 	id, gen, port string
+	instance      string
 	device        stationusb.Instance
 }
 
@@ -84,6 +85,9 @@ func (s *Station) activeLoader(ctx context.Context, rows []flashRow, serial stri
 		// Outside Linux the executor already supplied the exact port and
 		// attachment. The next scan must still match both target and generation.
 		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+			if runtime.GOOS == "darwin" {
+				f.instance = text(child(doc, "device"), "usb_instance")
+			}
 			return f, [][]int{src.Device.Ports}, nil
 		}
 		f.device, _ = stationusb.Device(f.port)
@@ -140,7 +144,9 @@ func (d *controlledDownload) prepare(j *job, check checkControl) error {
 	// Some hubs have no reciprocal sysfs peer links. Use the observed hub
 	// layout to start a UART check sooner, never to widen the trusted ports.
 	if len(d.ports) == 1 {
-		if d.adb != nil {
+		if runtime.GOOS == "darwin" {
+			d.uartHint = d.macDownloadHint(j.s.directoryUSB(j.ctx))
+		} else if d.adb != nil {
 			d.uartHint = downloadCompanion(d.adb.Port)
 		} else if d.previous != nil {
 			d.uartHint = downloadCompanion(d.previous.port)
@@ -154,6 +160,39 @@ func (d *controlledDownload) prepare(j *job, check checkControl) error {
 	}
 	_, e = j.downloadEvent(stationtask.ControlDownload{Action: "prepare", Ports: d.ports, Serial: v.serial(), Connection: j.admission.ConnectionID, USBOnly: j.admission.DownloadUSBOnly})
 	return e
+}
+
+// On a Mac the USB-C connector can expose two IORegistry paths. The other
+// path is only a hint for an independent UART check, never a trusted port.
+func (d *controlledDownload) macDownloadHint(snap *usbSnapshot) string {
+	if snap == nil || snap.companion == nil {
+		return ""
+	}
+	var path string
+	switch {
+	case d.adb != nil && d.adb.Generation.Known() && snap.adb[d.adb.Port] == d.adb.Generation:
+		path = d.adb.Port
+	case d.previous != nil && snap.matchSession(d.previous.port, d.previous.instance):
+		path = d.previous.port
+	default:
+		return ""
+	}
+	return strings.Replace(snap.companion(path), "-", ".", 1)
+}
+
+func (d *controlledDownload) macSourceGone(snap *usbSnapshot) bool {
+	if snap == nil || snap.device == nil {
+		return false
+	}
+	// A missing property on an occupied port is inconclusive.
+	if d.adb != nil {
+		id, _ := snap.inspect(d.adb.Port)
+		return snap.nodes[d.adb.Port] == nil || (id.Known() && id != d.adb.Generation)
+	}
+	if d.previous != nil {
+		return snap.nodes[d.previous.port] == nil || (snap.sessions[d.previous.port] != 0 && !snap.matchSession(d.previous.port, d.previous.instance))
+	}
+	return false
 }
 
 func (d *controlledDownload) recheck(j *job) error {
@@ -194,6 +233,12 @@ func (d *controlledDownload) candidateQuery(j *job, expired, seen bool) stationt
 	}
 	q.AllowUART = len(d.ports) == 0 || expired
 	if q.AllowUART || !seen || d.uartHint == "" {
+		return q
+	}
+	if runtime.GOOS == "darwin" {
+		if d.macSourceGone(j.s.directoryUSB(j.ctx)) {
+			q.UARTEndpoint = d.uartHint
+		}
 		return q
 	}
 	if d.adb != nil && !j.s.config.ADB.Verify(*d.adb) {

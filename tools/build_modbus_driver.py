@@ -19,7 +19,8 @@ from tools.release_inputs.updates import component_name
 from tools.build_native_gateway import SOURCE, verify_binary
 
 
-PLATFORMS = ('linux-amd64', 'windows-amd64')
+RELEASE_PLATFORMS = ('linux-amd64', 'windows-amd64')
+PLATFORMS = (*RELEASE_PLATFORMS, 'darwin-arm64')
 COMMON_FILES = ('README.md', 'LICENSE', 'NOTICE', 'licenses/Go-LICENSE', 'licenses/golang-x-sys-LICENSE')
 
 
@@ -40,6 +41,8 @@ DRIVERS = {driver.command: driver for driver in (MODBUS, ESPHOME)}
 def archive_name(platform, version, *, driver=MODBUS):
     if platform not in PLATFORMS:
         raise ValueError(f'Unsupported {driver.label} driver platform')
+    if platform == 'darwin-arm64':
+        return f'decklab-{driver.command}-{version}-{platform}.tar.gz'
     return component_name(platform.split('-')[0] + '-' + driver.command, version)
 
 
@@ -109,7 +112,9 @@ def verify_archive(path, platform, *, driver=MODBUS):
             raise ValueError(f'{driver.label} driver architecture mismatch: {platform}') from error
 
 
-def build(output, *, driver=MODBUS):
+def build(output, *, driver=MODBUS, platforms=RELEASE_PLATFORMS):
+    if not platforms or any(platform not in PLATFORMS for platform in platforms):
+        raise ValueError('Unsupported board driver platform')
     output.mkdir(parents=True, exist_ok=True)
     go_root = Path(subprocess.check_output(['go', 'env', 'GOROOT'], cwd=SOURCE, text=True).strip())
     sys_module = json.loads(subprocess.check_output(
@@ -119,7 +124,7 @@ def build(output, *, driver=MODBUS):
               'NOTICE': (ROOT / 'NOTICE').read_bytes(), 'licenses/Go-LICENSE': (go_root / 'LICENSE').read_bytes(),
               'licenses/golang-x-sys-LICENSE': (Path(sys_module['Dir']) / 'LICENSE').read_bytes()}
     with tempfile.TemporaryDirectory(dir=output) as folder:
-        for platform in PLATFORMS:
+        for platform in platforms:
             system, architecture = platform.split('-')
             filename = executable_name(platform, driver=driver)
             executable = Path(folder).resolve() / filename
@@ -140,5 +145,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=Path('dist'))
     parser.add_argument('--driver', choices=DRIVERS, default=MODBUS.command)
+    parser.add_argument('--platform', choices=PLATFORMS, help='build a single platform')
     args = parser.parse_args()
-    build(args.output, driver=DRIVERS[args.driver])
+    build(args.output, driver=DRIVERS[args.driver], platforms=(args.platform,) if args.platform else RELEASE_PLATFORMS)

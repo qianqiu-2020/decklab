@@ -148,7 +148,7 @@ func ParseManifest(data []byte, target string) (*Driver, error) {
 	}
 	v, err := strictjson.Decode(bytes.TrimPrefix(data, []byte("\ufeff")))
 	m, _ := v.(object)
-	if err != nil || !only(m, "id", "protocol", "platforms", "argv", "actions") || m["protocol"] != json.Number("1") || !slices.Contains(list(m["platforms"], []string{"linux", "windows"}), target) {
+	if err != nil || !only(m, "id", "protocol", "platforms", "argv", "actions") || m["protocol"] != json.Number("1") || !slices.Contains(list(m["platforms"], []string{"linux", "windows", "darwin"}), target) {
 		return nil, invalid
 	}
 	d := &Driver{ID: str(m, "id"), Argv: argv(m["argv"], false), Actions: list(m["actions"], actions)}

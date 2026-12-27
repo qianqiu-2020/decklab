@@ -341,6 +341,19 @@ test('USB driver warning stays separate from board history and clears after reat
   assert.deepEqual(h.order(), ['history']);
 });
 
+test('macOS reports a missing serial port without Linux driver instructions or a phantom board', async () => {
+  const h = harness();
+  await h.poll([], [{platform:'darwin', chip:'CP210x', port:'1-3.2'}]);
+  const panel = h.byId('serial-warning');
+  assert.equal(panel.hidden, false);
+  assert.match(panel.textContent, /CP210x.*1-3\.2.*macOS/);
+  assert.doesNotMatch(panel.textContent, /journalctl|brltty|systemctl/);
+  assert.deepEqual(h.order(), []);
+  await h.poll([board('connected')]);
+  assert.equal(panel.hidden, true);
+  assert.deepEqual(h.order(), ['connected']);
+});
+
 test('only the latest device poll can show or clear the USB driver warning', async () => {
   const h = harness(), devices = [board('current')];
   const warning = {port:'2-3',chip:'CH340',brltty_rule:true};

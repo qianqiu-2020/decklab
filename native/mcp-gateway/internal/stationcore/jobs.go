@@ -394,6 +394,9 @@ func (s *Station) submit(r request) (object, error) {
 	if !v.live() || !s.current(v) || v.connection() != text(r.data, "connection_id") {
 		return nil, problem(409, "board connection changed")
 	}
+	if (kind == "adb-command" || kind == "adb-connect") && !s.config.ADB.Ready() {
+		return nil, problem(503, "本工位缺少 ADB 工具，请安装包含平台工具的工位包")
+	}
 	if v.a.transfer.Load() != nil {
 		return nil, problem(423, "file transfer in progress")
 	}

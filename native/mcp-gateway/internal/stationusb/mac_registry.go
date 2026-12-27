@@ -77,10 +77,15 @@ func (e *macEntry) decode(d *xml.Decoder, depth int) error {
 					return errMacInventory
 				}
 				e.children, err = readMacEntries(d, depth+1)
-			case "IOCalloutDevice", "USB Product Name", "locationID", "PortNum",
+			case "UsbProtocol (2.0)", "UsbProtocol (3.x)":
+				if kind == "true" {
+					e.values[key] = "1"
+				}
+				err = d.Skip()
+			case "IOCalloutDevice", "IORegistryEntryID", "USB Product Name", "locationID", "sessionID", "PortNum", "bNbrPorts", "bcdDevice",
 				"port", "usb-port-number", "UsbCPortNumber", "usb-c-port-number",
 				"USB Address", "idVendor", "idProduct", "bDeviceClass", "bInterfaceClass",
-				"bInterfaceSubClass", "USBSpeed":
+				"bInterfaceSubClass", "bInterfaceProtocol", "USBSpeed":
 				if kind != "integer" && kind != "string" && kind != "data" {
 					err = d.Skip()
 					break
@@ -118,6 +123,18 @@ func (e macEntry) number(name string) int {
 	return n
 }
 
+func (e macEntry) registryID() uint64 {
+	return e.unsigned("IORegistryEntryID")
+}
+
+func (e macEntry) unsigned(name string) uint64 {
+	id, err := strconv.ParseUint(e.values[name], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return id
+}
+
 func (e macEntry) port(names ...string) int {
 	for _, name := range names {
 		if n := e.number(name); n > 0 && n <= 255 {
@@ -127,13 +144,21 @@ func (e macEntry) port(names ...string) int {
 	return 0
 }
 
-func (e macEntry) bus() int {
+func (e macEntry) location() (uint32, bool) {
 	n, err := strconv.ParseInt(e.values["locationID"], 10, 64)
 	if err != nil || n < -1<<31 || n > 1<<32-1 {
+		return 0, false
+	}
+	return uint32(n), true
+}
+
+func (e macEntry) bus() int {
+	location, ok := e.location()
+	if !ok {
 		return 0
 	}
 	// The USB executor exposes libusb's zero-based bus as a one-based ID.
-	return int(uint32(n)>>24) + 1
+	return int(location>>24) + 1
 }
 
 func (e *macRoots) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {

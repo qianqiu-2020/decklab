@@ -22,12 +22,17 @@ def checked_copy(source, destination, sha256):
         raise ValueError('Unexpected macOS component digest for ' + source.name)
 
 
-def publish(source, root, platform):
+def publish(source, root, platform, *, internal=False):
     source = Path(source)
     inputs = json.loads((COMPONENTS / 'macos/manifest.json').read_bytes())
     if inputs['version'] != 1 or platform not in inputs['targets']:
         raise ValueError('Unsupported macOS USB component set')
-    pins = inputs['targets'][platform]
+    pins = dict(inputs['targets'][platform])
+    if internal:
+        try:
+            pins['decklab-flash'] = inputs['internal_executors'][platform]
+        except KeyError as exc:
+            raise ValueError('No reviewed internal macOS flash component') from exc
     for directory in (source, source / platform, source / 'notices'):
         if directory.is_symlink() or not directory.is_dir():
             raise ValueError('Missing or redirected macOS USB input directory')

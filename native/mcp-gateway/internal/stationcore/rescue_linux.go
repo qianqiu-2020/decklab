@@ -20,7 +20,7 @@ import (
 )
 
 func (s *Station) platformRescue() rescueHelper {
-	return rescueHelper{rescueSnapshot, s.guardedRebind}
+	return rescueHelper{snapshot: rescueSnapshot, run: s.guardedRebind}
 }
 
 func rescueSnapshot(dir string, p stationuart.Port) *stationtask.RescueAttachment {

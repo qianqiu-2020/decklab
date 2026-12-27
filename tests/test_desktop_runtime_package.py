@@ -24,10 +24,18 @@ def pe(machine=0x8664):
     return bytes(header) + b'PE\0\0' + struct.pack('<H', machine) + bytes(22)
 
 
+def dylib(machine=0x0100000C):
+    return struct.pack('<IIII', 0xFEEDFACF, machine, 0, 6) + bytes(48)
+
+
+DEPENDENCIES = {'linux-amd64': 'libfreerdp3.so.3', 'windows-amd64': 'freerdp3.dll',
+                'darwin-arm64': 'libfreerdp3.dylib'}
+
+
 class DesktopRuntimePackageTests(unittest.TestCase):
     def fixture(self, root, platform='linux-amd64'):
         repository = root / 'repository'
-        for name in runtime.SOURCES:
+        for name in runtime.source_paths(platform):
             path = repository / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('reviewed wrapper fixture ' + name)
@@ -39,10 +47,10 @@ class DesktopRuntimePackageTests(unittest.TestCase):
         reviewed.write_text(json.dumps({'schema': 1, 'sources': sources}))
         source = root / 'sdk'
         source.mkdir()
-        binary = elf() if platform == 'linux-amd64' else pe()
+        binary = {'linux-amd64': elf, 'windows-amd64': pe, 'darwin-arm64': dylib}[platform]()
         wrapper = source / runtime.WRAPPERS[platform]
         wrapper.write_bytes(binary)
-        dependency = source / ('libfreerdp3.so.3' if platform == 'linux-amd64' else 'freerdp3.dll')
+        dependency = source / DEPENDENCIES[platform]
         dependency.write_bytes(binary)
         notices = {}
         for name in sources:
@@ -51,7 +59,7 @@ class DesktopRuntimePackageTests(unittest.TestCase):
             path.write_text(name + ' original license fixture')
             notices[name] = [path.relative_to(source).as_posix()]
         manifest = {'schema': 1, 'platform': platform, 'abi': 1, 'wrapper': wrapper.name,
-                    'source_files': {name: runtime.digest(repository / name) for name in runtime.SOURCES},
+                    'source_files': {name: runtime.digest(repository / name) for name in runtime.source_paths(platform)},
                     'sources': sources, 'notices': notices, 'files': runtime.tree_inventory(source)}
         (source / runtime.MANIFEST).write_text(json.dumps(manifest))
         return repository, source, manifest
@@ -63,7 +71,7 @@ class DesktopRuntimePackageTests(unittest.TestCase):
             manifest['files'] = files
         (source / runtime.MANIFEST).write_text(json.dumps(manifest))
 
-    def test_linux_and_windows_publish_exact_files_without_loading(self):
+    def test_publish_exact_files_without_loading(self):
         for platform in runtime.WRAPPERS:
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -131,6 +139,20 @@ class DesktopRuntimePackageTests(unittest.TestCase):
                 (repository / runtime.SOURCES[1]).write_text('new wrapper implementation')
                 with self.assertRaisesRegex(ValueError, 'wrapper source'):
                     runtime.validate(source, 'linux-amd64')
+
+    def test_only_mac_sdk_locks_the_system_trust_adapter(self):
+        for platform in ('linux-amd64', 'windows-amd64'):
+            self.assertEqual(runtime.source_paths(platform), runtime.SOURCES)
+        with tempfile.TemporaryDirectory() as directory:
+            repository, source, manifest = self.fixture(Path(directory), 'darwin-arm64')
+            with mock.patch.object(runtime, 'ROOT', repository):
+                for name in ('native/freerdp/macos_trust.c', 'tools/build_macos_desktop.py'):
+                    self.assertIn(name, manifest['source_files'])
+                    changed = copy.deepcopy(manifest)
+                    changed['source_files'].pop(name)
+                    self.save(source, changed)
+                    with self.assertRaisesRegex(ValueError, 'wrapper source'):
+                        runtime.validate(source, 'darwin-arm64')
 
     def test_complete_inventory_rejects_changed_missing_and_extra_files(self):
         for mutation in ('changed', 'missing', 'extra'):
@@ -204,8 +226,8 @@ class DesktopRuntimePackageTests(unittest.TestCase):
         for platform in runtime.WRAPPERS:
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory:
                 repository, source, manifest = self.fixture(Path(directory), platform)
-                binary = elf(183) if platform == 'linux-amd64' else pe(0x14c)
-                library = source / ('libfreerdp3.so.3' if platform == 'linux-amd64' else 'freerdp3.dll')
+                binary = {'linux-amd64': elf(183), 'windows-amd64': pe(0x14c), 'darwin-arm64': dylib(0x01000007)}[platform]
+                library = source / DEPENDENCIES[platform]
                 library.write_bytes(binary)
                 self.save(source, manifest, rehash=True)
                 with mock.patch.object(runtime, 'ROOT', repository), \
@@ -262,7 +284,7 @@ class DesktopRuntimePackageTests(unittest.TestCase):
                 self.assertEqual(inventory['manifest_sha256'], runtime.digest(sdk / runtime.MANIFEST))
                 self.assertEqual(set(inventory['providers']), {
                     runtime.RESOURCE_PATH + '/' + manifest['wrapper'],
-                    runtime.RESOURCE_PATH + '/' + ('libfreerdp3.so.3' if platform == 'linux-amd64' else 'freerdp3.dll')})
+                    runtime.RESOURCE_PATH + '/' + DEPENDENCIES[platform]})
                 self.assertEqual(inventory['notices'], {name: ['desktop-sdk/' + path for path in paths]
                     for name, paths in manifest['notices'].items()})
                 self.assertIn('desktop-sdk/third-party/closure/NOTICE.txt',
@@ -298,7 +320,7 @@ class DesktopRuntimePackageTests(unittest.TestCase):
                 source.rename(sdk)
                 expected = []
                 for name in manifest['files']:
-                    if name == manifest['wrapper'] or name.endswith(('.so.3', '.dll')):
+                    if name == manifest['wrapper'] or name == DEPENDENCIES[platform]:
                         alias = bundle / '_internal' / Path(name).name
                         alias.write_bytes((sdk / name).read_bytes())
                         expected.append(alias.relative_to(bundle).as_posix())
@@ -321,7 +343,7 @@ class DesktopRuntimePackageTests(unittest.TestCase):
                 source.rename(sdk)
                 original = bundle / '_internal' / manifest['wrapper']
                 original.write_bytes((sdk / manifest['wrapper']).read_bytes())
-                dependency = 'libfreerdp3.so.3' if platform == 'linux-amd64' else 'freerdp3.dll'
+                dependency = DEPENDENCIES[platform]
                 changed = bundle / '_internal' / dependency
                 changed.write_bytes((sdk / dependency).read_bytes() + b'changed')
                 with mock.patch.object(runtime, 'ROOT', repository), \

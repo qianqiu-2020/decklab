@@ -27,6 +27,7 @@ interface Options {
   setSessions(list: Session[]): void;
   open(sid: string): void;
   connectAdb(view: View): void;
+  supportsAdb?(): boolean;
   canConnectAdb?(view: View): boolean;
   owns(controller: Controller | null | undefined): boolean;
   connectSsh(view: View): void;
@@ -179,6 +180,7 @@ export function create(options: Options) {
     render(h(Tabs, {
       tabs:sessions.map(session => describeTab(view, session, multipleSSH)), closing, closable:closable.length,
       serialOnly,
+      adbSupported:options.supportsAdb?.() !== false,
       adbEnabled:adbEnabled || !!view.adbConnecting,
       adbAvailable:options.canConnectAdb?.(view) ?? (adbEnabled && !view.adbConnecting),
       ssh:options.sshSettings(view), sshBusy:!!view.connecting,

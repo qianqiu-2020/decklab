@@ -6,9 +6,11 @@ package stationcore
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -28,10 +30,19 @@ type priorConnection struct {
 	Device   string          `json:"dev"`
 	Serial   string          `json:"serial"`
 	Identity []uint64        `json:"identity"`
+	Callout  string          `json:"mac_callout_instance,omitempty"`
 	Previous string          `json:"connection_id,omitempty"` // volatile observation only
 	Banner   *banner         `json:"login_banner,omitempty"`
 	Screen   json.RawMessage `json:"terminal_snapshot,omitempty"`
 	Geometry json.RawMessage `json:"terminal_geometry,omitempty"`
+}
+
+// Darwin can recycle the entire stat tuple. Take the additional registration
+// from the time the reader was opened, never from a successor at shutdown.
+type calloutObserver func(context.Context, []stationuart.Port) map[string]string
+
+func (a *attachment) priorObservation() priorConnection {
+	return priorConnection{Key: a.port.Key, Device: a.port.Device, Serial: a.serial(), Identity: a.port.Identity[:], Callout: a.callout}
 }
 
 // Only save observed remote dimensions alongside a complete parser snapshot.
@@ -200,7 +211,11 @@ func publishRecord(path string, v restartRecord, previous os.FileInfo) error {
 	if e = json.NewEncoder(file).Encode(v); e != nil {
 		return e
 	}
-	if e = file.Chmod(0660); e != nil {
+	mode := os.FileMode(0660)
+	if runtime.GOOS == "darwin" {
+		mode = 0600
+	}
+	if e = file.Chmod(mode); e != nil {
 		return e
 	}
 	if e = file.Sync(); e != nil {
@@ -228,10 +243,22 @@ func saveHandoff(path string, connections []priorConnection) error {
 	return publishRecord(path, restartRecord{1, &created, bootID(), connections, &stamp}, nil)
 }
 
+type checkpointState struct {
+	saved   time.Time
+	readers map[string]string
+}
+
+func (s *Station) checkpointEligible(a *attachment) bool {
+	return a.board != nil && s.boards[a.serial()] == a.board && text(a.board.info, "identity_status") == "confirmed" &&
+		a.portID == "" && a.controller == nil && !a.stopping.Load() && a.lastIdentity.Load() == nil &&
+		a.conflict.Load() == nil && !time.Now().Before(a.armedUntil) && (s.callouts == nil || a.callout != "")
+}
+
 // Called under scan. A crash may prevent Close from writing a handoff.
-// Keep just the observed attachment identities on tmpfs, never a terminal
-// snapshot, a login hint, or a grant. A failed refresh cannot retain a
-// previous assignment indefinitely.
+// Keep only observed attachment identities, never a terminal snapshot, a
+// login hint, or a grant. Refresh on tmpfs every scan. On a Mac the file is
+// on disk, so save changes immediately and refresh unchanged readers well
+// within the original 120-second limit.
 func (s *Station) checkpoint() {
 	path := s.config.Checkpoint
 	if path == "" || s.degrading() {
@@ -240,18 +267,30 @@ func (s *Station) checkpoint() {
 	created, stamp := epoch(), uptime()
 	var records []priorConnection
 	for _, a := range s.ports {
-		if a.board == nil || s.boards[a.serial()] != a.board || text(a.board.info, "identity_status") != "confirmed" ||
-			a.portID != "" || a.controller != nil || a.stopping.Load() || a.lastIdentity.Load() != nil ||
-			a.conflict.Load() != nil || time.Now().Before(a.armedUntil) || !stationuart.Attached(s.config.Directory, a.port) {
+		if !s.checkpointEligible(a) || !stationuart.Attached(s.config.Directory, a.port) {
 			continue
 		}
-		records = append(records, priorConnection{Key: a.port.Key, Device: a.port.Device, Serial: a.serial(), Identity: a.port.Identity[:], Previous: a.id})
+		r := a.priorObservation()
+		r.Previous = a.id
+		records = append(records, r)
 	}
 	if len(records) > 0 {
+		var next checkpointState
+		if s.callouts != nil {
+			next = checkpointState{time.Now(), make(map[string]string, len(records))}
+			for _, r := range records {
+				next.readers[r.Previous] = r.Serial
+			}
+			if next.saved.Sub(s.lastCheckpoint.saved) < 30*time.Second && maps.Equal(next.readers, s.lastCheckpoint.readers) {
+				return
+			}
+		}
 		raw, err := json.Marshal(restartRecord{1, &created, bootID(), records, &stamp})
 		if err == nil && stationowner.ReplacePrivate(path, raw, nil) == nil {
+			s.lastCheckpoint = next
 			return
 		}
 	}
+	s.lastCheckpoint = checkpointState{}
 	_ = os.Remove(path)
 }

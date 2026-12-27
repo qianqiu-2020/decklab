@@ -9,11 +9,12 @@ const {launchBrowser, stopBrowser} = require('../tools/browser_launch');
 
 const root = path.resolve(__dirname, '..');
 const platform = process.argv[2] || 'linux';
-assert.ok(['linux', 'windows'].includes(platform));
-const evidence = process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root, 'build', platform === 'linux' ? 'package-update-browser' : 'package-update-browser-windows');
+assert.ok(['linux', 'windows', 'darwin'].includes(platform));
+const evidence = process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root, 'build', platform === 'linux' ? 'package-update-browser' : 'package-update-browser-' + platform);
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-package-update-browser-'));
 const baseline = '1.19.116', latest = '1.20.0';
 const fullPackageURL = platform === 'linux' ? 'https://updates.example.test/decklab_1.20.0_amd64.deb'
+  : platform === 'darwin' ? 'https://updates.example.test/decklab-1.20.0-macos-arm64-complete.zip'
   : 'https://updates.example.test/decklab-1.20.0-windows-x64-setup.exe';
 const installs = [], preparations = [], access = [], checks = [], errors = [];
 const blockedTask = '0123456789abcdef01234567', taskReads = [];
@@ -66,6 +67,11 @@ const server = http.createServer(async (request, response) => {
           install_blocker:local ? undefined : 'local-browser-required', notes:changes[0].notes,
           history, history_complete:history ? true : undefined});
       }
+      if (channel === 'offline' || channel === 'missing') {
+        const offline = channel === 'offline';
+        return json(response, {current:baseline, latest:offline ? baseline : latest, available:false, platform,
+          channel:offline ? 'offline' : 'github', local_install:false});
+      }
       const code = checkStatus;
       const result = code === 200 ? {current:baseline, latest, available:true, platform, channel,
         local_install:true, local_prepare:canPrepare || undefined, package:{url:downloadURL}, notes,
@@ -104,7 +110,7 @@ const server = http.createServer(async (request, response) => {
         response.write('{"ok":true,', () => response.destroy());
         return;
       }
-      const reply = () => json(response, {ok:true, state:platform === 'linux' ? 'install-started' : 'installer-opened'});
+      const reply = () => json(response, {ok:true, state:platform === 'windows' ? 'installer-opened' : 'install-started'});
       if (holdInstall) {
         holdInstall = false;
         deferredInstall = reply;
@@ -287,6 +293,19 @@ const server = http.createServer(async (request, response) => {
   assert.match(await evaluate(notesBody+'.textContent'), /<i data-note>raw text<\/i>/);
   await screenshot('choices.png');
 
+  if (platform === 'darwin') {
+    channel = 'offline';
+    await press('update-check');
+    await until(`/离线更新/.test(${status}) && !${fullButton}.checkVisibility()`, 'local Mac build has no remote channel');
+    assert.match(await evaluate(status), /Apple.+Install-DeckLab[.]command/);
+    assert.equal(await evaluate(element('update-download') + '.checkVisibility()'), false);
+    assert.equal(await evaluate(prepareButton + '.checkVisibility()'), false);
+    assert.equal(await evaluate(element('update-command-row') + '.checkVisibility()'), false);
+    await screenshot('offline.png');
+    channel = 'missing';
+    await press('update-check');
+    await until(`/当前平台暂无可校验/.test(${status}) && !${fullButton}.checkVisibility()`, 'no Apple silicon package in latest release');
+  }
   channel = 'github';
   downloadURL = 'data:text/plain,inert-download';
   await press('update-check');
@@ -483,6 +502,11 @@ const server = http.createServer(async (request, response) => {
   historyMode = 'remote';
   await press('update-check');
   await until(element('update-blocker') + '?.checkVisibility() && !' + fullButton + '.checkVisibility()', 'remote update guidance');
+  if (platform === 'darwin') {
+    assert.match(await evaluate(element('update-instructions') + '.textContent'), /Install-DeckLab[.]command/);
+    assert.equal(await evaluate(element('update-command-row') + '.checkVisibility()'), false);
+    assert.equal(await evaluate(element('update-command') + '.textContent'), '');
+  }
   await screenshot('remote.png');
   await press('update-close');
   historyMode = 'installed';
@@ -504,7 +528,7 @@ const server = http.createServer(async (request, response) => {
   assert.equal(preparations.length, 1);
   assert.deepEqual(errors, []);
   fs.writeFileSync(path.join(evidence, 'acceptance.json'), JSON.stringify({platform, checks, preparations, installs, access, lostReplyRecovered:true, markdown:{preloadedByShell:eager,beforeOffer,afterOffer:1},
-    browser:(await rpc('Browser.getVersion')).product, screenshots:['choices.png','access-denied.png','refresh.png','prepared.png','available.png','history.png','history-mobile.png','remote.png','installed.png']}, null, 2) + '\n');
+    browser:(await rpc('Browser.getVersion')).product, screenshots:[...(platform === 'darwin' ? ['offline.png'] : []), 'choices.png','access-denied.png','refresh.png','prepared.png','available.png','history.png','history-mobile.png','remote.png','installed.png']}, null, 2) + '\n');
   console.log(`ok - Chromium validates ${platform} package updates, stale offers and interrupted installer responses`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
   if (socket) socket.close();

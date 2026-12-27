@@ -1,12 +1,12 @@
-//go:build decklab_registry_slice
+//go:build decklab_registry_slice && (linux || darwin)
 
 package stationweb
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,6 +23,14 @@ import (
 	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/stationupdate"
 )
+
+// These tests run each provider in a fresh child. Trust only its fixture
+// certificate there, including on macOS where SSL_CERT_FILE is not used.
+func trustTestProvider(provider *httptest.Server) {
+	roots := x509.NewCertPool()
+	roots.AddCert(provider.Certificate())
+	x509.SetFallbackRoots(roots)
+}
 
 // Exercise the independent worker with a real Unix socket and a TLS-only
 // provider fixture. Isolate root certificates and proxy variables from the host.
@@ -42,7 +50,7 @@ func isolatedProvider(t *testing.T) bool {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, exe, "-test.run=^"+t.Name()+"$")
 		cmd.Dir = home
-		cmd.Env = []string{"DECKLAB_AGENT_TEST_CHILD=1", "HOME=" + home, "TMPDIR=" + home, "GOMAXPROCS=2", "NO_PROXY=127.0.0.1"}
+		cmd.Env = []string{"DECKLAB_AGENT_TEST_CHILD=1", "HOME=" + home, "TMPDIR=" + home, "GOMAXPROCS=2", "NO_PROXY=127.0.0.1", "GODEBUG=x509usefallbackroots=1"}
 		if out, e := cmd.CombinedOutput(); e != nil {
 			t.Fatalf("isolated worker %v\n%s", e, out)
 		}
@@ -161,12 +169,7 @@ func TestAgentPrivateLiveAndArchived(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(object{"choices": []object{{"message": msg}}})
 	}))
 	defer provider.Close()
-	cert := filepath.Join(base, "fixture.pem")
-	if e := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: provider.Certificate().Raw}), 0600); e != nil {
-		t.Fatal(e)
-	}
-	t.Setenv("SSL_CERT_FILE", cert)
-	t.Setenv("SSL_CERT_DIR", base)
+	trustTestProvider(provider)
 	t.Setenv("DECKLAB_DEVICE_AGENT_URL", provider.URL)
 	t.Setenv("DECKLAB_DEVICE_AGENT_KEY", key)
 	stop := startPrivateAgent(t, s, o)
@@ -358,12 +361,7 @@ func TestAgentCaseWebAndPrivateRunner(t *testing.T) {
 		json.NewEncoder(w).Encode(object{"choices": []object{{"message": msg}}})
 	}))
 	defer p.Close()
-	cert := filepath.Join(base, "fixture.pem")
-	if e := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: p.Certificate().Raw}), 0600); e != nil {
-		t.Fatal(e)
-	}
-	t.Setenv("SSL_CERT_FILE", cert)
-	t.Setenv("SSL_CERT_DIR", base)
+	trustTestProvider(p)
 	t.Setenv("DECKLAB_DEVICE_AGENT_URL", p.URL)
 	t.Setenv("DECKLAB_DEVICE_AGENT_KEY", key)
 	startPrivateAgent(t, s, o)
@@ -482,12 +480,7 @@ func TestAgentManagedPortTurn(t *testing.T) {
 		json.NewEncoder(w).Encode(object{"choices": []object{{"message": msg}}})
 	}))
 	defer provider.Close()
-	cert := filepath.Join(base, "fixture.pem")
-	if e := os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: provider.Certificate().Raw}), 0600); e != nil {
-		t.Fatal(e)
-	}
-	t.Setenv("SSL_CERT_FILE", cert)
-	t.Setenv("SSL_CERT_DIR", base)
+	trustTestProvider(provider)
 	t.Setenv("DECKLAB_DEVICE_AGENT_URL", provider.URL)
 	t.Setenv("DECKLAB_DEVICE_AGENT_KEY", stationagent.NewID())
 	startPrivateAgent(t, s, o)

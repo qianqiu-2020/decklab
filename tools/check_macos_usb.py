@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 from tools import bundle_manifest, check_macos, macos_flash, package_flash_loaders
 
 
-def check_targets(api, directory, token):
+def check_targets(api, directory, token, *, internal=False):
     def scan():
         result = api('/api/flash-discover')
         items = [t for t in result['targets'] if t['present']]
@@ -39,7 +39,7 @@ def check_targets(api, directory, token):
         target, caps = reply['target'], reply['capabilities']
         if (target['mode'] != 'bootrom' or target['chip'] != chip or target['serial'] != serial
                 or not target['supported'] or not caps['bootrom_preview_supported']
-                or caps['eeprom_identity_write_supported'] or not caps['eeprom_identity_supported']):
+                or caps['eeprom_identity_write_supported'] is not internal or not caps['eeprom_identity_supported']):
             raise RuntimeError('Unexpected selected board or write capabilities')
 
     packet = api('/mcp', dict(jsonrpc='2.0', id=2, method='tools/call',
@@ -95,8 +95,7 @@ def station_flash(api, directory, targets, content, *, chip, readback, corrupt):
     disk_id = 'mmc:2' if k1 else 'scsi:0'
     expected_path = [256, 4] if k1 else [10, 2, 3]
     expected_instance = 'fedcba9876543212' if k1 else '000000000000000d'
-    if not k1:
-        loader_identity(directory, serial)
+    loader_identity(directory, serial)
     (directory / 'table.raw').write_bytes(fixture_gpt(8191))
     (directory / 'fresh.raw').write_bytes(fixture_gpt(16350))
     # The executor changes byte zero from BootROM (0) to the second loader (2).
@@ -390,6 +389,15 @@ def check(bundle, probe_only):
         # Exclude the real library and executor entirely. Build a fresh
         # memory-only endpoint, and never change the installation being tested.
         shutil.copytree(bundle, app, ignore=shutil.ignore_patterns('flash', 'flash-loaders', 'flash-third-party'))
+        # Never start the user's adb server or let the disposable collector
+        # enumerate attached Android devices. In this test only the availability
+        # of the packaged entry points matters, not the real transports.
+        for program in ('adb', 'fastboot'):
+            tool = app / 'platform-tools' / program
+            if tool.is_file():
+                tool.unlink()
+                tool.write_text('#!/bin/sh\nexit 1\n')
+                tool.chmod(0o755)
         flash = app / macos_flash.PROGRAM
         flash.parent.mkdir()
         if probe_only:
@@ -403,6 +411,15 @@ def check(bundle, probe_only):
         flag = '-dynamiclib' if sys.platform == 'darwin' else '-shared'
         subprocess.run(['cc', flag, '-std=c11', '-fPIC', '-Wall', '-Wextra', '-Werror',
                         module / 'testdata/libusb.c', '-o', app / macos_flash.LIBRARY], check=True)
+        internal = False
+        if not probe_only:
+            internal = json.loads((bundle / 'installation.json').read_bytes()).get('titanx_worker') is True
+            if internal:
+                from tools.install_components import INTERNAL_FLASH_CAPABILITIES
+                flags = json.loads(subprocess.check_output([flash, '--capabilities'], timeout=10))
+                if not all(flags.get(name) is True for name in INTERNAL_FLASH_CAPABILITIES):
+                    raise RuntimeError('Missing internal flashing capability')
+                print(f'OK: {len(INTERNAL_FLASH_CAPABILITIES)} internal executor features')
         check_executor(flash, directory, probe_only=probe_only)
         if probe_only:
             check_macos.check(app, directory, usb_fixture=check_targets)
@@ -412,11 +429,12 @@ def check(bundle, probe_only):
             content = (directory / chip / 'board image.tar.gz').read_bytes()
             for readback, corrupt in [(False, False), (True, False), (True, True)]:
                 def exercise(api, work, token, chip=chip, content=content, readback=readback, corrupt=corrupt):
-                    targets = check_targets(api, work, token)
+                    targets = check_targets(api, work, token, internal=internal)
                     station_flash(api, work, targets, content, chip=chip, readback=readback, corrupt=corrupt)
 
                 with tempfile.TemporaryDirectory(prefix='dl-web-', dir='/tmp') as work:
-                    check_macos.check(app, Path(work).resolve(), usb_fixture=exercise)
+                    check_macos.check(app, Path(work).resolve(), usb_fixture=exercise,
+                                      check_plugins=chip == 'k1' and not readback)
 
 
 if __name__ == '__main__':

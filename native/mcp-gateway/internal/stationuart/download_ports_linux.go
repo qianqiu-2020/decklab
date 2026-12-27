@@ -5,32 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 )
-
-func usbPortNumbers(path string) []int {
-	if !usbDeviceName.MatchString(path) {
-		return nil
-	}
-	parts := strings.Split(strings.Replace(path, "-", ".", 1), ".")
-	if len(parts) > 16 {
-		return nil
-	}
-	numbers := make([]int, len(parts))
-	for index, part := range parts {
-		width := 8
-		if index == 0 {
-			width = 16
-		}
-		number, err := strconv.ParseUint(part, 10, width)
-		if err != nil {
-			return nil
-		}
-		numbers[index] = int(number)
-	}
-	return numbers
-}
 
 // Only a reciprocal sysfs peer links USB 2 and USB 3 addresses for one socket.
 func linuxDownloadPorts(directory, usbPort string) ([][]int, error) {

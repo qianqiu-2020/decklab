@@ -169,7 +169,7 @@ func RunnerPath(root string) string {
 	}
 	for _, dir := range []string{root, filepath.Join(root, "build", "visual-runner-local")} {
 		path := filepath.Join(dir, name)
-		if info, e := os.Lstat(path); e == nil && info.Mode().IsRegular() {
+		if info, e := os.Lstat(path); e == nil && info.Mode().IsRegular() && (runtime.GOOS == "windows" || info.Mode().Perm()&0111 != 0) {
 			return path
 		}
 	}

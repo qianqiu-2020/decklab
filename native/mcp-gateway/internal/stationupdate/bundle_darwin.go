@@ -1,0 +1,244 @@
+package stationupdate
+
+import (
+	"archive/zip"
+	"crypto/sha256"
+	"debug/macho"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
+)
+
+const (
+	macManifest    = "bundle-manifest.json"
+	maxMacManifest = 4 << 20
+	maxMacFiles    = 16384
+	maxMacSize     = 2 << 30
+)
+
+type macBundle struct {
+	dir, hash, version, channel string
+}
+
+// An explicit offline archive and the channel's download must go through the
+// same digest check. A bundle manifest describes the files; it is not a
+// substitute for the separately supplied archive digest.
+func stageMacArchive(archive, sha, dir string) (macBundle, error) {
+	f, err := verified(archive, sha, dir, 512<<20)
+	if err != nil {
+		return macBundle{}, err
+	}
+	defer discard(f)
+	fi, err := f.Stat()
+	if err != nil {
+		return macBundle{}, err
+	}
+	z, err := zip.NewReader(f, fi.Size())
+	if err != nil || len(z.File) > maxMacFiles {
+		return macBundle{}, errArchive
+	}
+	// zip.Reader's fs.FS view normalizes paths and synthesizes directories.
+	// Check the original names, file types and sizes before using that view.
+	left := uint64(maxMacSize)
+	seen := map[string]bool{}
+	for _, entry := range z.File {
+		name, ok := strings.CutPrefix(entry.Name, "DeckLab/")
+		if !ok || !validPath(name) || seen[name] || !entry.Mode().IsRegular() || entry.UncompressedSize64 > left {
+			return macBundle{}, errArchive
+		}
+		seen[name] = true
+		left -= entry.UncompressedSize64
+	}
+	src, err := fs.Sub(z, "DeckLab")
+	if err != nil {
+		return macBundle{}, errArchive
+	}
+	return macFiles(src, dir)
+}
+
+// macDirectory verifies an unpacked distribution or copies it into an empty,
+// private staging directory. No program in it runs during this pass.
+func macDirectory(src, dir string) (macBundle, error) {
+	info, err := os.Lstat(src)
+	if err != nil || !info.IsDir() {
+		return macBundle{}, errArchive
+	}
+	root, err := os.OpenRoot(src)
+	if err != nil {
+		return macBundle{}, err
+	}
+	defer root.Close()
+	if dir == "" {
+		b, err := macFiles(root.FS(), "")
+		if err != nil {
+			return macBundle{}, err
+		}
+		return macIdentity(src, b.hash)
+	}
+	return macFiles(root.FS(), dir)
+}
+
+func macFiles(src fs.FS, dir string) (macBundle, error) {
+	st, err := fs.Lstat(src, macManifest)
+	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > maxMacManifest {
+		return macBundle{}, errArchive
+	}
+	reader, err := src.Open(macManifest)
+	if err != nil {
+		return macBundle{}, errArchive
+	}
+	raw, err := io.ReadAll(io.LimitReader(reader, maxMacManifest+1))
+	reader.Close()
+	doc := decode(raw)
+	files := child(doc, "files")
+	if err != nil || int64(len(raw)) != st.Size() || doc["schema"] != json.Number("1") ||
+		doc["scope"] != "complete-distribution-files" || len(files) == 0 || len(files) >= maxMacFiles {
+		return macBundle{}, errArchive
+	}
+	dirs, names := map[string]bool{".": true}, map[string]string{}
+	fold := cases.Fold()
+	key := func(name string) string { return fold.String(norm.NFD.String(name)) }
+	for name := range files {
+		if !validPath(name) || names[key(name)] != "" || key(name) == key(macManifest) || key(strings.SplitN(name, "/", 2)[0]) == "data" {
+			return macBundle{}, errArchive
+		}
+		names[key(name)] = name
+		for part := path.Dir(name); !dirs[key(part)]; part = path.Dir(part) {
+			dirs[key(part)] = true
+		}
+	}
+	left := int64(maxMacSize)
+	err = fs.WalkDir(src, ".", func(name string, entry fs.DirEntry, e error) error {
+		if e != nil {
+			return e
+		}
+		keyName := key(name)
+		if entry.IsDir() && dirs[keyName] {
+			return nil
+		}
+		info, e := entry.Info()
+		if e != nil || !info.Mode().IsRegular() {
+			return errArchive
+		}
+		// Finder can create this on opening a folder, after ZIP extraction.
+		if name == macManifest || entry.Name() == ".DS_Store" {
+			return nil
+		}
+		canonical := names[keyName]
+		delete(names, keyName)
+		item := child(files, canonical)
+		size, _ := item["size"].(json.Number)
+		n, e := size.Int64()
+		if canonical == "" || e != nil || n < 0 || n > left || n != info.Size() ||
+			!digestPattern.MatchString(get(item, "sha256")) || (item["kind"] != "resource" && item["kind"] != "native") {
+			return errArchive
+		}
+		left -= n
+		from, e := src.Open(name)
+		if e != nil {
+			return e
+		}
+		defer from.Close()
+		hash := sha256.New()
+		var output io.Writer = hash
+		var target *os.File
+		if dir != "" {
+			p := filepath.Join(dir, filepath.FromSlash(canonical))
+			if e := os.MkdirAll(filepath.Dir(p), 0700); e != nil {
+				return e
+			}
+			target, e = os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600|info.Mode().Perm()&0100)
+			if e != nil {
+				return e
+			}
+			output = io.MultiWriter(target, hash)
+		}
+		count, e := io.Copy(output, io.LimitReader(from, n+1))
+		if target != nil {
+			e = errors.Join(e, target.Close())
+		}
+		if e != nil || count != n || hex.EncodeToString(hash.Sum(nil)) != item["sha256"] {
+			return errArchive
+		}
+		return nil
+	})
+	if err != nil {
+		return macBundle{}, err
+	}
+	if len(names) != 0 {
+		return macBundle{}, errArchive
+	}
+	sum := digest(raw)
+	if dir == "" {
+		return macBundle{hash: sum}, nil
+	}
+	if err := os.WriteFile(filepath.Join(dir, macManifest), raw, 0600); err != nil {
+		return macBundle{}, err
+	}
+	return macIdentity(dir, sum)
+}
+
+func macIdentity(dir, hash string) (macBundle, error) {
+	record := installationRecord(dir)
+	svc := New(dir, dir, "")
+	if record["profile"] != "macos-complete" || record["platform"] != "darwin-arm64" ||
+		svc.setupErr != nil && svc.setupErr != errOfflineMac {
+		return macBundle{}, errVersion
+	}
+	programs := []string{"decklab", "decklabctl", "Start-DeckLab.command", "Install-DeckLab.command", "Stop-DeckLab.command", "Rollback-DeckLab.command", "Uninstall-DeckLab.command",
+		"terminal-worker/decklab-terminal-worker", "flash/decklab-flash", "platform-tools/adb", "platform-tools/fastboot", "decklab-visual-runner"}
+	resources := []string{"index.html", "static/app.js", "mcp-catalog.json", "CHANGELOG.md", "flash/libusb-1.0.dylib", "flash-loaders/manifest.json",
+		"flash-third-party/PRIVATE-COMPONENT.txt", "flash-third-party/libusb-COPYING.txt",
+		"platform-tools/NOTICE.txt", "platform-tools/source.properties",
+		"drivers/decklab-modbus-driver-" + svc.Version + "-darwin-arm64.tar.gz",
+		"drivers/decklab-esphome-board-driver-" + svc.Version + "-darwin-arm64.tar.gz"}
+	// A local build may have no release metadata. Its team tools still
+	// distinguish the two editions and must survive a local upgrade.
+	worker, declared := record["titanx_worker"].(bool)
+	if !declared || !svc.Installed("desktop") || worker && !svc.Installed("titanx") {
+		return macBundle{}, errVersion
+	}
+	channel := "standalone"
+	if worker {
+		resources = append(resources, "visual-cases.json")
+		channel = "team"
+	} else if _, err := os.Lstat(filepath.Join(dir, "titanx")); !errors.Is(err, os.ErrNotExist) {
+		return macBundle{}, errVersion
+	}
+	for _, name := range programs {
+		st, err := os.Lstat(filepath.Join(dir, name))
+		if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Mode()&0100 == 0 {
+			return macBundle{}, errArchive
+		}
+	}
+	for _, name := range resources {
+		if st, err := os.Lstat(filepath.Join(dir, name)); err != nil || !st.Mode().IsRegular() || st.Size() <= 0 {
+			return macBundle{}, errArchive
+		}
+	}
+	exe, err := macho.Open(filepath.Join(dir, "decklab"))
+	if err != nil {
+		return macBundle{}, errArchive
+	}
+	exe.Close()
+	if exe.Cpu != macho.CpuArm64 || exe.Type != macho.TypeExec {
+		return macBundle{}, errArchive
+	}
+	for _, file := range []string{"release-edition.txt", "update-channel.json", "update-nexus-ca.pem"} {
+		raw, err := read(filepath.Join(dir, file), 128<<10)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return macBundle{}, errVersion
+		}
+		channel += digest(raw)
+	}
+	return macBundle{dir: dir, hash: hash, version: svc.Version, channel: channel}, nil
+}

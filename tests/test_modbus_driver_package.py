@@ -1,4 +1,5 @@
 import json
+import struct
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -14,6 +15,8 @@ class ModbusDriverPackageTests(unittest.TestCase):
         if linux:
             binary[:6] = b'\x7fELF\x02\x01'
             binary[18:20] = (62).to_bytes(2, 'little')
+        elif platform == 'darwin-arm64':
+            struct.pack_into('<II4xI', binary, 0, 0xFEEDFACF, 0x0100000C, 2)
         else:
             binary[:2] = b'MZ'
             binary[60:64] = (64).to_bytes(4, 'little')

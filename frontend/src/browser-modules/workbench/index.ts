@@ -85,7 +85,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   });
   let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false, desktopQuickConnect = false;
   let stationCases = false, caseManager = false, caseOwner = false;
-  let fastbootSequenceAuthorized = false, flashingEnabled = true;
+  let fastbootSequenceAuthorized = false, flashingEnabled = true, adbSupported = true;
   // Board maintainers recover holds on their boards; owner-only controls keep boardRecoveryAuthorized.
   let maintainerRecoveryAuthorized = false;
   const canRecoverHolds = () => boardRecoveryAuthorized || maintainerRecoveryAuthorized;
@@ -120,6 +120,10 @@ import {mountWorkbenchToolbar} from './toolbar';
       flashing.setEnabled(canFlash);
       workspace.setFlashing(canFlash);
       deviceDirectory.setFlashing(canFlash);
+    }
+    if (adbSupported !== (result.adb_enabled !== false)) {
+      adbSupported = result.adb_enabled !== false;
+      renderTabs();
     }
     const canViewTopology = result.usb_topology_enabled === true;
     $('b-usb-topology').hidden = !canViewTopology;
@@ -208,6 +212,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     paintTools: function () { updateWorkspaceTools?.(); }
   });
   const adbConnection = sessionModules.createAdbConnection({
+    supported: () => adbSupported,
     current: function () { return terminalView.current; }, currentConnection: connectionCurrent,
     canRecover: function () { return boardRecoveryAuthorized; }, recoverable: adbRecoverable,
     run: function (ctx, recovery) { return taskUI.run('adb-connect', ctx, recovery); },
@@ -224,6 +229,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     isCurrent: function (ctx) { return isCurrent(ctx); },
     sessions: sessionList.sessions, setSessions: sessionList.setSessions,
     owns: ownsInput,
+    supportsAdb: () => adbSupported,
     open: switchSession, connectAdb: adbConnection.connect, canConnectAdb: adbConnection.canConnect,
     connectSsh: function (ctx) { ssh.connect(ctx); },
     sshSettings: function (ctx) { return ssh.settings(ctx); },

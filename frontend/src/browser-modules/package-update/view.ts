@@ -64,10 +64,12 @@ export function UpdateDialog({offer, busy, hidePackage, installStatus,
   const count = history && history.length > 1 && !offer.partial && !offer.loadingHistory
     ? ' · ' + translate('共 {count} 个版本').replace('{count}', String(history.length)) : '';
   const pkg = hidePackage ? undefined : offer.pkg;
-  const command = pkg && !pkg.windows ? 'sudo decklab-update ' + pkg.version : '';
+  const command = pkg?.platform === 'linux' ? 'sudo decklab-update ' + pkg.version : '';
   const manualCommand = !!command && !pkg?.local;
   const instructions = !pkg ? '' : pkg.prepare ? '点“仅准备更新”可先下载并校验安装包，现有连接可继续使用。'
-    : pkg.local ? '下载安装后，DeckLab 会自动重新启动。' : pkg.windows
+    : pkg.local ? '下载安装后，DeckLab 会自动重新启动。' : pkg.platform === 'darwin'
+    ? '在运行 DeckLab 的 Mac 上下载并解压，打开 Install-DeckLab.command 完成更新。'
+    : pkg.platform === 'windows'
     ? '在运行 DeckLab 的 Windows 控制机下载，从浏览器的下载列表打开安装包。'
     : '在控制机终端运行下方命令，校验安装包后会升级现有 Debian 包。';
   const notesProps = {id:'update-notes-body', className:'device-agent-markdown', 'data-i18n-ignore':''};

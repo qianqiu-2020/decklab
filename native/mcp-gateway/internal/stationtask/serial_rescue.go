@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode"
 
+	"decklab/mcp-gateway/internal/stationuart"
 	"decklab/mcp-gateway/internal/strictjson"
 )
 
@@ -35,7 +36,7 @@ type serialRescueAttachment struct {
 
 func (binding serialRescueAttachment) valid() bool {
 	return binding.uartIdentifyAttachment.valid() &&
-		serialRescueTTY.MatchString(binding.Device) && len(binding.USBPort) <= 80 &&
+		(serialRescueTTY.MatchString(binding.Device) || stationuart.MacCallout(binding.Device)) && len(binding.USBPort) <= 80 &&
 		serialRescueUSBPort.MatchString(binding.USBPort) &&
 		serialRescueTTYID.MatchString(binding.TTYIdentity) && serialRescueUSBID.MatchString(binding.USBIdentity)
 }
