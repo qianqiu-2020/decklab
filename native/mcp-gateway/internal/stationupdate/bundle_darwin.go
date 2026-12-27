@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationfleet"
+	"golang.org/x/sys/unix"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
@@ -33,7 +34,8 @@ type macBundle struct {
 // An explicit offline archive and the channel's download must go through the
 // same digest check. A bundle manifest describes the files; it is not a
 // substitute for the separately supplied archive digest.
-func stageMacArchive(archive, sha, dir string) (macBundle, error) {
+func (dst macStage) archive(archive, sha string) (macBundle, error) {
+	dir := dst.dir
 	f, err := verified(archive, sha, dir, 512<<20)
 	if err != nil {
 		return macBundle{}, err
@@ -63,12 +65,17 @@ func stageMacArchive(archive, sha, dir string) (macBundle, error) {
 	if err != nil {
 		return macBundle{}, errArchive
 	}
-	return macFiles(src, dir)
+	return dst.files(src)
 }
 
 // macDirectory verifies an unpacked distribution or copies it into an empty,
 // private staging directory. No program in it runs during this pass.
 func macDirectory(src, dir string) (macBundle, error) {
+	return macStage{dir: dir}.directory(src)
+}
+
+func (dst macStage) directory(src string) (macBundle, error) {
+	dir := dst.dir
 	info, err := os.Lstat(src)
 	if err != nil || !info.IsDir() {
 		return macBundle{}, errArchive
@@ -79,23 +86,41 @@ func macDirectory(src, dir string) (macBundle, error) {
 	}
 	defer root.Close()
 	if dir == "" {
-		b, err := macFiles(root.FS(), "")
+		b, err := dst.files(root.FS())
 		if err != nil {
 			return macBundle{}, err
 		}
 		return macIdentity(src, b.hash)
 	}
-	return macFiles(root.FS(), dir)
+	return dst.files(root.FS())
 }
 
-func macFiles(src fs.FS, dir string) (macBundle, error) {
+func (dst macStage) files(src fs.FS) (macBundle, error) {
+	raw, missing, err := dst.contents(src, "")
+	if err != nil {
+		return macBundle{}, err
+	}
+	if missing != 0 {
+		return macBundle{}, errArchive
+	}
+	sum := digest(raw)
+	if dst.dir == "" {
+		return macBundle{hash: sum}, nil
+	}
+	return macIdentity(dst.dir, sum)
+}
+
+// Return the outstanding file count separately so interrupted copies can
+// be checked for cleanup without making them usable as programs.
+func (dst macStage) contents(src fs.FS, interrupted string) ([]byte, int, error) {
+	dir := dst.dir
 	st, err := fs.Lstat(src, macManifest)
 	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > maxMacManifest {
-		return macBundle{}, errArchive
+		return nil, 0, errArchive
 	}
 	reader, err := src.Open(macManifest)
 	if err != nil {
-		return macBundle{}, errArchive
+		return nil, 0, errArchive
 	}
 	raw, err := io.ReadAll(io.LimitReader(reader, maxMacManifest+1))
 	reader.Close()
@@ -103,20 +128,36 @@ func macFiles(src fs.FS, dir string) (macBundle, error) {
 	files := child(doc, "files")
 	if err != nil || int64(len(raw)) != st.Size() || doc["schema"] != json.Number("1") ||
 		doc["scope"] != "complete-distribution-files" || len(files) == 0 || len(files) >= maxMacFiles {
-		return macBundle{}, errArchive
+		return nil, 0, errArchive
 	}
 	dirs, names := map[string]bool{".": true}, map[string]string{}
 	fold := cases.Fold()
 	key := func(name string) string { return fold.String(norm.NFD.String(name)) }
 	for name := range files {
 		if !validPath(name) || names[key(name)] != "" || key(name) == key(macManifest) || key(strings.SplitN(name, "/", 2)[0]) == "data" {
-			return macBundle{}, errArchive
+			return nil, 0, errArchive
 		}
 		names[key(name)] = name
 		for part := path.Dir(name); !dirs[key(part)]; part = path.Dir(part) {
 			dirs[key(part)] = true
 		}
 	}
+	if dir != "" {
+		if dst.marker != "" {
+			if err := dst.record(digest(raw)); err != nil {
+				return nil, 0, err
+			}
+		}
+		mf, err := os.OpenFile(filepath.Join(dir, macManifest), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+		if err != nil {
+			return nil, 0, err
+		}
+		_, err = mf.Write(raw)
+		if err = errors.Join(err, mf.Close()); err != nil {
+			return nil, 0, err
+		}
+	}
+	writing := false
 	left := int64(maxMacSize)
 	err = fs.WalkDir(src, ".", func(name string, entry fs.DirEntry, e error) error {
 		if e != nil {
@@ -131,7 +172,14 @@ func macFiles(src fs.FS, dir string) (macBundle, error) {
 			return errArchive
 		}
 		// Finder can create this on opening a folder, after ZIP extraction.
-		if name == macManifest || entry.Name() == ".DS_Store" {
+		if interrupted != "" && name == interrupted {
+			if !privateMacFile(info, maxMacSize) {
+				return errArchive
+			}
+			writing = true
+			return nil
+		}
+		if name == macManifest || (entry.Name() == ".DS_Store" && interrupted == "") {
 			return nil
 		}
 		canonical := names[keyName]
@@ -152,12 +200,17 @@ func macFiles(src fs.FS, dir string) (macBundle, error) {
 		hash := sha256.New()
 		var output io.Writer = hash
 		var target *os.File
+		var p string
 		if dir != "" {
-			p := filepath.Join(dir, filepath.FromSlash(canonical))
+			p = filepath.Join(dir, filepath.FromSlash(canonical))
 			if e := os.MkdirAll(filepath.Dir(p), 0700); e != nil {
 				return e
 			}
-			target, e = os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600|info.Mode().Perm()&0100)
+			out := p
+			if dst.marker != "" {
+				out = filepath.Join(dir, macWriting(filepath.Base(dir)))
+			}
+			target, e = os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600|info.Mode().Perm()&0100)
 			if e != nil {
 				return e
 			}
@@ -170,22 +223,18 @@ func macFiles(src fs.FS, dir string) (macBundle, error) {
 		if e != nil || count != n || hex.EncodeToString(hash.Sum(nil)) != item["sha256"] {
 			return errArchive
 		}
+		if target != nil && dst.marker != "" {
+			return unix.RenamexNp(target.Name(), p, unix.RENAME_EXCL)
+		}
 		return nil
 	})
+	if writing && len(names) == 0 {
+		return nil, 0, errArchive
+	}
 	if err != nil {
-		return macBundle{}, err
+		return nil, 0, err
 	}
-	if len(names) != 0 {
-		return macBundle{}, errArchive
-	}
-	sum := digest(raw)
-	if dir == "" {
-		return macBundle{hash: sum}, nil
-	}
-	if err := os.WriteFile(filepath.Join(dir, macManifest), raw, 0600); err != nil {
-		return macBundle{}, err
-	}
-	return macIdentity(dir, sum)
+	return raw, len(names), nil
 }
 
 func macIdentity(dir, hash string) (macBundle, error) {

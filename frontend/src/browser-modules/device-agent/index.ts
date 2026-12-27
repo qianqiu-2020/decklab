@@ -10,7 +10,8 @@ export interface AgentBoard {key: string; management_mode?: string; alive?: bool
 export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | null,
     reviewTerminal?: (sid: string, connectionId: string) => void) {
   interface AgentChat {
-    id: string; board: string; title: string; target?: string; source: AgentSource; state: string; updated?: number;
+    id: string; board: string; title: string; target?: string; source: AgentSource; state: string;
+    updated?: number; started?: number; principal?: string;
   }
   interface ChatHistory {chat: AgentChat; turns: ChatTurn[]; previous: string; visual_run_state?: string}
   interface ChatList {chats: AgentChat[]; next: string}
@@ -87,6 +88,8 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     });
   }
   const pending = new Map<string, ChatTurn>(), expanded = new Map<string, boolean>();
+  // The directory stores the last turn, while a detail read can confirm its runner stopped.
+  const interrupted = new Map<string, {updated: number; principal: string; target: string}>();
   let active = '', conversation: ChatHistory | null = null, olderTurns: ChatTurn[] = [], previous = '', lastDisplay = '';
   let chatNotice: ChatNotice | null = null, chatWarnings: string[] = [];
   let composerVersion = 0;
@@ -288,6 +291,9 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
 
   function refreshLater() {
     clearTimeout(pollTimer);
+    // A failed live read is not evidence the suite is still running.
+    // Reopening the conversation checks the same run again.
+    if (chatNotice?.warning && (liveVisual || conversation?.chat.source === 'visual')) return;
     if (chatVisible() && active && running()) {
       pollTimer = setTimeout(() => loadChat(active, 'watch'), pending.has(active) ? 450 : 850);
     }
@@ -295,6 +301,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
 
   async function loadChat(id: string, mode: 'refresh' | 'open' | 'watch' = 'refresh') {
     if (!id || !chatVisible()) return;
+    clearTimeout(pollTimer);
     chatRead?.abort();
     const request = chatRead = new AbortController();
     const current = () => chatVisible() && active === id && chatRead === request && !request.signal.aborted;
@@ -329,6 +336,12 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
         liveVisual.waiting = false;
       }
       if (!conversation && data.chat.source !== 'web') settings.open = false;
+      const {updated, principal, target} = data.chat;
+      if (data.chat.id === id && data.chat.source === 'visual' && data.visual_run_state === 'interrupted' &&
+          typeof principal === 'string' && typeof target === 'string' && typeof updated === 'number' &&
+          updated === data.turns[data.turns.length - 1]?.started) {
+        interrupted.set(id, {updated, principal, target});
+      } else interrupted.delete(id);
       conversation = data;
       if (!olderTurns.length) previous = data.previous;
       renderChat(mode === 'open');
@@ -447,6 +460,14 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
         try {
           const result = await api<ChatList>('/api/device-agent/chats?' + new URLSearchParams(query), undefined, request.signal);
           if (request.signal.aborted) return;
+          for (const chat of result.chats) {
+            const seen = interrupted.get(chat.id);
+            if (!seen) continue;
+            if (chat.source === 'visual' && chat.state === 'running' && chat.principal === seen.principal &&
+                chat.target === seen.target && chat.updated === seen.updated && chat.started === seen.updated) {
+              chat.state = 'interrupted';
+            } else interrupted.delete(chat.id);
+          }
           this.setState(({chats}) => ({
             chats:[...new Map([...chats, ...result.chats].map(chat => [chat.id, chat])).values()],
             next:result.next,
@@ -688,6 +709,7 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
     model.clear();
     active = ''; conversation = null; olderTurns = []; previous = ''; lastDisplay = '';
     pending.clear();
+    interrupted.clear();
     cancelChatReads();
     pendingArchive = liveVisual = null;
     panelAccess = 'restricted';

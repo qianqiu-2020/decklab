@@ -41,10 +41,14 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
     window.fetch = function(url, options) {
       const route = new URL(url, location.origin).pathname;
       if (serialOnly && route === '/api/access') return send.call(window, url, options).then(async response =>
-        response.ok ? Response.json({...await response.json(), flashing_enabled:false, usb_topology_enabled:true}) : response);
+        response.ok ? Response.json({...await response.json(), usb_topology_enabled:true,
+          flashing_enabled:window.demoFlash === true, collector_capabilities_pending:window.demoFlash === 'pending'}) : response);
       if (route === '/api/usb-topology') {
         window.topologyReads++;
-        return Promise.resolve(Response.json({available:true, platform:'darwin', buses:[{bus:1, children:[]}],
+        const children = window.directUSB ? [{
+          path:'1-1', product:'USB accessory', speed_mbps:480, device_number:7, drivers:[], children:[], bindings:[],
+        }] : [];
+        return Promise.resolve(Response.json({available:true, platform:'darwin', buses:[{bus:1, children}],
           recorded:[], physical:[]}));
       }
       if (route === '/api/devices') return Promise.resolve(Response.json({
@@ -236,6 +240,20 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
   await wait('document.querySelector("#usb-topology-linux-view").textContent.includes("macOS")');
   assert.equal(await evaluate('window.topologyReads'), 1);
   assert.equal(await evaluate('window.inputRequests'), 0);
+  assert.match(await evaluate('document.querySelector("#usb-topology-status").textContent'), /未列出 USB 设备|macOS lists no USB devices/);
+  await evaluate(`document.querySelector("#usb-topology-linux-view").click();
+    window.directUSB = true;
+    document.querySelector("#usb-topology-refresh").click()`);
+  await wait('document.querySelector("#usb-topology-tree").textContent.includes("USB accessory")');
+  await screenshot('serial-only-accessory-390', '#usb-topology-dialog');
+  const flashHint = '/刷机|flash the board/.test(document.querySelector("#usb-topology-status").textContent)';
+  assert.equal(await evaluate(flashHint), false);
+  // Capability changes must update the open dialog without probing USB again.
+  for (const value of [true, 'pending', true, false]) {
+    await evaluate(`window.demoFlash = ${JSON.stringify(value)}; document.dispatchEvent(new Event("visibilitychange"))`);
+    await wait(`(${flashHint}) === ${value === true}`);
+  }
+  assert.equal(await evaluate('window.topologyReads'), 2);
   await evaluate('document.querySelector("#usb-topology-close").click()');
   await evaluate(`window.demoPorts = [{key:"fixture",state:"pending",alive:true,dev:"COM8",connection_id:"new"}];
     document.querySelector("#b-first-board").click()`);
@@ -243,7 +261,7 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
   await wait('!!document.querySelector(".wiring-onboarding[open] .first-ports button:enabled")');
   assert.equal(await evaluate('document.querySelector(".first-ports strong").textContent'), 'COM8');
   assert.equal(await evaluate('!!document.querySelector("#b-first-usb-topology")'), false);
-  assert.equal(await evaluate('window.topologyReads'), 1);
+  assert.equal(await evaluate('window.topologyReads'), 2);
   assert.equal(await evaluate('window.inputRequests'), 0);
   await rpc('Network.clearBrowserCookies');
   await rpc('Page.navigate', {url:address + '/'});

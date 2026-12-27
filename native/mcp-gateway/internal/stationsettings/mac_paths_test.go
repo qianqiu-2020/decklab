@@ -65,6 +65,39 @@ func TestMacInstallPathsReadOnly(t *testing.T) {
 	}
 }
 
+func TestMacSettingsKeepUnusedOptionsOutOfTheForm(t *testing.T) {
+	base := t.TempDir()
+	saved := `{"version":1,"environment":{"RESCUE_BIN":"/example/helper","TRUST_LOOPBACK":"1"}}`
+	if err := os.WriteFile(stationconfig.Path(base), []byte(saved), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(base, "web")
+	for _, paths := range []*MacServicePaths{nil, {Base: base}, {Base: base, Managed: true}} {
+		s.MacPaths = paths
+		for _, request := range []Object{nil, {"action": "export"}} {
+			code, data, _ := s.Request(t.Context(), request, Policy{})
+			if code != 200 {
+				t.Fatal(code, data["error"])
+			}
+			env := stationconfig.ObjectAt(data, "configuration", "environment")
+			if env["RESCUE_BIN"] != "/example/helper" || env["TRUST_LOOPBACK"] != "1" {
+				t.Fatal("saved settings were lost")
+			}
+			defs := data["fields"].([]Object)
+			if len(defs) != len(fields) {
+				t.Fatal("field list changed")
+			}
+			for _, field := range defs {
+				name := field["name"]
+				want := paths != nil && (name == "TRUST_LOOPBACK" || name == "RESCUE_BIN")
+				if (field["hidden"] == true) != want {
+					t.Fatalf("field %v hidden, want %t, got %v", name, want, field["hidden"])
+				}
+			}
+		}
+	}
+}
+
 func TestMacServicePathBoundaries(t *testing.T) {
 	root, err := os.MkdirTemp("", "paths-")
 	if err != nil {

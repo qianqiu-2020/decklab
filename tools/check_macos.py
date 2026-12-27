@@ -336,6 +336,19 @@ def check(root, directory, *, usb_fixture=None, check_plugins=False):
         if wire != data:
             raise RuntimeError('Serial output differed')
 
+    def reconnected(master, previous, serial):
+        link = current(previous=previous['connection_id'], serial=serial)
+        events = api('/api/activity?capture=1&serial=' + serial)['capture_events']
+        gaps = [e.get('reconnect_ms') for e in events if e['connection_id'] == link['connection_id']
+                and e['event'] == 'serial-capture-started']
+        if len(gaps) != 1 or not 0 < (gaps[0] or 0) <= 2000:
+            raise RuntimeError('Missing or duplicated brief reconnection')
+        check_owner(ports / 'fixture', pid)
+        reject_stale(previous)
+        exchange(master, link, b'restored-' + serial.encode('ascii'))
+        print(f'OK: {serial} resumed in {gaps[0]} ms on a new connection')
+        return link
+
     with station([root / 'decklab', 'demo', '--port', '0'], env) as (url, _):
         if len(api('/api/devices', auth='')['devices']) != 3:
             raise RuntimeError('Demo devices missing')
@@ -484,16 +497,20 @@ def check(root, directory, *, usb_fixture=None, check_plugins=False):
             # Closing the master signals a real hangup. Let devfs choose
             # whether or not the next PTY reuses the old device number.
             with terminal(ports) as restored:
-                live = current(previous=bound['connection_id'], serial='BOARD-A')
-                events = api('/api/activity?capture=1&serial=BOARD-A')['capture_events']
-                gaps = [e.get('reconnect_ms') for e in events if e['connection_id'] == live['connection_id']
-                        and e['event'] == 'serial-capture-started']
-                if len(gaps) != 1 or not 0 < (gaps[0] or 0) <= 2000:
-                    raise RuntimeError('Missing or duplicated brief reconnection')
-                check_owner(ports / 'fixture', pid)
-                reject_stale(bound)
-                exchange(restored, live, b'restored-pty')
-                print(f'OK: BOARD-A resumed in {gaps[0]} ms on a new connection')
+                board = reconnected(restored, bound, 'BOARD-A')
+                reply = api('/api/switch-mode', dict(key=board['key'], connection_id=board['connection_id'],
+                                                     serial='BOARD-A', actor='web'))
+                pending = current(previous=board['connection_id'], serial='')
+                if (not reply['ok'] or reply['old_serial'] != 'BOARD-A' or
+                        reply['connection_id'] != pending['connection_id']):
+                    raise RuntimeError('Switch did not start a new unbound connection')
+                reject_stale(board)
+                next_task_id = identify_fixture(api, restored, pending, serial='BOARD-B')
+                switched = current(serial='BOARD-B')
+                if switched['connection_id'] != pending['connection_id'] or next_task_id == task_id:
+                    raise RuntimeError('Unexpected switch identification receipt')
+            with terminal(ports) as replugged:
+                reconnected(replugged, switched, 'BOARD-B')
     if any((base / name).exists() for name in ('agent.sock', 'decklab.sock')):
         raise RuntimeError('Station did not release its sockets')
     if not any(b'first-pty' in p.read_bytes() for p in (base / 'logs').rglob('*') if p.is_file()):
@@ -521,10 +538,11 @@ def check(root, directory, *, usb_fixture=None, check_plugins=False):
         retry(workers_stopped, bool, 'Worker survived the loss of its supervisor')
     with station(argv, env) as (url, _):
         if disrupt:
-            prior = api('/api/task?id=' + task_id)['task']
-            if prior['state'] != 'completed' or prior['id'] != task_id:
-                raise RuntimeError('Restart failed to recover the original identification receipt')
-            print('OK: parent loss stopped both workers, restart kept the task and reused the original port')
+            for job in (task_id, next_task_id):
+                prior = api('/api/task?id=' + job)['task']
+                if prior['state'] != 'completed' or prior['id'] != job:
+                    raise RuntimeError('Restart failed to recover the original identification receipt')
+            print('OK: parent loss stopped both workers, restart kept both tasks and reused the original port')
         if api('/api/devices')['by_path'] != str(ports):
             raise RuntimeError('Restart lost the private serial directory')
         if revision:

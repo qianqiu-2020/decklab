@@ -348,12 +348,17 @@ class ClientParity(unittest.TestCase):
                         fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
                         try:
                             self.assertEqual(os.write(fd, b'\xff\x00\r'), 3)
+                            stdout, stderr = process.communicate(timeout=5)
+                            self.assertEqual((process.returncode, stdout), (1, b''))
+                            self.assertIn(message, json.loads(stderr)['error'])
+                            # devfs can give a concurrent PTY the same name immediately.
+                            # Check for hangup on our original client, not the pathname.
+                            poller = select.poll()
+                            poller.register(fd, select.POLLHUP)
+                            self.assertTrue(any(flags & select.POLLHUP for _, flags in poller.poll(1000)))
+                            self.assertEqual(os.read(fd, 1), b'')
                         finally:
                             os.close(fd)
-                        stdout, stderr = process.communicate(timeout=5)
-                        self.assertEqual((process.returncode, stdout), (1, b''))
-                        self.assertIn(message, json.loads(stderr)['error'])
-                        self.assertFalse(Path(path).exists())
                     finally:
                         if process.poll() is None:
                             process.kill()

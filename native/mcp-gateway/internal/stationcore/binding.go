@@ -345,5 +345,8 @@ func (s *Station) publishBinding(ctx context.Context, v view, old *board, serial
 	if errors.Is(e, stationtask.ErrRegistryLost) {
 		outcome = stationlog.Uncertain
 	}
+	if a.watch != nil && outcome != stationlog.RolledBack {
+		a.watch.bound.Store(e == nil && outcome == stationlog.Committed && text(a.board.info, "identity_status") == "confirmed")
+	}
 	return e
 }

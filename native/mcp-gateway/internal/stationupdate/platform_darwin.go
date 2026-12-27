@@ -45,12 +45,44 @@ func (s *Service) available() bool {
 	return rt != nil && rt.ready.Load() && rt.root == s.Root && rt.base == s.Base && rt.ctx.Err() == nil
 }
 
+func (m *macStation) operationPath() string { return filepath.Join(m.dir, "operation.lock") }
+
 func (m *macStation) lock() (*stationowner.Lock, error) {
-	l, err := stationowner.AcquireFile(filepath.Join(m.dir, "operation.lock"))
+	l, err := stationowner.AcquireFile(m.operationPath())
 	if errors.Is(err, stationowner.ErrBusy) {
 		return nil, errBusy
 	}
 	return l, err
+}
+
+// A CLI can exit while its station keeps running. A pending swap, in
+// contrast, legitimately outlives the updater. Check the journal and the
+// ready instance under the operation lock; never edit status during a read.
+func (s *Service) macInterrupted(receipt object) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	m := macPaths(home, s.Base)
+	if m.root != s.Root || s.Base != filepath.Join(home, "Library", "Application Support", "DeckLab") ||
+		!regular(m.operationPath()) {
+		return false
+	}
+	release, err := readMacLock(m.operationPath())
+	if err != nil {
+		return false
+	}
+	defer release()
+	state, err := m.load()
+	if err != nil || state.Current.Version != s.Version || state.Pending.Hash != "" || state.Starting {
+		return false
+	}
+	if live, err := m.live(state.Current.Hash); err != nil || live == nil {
+		return false
+	}
+	latest := readObject(s.statusPath, 4096)
+	return latest["state"] == receipt["state"] && latest["version"] == receipt["version"] &&
+		latest["updated"] == receipt["updated"] && latest["component"] == nil
 }
 
 func (s *Service) submit(ctx context.Context, req request) error {
@@ -112,11 +144,11 @@ func (m *macStation) download(ctx context.Context, svc *Service, state macState,
 	if req.kind != "" || p.main.Name != filename("darwin", "", req.version) || p.source.Internal() != svc.InternalEdition() {
 		return "", errVersion
 	}
-	dir, err := os.MkdirTemp(m.dir, "download-")
+	dir, err := m.beginDownload(req.version)
 	if err != nil {
 		return "", err
 	}
-	defer os.RemoveAll(dir)
+	defer m.discardDownload()
 	file, err := svc.downloadPackage(ctx, dir, p, p.main, true)
 	if err != nil {
 		return "", err
@@ -142,7 +174,7 @@ func (m *macStation) download(ctx context.Context, svc *Service, state macState,
 	return addr, err
 }
 
-func (m *macStation) fresh(next macBundle) error {
+func (m *macStation) fresh(state macState, next macBundle) error {
 	// Check the preview's settings under both station locks, before
 	// registering a login item that could otherwise fail on every start.
 	addr, err := stationsettings.MacInstallAddress(m.base)
@@ -158,26 +190,36 @@ func (m *macStation) fresh(next macBundle) error {
 	if err = listener.Close(); err != nil {
 		return err
 	}
-	if err := unix.RenamexNp(next.dir, m.root, unix.RENAME_EXCL); err != nil {
-		return err
-	}
-	current := next.ref()
-	current.Slot = filepath.Base(m.root)
-	if err := m.save(macState{Current: current}); err != nil {
-		return errors.Join(err, unix.RenamexNp(m.root, next.dir, unix.RENAME_EXCL))
-	}
-	file, err := os.OpenFile(m.plist, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err == nil {
-		_, err = file.Write(m.agent())
-		err = errors.Join(err, file.Close())
+	retry := state.Operation == "install"
+	var atRoot, agent bool
+	if retry {
+		atRoot, agent, err = m.localFiles(state)
 		if err != nil {
-			_ = os.Remove(m.plist)
+			return err
+		}
+	} else {
+		state.Operation = "install"
+		state.Pending = next.ref()
+		state.Current = state.Pending
+		state.Current.Slot = filepath.Base(m.root)
+		if err = m.save(state); err != nil {
+			return err
 		}
 	}
-	if err != nil {
-		return errors.Join(err, os.Remove(m.statePath()), unix.RenamexNp(m.root, next.dir, unix.RENAME_EXCL))
+	if !atRoot {
+		if err = unix.RenamexNp(filepath.Join(m.apps, state.Pending.Slot), m.root, unix.RENAME_EXCL); err != nil {
+			if !retry {
+				err = errors.Join(err, os.Remove(m.statePath()))
+			}
+			return err
+		}
 	}
-	return nil
+	if !agent {
+		if err = m.publishAgent(); err != nil {
+			return err
+		}
+	}
+	return m.save(macState{Current: state.Current})
 }
 
 // apply is used by the extracted installer, the local CLI and the Web
@@ -186,7 +228,7 @@ func (m *macStation) apply(ctx context.Context, state macState, next macBundle, 
 	if err := ctx.Err(); err != nil {
 		return false, "", err
 	}
-	if state.Pending.Hash != "" || !macSlot.MatchString(next.ref().Slot) {
+	if state.Operation != "install" && (state.Pending.Hash != "" || !macSlot.MatchString(next.ref().Slot)) {
 		return false, "", errMacPending
 	}
 	if m.launch(ctx, "print", m.domain) != nil {
@@ -194,7 +236,17 @@ func (m *macStation) apply(ctx context.Context, state macState, next macBundle, 
 	}
 	keep := false
 	var err error
-	if state.Current.Hash == "" {
+	if state.Operation == "install" {
+		if self != nil || next.hash != state.Current.Hash || next.version != state.Current.Version {
+			return false, "", errMacConflict
+		}
+		// The login item could already be registered after a reboot. Verify
+		// its tree before unloading an inactive KeepAlive job.
+		if _, _, e := m.localFiles(state); e != nil {
+			return false, "", e
+		}
+		err = m.cutover(ctx, state, nil, nil, func() error { return m.fresh(state, next) })
+	} else if state.Current.Hash == "" {
 		loaded, checkErr := m.loaded(ctx)
 		if checkErr != nil {
 			return false, "", checkErr
@@ -202,7 +254,7 @@ func (m *macStation) apply(ctx context.Context, state macState, next macBundle, 
 		if self != nil || loaded {
 			return false, "", errMacConflict
 		}
-		err = m.offline(func() error { return m.fresh(next) })
+		err = m.offline(func() error { return m.fresh(state, next) })
 	} else {
 		current, e := m.inspect(state.Current)
 		if e != nil || m.checkAgent() != nil {

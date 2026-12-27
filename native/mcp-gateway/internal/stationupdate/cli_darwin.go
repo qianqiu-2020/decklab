@@ -16,6 +16,8 @@ import (
 	"decklab/mcp-gateway/internal/stationrelease"
 )
 
+const macCheckDeparture = "上次退出中心未确认，请先核对原登记。要保留工位，请打开 ~/Applications/DeckLab Station/Start-DeckLab.command 或从原完整包运行 ./decklab service start。只卸载本机程序时，请打开 Uninstall-DeckLab.command"
+
 const macInstalledCommand = `"$HOME/Applications/DeckLab Station/decklab"`
 
 const macHelp = `在解压目录安装。管理已安装的工位时，请先进入 ~/Applications/DeckLab Station 目录。
@@ -45,8 +47,25 @@ func MacCommand(ctx context.Context, root, base string, args []string, out io.Wr
 	m := macPaths(home, base)
 	switch args[0] {
 	case "start":
-		if root != m.root || len(args) > 1 && (len(args) != 2 || args[1] != "--open") {
+		options := args[1:]
+		if len(options) > 0 && options[0] == "--open" { // Start-DeckLab.command
+			options = options[1:]
+		}
+		if len(options) == 1 && (options[0] == "--help" || options[0] == "-h") {
 			return false, nil
+		}
+		if root != m.root {
+			installed, e := os.Lstat(m.root)
+			actual, err := os.Stat(root)
+			if e != nil || !installed.IsDir() || err != nil || !os.SameFile(installed, actual) {
+				return false, nil
+			}
+			root = m.root
+		}
+		// A foreground process with a custom base would hold none of the
+		// locks protecting this program directory from replacement or removal.
+		if len(options) != 0 {
+			return true, errors.New("安装目录中请使用 ./decklab start --open 启动后台工位。要指定 --base 或 --port，请从独立解压目录前台启动")
 		}
 		args = append([]string{"service"}, args...)
 	case "service", "install", "rollback", "uninstall", "update":
@@ -90,7 +109,10 @@ func (m *macStation) status(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	result := object{"installed": state.Current.Hash != "", "running": false}
+	result := object{"installed": state.Current.Hash != "" && state.Operation != "install", "running": false}
+	if state.Operation != "" {
+		result["pending_operation"] = state.Operation
+	}
 	if state.Current.Hash != "" {
 		result["login_item"] = m.checkAgent() == nil
 		result["version"] = state.Current.Version
@@ -180,7 +202,41 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 		}
 		return "", false, errors.New("未安装后台工位。请先从完整包打开 Install-DeckLab.command")
 	}
-	if state.Pending.Hash != "" && !(args[0] == "service" && len(args) > 1 && args[1] == "start") {
+	var source macBundle
+	if state.Operation != "" {
+		start := command == "service start" || command == "service start --open"
+		remove := command == "uninstall --yes" || command == "uninstall --confirm"
+		switch {
+		case state.Operation == "install" && args[0] != "install":
+			return "", false, errors.New("上次安装未完成。请在原完整包中重新打开 Install-DeckLab.command")
+		case state.Operation == "uninstall" && !remove:
+			return "", false, errors.New("上次卸载未完成。请在原完整包中重新打开 Uninstall-DeckLab.command，仅继续本机清理，不会再次请求退出中心")
+		case state.Operation == "leave-center" && !start && !remove:
+			return "", false, errors.New(macCheckDeparture)
+		}
+		source, err = macDirectory(root, "")
+		if err != nil || source.hash != state.Current.Hash || source.version != state.Current.Version {
+			return "", false, errMacConflict
+		}
+		if held, e := m.running(); e != nil || held {
+			return "", false, errMacRunning
+		}
+		if state.Operation == "leave-center" {
+			fmt.Fprintln(out, macCheckDeparture)
+			if start {
+				if _, _, err = m.localFiles(state); err != nil {
+					return
+				}
+				err = m.cutover(ctx, state, nil, nil, func() error {
+					state.Operation = ""
+					return m.save(state)
+				})
+				if err != nil {
+					return
+				}
+			}
+		}
+	} else if state.Pending.Hash != "" && !(args[0] == "service" && len(args) > 1 && args[1] == "start") {
 		return "", false, errMacPending
 	}
 	stage := func(src, sha string) error {
@@ -192,7 +248,14 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 	}
 	switch command {
 	case "install", "install --open", "install --confirm", "install --open --confirm":
-		err = stage(root, "")
+		if state.Operation == "install" {
+			// Reuse the verified staging slot; a second full copy may not fit.
+			if err = m.verify(ctx, source); err == nil {
+				_, addr, err = m.apply(ctx, state, source, nil)
+			}
+		} else {
+			err = stage(root, "")
+		}
 		open = len(args) > 1 && args[1] == "--open"
 	case "service start", "service start --open":
 		hash := state.Current.Hash
@@ -276,18 +339,15 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 }
 
 func (m *macStation) uninstall(ctx context.Context, state macState, confirm, release bool, input io.Reader, out io.Writer) error {
-	if m.checkAgent() != nil {
-		return errMacConflict
-	}
-	for _, ref := range []macCopy{state.Current, state.Previous} {
-		if ref.Hash != "" {
-			if _, err := m.inspect(ref); err != nil {
-				return err
-			}
-		}
+	if _, _, err := m.localFiles(state); err != nil {
+		return err
 	}
 	var leave func() (bool, error)
-	if confirm || release {
+	if state.Operation != "" {
+		if confirm && !confirmMac(ctx, input, out, "继续上次卸载，仅移除本机程序、登录项和回退副本。保留工位数据，不会再次请求退出中心。") {
+			return ctx.Err()
+		}
+	} else if confirm || release {
 		name, apply := stationadmin.MacDeparture(ctx, m.base, m.root)
 		if confirm {
 			fmt.Fprintln(out, "移除 DeckLab 后台工位、登录项和程序回退副本。保留账号、配置、镜像与日志。")
@@ -317,9 +377,16 @@ func (m *macStation) uninstall(ctx context.Context, state macState, confirm, rel
 			if _, err := m.inspect(state.Current); err != nil {
 				return err
 			}
+			// Persist the local intent before the one external request. An
+			// interruption here must never turn into another center request.
+			leaving := state
+			leaving.Operation = "leave-center"
+			if err := m.save(leaving); err != nil {
+				return err
+			}
 			released, err := leave()
 			if err != nil {
-				return fmt.Errorf("未确认退出中心，已保留程序和数据。请核对原登记。%w", err)
+				return errors.Join(fmt.Errorf("未确认退出中心，已保留程序和数据。请核对原登记。%w", err), m.save(state))
 			}
 			if released {
 				fmt.Fprintln(out, "已退出中心并释放域名。")
@@ -327,28 +394,7 @@ func (m *macStation) uninstall(ctx context.Context, state macState, confirm, rel
 				fmt.Fprintln(out, "已退出中心，域名尚未确认即时释放。无需重复退出。")
 			}
 		}
-		if state.Previous.Hash != "" {
-			if err := m.discard(state.Previous); err != nil {
-				return err
-			}
-			state.Previous = macCopy{}
-			if err := m.save(state); err != nil {
-				return err
-			}
-		}
-		if m.checkAgent() != nil {
-			return errMacConflict
-		}
-		if err := m.discard(state.Current); err != nil {
-			return err
-		}
-		if err := os.Remove(m.plist); err != nil {
-			return err
-		}
-		svc := New(m.root, m.base, "")
-		svc.prunePrepared(nil)
-		_ = os.Remove(svc.statusPath)
-		return os.Remove(m.statePath())
+		return m.removeFiles(state)
 	})
 	if err == nil {
 		fmt.Fprintln(out, "已卸载。数据仍在 ~/Library/Application Support/DeckLab。")

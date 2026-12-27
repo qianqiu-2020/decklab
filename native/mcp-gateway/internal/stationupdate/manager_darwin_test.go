@@ -384,6 +384,51 @@ func TestMacInstallOverPreview(t *testing.T) {
 	check(raw)
 }
 
+func TestMacInstalledStartOptions(t *testing.T) {
+	h := newMacHarness(t)
+	src := macFixture(t, "1.0.0", nil)
+	h.commandOK(true, src, "install")
+	h.commandOK(false, h.root, "service", "stop")
+	alias := filepath.Join(t.TempDir(), "程序 目录")
+	if err := os.Symlink(h.root, alias); err != nil {
+		t.Fatal(err)
+	}
+	// The installed start must reach the service lock. Hold it here so
+	// MacCommand cannot bootstrap a real job or open the browser.
+	lock, err := h.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	start := func(root string, options ...string) (bool, error) {
+		return MacCommand(t.Context(), root, h.base, append([]string{"start"}, options...), io.Discard, nil)
+	}
+	for _, root := range []string{h.root, alias} {
+		for _, opts := range [][]string{nil, {"--open"}} {
+			if handled, err := start(root, opts...); !handled || !errors.Is(err, errBusy) {
+				t.Fatalf("service start %q %q: %t %v", root, opts, handled, err)
+			}
+			if handled, err := start(src, opts...); handled || err != nil {
+				t.Fatalf("portable start %q: %t %v", opts, handled, err)
+			}
+		}
+		for _, help := range [][]string{{"--help"}, {"-h"}, {"--open", "--help"}} {
+			if handled, err := start(root, help...); handled || err != nil {
+				t.Fatalf("start help %q: %t %v", help, handled, err)
+			}
+		}
+		for _, opts := range [][]string{{"--base", t.TempDir()}, {"--open", "--port", "0"}, {"--base=" + t.TempDir(), "--port=0"}} {
+			if handled, err := start(root, opts...); !handled || err == nil || !strings.Contains(err.Error(), "解压目录") {
+				t.Fatalf("installed foreground %q %q: %t %v", root, opts, handled, err)
+			}
+			if handled, err := start(src, opts...); handled || err != nil {
+				t.Fatalf("portable foreground %q: %t %v", opts, handled, err)
+			}
+		}
+	}
+	h.expect("1.0.0", false)
+}
+
 func TestMacStartRequiresDesktopLogin(t *testing.T) {
 	h := newMacHarness(t)
 	h.commandOK(true, macFixture(t, "1.0.0", nil), "install")
@@ -673,7 +718,7 @@ func TestMacReleaseArchive(t *testing.T) {
 	h.commandTimeout = time.Minute
 	h.verify = macPaths("", "").verify
 	root := t.TempDir()
-	b, err := stageMacArchive(archive, sha, root)
+	b, err := (macStage{dir: root}).archive(archive, sha)
 	if err != nil {
 		t.Fatal("verify package", err)
 	}

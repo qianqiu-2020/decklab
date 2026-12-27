@@ -106,6 +106,11 @@ func TestMacOnline(t *testing.T) {
 		}
 		return s.Request(ctx, "", v)
 	}
+	// An abandoned CLI download must not veto the next explicit Web
+	// request, either here or during the supervisor's second check.
+	if err := s.record(request{version: version}, "downloading", nil); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	if err := web.Prepare(ctx, version); err != nil {
 		cancel()
@@ -229,4 +234,89 @@ func TestMacOnline(t *testing.T) {
 		t.Fatal("stale cache file", err)
 	}
 	h.commandOK(false, h.root, "uninstall", "--yes")
+}
+
+// Model abrupt CLI exit by closing only the OS lock, leaving the receipt
+// and both workers untouched. No wall-clock delay should be necessary.
+func TestMacInterruptedCLI(t *testing.T) {
+	h := newMacHarness(t)
+	src := macFixture(t, "1.0.0", nil)
+	h.agentPID.Store(int64(os.Getpid() + 100))
+	h.commandOK(true, src, "install")
+	installed := New(h.root, h.base, "")
+	portable := New(src, h.base, "")
+	req := request{version: "1.0.1"}
+	for _, phase := range []string{"preparing", "downloading", "installing"} {
+		lock, err := h.lock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := installed.record(req, phase, nil); err != nil {
+			lock.Close()
+			t.Fatal(err)
+		}
+		active := child(h.statusRow(), "update_install_status")
+		blocked := installed.AgentBlocked()
+		lock.Close()
+		if active["state"] != phase || blocked != (phase == "installing") {
+			t.Fatal("lost live CLI operation", phase, active, blocked)
+		}
+		// Other readers of this same receipt must not look like an updater.
+		release, err := readMacLock(h.operationPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		local := child(h.statusRow(), "update_install_failure")
+		public := child(installed.Receipt(false), "update_install_failure")
+		release()
+		if local["error"] != errInterrupted.Error() || local["updated"] != active["updated"] ||
+			public["version"] != req.version || public["error"] != nil || installed.AgentBlocked() {
+			t.Fatal("unexpected interrupted receipt", phase, local, public)
+		}
+		if child(portable.Receipt(true), "update_install_status")["state"] != phase {
+			t.Fatal("poll changed the on-disk receipt or crossed installation roots")
+		}
+	}
+
+	state, err := h.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := state
+	pending.Pending = macCopy{Slot: ".decklab-123", Version: req.version, Hash: digest([]byte("replacement"))}
+	for _, starting := range []bool{false, true} {
+		pending.Starting = starting
+		if err := h.save(pending); err != nil || !installed.AgentBlocked() {
+			t.Fatal("pending cutover lost", starting, err)
+		}
+	}
+	if err := h.save(state); err != nil {
+		t.Fatal(err)
+	}
+	MacAgentPID(0)
+	if !installed.AgentBlocked() {
+		t.Fatal("inferred exit without a ready supervisor")
+	}
+	MacAgentPID(int(h.agentPID.Add(1)))
+	if installed.AgentBlocked() {
+		t.Fatal("old operation blocked recovered worker")
+	}
+	old := readObject(installed.statusPath, 4096)
+	if err := installed.record(req, "installed", nil); err != nil || installed.macInterrupted(old) {
+		t.Fatal("marked a replaced receipt interrupted", err)
+	}
+	h.commandOK(false, h.root, "service", "stop")
+	lock, err := h.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := installed.record(req, "preparing", nil); err != nil {
+		t.Fatal(err)
+	}
+	// A KeepAlive restart can overlap an unrelated CLI operation.
+	if err := h.run(t.Context(), func(context.Context, func(string, string)) error { return nil }); err != nil ||
+		child(h.statusRow(), "update_install_status")["state"] != "preparing" {
+		t.Fatal("restart discarded a live CLI download", err)
+	}
 }

@@ -115,7 +115,7 @@ func (m *macStation) run(ctx context.Context, serve macServe) error {
 	_ = os.Remove(m.instance())
 	defer os.Remove(m.instance())
 	state, err := m.load()
-	if err != nil || state.Current.Hash == "" || m.checkAgent() != nil {
+	if err != nil || state.Operation != "" || state.Current.Hash == "" || m.checkAgent() != nil {
 		return errMacConflict
 	}
 	b, err := macDirectory(m.root, "")
@@ -144,8 +144,16 @@ func (m *macStation) run(ctx context.Context, serve macServe) error {
 		}
 	} else if b.ref() != state.Current {
 		return errMacConflict
-	} else if err = svc.interrupted(); err != nil {
-		return err
+	} else if operation, e := m.lock(); e == nil {
+		// launchd can restart during a CLI download. Only finalize an
+		// abandoned receipt when no command still owns the operation.
+		err = svc.interrupted()
+		operation.Close()
+		if err != nil {
+			return err
+		}
+	} else if !errors.Is(e, errBusy) {
+		return e
 	}
 	work, stop := context.WithCancel(ctx)
 	defer stop()
@@ -434,6 +442,11 @@ func (m *macStation) cutover(ctx context.Context, state macState, self *macRunti
 	}
 	err = m.offline(change)
 	if err != nil && running && self == nil {
+		// Once a local uninstall is committed to disk launchd must not
+		// resurrect a job whose login item is about to disappear.
+		if disk, e := m.load(); e == nil && disk.Operation != "" {
+			return err
+		}
 		_, restartErr := m.start(ctx, state.Current.Hash)
 		return errors.Join(err, restartErr)
 	}

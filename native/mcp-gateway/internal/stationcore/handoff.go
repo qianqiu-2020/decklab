@@ -259,7 +259,7 @@ type checkpointState struct {
 func (s *Station) checkpointEligible(a *attachment) bool {
 	return a.board != nil && s.boards[a.serial()] == a.board && text(a.board.info, "identity_status") == "confirmed" &&
 		a.portID == "" && a.controller == nil && !a.stopping.Load() && a.lastIdentity.Load() == nil &&
-		a.conflict.Load() == nil && !time.Now().Before(a.armedUntil) && (s.callouts == nil || a.callout != "")
+		a.conflict.Load() == nil && !time.Now().Before(a.switchDeadline()) && (s.callouts == nil || a.callout != "")
 }
 
 // Called under scan. A crash may prevent Close from writing a handoff.

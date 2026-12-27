@@ -48,14 +48,18 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request, p principal, b
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		health, code, e := s.cfg.Backend.query(ctx, "/api/settings-health", nil, ownerHeaders())
-		data["k3_usb_speed_supported"] = e == nil && code == 200 && health["k3_usb_speed_supported"] == true
-		if supported, ok := health["image_rapidgzip_supported"].(bool); e == nil && code == 200 && ok {
+		healthy := e == nil && code == 200
+		data["k3_usb_speed_supported"] = healthy && health["k3_usb_speed_supported"] == true
+		if supported, ok := health["image_rapidgzip_supported"].(bool); healthy && ok {
 			data["image_rapidgzip_supported"] = supported
-			if !supported && health["image_import_pipeline_supported"] == true {
-				data["image_import_pipeline_supported"] = true
-			}
+		} else if svc.MacPaths != nil {
+			// Older clients assume rapidgzip when this flag is missing. Mac uses pgzip.
+			data["image_rapidgzip_supported"] = false
 		}
-		if e == nil && code == 200 && health["restarting"] == false && health["revision"] == svc.Revision() && health["wiring_revision"] == data["revision"] {
+		if healthy && data["image_rapidgzip_supported"] == false && health["image_import_pipeline_supported"] == true {
+			data["image_import_pipeline_supported"] = true
+		}
+		if healthy && health["restarting"] == false && health["revision"] == svc.Revision() && health["wiring_revision"] == data["revision"] {
 			data["active_revision"] = data["revision"]
 		}
 	}

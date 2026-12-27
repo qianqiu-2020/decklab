@@ -94,7 +94,7 @@ func TestMacBridgeCallouts(t *testing.T) {
 }
 
 func TestMacRapidReconnect(t *testing.T) {
-	for _, kind := range []string{"quick", "same-interface", "other-interface", "other-port", "late", "switched", "controller", "controller-no-serial", "switched-controller"} {
+	for _, kind := range []string{"quick", "replaced-during-check", "same-interface", "other-interface", "other-port", "late", "switched", "controller", "controller-no-serial", "switched-controller"} {
 		t.Run(kind, func(t *testing.T) {
 			opts, p, s := calloutFixture(t)
 			a := s.ports[p.port.Key]
@@ -127,14 +127,32 @@ func TestMacRapidReconnect(t *testing.T) {
 			} else if kind == "controller-no-serial" {
 				evidence.controller = true
 			}
+			reads := 0
 			s.callouts = func(context.Context, []stationuart.Port) map[string]observedCallout {
+				reads++
+				if kind == "replaced-during-check" && reads > 1 {
+					evidence.instance = "182:173:10"
+				}
 				return map[string]observedCallout{other.port.Device: evidence}
 			}
 			a.readFailedAt = time.Now().Add(-250 * time.Millisecond)
 			if kind == "late" {
 				a.readFailedAt = time.Now().Add(-briefInterruption - time.Millisecond)
 			}
-			if err := s.Scan(t.Context()); err != nil {
+			err := s.Scan(t.Context())
+			if kind == "replaced-during-check" {
+				if err == nil || reads < 2 || s.ports[p.port.Key] != nil || s.detached[p.port.Key].confirmed != nil {
+					t.Fatal("replacement during inspection inherited the original board")
+				}
+				if err := s.Scan(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if current := s.ports[p.port.Key]; current != nil && current.serial() != "" {
+					t.Fatal("used first observation twice")
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
 			b := s.ports[p.port.Key]
@@ -333,5 +351,33 @@ func TestMacCollectorRestart(t *testing.T) {
 			p.feed(t, "restarted\r\n")
 			awaitBytes(t, b, "restarted\r\n")
 		})
+	}
+}
+
+func TestMacCustomSlotArrival(t *testing.T) {
+	dir := t.TempDir()
+	p := virtualPort(t, dir, "slot")
+	start := time.Now()
+	d := detachedPort{lost: start}
+	seen := start.Add(1990 * time.Millisecond)
+	d.arrival = macArrival(dir, p.port, observedCallout{}, seen)
+	now := seen.Add(120 * time.Millisecond)
+	if gap := d.briefReconnect(now).elapsedMS; gap != 1990 {
+		t.Fatalf("first observation lost: %d", gap)
+	}
+	path := filepath.Join(dir, p.port.Key)
+	link := path + ".new"
+	if err := os.Symlink(p.port.Device, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(link, path); err != nil {
+		t.Fatal(err)
+	}
+	if d.briefReconnect(now).elapsedMS != 0 {
+		t.Fatal("a second attachment borrowed the first arrival time")
+	}
+	p.port.Device = "/dev/cu.fixture"
+	if !macArrival(dir, p.port, observedCallout{}, seen).at.IsZero() {
+		t.Fatal("a link cannot replace a hardware registration")
 	}
 }

@@ -139,6 +139,12 @@ func (s *Server) agentLocal(w http.ResponseWriter, r *http.Request, p principal)
 			failure(w, 403, "设备助手授权已撤销或过期", "")
 			return
 		}
+		// As with the visual run detail, only its worker can distinguish a
+		// live run from a running receipt left behind by a stopped worker.
+		if s.cfg.Agent.link != nil && data["visual_run_state"] == "running" {
+			s.agentProxy(w, r, p)
+			return
+		}
 		if png != nil {
 			w.Header().Set("Content-Type", "image/png")
 			w.Header().Set("Content-Length", strconv.Itoa(len(png)))

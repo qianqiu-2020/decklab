@@ -18,7 +18,18 @@ type autoProbe struct {
 	s       *Station
 	tail    string
 	started atomic.Bool
+	bound   atomic.Bool
 	retry   atomic.Int64
+}
+
+// The probe window is immutable while the reader and the automatic job
+// share it. A settings edit also stops probing, but only a confirmed bind
+// can end the switch guard for reconnects and collector handoff.
+func (a *attachment) switchDeadline() time.Time {
+	if a.watch != nil && a.watch.bound.Load() && a.lastIdentity.Load() == nil && a.conflict.Load() == nil {
+		return time.Time{}
+	}
+	return a.armedUntil
 }
 
 var autoPrompt = regexp.MustCompile(`(?im)(?:[#$]\s*$|(?:login|用户名)[:：]?\s*$)`)

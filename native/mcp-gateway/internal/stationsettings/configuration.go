@@ -90,6 +90,10 @@ func (s *Service) snapshot(snapshot *stationconfig.Snapshot, secrets bool) Objec
 		k := field.name
 		info := metadata(k)
 		if s.MacPaths != nil {
+			// Keep values in backups, but don't offer switches that have no effect on a Mac.
+			if k == "TRUST_LOOPBACK" || k == "RESCUE_BIN" {
+				info["hidden"] = true
+			}
 			if k == "BASE" && s.MacPaths.Managed {
 				info["read_only"] = true
 			}

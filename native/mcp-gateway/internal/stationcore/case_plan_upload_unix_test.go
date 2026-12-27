@@ -271,6 +271,36 @@ func (cfg *planSimulation) connect(t *testing.T, f *apiFixture) *stationapi.Sess
 	return api
 }
 
+// The final plan checkpoint can land after the last step report. A timed-out
+// long poll is not a terminal receipt. Read the same request once more and
+// require its original task ID, without repeating upload or plan admission.
+func waitPlanTask(t *testing.T, api *stationapi.Session, a stationapi.Attachment, request string) object {
+	t.Helper()
+	read := func() object {
+		t.Helper()
+		out, err := api.GetTask(t.Context(), a, object{"request_id": request, "compact": false, "until": "terminal", "wait_seconds": json.Number("8")})
+		if err != nil {
+			t.Fatal("read original", err)
+		}
+		return out
+	}
+	reply := read()
+	if reply["timed_out"] == true {
+		id := text(child(reply, "task"), "id")
+		if id == "" {
+			t.Fatal("missing task ID while waiting")
+		}
+		reply = read()
+		if text(child(reply, "task"), "id") != id {
+			t.Fatal("task changed while waiting")
+		}
+		if reply["timed_out"] == true {
+			t.Fatal("original task still active", child(reply, "task")["state"])
+		}
+	}
+	return child(reply, "task")
+}
+
 func testUploadRun(t *testing.T, chip, mode string) {
 	mode, releasePlan := strings.CutPrefix(mode, "release-")
 	code := "OS_DEBIAN_EXAMPLE_0001"
@@ -323,15 +353,7 @@ func testUploadRun(t *testing.T, chip, mode string) {
 	if err != nil {
 		t.Fatal("upload", err)
 	}
-	wait := func(request string) object {
-		t.Helper()
-		out, e := api.GetTask(ctx, a, object{"request_id": request, "compact": false, "until": "terminal", "wait_seconds": json.Number("8")})
-		if e != nil {
-			t.Fatal("read original", e)
-		}
-		return child(out, "task")
-	}
-	up := wait(id)
+	up := waitPlanTask(t, api, a, id)
 	if up["state"] != "completed" || child(up, "result")["boot_id"] != sampleBoot {
 		t.Fatal("upload evidence", up["state"], up["error"])
 	}
@@ -357,7 +379,7 @@ func testUploadRun(t *testing.T, chip, mode string) {
 	if err != nil {
 		t.Fatal("start", err)
 	}
-	parent := wait("sample-upload-plan")
+	parent := waitPlanTask(t, api, a, "sample-upload-plan")
 	rows, _ := child(parent, "result")["report"].([]any)
 	if parent["id"] != accepted["task_id"] || b.prepare.Load() != 1 {
 		t.Fatal("parent", parent["state"], parent["error"])

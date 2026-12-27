@@ -182,6 +182,36 @@ func TestVisualHistoryPrivateAgent(t *testing.T) {
 		}
 	}
 	check("running")
+	chats, err := stationagent.OpenChats(t.Context(), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chats.Close()
+	turn := stationagent.NewID()
+	if err := chats.Begin(t.Context(), object{"chat_id": id, "turn_id": turn, "source": "visual", "message": "Read"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := chats.Partial(t.Context(), turn, "partial"); err != nil {
+		t.Fatal(err)
+	}
+	if err := chats.Event(t.Context(), turn, object{"step": 1, "tool": "capture_desktop"}); err != nil {
+		t.Fatal(err)
+	}
+	chat := "/api/device-agent/chats?chat_id=" + id
+	checkChat := func(state string) {
+		t.Helper()
+		for _, suffix := range []string{"", "&turn_id=" + turn} {
+			data := output(t, call(t, s, bearer(request(chat+suffix, ""), s.admin()), 200))
+			row := agentObject(data["turn"])
+			if suffix == "" {
+				row = agentObject(data["turns"].([]any)[0])
+			}
+			if data["visual_run_state"] != state || row["state"] != state || row["id"] != turn || row["answer"] != "partial" || len(row["events"].([]any)) != 1 {
+				t.Errorf("assistant archive = %s/%s, want %s and partial evidence", data["visual_run_state"], row["state"], state)
+			}
+		}
+	}
+	checkChat("running")
 	query("serial=foreign", 403)
 	file := filepath.Join(base, "visual-runs", id, "run.json")
 	running, err := os.ReadFile(file)
@@ -197,6 +227,10 @@ func TestVisualHistoryPrivateAgent(t *testing.T) {
 	}
 	stop()
 	check("failed") // the completed archive is readable without a worker
+	failed, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Simulate losing the worker after the initial durable receipt.
 	if err := stationowner.ReplacePrivate(file, running, nil); err != nil {
 		t.Fatal(err)
@@ -211,6 +245,7 @@ func TestVisualHistoryPrivateAgent(t *testing.T) {
 	s.cfg.Updates = &stationupdate.Service{Platform: "darwin", Root: base}
 	next, _ := connect()
 	check("interrupted")
+	checkChat("interrupted")
 	reread := output(t, call(t, s, bearer(request(path, body), s.admin()), 202))
 	if reread["run_id"] != id || reread["state"] != "interrupted" || !next.Idle() {
 		t.Fatal("replayed an interrupted run")
@@ -225,6 +260,38 @@ func TestVisualHistoryPrivateAgent(t *testing.T) {
 		}
 	}
 	check("interrupted")
+	// A missing worker cannot confirm a live or interrupted turn. Check
+	// access and the requested turn locally before contacting it once.
+	calls := 0
+	s.cfg.Agent.link.transport = backendFn(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Method != "GET" || r.URL.RequestURI() != chat {
+			t.Fatal("unexpected request during recovery")
+		}
+		return nil, context.DeadlineExceeded
+	})
+	call(t, s, bearer(request(chat, ""), token), 404)
+	call(t, s, bearer(request(chat+"&turn_id="+stationagent.NewID(), ""), s.admin()), 404)
+	call(t, s, bearer(request(chat, ""), s.admin()), 503)
+	// Restoring a finished archive needs no worker, even for partial output.
+	if err := chats.Finish(t.Context(), turn, object{"answer": "partial"}, 500); err != nil {
+		t.Fatal(err)
+	}
+	if err := stationowner.ReplacePrivate(file, failed, nil); err != nil {
+		t.Fatal(err)
+	}
+	checkChat("failed")
+	// Older visual chats may not have a corresponding suite archive.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	legacy := output(t, call(t, s, bearer(request(chat+"&turn_id="+turn, ""), s.admin()), 200))
+	if legacy["visual_run_state"] != nil || agentObject(legacy["turn"])["answer"] != "partial" {
+		t.Fatal("lost a saved turn without a suite record")
+	}
+	if calls != 1 {
+		t.Fatalf("worker requests = %d, want 1", calls)
+	}
 }
 
 func TestVisualMacMissingDesktopPreview(t *testing.T) {

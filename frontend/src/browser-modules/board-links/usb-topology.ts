@@ -265,6 +265,14 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     const label = states[state] || (node.bindings.some(row => row.kind === 'adb') ? '' : 'ADB 板号待核实');
     return label ? h('small', null, label) : null;
   }
+  let canFlash = false;
+  function setFlashing(enabled: boolean) {
+    canFlash = enabled;
+    if (dialog.open && data?.available && data.platform === 'darwin' && !topologyRequest) {
+      status = macStatus(data);
+      draw();
+    }
+  }
   function macStatus(snapshot: UsbSnapshot) {
     if (snapshot.platform !== 'darwin') return '';
     const roots = snapshot.buses.flatMap(bus => bus.children);
@@ -275,9 +283,8 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     if (roots.some(hasSerial)) return '';
     // A non-hub device could be a download port or an unrelated accessory.
     const hubsOnly = (node: UsbNode): boolean => isHub(node) && node.children.every(hubsOnly);
-    return roots.every(hubsOnly)
-      ? '已发现 USB 集线器。若设备未显示，请检查数据线和供电。'
-      : '下载模式下，仅接 USB 即可刷机，无需串口。';
+    if (roots.every(hubsOnly)) return '已发现 USB 集线器。若设备未显示，请检查数据线和供电。';
+    return canFlash ? '下载模式下，仅接 USB 即可刷机，无需串口。' : '';
   }
   function serialStatus(node: UsbNode) {
     if (node.serial_state === 'no_callout') return h('small', null, '已发现串口转换器，macOS 尚未列出串口。请核对芯片型号和驱动。');
@@ -581,5 +588,5 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
   // The cached tree mixes translated labels with raw device names and paths.
   window.addEventListener('decklab-language-change', () => { if (dialog.open && data?.available) paint(true); });
   dialog.addEventListener('close', () => { if (!dialog.open) resetRequests(); });
-  return open;
+  return {open, setFlashing};
 }

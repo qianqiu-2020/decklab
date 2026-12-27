@@ -122,6 +122,23 @@ window.fetch = async (url, options) => {
     data = {chat:{id:'fixture-growing',source:'visual',target:'Fixture'},turns,
       visual_run_state:reads === 1 ? 'running' : 'completed'};
   }
+  if (url.startsWith('/api/device-agent/chats?') && fixture.directory) fixture.directory.reads++;
+  if (url.startsWith('/api/device-agent/chats?before=') && fixture.directory) {
+    const chats = ['fixture-interrupted','other'].map(id => ({id,source:'visual',title:id,
+      target:'Fixture',principal:'owner',state:'running',started:800,updated:800}));
+    Object.assign(chats[0], fixture.directory.changed);
+    data = {chats,next:''};
+  }
+  if (url === '/api/device-agent/chats?chat_id=other')
+    return {ok:false,status:503,json:async()=>({error:'No confirmation'})};
+  if (url === '/api/device-agent/chats?chat_id=fixture-interrupted') {
+    const reads = fixture.interruptedReads = (fixture.interruptedReads || 0) + 1;
+    if (reads === 2) return {ok:false,status:503,json:async()=>({error:'Worker unreachable'})};
+    if (fixture.delayInterruption) await new Promise(resolve => {fixture.resumeInterruption=resolve;});
+    data = {chat:{id:'fixture-interrupted',source:'visual',target:'Fixture',principal:'owner',updated:800},
+      turns:[{id:'one',message:'Original action',answer:'Partial output',state:'running',started:800,events:[]}],
+      visual_run_state:reads === 1 ? 'running' : 'interrupted'};
+  }
   if (url.startsWith('/api/device-agent/chats?chat_id=fixture-stream')) {
     const finished = !!fixture.finishStream;
     const answer = finished ? '## Result\\n\\n- **Passed**\\n\\n<em>raw</em> ![unsafe](https://example.test/track.png)' :
@@ -1002,6 +1019,42 @@ let chrome, ws;
     'an open graphical run discovers the next case even though the previous turn is complete');
   await delay(1000);
   assert.equal(await evaluate('fixture.growingArchiveReads'), 2, 'a completed run stops polling');
+  const beforeRecovery = await evaluate('fixture.posts.length');
+  await evaluate('DeckLabDeviceAgent.openArchive("fixture-interrupted")');
+  await until('$("device-agent-log").textContent.includes("Worker unreachable")', 'worker outage is reported');
+  await delay(1100);
+  assert.equal(await evaluate('fixture.interruptedReads'), 2, 'an unreachable worker is not polled repeatedly');
+  await evaluate('$("device-agent-close").click(); $("b-device-agent").click()');
+  await until('$("device-agent-log").textContent.includes("结果待核对")', 'reopening reads the original interrupted run');
+  assert.ok(await evaluate('$("device-agent-log").textContent.includes("Original action")'));
+  assert.ok(await evaluate('$("device-agent-log").textContent.includes("Partial output")'));
+  await delay(1100);
+  assert.deepEqual(await evaluate('[fixture.interruptedReads,fixture.posts.length]'), [3,beforeRecovery],
+    'reopening reads once and never starts a second run');
+  await evaluate('fixture.directory={reads:0}');
+  const directoryStates = async () => {
+    await evaluate('$("device-agent-history-toggle").click()');
+    await until('$("device-agent-chat-list").children.length===2', 'the assistant directory reloads');
+    return evaluate(`[...$("device-agent-chat-list").children].map(row =>
+      row.querySelector('small').textContent.split(' · ').pop())`);
+  };
+  assert.deepEqual(await directoryStates(), ['结果待核对','运行中'],
+    'a stale directory cannot mark an interrupted suite as running or change an unrelated chat');
+  await evaluate('$("device-agent-chat-list").lastElementChild.click()');
+  await until('$("device-agent-log").textContent.includes("No confirmation")', 'another chat is unavailable');
+  assert.deepEqual(await directoryStates(), ['结果待核对','运行中'], 'an outage does not prove interruption');
+  assert.deepEqual(await evaluate('[fixture.directory.reads,fixture.interruptedReads,fixture.posts.length]'),
+    [3,3,beforeRecovery], 'two directory reads and one selected chat need no extra probes or submissions');
+  for (const change of [{principal:'another'}, {target:'Another'}, {updated:801,started:801}]) {
+    await evaluate(`fixture.directory.changed=${JSON.stringify(change)}; $("device-agent-chat-list").firstElementChild.click()`);
+    await until('$("device-agent-log").textContent.includes("结果待核对")', 'the original detail confirms interruption');
+    assert.deepEqual(await directoryStates(), ['运行中','运行中'], 'a different owner, device or turn remains unchanged');
+  }
+  await evaluate('fixture.delayInterruption=true; fixture.directory.changed={}; $("device-agent-chat-list").firstElementChild.click()');
+  await until('!!fixture.resumeInterruption', 'an older chat read is pending');
+  await evaluate('DeckLabDeviceAgent.openArchive("other"); fixture.resumeInterruption()');
+  await until('$("device-agent-log").textContent.includes("No confirmation")', 'the selected chat supersedes the delayed read');
+  assert.deepEqual(await directoryStates(), ['运行中','运行中'], 'a delayed reply cannot restore a discarded marker');
   await evaluate('DeckLabDeviceAgent.openArchive("fixture-stream")');
   await until('document.querySelector(".device-agent-markdown strong")?.textContent==="partial"',
     'the assistant renders partial Markdown before completion');

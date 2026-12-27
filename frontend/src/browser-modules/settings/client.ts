@@ -1,6 +1,6 @@
 import type {Configuration, JSONObject} from './transfer';
 
-export interface Field {name: string; secret?: boolean; choices?: string[]; read_only?: boolean; max_bytes?: number}
+export interface Field {name: string; secret?: boolean; choices?: string[]; read_only?: boolean; max_bytes?: number; hidden?: boolean}
 export interface SettingsSnapshot {
   configuration: Configuration;
   fields: Field[];

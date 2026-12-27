@@ -184,11 +184,10 @@ func testReleasePC(t *testing.T, chip, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, err := api.GetTask(ctx, a, object{"request_id": request, "compact": false, "until": "terminal", "wait_seconds": json.Number("8")})
-	parent := child(out, "task")
+	parent := waitPlanTask(t, api, a, request)
 	rows, _ := child(parent, "result")["report"].([]any)
-	if err != nil || len(rows) != 2 || parent["id"] != start["task_id"] {
-		t.Fatal(parent["state"], parent["error"], err)
+	if len(rows) != 2 || parent["id"] != start["task_id"] {
+		t.Fatal(parent["state"], parent["error"])
 	}
 	r := rows[1].(object)
 	if r["chip"] != chip || r["project"] != cfg.project || r["release_check"] != check || text(r, "required_medium") != medium {

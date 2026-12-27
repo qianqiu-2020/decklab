@@ -394,7 +394,11 @@ let station, chrome, ws;
         snapshot.image_rapidgzip_supported = ${mac ? false : windows ? undefined : true};
         delete snapshot.image_import_pipeline_supported;
         if (${managed}) snapshot.fields.find(f => f.name === 'BASE').read_only = true;
-        if (${mac}) snapshot.fields.find(f => f.name === 'SOCKET').max_bytes = 103;
+        if (${mac}) {
+          snapshot.configuration.environment.IMAGE_RAPIDGZIP = '1';
+          snapshot.fields.find(f => f.name === 'SOCKET').max_bytes = 103;
+          for (const name of ['RESCUE_BIN', 'TRUST_LOOPBACK']) snapshot.fields.find(f => f.name === name).hidden = true;
+        }
         if (${windows}) snapshot.configuration.environment.BY_PATH = 'Windows COM';
         return Response.json(snapshot);
       };
@@ -403,6 +407,10 @@ let station, chrome, ws;
     await wait('!!document.querySelector(".settings-dialog[open]")');
     assert.equal(await evaluate('document.querySelector("#setting-base").readOnly'), managed);
     assert.equal(await evaluate('document.querySelector("[data-field=SOCKET]").textContent.includes("103")'), mac);
+    for (const name of ['RESCUE_BIN', 'TRUST_LOOPBACK']) {
+      assert.equal(await evaluate(`!!document.querySelector('[data-field="${name}"]')`), !mac, host + ' ' + name);
+    }
+    const inactive = {RESCUE_BIN:'/example/other-helper', TRUST_LOOPBACK:'1', IMAGE_RAPIDGZIP:'0'};
     const imported = windows ? 'C:\\Example\\Preview' : '/example/preview';
     const original = await sizeValue('#setting-static');
     const status = 'document.querySelector(".settings-status").textContent';
@@ -415,7 +423,7 @@ let station, chrome, ws;
       await rpc('Network.enable', {maxPostDataSize:65536});
       await importPack({format:'decklab-settings',version:1,configuration:{version:1,environment:{
         BASE:'/example/imported',STATIC:imported,SOCKET:'/example/collector.sock',
-        HANDOFF:'/example/handoff.json',BY_PATH:'/dev/serial/by-path',BAUD:'9600'
+        HANDOFF:'/example/handoff.json',BY_PATH:'/dev/serial/by-path',BAUD:'9600',...inactive
       }}});
       await rpc('Network.disable');
       assert.deepEqual(settingsRequests.map(r => r.body.action), ['preview']);
@@ -449,9 +457,13 @@ let station, chrome, ws;
           return Response.json({changes:['STATIC']});
         };
       })()`);
-      await importPack({format:'decklab-settings',version:1,configuration:{version:1,environment:{STATIC:imported}}});
+      await importPack({format:'decklab-settings',version:1,configuration:{version:1,environment:{STATIC:imported,...inactive}}});
       assert.equal(await evaluate('window.pathPreview.action'), 'preview');
-      assert.equal(await evaluate('window.pathPreview.configuration.environment.STATIC'), imported);
+      assert.deepEqual(await evaluate('window.pathPreview.configuration.environment'), mac ? {STATIC:imported} : {STATIC:imported,...inactive});
+      if (!mac) {
+        await enter('#setting-rescue-bin', settingsSchema.configuration.environment.RESCUE_BIN);
+        await enter('#setting-trust-loopback', settingsSchema.configuration.environment.TRUST_LOOPBACK);
+      }
       assert.doesNotMatch(await evaluate(status), /已保留本机服务路径/);
     }
     assert.equal(await sizeValue('#setting-static'), imported, host);

@@ -118,7 +118,7 @@ func TestMacBundle(t *testing.T) {
 		return digest(b)
 	}
 	sha := write()
-	b, err := stageMacArchive(archive, sha, t.TempDir())
+	b, err := (macStage{dir: t.TempDir()}).archive(archive, sha)
 	if err != nil || b.hash != src.hash {
 		t.Fatal(b, err)
 	}
@@ -129,11 +129,11 @@ func TestMacBundle(t *testing.T) {
 	if err != nil || b != check {
 		t.Fatal(b, check, err)
 	}
-	if _, err := stageMacArchive(archive, digest(nil), t.TempDir()); err == nil {
+	if _, err := (macStage{dir: t.TempDir()}).archive(archive, digest(nil)); err == nil {
 		t.Fatal("archive digest")
 	}
 	for _, name := range []string{"DeckLab/../file", "DeckLab/./file", "DeckLab/data/other", "DeckLab/other", "DeckLab/decklab", "DeckLab/DECKLAB", "other"} {
-		if _, err := stageMacArchive(archive, write(name), t.TempDir()); err == nil {
+		if _, err := (macStage{dir: t.TempDir()}).archive(archive, write(name)); err == nil {
 			t.Fatal("accepted", name)
 		}
 	}

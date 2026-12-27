@@ -3,6 +3,7 @@
 package stationcore
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -83,6 +84,50 @@ func TestMacReaderWatch(t *testing.T) {
 	w[p.Key] = a.watchAfterFailure("darwin")
 	if !w.changed([]stationuart.Port{p}, "darwin") || len(w) != 0 {
 		t.Fatal("a quiet working port can also reconnect between scans")
+	}
+}
+
+// A silent reader can lose its USB registration between two polls even
+// when devfs reuses the name and all three identity fields.
+func TestMacSilentReaderWatch(t *testing.T) {
+	p := stationuart.Port{Key: "slot", Device: "/dev/cu.usbserial-example", Identity: [3]uint64{1, 2, 3}}
+	a := &attachment{port: p, started: epoch(), readFailedAt: time.Now(), callout: "180:171:7"}
+	until := a.readFailedAt.Add(briefInterruption)
+	found := []stationuart.Port{p}
+	instance, calls := a.callout, 0
+	s := &Station{callouts: func(ctx context.Context, ports []stationuart.Port) map[string]observedCallout {
+		if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(until) || len(ports) != 1 || ports[0] != p {
+			t.Fatal("changed the original deadline or queried an unrelated port")
+		}
+		calls++
+		return map[string]observedCallout{p.Device: {instance: instance}}
+	}}
+	w := reconnectWatch{p.Key: a.watchAfterFailure("darwin")}
+	for _, observed := range []string{a.callout, "", "181:172:9"} {
+		instance = observed
+		if w.changed(found, "darwin") {
+			t.Fatal("unchanged device metadata caused an immediate reopen")
+		}
+		if w.replacedCallout(t.Context(), s, found) != (observed == "181:172:9") {
+			t.Fatalf("incorrect wakeup for registration %q", observed)
+		}
+	}
+	if len(w) != 0 || w.replacedCallout(t.Context(), s, found) || calls != 3 {
+		t.Fatal("expected exactly one wakeup for the new registration")
+	}
+	for _, platform := range []string{"linux", "windows"} {
+		if a.watchAfterFailure(platform).failedCallout != "" {
+			t.Fatal("unexpected Mac registration watch on", platform)
+		}
+	}
+	a.armedUntil = until
+	if a.watchAfterFailure("darwin").failedCallout != "" {
+		t.Fatal("watched the previous registration after a board switch")
+	}
+	a.armedUntil, a.callout = time.Time{}, ""
+	w[p.Key] = a.watchAfterFailure("darwin")
+	if w.replacedCallout(t.Context(), s, found) || calls != 3 {
+		t.Fatal("missing original registration triggered an inventory query")
 	}
 }
 
@@ -169,5 +214,59 @@ func TestReconnectAcrossSuspend(t *testing.T) {
 	if !r.matches(r.port, now.Add(short)) || r.matches(r.port, now.Add(-short)) ||
 		!r.matches(r.port, now.Add(limit-time.Nanosecond)) || r.matches(r.port, now.Add(limit)) {
 		t.Fatal("reader retry extended or shortened its recovery window")
+	}
+}
+
+func TestMacReturnBeforeOccupancyCheck(t *testing.T) {
+	p := stationuart.Port{Key: "slot", Device: "/dev/cu.fixture", Identity: [3]uint64{1, 2, 3}}
+	lost := time.Now()
+	d := detachedPort{lost: lost, identity: p.Identity, confirmed: &board{record: stationtask.BoardRecord{Serial: "BOARD-1", LastPath: p.Key}}}
+	end := lost.Add(briefInterruption)
+	checked := end.Add(100 * time.Millisecond)
+	for _, tc := range []struct {
+		offset time.Duration
+		want   int64
+	}{
+		{-10 * time.Millisecond, 1990}, {0, 2000}, {time.Nanosecond, 0},
+	} {
+		// Only a continuously verified adapter can use the scan time. An
+		// unverified BSD name on its own must still meet the old deadline.
+		seen := end.Add(tc.offset)
+		d.arrival = macArrival("", p, observedCallout{instance: "181:172:9"}, seen)
+		if got := d.briefReconnect(checked).elapsedMS; got != tc.want ||
+			d.canResume(p, checked, "darwin") != (tc.want > 0) {
+			t.Errorf("offset %s: recovered after %d ms", tc.offset, got)
+		}
+		if d.canResume(p, seen.Add(briefInterruption+time.Nanosecond), "darwin") || d.canResume(p, seen.Add(-1), "darwin") {
+			t.Fatal("stalled inspection or clock reversal retained identity")
+		}
+		d.arrival = macArrival("", p, observedCallout{}, seen)
+		if d.canResume(p, checked, "darwin") {
+			t.Fatal("unverified registration")
+		}
+	}
+}
+
+func TestMacLossPollBudget(t *testing.T) {
+	now := time.Now()
+	w := reconnectWatch{"slot": {missing: true, until: now.Add(briefInterruption)}}
+	if w.pollInterval(now, "darwin") != 100*time.Millisecond {
+		t.Fatal("unnecessary fast polling")
+	}
+	edge := now.Add(briefInterruption - 10*time.Millisecond)
+	if got := w.pollInterval(edge.Add(-90*time.Millisecond), "darwin"); got != 5*time.Millisecond {
+		t.Fatalf("unexpected late poll: %s", got)
+	}
+	if got := w.pollInterval(edge, "darwin"); got != time.Millisecond {
+		t.Fatalf("short replug goes unobserved: %s", got)
+	}
+	for _, os := range []string{"windows", "linux"} {
+		if w.pollInterval(edge, os) != 100*time.Millisecond {
+			t.Fatal("unrelated platform changed")
+		}
+	}
+	w["slot"] = watchedReader{until: now.Add(briefInterruption)}
+	if w.pollInterval(edge, "darwin") != 100*time.Millisecond {
+		t.Fatal("unchanged device triggered rapid inventory")
 	}
 }

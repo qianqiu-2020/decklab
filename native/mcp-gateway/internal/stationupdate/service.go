@@ -294,7 +294,7 @@ func (s *Service) HoldWebCaseTurn() (func(), error) {
 	if s == nil || s.Platform != "darwin" || s.MacSubmit == nil {
 		return nil, nil
 	}
-	return readMacCutover(filepath.Join(s.Base, ".macos", "cutover.lock"))
+	return readMacLock(filepath.Join(s.Base, ".macos", "cutover.lock"))
 }
 
 // AgentBlocked closes write admission while checking idleness. macOS can
@@ -306,7 +306,7 @@ func (s *Service) AgentBlocked() bool {
 	if s.Platform == "darwin" {
 		path := filepath.Join(s.Base, ".macos", "cutover.lock")
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-			release, err := readMacCutover(path)
+			release, err := readMacLock(path)
 			if err != nil {
 				return true
 			}
@@ -347,7 +347,8 @@ func (s *Service) Receipt(includeError bool) object {
 		(kind == "" || kind == "desktop" && s.Installed("desktop")) {
 		state = "installed"
 	}
-	if s.Platform == "windows" && inProgress(state) && float64(time.Now().Unix())-updated > 1500 {
+	if inProgress(state) && (s.Platform == "windows" && float64(time.Now().Unix())-updated > 1500 ||
+		s.Platform == "darwin" && kind == "" && s.macInterrupted(m)) {
 		state = "failed"
 		m["error"] = errInterrupted.Error()
 		m["exit_code"] = json.Number("1")

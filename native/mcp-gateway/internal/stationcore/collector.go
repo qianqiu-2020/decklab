@@ -688,6 +688,30 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 		delete(s.ports, a.port.Key)
 		s.mu.Unlock()
 	}
+	// Snapshot all opening ports together. Idle scans and checkpoints never
+	// launch a hardware inventory process.
+	var instances map[string]observedCallout
+	var arrivals map[string]portArrival
+	if s.callouts != nil {
+		var opening []stationuart.Port
+		for _, v := range plan {
+			if v.Next == "create" || v.Next == "replace" {
+				opening = append(opening, byKey[v.Key])
+			}
+		}
+		if len(opening) != 0 {
+			instances = s.callouts(ctx, opening)
+			for _, p := range opening {
+				if s.detached[p.Key].confirmed == nil {
+					continue
+				}
+				if arrivals == nil {
+					arrivals = make(map[string]portArrival)
+				}
+				arrivals[p.Key] = macArrival(s.config.Directory, p, instances[p.Device], time.Now())
+			}
+		}
+	}
 	// Inspect all managed ports together. Never open a second reader to probe.
 	readers := stationuart.ExternalReaders(found)
 	// A failed registry transaction can be retried only while every scan
@@ -710,20 +734,6 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 			a.conflict.Store(readers[a.port])
 		}
 	}
-	// Snapshot all opening ports together. Idle scans and checkpoints never
-	// launch a hardware inventory process.
-	var instances map[string]observedCallout
-	if s.callouts != nil {
-		var opening []stationuart.Port
-		for _, v := range plan {
-			if v.Next == "create" || v.Next == "replace" {
-				opening = append(opening, byKey[v.Key])
-			}
-		}
-		if len(opening) != 0 {
-			instances = s.callouts(ctx, opening)
-		}
-	}
 	var first error
 	for _, v := range plan {
 		if v.Next != "create" && v.Next != "replace" {
@@ -741,7 +751,7 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 		if previous := s.failed[v.Key]; previous != nil && time.Now().Before(previous.retryAt) && !changedCalloutField(previous.callout, observed.instance) {
 			continue
 		}
-		if e := s.attach(ctx, p, readers[p], observed); e != nil && first == nil {
+		if e := s.attach(ctx, p, readers[p], observed, arrivals[p.Key]); e != nil && first == nil {
 			first = e
 		}
 	}
@@ -759,7 +769,7 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 	return first
 }
 
-func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stationuart.Conflict, observed observedCallout) error {
+func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stationuart.Conflict, observed observedCallout, arrival portArrival) error {
 	// Never follow a conflicting reader or a failed first open with an
 	// automatic board assignment. Retain only the owner's display hint.
 	old := s.detached[p.Key]
@@ -793,6 +803,8 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 			// same-reader retry, including its original screen and profile.
 			retrying = old
 			old.confirmed = nil
+		} else {
+			old.arrival = arrival
 		}
 	}
 	pending, e := s.registry.Directory(ctx, stationtask.DirectoryRequest{Action: "switch-pending", Port: &p.Key})

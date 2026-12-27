@@ -120,17 +120,20 @@ func (m *macStation) checkAgent() error {
 
 // A journal identifies the installed tree, one previous version, and an
 // optional staged replacement by manifest digest. No caller supplies a path
-// to delete. The pending slot changes from candidate to backup at RENAME_SWAP.
+// to delete. Updates exchange a candidate and backup at RENAME_SWAP. For
+// first install and uninstall there is just one tree, moved between Pending
+// and Current. Only an explicit retry of that operation can finish the move.
 type macCopy struct {
 	Slot    string `json:"slot,omitempty"`
 	Hash    string `json:"sha256,omitempty"`
 	Version string `json:"version,omitempty"`
 }
 type macState struct {
-	Current  macCopy `json:"current"`
-	Previous macCopy `json:"previous"`
-	Pending  macCopy `json:"pending"`
-	Starting bool    `json:"starting,omitempty"`
+	Current   macCopy `json:"current"`
+	Previous  macCopy `json:"previous"`
+	Pending   macCopy `json:"pending"`
+	Starting  bool    `json:"starting,omitempty"`
+	Operation string  `json:"pending_operation,omitempty"`
 }
 
 func (b macBundle) ref() macCopy {
@@ -158,6 +161,30 @@ func (m *macStation) load() (macState, error) {
 			continue
 		}
 		if i != 0 && !macSlot.MatchString(c.Slot) || !digestPattern.MatchString(c.Hash) || !stationrelease.ValidVersion(c.Version) {
+			return macState{}, errMacConflict
+		}
+	}
+	// A normal swap always switches to a different manifest. A missing
+	// operation tag must not turn a local move into a swap on launch.
+	if state.Operation == "" && state.Pending.Hash == state.Current.Hash {
+		return macState{}, errMacConflict
+	}
+	if state.Operation != "" {
+		if state.Starting || trusted(m.statePath(), false, os.Getuid()) != nil {
+			return macState{}, errMacConflict
+		}
+		switch state.Operation {
+		case "leave-center":
+			if state.Pending.Hash != "" {
+				return macState{}, errMacConflict
+			}
+		case "install", "uninstall":
+			if state.Operation == "install" && state.Previous.Hash != "" ||
+				state.Pending.Hash != state.Current.Hash || state.Pending.Version != state.Current.Version ||
+				state.Pending.Slot == state.Previous.Slot {
+				return macState{}, errMacConflict
+			}
+		default:
 			return macState{}, errMacConflict
 		}
 	}
@@ -192,21 +219,29 @@ func (m *macStation) discard(c macCopy) error {
 }
 
 func (m *macStation) stage(ctx context.Context, source, sha string, install func(macBundle) (bool, error)) error {
+	if err := m.clearStage(); err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp(m.apps, ".decklab-")
 	if err != nil {
 		return err
 	}
+	dst := macStage{dir: dir, marker: m.stagePath()}
+	defer os.Remove(dst.marker)
 	keep := false
 	defer func() {
 		if !keep {
 			_ = os.RemoveAll(dir)
 		}
 	}()
+	if err := dst.record(""); err != nil {
+		return err
+	}
 	var b macBundle
 	if sha == "" {
-		b, err = macDirectory(source, dir)
+		b, err = dst.directory(source)
 	} else {
-		b, err = stageMacArchive(source, sha, dir)
+		b, err = dst.archive(source, sha)
 	}
 	if err != nil {
 		return err
@@ -279,4 +314,104 @@ func (m *macStation) abort(state macState) error {
 		_ = m.discard(candidate)
 	}
 	return errMacRollback
+}
+
+// The only possible layouts, in install order, are the staging slot alone,
+// the installed tree alone, then the tree and its exact login item.
+// Removal runs in reverse. Never pick between two copies or adopt edits.
+func (m *macStation) localFiles(state macState) (atRoot, agent bool, err error) {
+	ref := state.Current
+	atRoot = true
+	if state.Pending.Hash != "" {
+		_, rootErr := os.Lstat(m.root)
+		_, slotErr := os.Lstat(filepath.Join(m.apps, state.Pending.Slot))
+		switch {
+		case rootErr == nil && errors.Is(slotErr, os.ErrNotExist):
+		case slotErr == nil && errors.Is(rootErr, os.ErrNotExist):
+			ref = state.Pending
+			atRoot = false
+		default:
+			return false, false, errMacConflict
+		}
+	}
+	for _, c := range []macCopy{ref, state.Previous} {
+		if c.Hash != "" {
+			if b, err := m.inspect(c); err != nil || trusted(b.dir, true, os.Getuid()) != nil {
+				return false, false, errMacConflict
+			}
+		}
+	}
+	if _, e := os.Lstat(m.plist); state.Pending.Hash != "" && errors.Is(e, os.ErrNotExist) {
+		return atRoot, false, nil
+	}
+	if !atRoot || m.checkAgent() != nil {
+		return false, false, errMacConflict
+	}
+	return true, true, nil
+}
+
+// Never leave a half-written login item at the public name, or replace a
+// login item installed manually during staging.
+func (m *macStation) publishAgent() error {
+	f, err := os.CreateTemp(filepath.Dir(m.plist), ".decklab-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(m.agent())
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return unix.RenamexNp(f.Name(), m.plist, unix.RENAME_EXCL)
+}
+
+func (m *macStation) removeFiles(state macState) error {
+	if err := m.clearStage(); err != nil {
+		return err
+	}
+	atRoot, agent, err := m.localFiles(state)
+	if err != nil {
+		return err
+	}
+	if state.Operation != "uninstall" {
+		dir, err := os.MkdirTemp(m.apps, ".decklab-")
+		if err != nil {
+			return err
+		}
+		if err = os.Remove(dir); err != nil {
+			return err
+		}
+		state.Operation = "uninstall"
+		state.Pending = state.Current
+		state.Pending.Slot = filepath.Base(dir)
+		if err = m.save(state); err != nil {
+			return err
+		}
+	}
+	if agent {
+		if err = os.Remove(m.plist); err != nil {
+			return err
+		}
+	}
+	if atRoot {
+		if err = unix.RenamexNp(m.root, filepath.Join(m.apps, state.Pending.Slot), unix.RENAME_EXCL); err != nil {
+			return err
+		}
+	}
+	svc := New(m.root, m.base, "")
+	svc.prunePrepared(nil)
+	_ = m.discardDownload()
+	_ = os.Remove(svc.statusPath)
+	// Neither public path now exists. Never leave a journal pointing
+	// into a partially removed tree if cleanup itself is interrupted.
+	if err = os.Remove(m.statePath()); err != nil {
+		return err
+	}
+	if state.Previous.Hash != "" {
+		err = m.discard(state.Previous)
+	}
+	return errors.Join(err, m.discard(state.Pending))
 }

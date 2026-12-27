@@ -88,6 +88,42 @@ func TestSettingsFirstRunAndOwnerBoundary(t *testing.T) {
 	call(t, s, post(`{"action":"save","revision":"`+current["revision"].(string)+`","configuration":{"version":1,"environment":{"AUTH_TOKEN":""}}}`), 409)
 }
 
+func TestMacSettingsMissingImportCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		mac      bool
+		code     int
+		health   object
+		rapid    any
+		pipeline bool
+	}{
+		{false, 503, object{}, nil, false},
+		{false, 200, object{}, nil, false},
+		{true, 503, object{"image_import_pipeline_supported": true}, false, false},
+		{true, 200, object{}, false, false},
+		{true, 200, object{"image_import_pipeline_supported": true}, false, true},
+		{true, 200, object{"image_rapidgzip_supported": false, "image_import_pipeline_supported": true}, false, true},
+	} {
+		base := t.TempDir()
+		if err := os.WriteFile(stationconfig.Path(base), []byte(`{"version":1,"environment":{"IMAGE_RAPIDGZIP":"1"}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		svc := stationcore.NewSettings(base, "web")
+		if tc.mac {
+			svc.MacPaths = &stationsettings.MacServicePaths{Base: base}
+		}
+		s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+			reply(w, tc.code, tc.health)
+		}, func(c *Config) { c.Settings = svc })
+		current := output(t, call(t, s, bearer(request("/api/settings", ""), s.admin()), 200))
+		if current["image_rapidgzip_supported"] != tc.rapid || (current["image_import_pipeline_supported"] == true) != tc.pipeline {
+			t.Fatalf("wrong import capability for mac=%t, status=%d, health=%v", tc.mac, tc.code, tc.health)
+		}
+		if stationconfig.ObjectAt(current, "configuration", "environment")["IMAGE_RAPIDGZIP"] != "1" {
+			t.Fatal("missing collector support reset the saved import setting")
+		}
+	}
+}
+
 func TestSettingsRapidGzipCapability(t *testing.T) {
 	for _, tc := range []struct {
 		rapid     bool

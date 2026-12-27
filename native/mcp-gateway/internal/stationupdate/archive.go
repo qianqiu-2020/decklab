@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 )
 
@@ -60,6 +61,14 @@ func verified(path, expected, dir string, limit int64) (*os.File, error) {
 	if e != nil {
 		return nil, e
 	}
+	// Darwin reads the verified copy only through this descriptor.
+	// An interrupted archive check must not strand a second copy of the ZIP.
+	if runtime.GOOS == "darwin" {
+		if e = os.Remove(dst.Name()); e != nil {
+			dst.Close()
+			return nil, e
+		}
+	}
 	h := sha256.New()
 	n, e := io.Copy(io.MultiWriter(dst, h), io.LimitReader(src, limit+1))
 	if e != nil || n != fi.Size() || hex.EncodeToString(h.Sum(nil)) != expected {
@@ -72,7 +81,12 @@ func verified(path, expected, dir string, limit int64) (*os.File, error) {
 	}
 	return dst, nil
 }
-func discard(f *os.File) { f.Close(); os.Remove(f.Name()) }
+func discard(f *os.File) {
+	f.Close()
+	if runtime.GOOS != "darwin" {
+		os.Remove(f.Name())
+	}
+}
 func openBundle(f *os.File, manifest string, count int, maxBytes, maxManifest uint64) (bundle, error) {
 	fi, e := f.Stat()
 	if e != nil {

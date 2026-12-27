@@ -2099,10 +2099,11 @@ identifies the exact capture from which the coordinates were chosen.
 PNG with the same owner authorization. Each turn can retain up to 24 MiB of
 PNG data. Older steps and captures beyond the limit may lack replay frames.
 With `format=json` the same route returns the original PNG as `png_base64` and
-the chat, turn and frame identifiers. Web reads the archive directly when the
-Agent runs as a separate process. Graphical run state in the archive comes
-from the saved run record. Both conversation and single-turn responses include
-`visual_run_state` for a graphical suite, and each turn includes
+the chat, turn and frame identifiers. Web reads the archive directly. If a
+graphical suite's saved record still says `running`, Web checks the same
+conversation or turn with the separate Agent. If it is unreachable, reopen
+the original conversation after recovery. Both conversation and single-turn
+responses include `visual_run_state` for a graphical suite, and each turn includes
 `recorded_frames` when the suite saved captures for it. When an interrupted
 suite left an unfinished turn, the response reports the turn as interrupted
 and preserves its partial answer and execution receipts.

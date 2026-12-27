@@ -125,6 +125,7 @@ import {mountWorkbenchToolbar} from './toolbar';
       flashLaunchers = canFlash;
       workspace.setFlashing(canFlash);
       deviceDirectory.setFlashing(canFlash === true);
+      usbTopology.setFlashing(canFlash === true);
     }
     // A legacy station omits this flag. Wait for its first successful response.
     const canUseAdb = result.adb_enabled ?? true;
@@ -319,7 +320,7 @@ import {mountWorkbenchToolbar} from './toolbar';
     copyText: copyText, copySel: function (ctx) { terminalClipboard.copySelection(ctx); },
     updateInputOwner: inputMode.fromStream
   });
-  const openTopology = bindUsbTopology($, fetch, select);
+  const usbTopology = bindUsbTopology($, fetch, select);
   const isCurrent = terminalView.isCurrent;
   const serialInputOwner = sessionModules.serialInput.create({
     current: function () { return terminalView.current; }, isCurrent: isCurrent,
@@ -492,7 +493,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   }, serialIdentify, wiringEntry.watch, {
     watch:wiringEntry.watchFirst, current:wiringEntry.current, open:key => select(key), retry:() => void pollDevices(),
     openUSB:view => {
-      if (view === 'topology') openTopology();
+      if (view === 'topology') usbTopology.open();
       else if (view === 'flashing') flashing.open(selectedBoardStillCurrent(null), null, null, 'usb', 'normal');
     }
   });

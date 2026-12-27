@@ -23,7 +23,7 @@ func (s *Station) ReleaseWindows() {
 		p := &a.pause
 		p.mu.Lock()
 		if p.request == nil {
-			if a.serial() != "" && time.Now().After(a.armedUntil) {
+			if a.serial() != "" && time.Now().After(a.switchDeadline()) {
 				a.exitBoard = a.board
 			}
 			a.device.CancelPending()
@@ -46,7 +46,7 @@ func (s *Station) windowsHandoff(ports []stationuart.Port) []priorConnection {
 	}
 	var records []priorConnection
 	for key, a := range s.ports {
-		if a.exitBoard == nil || a.exitBoard != a.board || ambiguous[key] || byKey[key] != a.port || !time.Now().After(a.armedUntil) {
+		if a.exitBoard == nil || a.exitBoard != a.board || ambiguous[key] || byKey[key] != a.port || !time.Now().After(a.switchDeadline()) {
 			continue
 		}
 		records = append(records, priorConnection{Key: key, Device: a.port.Device, Serial: a.serial(), Identity: a.port.Identity[:]})

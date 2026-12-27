@@ -191,6 +191,11 @@ async function importFile(view: View, file: File) {
   if (view !== session) return;
   const config = pack.configuration;
   const snapshot = view.snapshot;
+  if (config?.environment) {
+    for (const field of snapshot.fields) {
+      if (field.hidden) delete config.environment[field.name];
+    }
+  }
   let keptPaths = false;
   if (view.fields.get('BASE')?.read_only && config?.environment) {
     // The managed Mac can otherwise load the preview's pages or another host's serial directory.
@@ -366,7 +371,7 @@ function createView(api: View['api'], snapshot: SettingsSnapshot,
   // become a pending change when the user edits an unrelated setting.
   const editable = new Set(groups.flatMap(([, , sections]) => sections.flatMap(([, names]) => names)));
   const available = new Map(snapshot.fields.filter(field => {
-    if (!editable.has(field.name)) return false;
+    if (field.hidden || !editable.has(field.name)) return false;
     if (snapshot.k3_usb_speed_supported === true) return true;
     if (field.name === 'FLASH_K3_USB_SPEED') return snapshot.configuration.environment.FLASH_K3_USB_SPEED === 'usb2';
     if (field.name === 'FLASH_USB2_PORTS') return !!snapshot.configuration.environment.FLASH_USB2_PORTS;

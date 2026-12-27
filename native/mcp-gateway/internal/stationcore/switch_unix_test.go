@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationtask"
+	"decklab/mcp-gateway/internal/stationuart"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,6 +136,11 @@ func TestSwitchAutoProbe(t *testing.T) {
 			if !next.probeEdited.Load() {
 				t.Fatal("not disarmed")
 			}
+			// Exercise the Windows handoff rules on the same bound PTY.
+			f.s.ReleaseWindows()
+			if records := f.s.windowsHandoff([]stationuart.Port{next.port}); len(records) != 1 || records[0].Serial != "BOARD-NEW" {
+				t.Fatal("automatic bind did not replace the pending switch", records)
+			}
 			return
 		}
 		time.Sleep(time.Millisecond * 10)
@@ -153,5 +159,64 @@ func TestSwitchNoProbeAfterManualEdit(t *testing.T) {
 	awaitBytes(t, a, "boot\r\n# ")
 	if !a.probeEdited.Load() || a.watch.started.Load() {
 		t.Fatal("manual editing must disarm probes")
+	}
+}
+
+func TestSwitchBriefReconnect(t *testing.T) {
+	for _, state := range []string{"pending", "failed", "conflict", "confirmed", "switch-again"} {
+		t.Run(state, func(t *testing.T) {
+			f := apiStation(t, false)
+			body := f.switchBody()
+			reply := f.call(t, "switch-mode", body, 200)
+			f.call(t, "switch-mode", body, 409)
+			f.a = f.s.ports["demo"]
+			if f.a.id != reply["connection_id"] || f.a.serial() != "" || f.s.checkpointEligible(f.a) {
+				t.Fatal("switch retained the old identity")
+			}
+			want := ""
+			if state != "pending" {
+				args := f.identifyParams()
+				id := text(f.call(t, "task-start", args, 202)["task"].(object), "id")
+				probe, result := "unknown", "failed"
+				switch state {
+				case "confirmed", "switch-again":
+					probe, result, want = "BOARD-NEW", "completed", "BOARD-NEW"
+				case "conflict":
+					probe = text(body, "serial")
+					if _, err := f.s.registry.Identity(t.Context(), stationtask.IdentityRequest{Action: "mark-conflict", Serial: probe}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				f.sendProbe(t, id, probe)
+				if job := f.waitLocalJob(t, id); job["state"] != result || f.a.serial() != want {
+					t.Fatal("unexpected identification", job["state"], f.a.serial())
+				}
+				if replay := f.call(t, "task-start", args, 202)["task"].(object); replay["id"] != id {
+					t.Fatal("replayed identification changed task")
+				}
+				f.expect(t, "")
+			}
+			if f.s.checkpointEligible(f.a) != (want != "") {
+				t.Error("wrong restart eligibility after switch")
+			}
+			if state == "switch-again" {
+				f.call(t, "switch-mode", f.switchBody(), 200)
+				f.a, want = f.s.ports["demo"], ""
+			}
+			f.a.halt()
+			<-f.a.done
+			f.a.readFailedAt = time.Now().Add(-400 * time.Millisecond)
+			if err := os.Remove(filepath.Join(f.s.config.Directory, "demo")); err != nil {
+				t.Fatal(err)
+			}
+			virtualPort(t, f.s.config.Directory, "demo")
+			if err := f.s.Scan(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			next := f.s.ports["demo"]
+			if next == nil || next.id == f.a.id || next.serial() != want || (next.watch != nil) != (want == "") {
+				t.Fatalf("wrong identity or probe after reconnect, wanted %q", want)
+			}
+		})
 	}
 }

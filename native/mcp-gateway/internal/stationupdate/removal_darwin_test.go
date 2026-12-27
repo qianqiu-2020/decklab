@@ -27,6 +27,9 @@ func TestMacCenterRemoval(t *testing.T) {
 			id := strings.Repeat("a", 32)
 			var calls atomic.Int32
 			s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if disk, e := h.load(); e != nil || disk.Operation != "leave-center" {
+					t.Error("missing durable departure marker", e)
+				}
 				var req object
 				if calls.Add(1) != 1 || r.URL.Path != "/api/fleet/unenroll" || r.Method != "POST" ||
 					r.Header.Get("Authorization") != "Bearer "+token || json.NewDecoder(r.Body).Decode(&req) != nil ||

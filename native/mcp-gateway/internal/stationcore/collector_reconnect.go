@@ -142,10 +142,17 @@ func (a *attachment) watchAfterFailure(platform string) watchedReader {
 	// scan after a working reader fails, but require an observed change if
 	// a freshly opened, silent driver immediately fails again.
 	age := float64(a.readFailedAt.UnixNano())/1e9 - a.started
-	return watchedReader{
+	watch := watchedReader{
 		port: a.port, until: a.readFailedAt.Add(briefInterruption),
 		retrySame: platform == "darwin" && (a.bytes.Load() > 0 || age >= briefInterruption.Seconds()),
 	}
+	// Even a silent reader can be unplugged and replaced between polls.
+	// Watch its registration until the original deadline, without reopening
+	// an unchanged driver or following the previous board after a switch.
+	if platform == "darwin" && !watch.retrySame && !a.readFailedAt.Before(a.switchDeadline()) {
+		watch.failedCallout = a.callout
+	}
+	return watch
 }
 
 func (w reconnectWatch) changed(found []stationuart.Port, platform string) bool {
@@ -180,9 +187,8 @@ func changedCalloutField(before, after string) bool {
 	return before != "" && after != "" && before != after
 }
 
-// After an old Mac reader disappears during reopen, an unchanged devfs
-// node may already belong to a replacement. Only check those specific
-// failed registrations, together, until the original deadline.
+// A Mac reader may disappear just after opening or during a retry. Check
+// only the failed registrations, together, until the original deadline.
 func (w reconnectWatch) replacedCallout(ctx context.Context, s *Station, found []stationuart.Port) bool {
 	var same []stationuart.Port
 	var until time.Time
@@ -209,12 +215,48 @@ func (w reconnectWatch) replacedCallout(ctx context.Context, s *Station, found [
 	return false
 }
 
+// A 100 ms poll can skip the end of a two-second interruption. Only
+// poll faster for an actually missing Mac node, never to repeat ioreg
+// against an unchanged device.
+func (w reconnectWatch) pollInterval(now time.Time, platform string) time.Duration {
+	delay := 100 * time.Millisecond
+	if platform == "darwin" {
+		for _, d := range w {
+			left := d.until.Sub(now)
+			if !d.missing || left <= 0 {
+				continue
+			}
+			if left <= 20*time.Millisecond {
+				return time.Millisecond
+			}
+			if left <= 250*time.Millisecond {
+				delay = 5 * time.Millisecond
+			}
+		}
+	}
+	return delay
+}
+
 func (w reconnectWatch) wait(ctx context.Context, s *Station, tick <-chan time.Time) {
 	var retry <-chan time.Time
+	var updates <-chan struct{}
+	watching := false
 	for {
 		if len(w) > 0 && retry == nil {
-			retry = time.After(100 * time.Millisecond)
+			retry = time.After(w.pollInterval(time.Now(), runtime.GOOS))
 		}
+		if runtime.GOOS == "darwin" && !watching {
+			for _, d := range w {
+				if d.missing {
+					watch, cancel := context.WithTimeout(ctx, briefInterruption)
+					defer cancel()
+					updates = calloutUpdates(watch, s.config.Directory)
+					watching = true
+					break
+				}
+			}
+		}
+		var now time.Time
 		select {
 		case <-ctx.Done():
 			return
@@ -226,31 +268,84 @@ func (w reconnectWatch) wait(ctx context.Context, s *Station, tick <-chan time.T
 			if p := watch.port; p.Identity != [3]uint64{} && p.Key != "" {
 				w[p.Key] = watch
 			}
-		case now := <-retry:
-			retry = nil
-			keys := make([]string, 0, len(w))
-			for key, d := range w {
-				if now.Before(d.until) {
-					keys = append(keys, key)
-				} else {
-					delete(w, key)
-				}
-			}
-			if len(keys) == 0 {
+			continue
+		case _, ok := <-updates:
+			if !ok {
+				updates = nil
 				continue
 			}
-			found, err := stationuart.Discover(s.config.Directory, keys)
-			if err == nil && (w.changed(found, runtime.GOOS) || w.replacedCallout(ctx, s, found)) {
-				return
+			now = time.Now()
+		case now = <-retry:
+			retry = nil
+		}
+		keys := make([]string, 0, len(w))
+		timer := retry == nil
+		ready := timer
+		for key, d := range w {
+			if now.Before(d.until) {
+				keys = append(keys, key)
+				if !ready && d.missing {
+					info, err := os.Stat(filepath.Join(s.config.Directory, key))
+					ready = err == nil && info.Mode()&os.ModeCharDevice != 0
+				}
+			} else {
+				delete(w, key)
 			}
 		}
+		if len(keys) == 0 || !ready {
+			continue
+		}
+		// An unrelated directory write must not trigger a new ioreg query.
+		// Keep the timer running so directory traffic cannot starve retries.
+		found, err := stationuart.Discover(s.config.Directory, keys)
+		if err == nil && (w.changed(found, runtime.GOOS) || timer && w.replacedCallout(ctx, s, found)) {
+			return
+		}
 	}
+}
+
+// A Mac can spend a significant part of the reconnect window checking
+// readers with lsof. Count the outage up to the first verified appearance,
+// not the end of this check. This evidence is local to a single Scan.
+type portArrival struct {
+	at   time.Time
+	link string
+	info os.FileInfo
+}
+
+func macArrival(directory string, p stationuart.Port, observed observedCallout, now time.Time) portArrival {
+	// For hardware, currentCallout verifies the exact registration again
+	// after open. Without it, keep the stricter open-time deadline.
+	if observed.instance != "" {
+		return portArrival{at: now}
+	}
+	if !stationuart.MacCallout(p.Device) {
+		// Custom slots may point to a virtual terminal with no USB parent.
+		path := filepath.Join(directory, p.Key)
+		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 && !info.ModTime().After(now) {
+			return portArrival{at: now, link: path, info: info}
+		}
+	}
+	return portArrival{}
+}
+
+func (a portArrival) valid(now time.Time) bool {
+	// A hung scan, suspend or backwards clock must not preserve evidence.
+	if age := interruptionAge(now.Sub(a.at), now.Round(0).Sub(a.at)); age < 0 || age > briefInterruption {
+		return false
+	}
+	if a.info == nil {
+		return true
+	}
+	info, err := os.Lstat(a.link)
+	return err == nil && os.SameFile(a.info, info) && a.info.ModTime().Equal(info.ModTime())
 }
 
 // Only a confirmed reader can supply a board for the first reopen after
 // a measured interruption. A display hint can outlive that opportunity,
 // but cannot turn a pending reader into a confirmed one.
 type detachedPort struct {
+	arrival        portArrival
 	identity       [3]uint64
 	usbPath        string
 	usbInterface   string
@@ -268,6 +363,12 @@ type briefReconnect struct {
 }
 
 func (d detachedPort) briefReconnect(now time.Time) briefReconnect {
+	if !d.arrival.at.IsZero() {
+		if !d.arrival.valid(now) {
+			return briefReconnect{}
+		}
+		now = d.arrival.at
+	}
 	gap := interruptionAge(now.Sub(d.lost), now.Round(0).Sub(d.lost))
 	if d.lost.IsZero() || gap <= 0 || gap > briefInterruption {
 		return briefReconnect{}
@@ -318,7 +419,7 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port, missi
 			if n := len(events); n > 0 && events[n-1].Event == "serial-reader-disconnected" {
 				d.disconnectedAt = events[n-1].At
 			}
-			if a.lastIdentity.Load() == nil && a.conflict.Load() == nil && !time.Now().Before(a.armedUntil) && !s.degrading() {
+			if a.lastIdentity.Load() == nil && a.conflict.Load() == nil && !time.Now().Before(a.switchDeadline()) && !s.degrading() {
 				if a.board == nil {
 					d.previousSerial = a.brief.previousSerial
 				} else if s.boards[a.serial()] == a.board && text(a.board.info, "identity_status") == "confirmed" {
@@ -332,7 +433,7 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port, missi
 	if runtime.GOOS == "darwin" && (a.callout == "" || a.conflict.Load() != nil || a.portID != "" || a.controller != nil) ||
 		a.readFailedAt.IsZero() || a.port != observed || a.board == nil ||
 		text(a.board.info, "identity_status") != "confirmed" || a.lastIdentity.Load() != nil ||
-		time.Now().Before(a.armedUntil) || s.boards[a.serial()] != a.board || s.degrading() {
+		time.Now().Before(a.switchDeadline()) || s.boards[a.serial()] != a.board || s.degrading() {
 		return
 	}
 	if s.retries == nil {

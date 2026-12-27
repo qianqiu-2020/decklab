@@ -577,7 +577,7 @@ func TestRetryDuringHangup(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			err := s.attach(t.Context(), p.port, external, observed)
+			err := s.attach(t.Context(), p.port, external, observed, portArrival{})
 			if (err == nil) != (external != nil) || s.failed[p.port.Key] == nil {
 				t.Fatalf("expected original tty open failure or conflict: %v", err)
 			}

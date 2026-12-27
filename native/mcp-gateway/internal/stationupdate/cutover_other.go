@@ -2,4 +2,4 @@
 
 package stationupdate
 
-func readMacCutover(string) (func(), error) { return nil, errUnavailable }
+func readMacLock(string) (func(), error) { return nil, errUnavailable }
