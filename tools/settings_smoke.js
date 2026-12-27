@@ -63,7 +63,24 @@ let station, chrome, ws;
   assert.equal(await evaluate('document.activeElement.id'), 'settings-tab-access');
   assert.equal(await evaluate('document.querySelector("#settings-panel-advanced").hidden'), true);
   assert.equal(await evaluate('Array.from(document.querySelectorAll(".settings-footer button")).find(b=>b.textContent==="重启并应用").hidden'), true);
-  await click('#settings-tab-flash');
+  // WebKit clicks can leave focus on the previous tab. Check the first frame as well as keyboard navigation.
+  const switched = await evaluate(`(() => {
+    const from = document.querySelector('#settings-tab-access'), to = document.querySelector('#settings-tab-flash');
+    const color = tab => getComputedStyle(tab).backgroundColor, selected = color(from), idle = color(to);
+    to.click();
+    return selected !== idle && color(from) === idle && color(to) === selected;
+  })()`);
+  assert.equal(switched, true, 'the highlight should move with the visible panel');
+  assert.equal(await evaluate('document.activeElement.id'), 'settings-tab-flash');
+  for (const type of ['keyDown','keyUp']) await rpc('Input.dispatchKeyEvent',{type,key:'ArrowRight',code:'ArrowRight'});
+  assert.equal(await evaluate(selectedSettingsTab), 'settings-tab-storage');
+  const flashTabPosition = await evaluate(`(() => {
+    const rect = document.querySelector('#settings-tab-flash').getBoundingClientRect();
+    return {x:rect.left+rect.width/2, y:rect.top+rect.height/2};
+  })()`);
+  for (const type of ['mousePressed','mouseReleased']) await rpc('Input.dispatchMouseEvent',{type,...flashTabPosition,button:'left',clickCount:1});
+  assert.equal(await evaluate(selectedSettingsTab), 'settings-tab-flash');
+  assert.equal(await evaluate('document.activeElement.id'), 'settings-tab-flash');
   assert.equal(settingsSchema.image_rapidgzip_supported, false);
   assert.equal(await evaluate('!!document.querySelector("#setting-image-rapidgzip")'), false);
   const importNote = 'document.querySelector("[data-field=IMAGE_RAPIDGZIP]").textContent';
@@ -71,10 +88,18 @@ let station, chrome, ws;
   const output = process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'build','settings-ui'); fs.mkdirSync(output,{recursive:true});
   const flashShot = await rpc('Page.captureScreenshot',{format:'png'});
   fs.writeFileSync(path.join(output,'flash-pgzip.png'),Buffer.from(flashShot.data,'base64'));
+  const repository = 'document.querySelector("[data-field=IMAGE_INTERNAL_BROWSE]").closest(".settings-group").textContent';
+  const originalRepository = await evaluate(repository);
+  assert.match(originalRepository, /组织 Nexus 地址.*自定义下载地址（可选）/);
   await evaluate('DeckLabI18n.setLocale("en")');
   await wait(importNote + '.includes("You can still import local .tar.gz images using pgzip")');
+  assert.match(await evaluate(repository), /Organization Nexus URL.*Nexus root URL.*self-signed certificates.*Custom download URL \(optional\).*custom browse path/);
+  assert.doesNotMatch(await evaluate(repository), /[\u4e00-\u9fff]/);
+  const englishFlash = await rpc('Page.captureScreenshot',{format:'png'});
+  fs.writeFileSync(path.join(output,'flash-repository-en.png'),Buffer.from(englishFlash.data,'base64'));
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   await wait(importNote + '.includes("本地")');
+  assert.equal(await evaluate(repository), originalRepository);
   await clickAction('管理接线');
   await wait('!!document.querySelector(".wiring-dialog[open]")');
   assert.equal(await evaluate('document.querySelectorAll(".wiring-dialog[open]").length'), 1);
@@ -367,6 +392,7 @@ let station, chrome, ws;
         window.fetch = original;
         const snapshot = await response.json();
         snapshot.image_rapidgzip_supported = ${mac ? false : windows ? undefined : true};
+        delete snapshot.image_import_pipeline_supported;
         if (${managed}) snapshot.fields.find(f => f.name === 'BASE').read_only = true;
         if (${mac}) snapshot.fields.find(f => f.name === 'SOCKET').max_bytes = 103;
         if (${windows}) snapshot.configuration.environment.BY_PATH = 'Windows COM';
@@ -448,6 +474,98 @@ let station, chrome, ws;
     await wait('!document.querySelector(".settings-dialog")');
     console.log('Settings draft paths checked for ' + host);
   }
+  // Model a station with its own image source and the optional import capability.
+  const source = {IMAGE_INTERNAL_BROWSE:'https://repo.example.test/browse/', IMAGE_INTERNAL_DOWNLOAD:'https://repo.example.test/firmware/'};
+  await evaluate(`(async () => {
+    const original = window.fetch, snapshot = await (await original('/api/settings')).json();
+    Object.assign(snapshot.configuration.environment, ${JSON.stringify(source)});
+    snapshot.image_rapidgzip_supported = false;
+    snapshot.image_import_pipeline_supported = true;
+    window.importActions = [];
+    window.fetch = async (url, init) => {
+      if (url !== '/api/settings') return original(url, init);
+      if (!init?.body) return Response.json(snapshot);
+      const {action, configuration:{environment}} = JSON.parse(init.body);
+      window.importActions.push([action, environment]);
+      if (action === 'preview' && environment.IMAGE_INTERNAL_DOWNLOAD && !environment.IMAGE_INTERNAL_DOWNLOAD.endsWith('/'))
+        return Response.json({error:'内部镜像地址无效'}, {status:400});
+      if (!['0','1'].includes(environment.IMAGE_RAPIDGZIP))
+        return Response.json({error:'选项无效：IMAGE_RAPIDGZIP'}, {status:400});
+      if (action === 'save') {
+        Object.assign(snapshot.configuration.environment, environment);
+        snapshot.revision = snapshot.active_revision = 'saved-import';
+        return Response.json({revision:snapshot.revision});
+      }
+      return Response.json({changes:['IMAGE_RAPIDGZIP']});
+    };
+  })()`);
+  await click('#b-settings');
+  await wait('!!document.querySelector(".settings-dialog[open]")');
+  await click('#settings-tab-flash');
+  const acceleration = '#setting-image-rapidgzip';
+  const captureAcceleration = async language => {
+    assert.equal(await sizeValue('#setting-image-internal-browse'), source.IMAGE_INTERNAL_BROWSE);
+    assert.equal(await sizeValue('#setting-image-internal-download'), source.IMAGE_INTERNAL_DOWNLOAD);
+    if (language === 'en') assert.doesNotMatch(await evaluate(repository), /[\u4e00-\u9fff]/);
+    else assert.equal(await evaluate(repository), originalRepository);
+    await evaluate('document.querySelector("#setting-image-rapidgzip").scrollIntoView({block:"center"})');
+    assert.equal(await evaluate('document.querySelector(".settings-body").scrollWidth <= document.querySelector(".settings-body").clientWidth + 1'), true);
+    const shot = await rpc('Page.captureScreenshot',{format:'png'});
+    fs.writeFileSync(path.join(output, 'settings-import-pipeline-' + language + '.png'), Buffer.from(shot.data,'base64'));
+  };
+  assert.equal(await sizeValue(acceleration), '0');
+  assert.match(await evaluate(importNote), /加速本地镜像导入.*默认.*本地 \.tar\.gz.*解压.*校验.*内存不足/);
+  assert.doesNotMatch(await evaluate(importNote), /rapidgzip|刷机后/);
+  await captureAcceleration('zh');
+  const downloadField = '#setting-image-internal-download', invalidSource = 'https://repo.example.test/下载';
+  const editState = '[document.activeElement.id, document.querySelector(".settings-body").scrollTop]';
+  await evaluate(`document.querySelector("${downloadField}").focus()`);
+  const editing = await evaluate(editState);
+  assert.equal(editing[0], downloadField.slice(1));
+  assert.ok(editing[1] > 0);
+  await enter(downloadField, invalidSource);
+  assert.deepEqual(await evaluate(editState), editing);
+  await clickAction('查看改动');
+  await wait(statusText + ' === "内部镜像地址无效"');
+  await evaluate('DeckLabI18n.setLocale("en")');
+  assert.equal(await evaluate(statusText), 'Invalid organization image URL.');
+  assert.equal(await sizeValue(downloadField), invalidSource);
+  await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  await enter(downloadField, source.IMAGE_INTERNAL_DOWNLOAD);
+  const imagePack = value => ({format:'decklab-settings', version:1,
+    configuration:{version:1, environment:{IMAGE_RAPIDGZIP:value}}});
+  await click('#settings-tab-transfer');
+  await importPack(imagePack('yes'), '加速本地镜像导入');
+  assert.match(await evaluate(statusText), /选项无效/);
+  await evaluate('DeckLabI18n.setLocale("en")');
+  await wait(statusText + '.includes("Speed up local image imports")');
+  assert.match(await evaluate(statusText), /Invalid option/);
+  assert.doesNotMatch(await evaluate(importNote), /rapidgzip|[\u4e00-\u9fff]/);
+  assert.match(await evaluate(importNote), /Speed up local image imports.*Off \(default\).*On.*decompression.*memory/);
+  assert.equal(await evaluate('DeckLabI18n.translate("已并行校验")'), 'Verified during decompression');
+  await importPack(imagePack('1'), 'Settings imported as a draft');
+  assert.match(await evaluate(statusText), /Controller changes: Speed up local image imports/);
+  await click('#settings-tab-flash');
+  assert.equal(await sizeValue(acceleration), '1');
+  await captureAcceleration('en');
+  await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  await clickAction('查看改动');
+  await wait(statusText + '.includes("将保存：加速本地镜像导入")');
+  await clickAction('保存配置');
+  await wait(statusText + '.includes("配置已保存")');
+  assert.equal(await sizeValue(acceleration), '1');
+  assert.equal(await evaluate('document.querySelector(".settings-save-state").textContent'), '配置已生效');
+  await enter(acceleration, '0');
+  await clickAction('保存配置');
+  await wait(statusText + '.includes("配置已保存")');
+  assert.equal(await sizeValue(acceleration), '0');
+  assert.deepEqual(await evaluate('window.importActions'), [
+    ['preview',{IMAGE_INTERNAL_DOWNLOAD:invalidSource}],
+    ['preview',{IMAGE_RAPIDGZIP:'yes'}], ['preview',{IMAGE_RAPIDGZIP:'1'}], ['preview',{IMAGE_RAPIDGZIP:'1'}],
+    ['save',{IMAGE_RAPIDGZIP:'1'}], ['save',{IMAGE_RAPIDGZIP:'0'}],
+  ]);
+  await click('.settings-header button');
+  console.log('Local import acceleration checked with simulated capability, option validation and live save.');
   assert.deepEqual(errors,[]);
   console.log('Settings browser checks passed: HTTPS validation, local preview/save/restart, per-OS login masking, import, personal order, desktop/mobile. Only an offline registry fixture was used.');
 })().finally(async () => {

@@ -6,13 +6,13 @@
   },
   "targets": {
     "darwin-arm64": {
-      "decklab-flash": "2c85e9dbb5e727174ca659e3cd8e1832c02eac6a8d14d6547ed7e7516e26d596",
+      "decklab-flash": "25bb5f56aab07ddf276997b57b4f6d1d096bfc3cfa301df61c000194bf87f2ec",
       "libusb-1.0.dylib": "59644bed86d641b47dc24792dc52cf1b93cfd1f93e383137e4ba47a815191868",
       "bottle": "arm64_sonoma",
       "bottle_sha256": "74fa9ed0291e2d3e7827a06ea836a57c96d8861a7079544d47be231f08eb4c02"
     }
   },
   "internal_executors": {
-    "darwin-arm64": "72f20ef27a18f1dc2771e229e774e59a58abff4361a3f6dd27c3bd971887ccdc"
+    "darwin-arm64": "5ecf2d980850916536967ec0e2d5cdb3250e5b2859fe3a20827e9405c37ca125"
   }
 }

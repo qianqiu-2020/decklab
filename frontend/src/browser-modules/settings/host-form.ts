@@ -1,5 +1,5 @@
 import type {ComponentChildren, TargetedEvent} from 'preact';
-import {docs, fieldHelp, headers, labels, labelsByChoice, logins, placeholders,
+import {docs, fieldHelp, headers, imageImportMode, labelsByChoice, logins, placeholders, settingLabel,
   type SettingGroup, type SettingPart} from './catalog';
 import type {Field} from './client';
 import {documentText, groupParts, loginRow, settingChoice, sizeFields, type DraftState, type LoginRow} from './draft';
@@ -15,7 +15,8 @@ interface DraftProps {
 
 function FieldControl({view, field, onChange}: DraftProps & {field: Field}) {
   const name = field.name, draft = view.draft.fields.get(name)!;
-  if (name === 'IMAGE_RAPIDGZIP' && view.snapshot.image_rapidgzip_supported === false) {
+  const importMode = name === 'IMAGE_RAPIDGZIP' ? imageImportMode(view.snapshot) : null;
+  if (importMode === 'standard') {
     return h('p', {className:'settings-wide', 'data-field':name},
       '此工位暂不支持 rapidgzip。本地 .tar.gz 镜像仍可正常导入，使用 pgzip 解压。');
   }
@@ -23,7 +24,7 @@ function FieldControl({view, field, onChange}: DraftProps & {field: Field}) {
   const forceUSB = view.snapshot.k3_usb_speed_supported === true;
   const clearPorts = name === 'FLASH_USB2_PORTS' && !forceUSB;
   const id = 'setting-' + name.toLowerCase().replace(/_/g, '-');
-  const label = labels[name] || name;
+  const label = settingLabel(name, view.snapshot) || name;
   const placeholder = draft.masked ? '已设置 · 留空保留' : placeholders[name];
   const edit = (event: Input<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     draft.value = event.currentTarget.value;
@@ -34,7 +35,8 @@ function FieldControl({view, field, onChange}: DraftProps & {field: Field}) {
     onInput:edit};
   let control;
   if (field.choices) {
-    const choiceLabels = name === 'FLASH_K3_USB_SPEED' ? {auto:'USB 3.0 优先（默认）', usb2:'仅 USB 2.0'} : labelsByChoice;
+    const choiceLabels = importMode === 'pipeline' ? {'0':'关闭（默认）', '1':'开启加速'}
+      : name === 'FLASH_K3_USB_SPEED' ? {auto:'USB 3.0 优先（默认）', usb2:'仅 USB 2.0'} : labelsByChoice;
     const toggle = ['IMAGE_RAPIDGZIP', 'MCP_ENABLED', 'TRUST_LOOPBACK', 'AUTO_CONFIGURE_SSH', 'LOG_RETENTION_KEEP_MARKED'].includes(name);
     const choices = [...new Set(field.choices.map(value => settingChoice(name, value)))];
     control = h('select', {...common, onChange:edit, disabled:name === 'AUTO_CONFIGURE_SSH' && !!deviceProbe && deviceProbe.value !== 'linux'},
@@ -47,6 +49,7 @@ function FieldControl({view, field, onChange}: DraftProps & {field: Field}) {
       inputMode:['PORT', 'BAUD', 'LOG_RETENTION_DAYS'].includes(name) ? 'numeric' : undefined});
   }
   const help = name === 'BASE' && field.read_only ? 'macOS 后台工位使用固定目录，更新和回退时会用到。'
+    : importMode === 'pipeline' ? '首次导入本地 .tar.gz 镜像时，解压和校验同时进行。内存不足时自动使用普通模式。'
     : name === 'SOCKET' && field.max_bytes === 103 ? 'macOS 的完整路径最多 103 字节。中文字符通常占 3 字节。'
     : name === 'FLASH_K3_USB_SPEED'
     ? (forceUSB ? '下次从 BootROM 加载临时刷机环境时生效。连接不稳定时可选仅 USB 2.0。'

@@ -122,8 +122,13 @@ def check_archive(path, source):
             if not required <= inventory.keys() or not macos_cases.WORKER <= inventory.keys():
                 raise ValueError('Missing macOS complete package resources')
             identity = channel_fingerprint(archive, inventory, source)
-            for name in ('decklab', 'terminal-worker/decklab-terminal-worker', macos_flash.PROGRAM,
-                         build_macos.DESKTOP, macos_cases.RUNNER, *macos_cases.PROGRAMS):
+            programs = ['decklab', 'terminal-worker/decklab-terminal-worker', macos_flash.PROGRAM,
+                        build_macos.DESKTOP, macos_cases.RUNNER, *macos_cases.PROGRAMS]
+            if macos_flash.IMPORTER in inventory:
+                if inventory[macos_flash.IMPORTER]['sha256'] != macos_flash.importer_digest(PLATFORM):
+                    raise ValueError('Unexpected macOS image importer')
+                programs.append(macos_flash.IMPORTER)
+            for name in programs:
                 with archive.open('DeckLab/' + name) as program:
                     if not macho_header(program.read(64), PLATFORM, 2):
                         raise ValueError(f'Expected an Apple silicon executable: {name}')

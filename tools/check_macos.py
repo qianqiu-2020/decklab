@@ -35,6 +35,10 @@ def check_clients(app, scratch):
                PYTHONPATH=str(ROOT / 'tests'), NO_PROXY='127.0.0.1,localhost',
                DECKLAB_TEST_NATIVE_GATEWAY=str(app / 'decklab'))
     tests = ['test_native_cli', 'test_native_archive_search']
+    importer = app / 'flash/decklab-import'
+    if importer.is_file():
+        env['DECKLAB_TEST_MAC_IMPORTER'] = str(importer)
+        tests.append('test_image_import.LocalImageImport')
     runner = app / 'decklab-visual-runner'
     if runner.is_file():
         env['DECKLAB_TEST_VISUAL_RUNNER'] = str(runner)

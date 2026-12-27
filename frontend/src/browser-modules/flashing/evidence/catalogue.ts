@@ -13,6 +13,9 @@ export interface FlashFirmwareTable {
   name: string; format: string; selected?: boolean; sha256?: string; partitions?: FlashCataloguePart[];
 }
 export interface FlashCataloguePreparation {
+  reused?: boolean;
+  decoder?: string;
+  parallel_readback?: boolean;
   layout_version?: number;
   chip_families?: string[];
   catalogue?: FlashFirmwareTable[];

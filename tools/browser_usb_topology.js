@@ -62,6 +62,21 @@ const macHub = {
   ]}],
   physical:[{kind:'hub', connector:'2', paths:['2-1','2-2']}],
 };
+const macDirect = {
+  ...macEmpty, buses:[{bus:1, children:[usb('1-1', 'Direct USB', 5000, {instance:'20:5'})]}],
+};
+const macUSB = {
+  ...macHub, throughput_scope:'payload',
+  buses:[macEmpty.buses[0], {bus:2, children:[
+    macHub.buses[1].children[0],
+    {...macHub.buses[1].children[1], children:[
+      usb('2-2.1', 'Fixture USB', 5000, {instance:'31:7'}),
+      usb('2-2.2', 'Composite', 5000, {instance:'32:8'}),
+      usb('2-2.3', 'Reconnected', 5000, {instance:'33:9'}),
+      usb('2-2.4', 'Unsupported', 5000, {instance:'34:10'}),
+    ]},
+  ]}],
+};
 const mac = {
   ...macHub,
   buses:[macEmpty.buses[0], {bus:2, children:[
@@ -90,7 +105,7 @@ module.exports = async function usbTopology({evaluate, rpc, until, saveScreensho
     ]}, linux.buses[1],
   ]};
   const macPayload = {...mac, throughput_scope:'payload'};
-  const fixtures = JSON.stringify({linux, legacyLinux, windows, mac, macEmpty, macHub, macUnavailable, macPayload}, (field, value) =>
+  const fixtures = JSON.stringify({linux, legacyLinux, windows, mac, macEmpty, macHub, macDirect, macUSB, macUnavailable, macPayload}, (field, value) =>
     field === 'key' && value === uart.key ? boardKey : field === 'serial' && value === uart.serial ? boardSerial : value);
   const open = () => evaluate(`(() => {
     const button = document.querySelector('#b-usb-topology'); button.focus(); button.click();
@@ -98,11 +113,12 @@ module.exports = async function usbTopology({evaluate, rpc, until, saveScreensho
   await evaluate(`(() => {
     const snapshots = ${fixtures};
     const original = window.fetch;
-    const fixture = {platform:'linux', sampleCount:0, pending:[], replies:[], original, delayTopology:false, failure:false};
+    const fixture = {platform:'linux', sampleCount:0, topologyCount:0, pending:[], replies:[], original, delayTopology:false, failure:false};
     window.usbTopologyFixture = fixture;
     window.fetch = (input, options) => {
       const pathname = new URL(typeof input === 'string' ? input : input.url, location.origin).pathname;
       if (pathname === '/api/usb-topology') {
+        fixture.topologyCount++;
         if (fixture.failure) {
           fixture.failure = false;
           return Promise.resolve(Response.json({error:'模拟拓扑读取失败'}, {status:503}));
@@ -115,6 +131,15 @@ module.exports = async function usbTopology({evaluate, rpc, until, saveScreensho
       }
       if (pathname === '/api/usb-throughput') {
         fixture.sampleCount += 1;
+        if (fixture.platform === 'macUSB') {
+          if (fixture.samplerBusy) return Promise.resolve(Response.json({available:true, pending:true}));
+          return Promise.resolve(Response.json({available:true, throughput_scope:'payload', devices:{
+            '2-2.1':{instance:'31:7', supported:true, sources:['flash'], tx_bytes_per_second:12000000, rx_bytes_per_second:6000},
+            '2-2.2':{instance:'32:8', supported:true, sources:['storage','adb'], tx_bytes_per_second:3000, rx_bytes_per_second:4000},
+            '2-2.3':{instance:'90:9', supported:true, sources:['flash'], tx_bytes_per_second:7000, rx_bytes_per_second:8000},
+            '2-2.4':{instance:'34:10', supported:false, sources:['flash'], tx_bytes_per_second:0, rx_bytes_per_second:0},
+          }}));
+        }
         if (fixture.platform === 'macPayload') {
           return Promise.resolve(Response.json({available:true, throughput_scope:'payload', devices:{
             '2-1.1':{instance:'24:4', supported:false},
@@ -290,7 +315,8 @@ module.exports = async function usbTopology({evaluate, rpc, until, saveScreensho
     await saveScreenshot?.('usb-mac-empty.png');
     await evaluate("usbTopologyFixture.platform = 'macHub'");
     await click('usb-topology-refresh');
-    await until(() => evaluate(`document.querySelector('#usb-topology-status').textContent.includes('已发现 USB 集线器')`),
+    await until(() => evaluate(`document.querySelector('#usb-topology-status').textContent.includes('已发现 USB 集线器') &&
+      document.querySelector('#usb-topology-status').textContent.includes('数据线和供电')`),
       'hub visibility distinct from serial enumeration');
     await saveScreenshot?.('usb-mac-hub.png');
     await evaluate("usbTopologyFixture.platform = 'mac'");
@@ -315,9 +341,19 @@ module.exports = async function usbTopology({evaluate, rpc, until, saveScreensho
         tree.getBoundingClientRect().right <= innerWidth && tree.scrollWidth <= tree.clientWidth + 1;
     })()`), 'macOS tree on a narrow screen');
     await saveScreenshot?.('usb-mac-narrow.png');
-    await evaluate('DeckLabI18n.setLocale("en")');
+    const topologyReads = await evaluate('usbTopologyFixture.topologyCount');
+    assert.ok(await evaluate(`(() => {
+      const chip = document.querySelector('#usb-topology-tree .usb-topology-binding');
+      chip.focus({preventScroll:true});
+      DeckLabI18n.setLocale("en");
+      return document.activeElement === chip;
+    })()`), 'switching language keeps the same focused board');
     await until(() => evaluate(`document.querySelector('#usb-topology-linux-view').textContent === 'macOS USB tree' &&
       document.querySelector('#usb-topology-tree').textContent.includes('Check the chipset')`), 'Mac USB diagnostics in English');
+    const macTree = () => evaluate(`document.querySelector('#usb-topology-tree').textContent`);
+    assert.match(await macTree(), /USB bus 2.*Device address 4.*Fixture Pico · Serial · .*SuperSpeed/);
+    assert.ok(await evaluate(`document.activeElement.matches('.usb-topology-binding.same-board')`));
+    assert.equal(await evaluate('usbTopologyFixture.topologyCount'), topologyReads);
     await saveScreenshot?.('usb-mac-narrow-en.png');
     await evaluate("usbTopologyFixture.platform = 'macUnavailable'");
     await click('usb-topology-refresh');
@@ -338,6 +374,10 @@ module.exports = async function usbTopology({evaluate, rpc, until, saveScreensho
     await until(() => evaluate(`document.querySelector('#usb-topology-status').textContent.includes('请解锁 Mac') &&
       !document.querySelector('#usb-topology-tree').textContent.includes('Fixture Pico')`), 'unplug clears stale binding');
     assert.equal(await evaluate('usbTopologyFixture.sampleCount'), samples);
+    await evaluate("usbTopologyFixture.platform = 'macDirect'");
+    await click('usb-topology-refresh');
+    await until(() => evaluate(`document.querySelector('#usb-topology-tree').textContent.includes('Direct USB') &&
+      document.querySelector('#usb-topology-status').textContent.includes('无需串口')`), 'direct Mac USB without a hub or serial port');
     await evaluate("usbTopologyFixture.platform = 'macPayload'");
     await click('usb-topology-refresh');
     await until(() => evaluate(`!document.querySelector('#usb-throughput-toggle').disabled`), 'Mac payload sampling enabled');
@@ -350,11 +390,41 @@ module.exports = async function usbTopology({evaluate, rpc, until, saveScreensho
     assert.doesNotMatch(macTraffic, /7 KB\/s|NaN|0 B\/s/);
     assert.match(await evaluate(`document.querySelector('#usb-throughput-scope').textContent`), /仅统计 DeckLab 串口/);
     await saveScreenshot?.('usb-mac-narrow-rates.png');
+    await evaluate("usbTopologyFixture.platform = 'macUSB'");
+    await click('usb-topology-refresh');
+    await until(() => evaluate(`document.querySelector('#usb-topology-tree').textContent.includes('Fixture USB') &&
+      document.querySelector('#usb-topology-tree').textContent.includes('ADB + USB 存储')`), 'Mac rates without a serial cable');
+    const rates = () => evaluate(`Array.from(document.querySelectorAll('#usb-topology-tree .usb-topology-throughput'), el => el.textContent)`);
+    const status = () => evaluate(`document.querySelector('#usb-topology-status').textContent`);
+    const scope = () => evaluate(`document.querySelector('#usb-throughput-scope').textContent`);
+    await saveScreenshot?.('usb-mac-flash-zh.png');
+    assert.match(await status(), /下载模式.*无需串口/);
+    assert.match(await scope(), /刷机工具.*已完成 USB 传输/);
+    assert.deepEqual(await rates(), ['USB 刷机 · 发送 12 MB/s · 接收 6 KB/s', 'ADB + USB 存储 · 发送 3 KB/s · 接收 4 KB/s',
+      '连接已变化，请刷新拓扑', '实时速率不可用']);
+    await evaluate('usbTopologyFixture.samplerBusy = true');
+    await until(async () => (await rates())[0] === '采样中…', 'busy collector must retire the last transfer rate');
+    assert.deepEqual(await rates(), Array(4).fill('采样中…'));
+    await evaluate('usbTopologyFixture.samplerBusy = false');
+    await until(async () => (await rates())[0].includes('12 MB/s'), 'resume after another client finishes sampling');
+    await evaluate('DeckLabI18n.setLocale("en")');
+    await until(async () => (await rates())[0].includes('USB flashing'), 'Mac flash rates in English');
+    assert.match(await status(), /download mode.*without a serial cable/);
+    assert.match(await scope(), /completed USB transfers.*flash tool/i);
+    assert.deepEqual(await rates(), ['USB flashing · Send 12 MB/s · Receive 6 KB/s', 'ADB + USB storage · Send 3 KB/s · Receive 4 KB/s',
+      'Connection changed. Refresh the topology.', 'Live rate unavailable']);
+    await saveScreenshot?.('usb-mac-flash-en.png');
+    await evaluate('DeckLabI18n.setLocale("zh-CN")');
+    await until(async () => (await rates())[0].includes('USB 刷机'), 'Mac flash rates back in Chinese');
+    assert.match(await macTree(), /USB 总线 2.*超高速.*设备地址 7/);
+    assert.match(await status(), /下载模式.*无需串口/);
+    assert.ok(await evaluate(`document.querySelector('#usb-throughput-toggle').getAttribute('aria-pressed') === 'true'`));
     await evaluate("usbTopologyFixture.platform = 'mac'");
     await click('usb-topology-refresh');
     await until(() => evaluate(`document.querySelector('#usb-throughput-toggle').hidden &&
       document.querySelector('#usb-throughput-toggle').getAttribute('aria-pressed') === 'false' &&
-      !document.querySelector('#usb-throughput-scope')`), 'legacy Mac refresh stops live sampling');
+      !document.querySelector('#usb-throughput-scope') &&
+      !document.querySelector('#usb-topology-tree').textContent.includes('B/s')`), 'legacy Mac refresh stops live sampling');
     await click('usb-topology-close');
     await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
 

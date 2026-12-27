@@ -8,9 +8,19 @@ from tools import build_native_gateway, install_components, package_flash_loader
 
 COMPONENTS = Path(__file__).resolve().parents[1] / 'packaging/flash-components'
 PROGRAM = 'flash/decklab-flash'
+IMPORTER = 'flash/decklab-import'
 LIBRARY = 'flash/libusb-1.0.dylib'
 NOTICES = 'flash-third-party'
 LOADERS = 'flash-loaders'
+
+
+def importer_digest(platform):
+    manifest = Path(__file__).resolve().parents[1] / 'native/mcp-gateway/internal/stationflash/import.sha256'
+    matches = [sha for sha, path in (row.split() for row in manifest.read_text().splitlines())
+               if path == platform + '/decklab-import']
+    if len(matches) != 1:
+        raise ValueError('Expected one reviewed macOS image importer')
+    return matches[0]
 
 
 def checked_copy(source, destination, sha256):
@@ -37,7 +47,13 @@ def publish(source, root, platform, *, internal=False):
         if directory.is_symlink() or not directory.is_dir():
             raise ValueError('Missing or redirected macOS USB input directory')
     (root / 'flash').mkdir()
-    for relative, filetype in ((PROGRAM, 2), (LIBRARY, 6)):
+    files = {PROGRAM: 2, LIBRARY: 6}
+    # An older component set still provides ordinary import and USB flashing.
+    importer = source / platform / Path(IMPORTER).name
+    if importer.exists() or importer.is_symlink():
+        pins[importer.name] = importer_digest(platform)
+        files[IMPORTER] = 2
+    for relative, filetype in files.items():
         # MH_EXECUTE and MH_DYLIB must be for the target host, including cross-builds.
         name = Path(relative).name
         target = root / relative
@@ -45,7 +61,8 @@ def publish(source, root, platform, *, internal=False):
         with target.open('rb') as stream:
             if not build_native_gateway.macho_header(stream.read(64), platform, filetype):
                 raise ValueError('Incorrect macOS USB component type or CPU for ' + name)
-    (root / PROGRAM).chmod(0o755)
+        if filetype == 2:
+            target.chmod(0o755)
 
     # These loaders, their source offers and the platform-independent notices
     # are the same pinned inputs used in the community workstation packages.
@@ -71,9 +88,13 @@ def publish(source, root, platform, *, internal=False):
         f'Homebrew {pins["bottle"]} bottle SHA-256: {pins["bottle_sha256"]}\n'
         f'Unmodified lib/libusb-1.0.0.dylib installed as {LIBRARY}.\n'
         f'SHA-256: {pins["libusb-1.0.dylib"]}\n', encoding='utf-8')
+    extra = ''
+    if IMPORTER in files:
+        extra = f"decklab-import (pgzip, concurrent readback), SHA-256: {pins[importer.name]}\n"
     (notes / 'BUILD-INFO.txt').write_text(
         f'DeckLab flash executor, {platform}, Go 1.26.12, CGO_ENABLED=0\n'
         'pgzip v1.2.6 with strict trailer checks in Read and WriteTo.\n'
         'go build -modfile=.decklab-gzip/build.mod -mod=readonly -trimpath -buildvcs=false -tags remote -ldflags="-s -w"\n'
         f'SHA-256: {pins["decklab-flash"]}\n'
+        f'{extra}'
         'See PRIVATE-COMPONENT.txt and the accompanying dependency licenses.\n', encoding='utf-8')

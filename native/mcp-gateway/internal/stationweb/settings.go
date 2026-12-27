@@ -51,6 +51,9 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request, p principal, b
 		data["k3_usb_speed_supported"] = e == nil && code == 200 && health["k3_usb_speed_supported"] == true
 		if supported, ok := health["image_rapidgzip_supported"].(bool); e == nil && code == 200 && ok {
 			data["image_rapidgzip_supported"] = supported
+			if !supported && health["image_import_pipeline_supported"] == true {
+				data["image_import_pipeline_supported"] = true
+			}
 		}
 		if e == nil && code == 200 && health["restarting"] == false && health["revision"] == svc.Revision() && health["wiring_revision"] == data["revision"] {
 			data["active_revision"] = data["revision"]

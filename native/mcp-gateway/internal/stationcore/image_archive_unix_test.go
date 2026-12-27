@@ -25,7 +25,7 @@ func TestControllerArchiveReference(t *testing.T) {
 			ctx, store := t.Context(), f.s.artifacts
 			o := stationartifact.Owner{Actor: "web"}
 			data := strings.Repeat("local archive", 170000)
-			path := filepath.Join(t.TempDir(), "local image.tar.gz")
+			path := filepath.Join(stationTestBase(t), "local image.tar.gz")
 			if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -116,7 +116,7 @@ func TestControllerArchiveChanges(t *testing.T) {
 	for _, mutation := range []string{"overwrite", "replace", "link", "missing", "during-preparation", "cached"} {
 		t.Run(mutation, func(t *testing.T) {
 			f := apiStation(t, false)
-			dir := t.TempDir()
+			dir := stationTestBase(t)
 			path := filepath.Join(dir, "source.zip")
 			write := func(dest, body string) {
 				t.Helper()
@@ -191,7 +191,7 @@ func TestControllerArchiveChanges(t *testing.T) {
 
 func TestControllerArchiveRAMAndPreview(t *testing.T) {
 	f := apiStation(t, false)
-	path := filepath.Join(t.TempDir(), "ram.tgz")
+	path := filepath.Join(stationTestBase(t), "ram.tgz")
 	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +300,8 @@ func TestControllerArchiveCancelledWhileHashing(t *testing.T) {
 	if started, err := j.startHostedImage(); err != nil || !started {
 		t.Fatal(started, err)
 	}
-	path := filepath.Join(t.TempDir(), "archive.zip")
+	// FinishArchive receives an already validated physical name from importImage.
+	path := filepath.Join(stationTestBase(t), "archive.zip")
 	data := strings.Repeat("A", 2<<20)
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)

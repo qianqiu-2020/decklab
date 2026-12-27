@@ -48,6 +48,8 @@ def executables(inventory):
         if not FLASH_FILES <= inventory.keys():
             raise ValueError('Incomplete macOS USB archive')
         programs.append(macos_flash.PROGRAM)
+        if macos_flash.IMPORTER in inventory:
+            programs.append(macos_flash.IMPORTER)
     from tools import macos_cases
     installer = macos_install.executables(inventory)
     runners = macos_cases.executables(inventory)

@@ -195,6 +195,39 @@ func macTeamFixture(t *testing.T, version string, customize func(string)) string
 	})
 }
 
+func TestMacOptionalImporter(t *testing.T) {
+	old, err := macDirectory(macFixture(t, "1.0.0", nil), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{"executable", "missing-mode", "wrong-arch"} {
+		t.Run(c, func(t *testing.T) {
+			dir := macFixture(t, "1.0.1", func(root string) {
+				header, err := os.ReadFile(filepath.Join(root, "decklab"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				mode := os.FileMode(0700)
+				switch c {
+				case "missing-mode":
+					mode = 0600
+				case "wrong-arch":
+					binary.LittleEndian.PutUint32(header[4:], uint32(macho.CpuAmd64))
+				}
+				macFile(t, root, "flash/decklab-import", header, mode)
+			})
+			b, err := macDirectory(dir, t.TempDir())
+			if c == "executable" {
+				if err != nil || b.channel != old.channel {
+					t.Fatal("optional import changed the distribution channel", err)
+				}
+			} else if err == nil {
+				t.Fatal("accepted invalid optional importer")
+			}
+		})
+	}
+}
+
 func TestMacProgramIdentity(t *testing.T) {
 	team := macTeamFixture(t, "1.0.0", nil)
 	b, err := macDirectory(team, "")

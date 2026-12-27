@@ -1,4 +1,4 @@
-import {docs, groups, labels, servicePaths, type SettingGroup} from './catalog';
+import {docs, groups, imageImportMode, servicePaths, settingLabel, type SettingGroup} from './catalog';
 import {configuration, documentChanges, documentText, fieldChanges, fill, groupParts, loginChanged,
   maskedValue, relation, type DraftState} from './draft';
 import {FleetSharing} from './fleet-sharing';
@@ -59,8 +59,8 @@ function browserPreferences(): BrowserPreferences {
 
 function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 
-function descriptions(changes: string[]) {
-  return changes.map(name => labels[name] || docs[name.replace(/^document:/, '')] || name);
+function descriptions(changes: string[], snapshot: SettingsSnapshot) {
+  return changes.map(name => settingLabel(name, snapshot) || docs[name.replace(/^document:/, '')] || name);
 }
 
 function message(view: View, text: string, error = false) {
@@ -77,7 +77,11 @@ function run(view: View, action: UIAction) {
   if (view !== session) return;
   void Promise.resolve().then(() => {
     if (view === session) return action();
-  }).catch(error => message(view, errorText(error), true));
+  }).catch(error => {
+    const invalidImport = error instanceof SettingsRequestError && imageImportMode(view.snapshot) === 'pipeline'
+      && /^(配置值|选项)无效：IMAGE_RAPIDGZIP$/.test(error.message);
+    message(view, invalidImport ? '“加速本地镜像导入”选项无效，请选择关闭或开启。' : errorText(error), true);
+  });
 }
 
 function whileReady(view: View, action: UIAction) {
@@ -96,7 +100,7 @@ async function previewSettings(view: View) {
   const config = configuration(view);
   message(view, '正在校验配置…');
   const result = await view.api.preview(view.snapshot.revision, config);
-  const changes = descriptions(result.changes);
+  const changes = descriptions(result.changes, view.snapshot);
   if (view.pendingBrowser && view.includeBrowser) changes.push('本浏览器的语言与排序');
   message(view, '将保存：' + (changes.join('、') || '没有变化') + '。');
 }
@@ -196,7 +200,7 @@ async function importFile(view: View, file: File) {
       delete config.environment[name];
     }
   }
-  if (snapshot.image_rapidgzip_supported === false && config?.environment) {
+  if (imageImportMode(snapshot) === 'standard' && config?.environment) {
     // Importing another station's settings must not overwrite a hidden preference.
     delete config.environment.IMAGE_RAPIDGZIP;
   }
@@ -227,7 +231,7 @@ async function importFile(view: View, file: File) {
   // Patch imports preserve omitted fields and documents, matching the server.
   fill(view, {version:1, environment:{...snapshot.configuration.environment, ...config.environment},
     documents:{...snapshot.configuration.documents, ...config.documents}});
-  const names = descriptions(reviewed.changes);
+  const names = descriptions(reviewed.changes, snapshot);
   message(view, '已载入配置，尚未保存。' + (keptPaths ? ' 已保留本机服务路径，可在「高级」中查看。' : '')
     + (names.length ? ' 服务端改动：' + names.join('、') + '。' : '')
     + (preferenceError ? ' 请检查「设备偏好」中的错误。' : pack.preferences != null ? ' 设备偏好需单独保存。' : ''));
@@ -242,6 +246,8 @@ function setPage(view: View, id: string) {
   view.page = id;
   if (id === 'fleet') view.fleetVisited = true;
   draw(view);
+  // Clicking a button need not move focus. Arrow keys start at the focused tab.
+  document.getElementById('settings-tab-' + id)?.focus();
   const body = view.dialog.querySelector('.settings-body');
   if (body) body.scrollTop = 0;
 }
@@ -255,7 +261,6 @@ function navKey(view: View, event: KeyboardEvent) {
   const next = event.key === 'Home' ? 0 : event.key === 'End' ? count - 1 : (index + step + count) % count;
   const id = view.titles[next][0];
   setPage(view, id);
-  document.getElementById('settings-tab-' + id)?.focus();
 }
 
 function PreferencesPage({view}: {view: View}) {

@@ -215,6 +215,14 @@ func macIdentity(dir, hash string) (macBundle, error) {
 	} else if _, err := os.Lstat(filepath.Join(dir, "titanx")); !errors.Is(err, os.ErrNotExist) {
 		return macBundle{}, errVersion
 	}
+	// An installer can stage its successor and roll back to an older build.
+	// Optional programs belong to that bundle, not to this gateway's pins.
+	native := []string{"decklab"}
+	const importer = "flash/decklab-import"
+	if _, err := os.Lstat(filepath.Join(dir, importer)); !errors.Is(err, os.ErrNotExist) {
+		programs = append(programs, importer)
+		native = append(native, importer)
+	}
 	for _, name := range programs {
 		st, err := os.Lstat(filepath.Join(dir, name))
 		if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Mode()&0100 == 0 {
@@ -226,13 +234,15 @@ func macIdentity(dir, hash string) (macBundle, error) {
 			return macBundle{}, errArchive
 		}
 	}
-	exe, err := macho.Open(filepath.Join(dir, "decklab"))
-	if err != nil {
-		return macBundle{}, errArchive
-	}
-	exe.Close()
-	if exe.Cpu != macho.CpuArm64 || exe.Type != macho.TypeExec {
-		return macBundle{}, errArchive
+	for _, name := range native {
+		exe, err := macho.Open(filepath.Join(dir, name))
+		if err != nil {
+			return macBundle{}, errArchive
+		}
+		exe.Close()
+		if exe.Cpu != macho.CpuArm64 || exe.Type != macho.TypeExec {
+			return macBundle{}, errArchive
+		}
 	}
 	// Legacy local builds had no release marker. The checked worker above
 	// already distinguishes offline editions. Center defaults may change

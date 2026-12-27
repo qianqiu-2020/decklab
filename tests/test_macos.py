@@ -14,10 +14,36 @@ from zipfile import ZipFile
 from tools import build_macos, build_native_gateway, build_terminal_worker, bundle_manifest
 from tools.check_macos_binaries import check_commands
 from tools import macos_cases, macos_flash, macos_install, prepare_pgzip
+from tools.rapidgzip.importer import build_importer
 from tools.release_inputs import fleet_defaults, station_defaults, updates
 
 
 class MacPackageTests(unittest.TestCase):
+    def test_importer_build_excludes_hardware_from_its_private_copy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            source = work / 'src'
+            transport = source / 'internal' / 'transport'
+            transport.mkdir(parents=True)
+            (source / 'cmd').mkdir()
+            for name in ('go.mod', 'go.sum'):
+                (source / name).touch()
+            driver = transport / 'usb_decklab_darwin.go'
+            driver.write_text('package transport\n')
+            stub = transport / 'usb_stub.go'
+            constraint = '//go:build !windows && !linux && !darwin && !libusb\n'
+            stub.write_text(constraint)
+            with patch.object(build_importer.subprocess, 'run'):
+                tree = build_importer.macos_module(source, work / 'build', {})
+                copy = tree / 'internal' / 'transport'
+                self.assertEqual((copy / stub.name).read_text(), '//go:build !windows && !linux && !libusb\n')
+                self.assertFalse((copy / driver.name).exists())
+                self.assertEqual(stub.read_text(), constraint)
+                self.assertTrue(driver.is_file())
+                stub.write_text('//go:build !windows\n')
+                with self.assertRaises(ValueError):
+                    build_importer.macos_module(source, work / 'changed', {})
+
     def test_reviewed_gzip_reader_handles_only_member_trailers(self):
         marker = prepare_pgzip.TRAILER
         snippet = f'\n\t{marker}\n\t\treturn err\n\t}}\n\t\t{marker}\n\t\t\treturn err\n\t\t}}\n'.encode()
@@ -318,6 +344,30 @@ class MacPackageTests(unittest.TestCase):
                     loaders = json.loads(z.read('DeckLab/flash-loaders/manifest.json'))
                     self.assertEqual(set(loaders['families']), {'k1', 'k3'})
                     self.assertEqual(z.read('DeckLab/flash-third-party/' + name), b'source')
+                self.assertNotIn(macos_flash.IMPORTER, files)
+                component(macos_flash.IMPORTER, 2)
+                (temp / 'bad').mkdir()
+                (temp / 'accelerated').mkdir()
+                with self.assertRaisesRegex(ValueError, 'digest'):
+                    macos_flash.publish(inputs, temp / 'bad', platform)
+                sibling = temp / 'accelerated'
+                with patch.object(macos_flash, 'importer_digest', return_value=pins['decklab-import']):
+                    macos_flash.publish(inputs, sibling, platform)
+                self.assertTrue((sibling / macos_flash.IMPORTER).stat().st_mode & 0o100)
+                self.assertIn(macos_flash.IMPORTER, build_macos.executables(bundle_manifest.files(sibling)))
+                self.assertEqual(bundle_manifest.files(sibling)[macos_flash.IMPORTER]['kind'], 'native')
+                component(macos_flash.IMPORTER, 6)
+                (temp / 'wrong-type').mkdir()
+                with patch.object(macos_flash, 'importer_digest', return_value=pins['decklab-import']):
+                    with self.assertRaisesRegex(ValueError, 'type or CPU'):
+                        macos_flash.publish(inputs, temp / 'wrong-type', platform)
+                importer = inputs / platform / 'decklab-import'
+                importer.unlink()
+                importer.symlink_to('decklab-flash')
+                (temp / 'linked').mkdir()
+                with self.assertRaisesRegex(ValueError, 'non-symlink'):
+                    macos_flash.publish(inputs, temp / 'linked', platform)
+                importer.unlink()
                 (stage / macos_flash.LIBRARY).unlink()
                 with self.assertRaisesRegex(ValueError, 'Incomplete macOS USB'):
                     build_macos.package(stage, archive)

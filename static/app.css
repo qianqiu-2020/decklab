@@ -1532,7 +1532,7 @@
 .settings-layout { display:grid; flex:1; min-height:0; grid-template-columns:166px minmax(0,1fr); }
 .settings-nav { display:flex; flex-direction:column; gap:4px; padding:12px;
   border-right:1px solid var(--line); background:var(--ground); overflow:auto; }
-.settings-nav button { justify-content:flex-start; text-align:left; border-color:transparent; background:transparent; }
+.settings-nav button { justify-content:flex-start; text-align:left; border-color:transparent; background:transparent; transition:none; }
 .settings-nav button[aria-selected="true"] { border-color:var(--accent-line); background:var(--accent-soft); color:var(--accent); font-weight:650; }
 .settings-body { overflow:auto; overscroll-behavior:contain; min-height:0; padding:20px 24px; }
 .settings-pane h3 { font-size:18px; }

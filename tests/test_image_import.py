@@ -3,6 +3,7 @@ import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -47,8 +48,12 @@ class ImportInputs(unittest.TestCase):
                     image_import_files(td, target)
 
 
-@unittest.skipUnless(sys.platform in ("linux", "win32") and platform.machine().lower() in ("amd64", "x86_64"),
-                     "native x64 local import")
+MAC_IMPORT = os.environ.get("DECKLAB_TEST_MAC_IMPORTER") if sys.platform == "darwin" else None
+
+
+@unittest.skipUnless(MAC_IMPORT or (sys.platform in ("linux", "win32") and
+                                    platform.machine().lower() in ("amd64", "x86_64")),
+                     "native local import")
 class LocalImageImport(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -57,6 +62,9 @@ class LocalImageImport(unittest.TestCase):
         target = "windows-amd64" if sys.platform == "win32" else "linux-amd64"
         self.bin = ROOT / "packaging/image-import" / target
         self.exe = self.bin / ("decklab-import.exe" if sys.platform == "win32" else "decklab-import")
+        if MAC_IMPORT:
+            self.exe = Path(MAC_IMPORT).resolve(strict=True)
+        self.decoder = "pgzip" if MAC_IMPORT else "rapidgzip"
         self.payload = b"import-only" * 4096
         self.data = archive(self.payload)
 
@@ -92,13 +100,16 @@ class LocalImageImport(unittest.TestCase):
 
     def test_accelerated_tar_and_cache(self):
         result = self.prepare(self.data, name="local.TAR.GZ")
-        self.assertEqual(result["decoder"], "rapidgzip")
+        self.assertEqual(result["decoder"], self.decoder)
+        self.assertNotIn("parallel_readback", result)
         receipt = json.loads(Path(result["receipt_path"]).read_bytes())
         self.assertEqual((Path(receipt["root_path"]) / "root.img").read_bytes(), self.payload)
         again = self.prepare(self.data)
         self.assertTrue(again["reused"])
         self.assertNotIn("decoder", again)
+        self.assertNotIn("parallel_readback", again)
 
+    @unittest.skipIf(MAC_IMPORT, "no external decoder on Apple silicon")
     def test_decoder_missing_or_modified_before_input(self):
         private = self.root / self.exe.name
         shutil.copy2(self.exe, private)
@@ -116,8 +127,14 @@ class LocalImageImport(unittest.TestCase):
                    b"12345678" * (1 << 20) + bytes((5 << 20) + 31))
         data = archive(payload)
         result = self.prepare(data, limit=40 << 20)
-        self.assertEqual(result["decoder"], "rapidgzip")
+        self.assertEqual(result["decoder"], self.decoder)
         receipt = json.loads(Path(result["receipt_path"]).read_bytes())
+        if MAC_IMPORT:
+            self.assertIs(result.get("parallel_readback"), True)
+            reused = self.prepare(data, limit=40 << 20)
+            self.assertTrue(reused["reused"])
+            self.assertNotIn("parallel_readback", reused)
+            self.assertNotIn("decoder", reused)
         root = next(item for item in receipt["files"] if item["name"] == "root.img")
         self.assertEqual(root["size"], len(payload))
         self.assertEqual((Path(receipt["root_path"]) / "root.img").read_bytes(), payload)

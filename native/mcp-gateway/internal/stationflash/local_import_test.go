@@ -2,7 +2,9 @@ package stationflash
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -61,10 +63,47 @@ func TestImporterOnlyInterceptsLocalTar(t *testing.T) {
 	if _, err := run(ctx, "prepare-image", Document{"artifact": Document{"name": "one.tar.gz"}}, nil); !errors.Is(err, context.Canceled) || attempts != 3 {
 		t.Fatal("cancelled before start", err)
 	}
+	run = localImporter(fallback, func() Execute { return nil })
+	if got, err := invoke("prepare-image", "low-memory.tar.gz"); err != nil || got["normal"] != true || normal != 8 {
+		t.Fatal("unavailable helper did not use ordinary preparation", got, err)
+	}
+}
+
+func TestPinnedMacImporter(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "decklab-import")
+	data := []byte("fixture")
+	pin := fmt.Sprintf("%x  darwin-arm64/decklab-import\n", sha256.Sum256(data))
+	if err := os.WriteFile(path, data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if pinnedImporter(dir, "darwin-arm64", pin) != path {
+		t.Fatal("standalone Apple silicon importer not found")
+	}
+	linuxPin := fmt.Sprintf("%x  linux-amd64/decklab-import\n", sha256.Sum256(data))
+	if pinnedImporter(dir, "darwin-arm64", linuxPin) != "" || pinnedImporter(dir, "linux-amd64", linuxPin) != "" {
+		t.Fatal("accepted another platform or a missing x64 filter")
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0600); err != nil || pinnedImporter(dir, "darwin-arm64", pin) != "" {
+			t.Fatal("missing execute permission", err)
+		}
+		if err := os.Chmod(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		alias := t.TempDir()
+		if err := os.Symlink(path, filepath.Join(alias, "decklab-import")); err != nil || pinnedImporter(alias, "darwin-arm64", pin) != "" {
+			t.Fatal("symlinked importer", err)
+		}
+	}
+	if err := os.WriteFile(path, []byte("changed"), 0700); err != nil || pinnedImporter(dir, "darwin-arm64", pin) != "" {
+		t.Fatal("replaced importer", err)
+	}
 }
 
 func TestLocalImporterRejectsReplacedComponent(t *testing.T) {
-	if SupportsRapidGzip("") || SupportsRapidGzip(filepath.Join(t.TempDir(), "decklab-flash")) {
+	missing := filepath.Join(t.TempDir(), "decklab-flash")
+	if SupportsRapidGzip("") || SupportsRapidGzip(missing) || SupportsImportPipeline("") || SupportsImportPipeline(missing) {
 		t.Fatal("offered acceleration without the installed components")
 	}
 	if runtime.GOARCH != "amd64" || (runtime.GOOS != "linux" && runtime.GOOS != "windows") {

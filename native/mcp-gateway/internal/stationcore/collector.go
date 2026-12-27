@@ -474,7 +474,7 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 			}
 		}
 	}
-	s.artifacts, err = stationartifact.Open(opts.Base, s.registry, opts.Artifacts, disk)
+	s.artifacts, err = stationartifact.Open(stationpath.StoragePath(opts.Base), s.registry, opts.Artifacts, disk)
 	if err != nil {
 		return nil, err
 	}

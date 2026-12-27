@@ -47,6 +47,7 @@ func Archive(name string) bool {
 	return false
 }
 func directoryRoot(path string) (*os.Root, error) {
+	path = stationpath.StoragePath(path)
 	if !stationpath.Physical(path) {
 		return nil, ErrDirectory
 	}
@@ -62,6 +63,7 @@ func Browse(ctx context.Context, path string) (Doc, error) {
 		return nil, e
 	}
 	defer root.Close()
+	path = root.Name()
 	listing, e := fs.ReadDir(root.FS(), ".")
 	if e != nil {
 		return nil, ErrDirectory
@@ -107,7 +109,7 @@ func ScanTree(ctx context.Context, path string) (*Tree, error) {
 		return nil, e
 	}
 	defer root.Close()
-	tree := &Tree{Root: path, Files: []Member{}}
+	tree := &Tree{Root: root.Name(), Files: []Member{}}
 	e = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.Type()&os.ModeSymlink != 0 || !utf8.ValidString(name) || strings.Contains(name, "\\") {
 			return ErrMember

@@ -25,7 +25,9 @@ type flashCache struct {
 	images   map[string]chan struct{}
 }
 
-func (s *Station) flashRoot() string { return filepath.Join(s.config.Base, "flashing") }
+func (s *Station) flashRoot() string {
+	return filepath.Join(stationpath.StoragePath(s.config.Base), "flashing")
+}
 func (s *Station) discardTraining(device object) error {
 	if e := s.training.Forget(s.flashRoot(), device); e != nil {
 		return problem(503, "could not clear memory training for this USB port")

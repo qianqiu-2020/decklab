@@ -20,7 +20,7 @@ import (
 
 func workSource(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := stationTestBase(t)
 	for name, data := range map[string]string{"fastboot.yaml": "{}", "note.txt": "original", "SHA256SUMS": fingerprint("original") + " *./note.txt\n", "partition_universal.json": `{"partitions":[]}`} {
 		if e := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); e != nil {
 			t.Fatal(e)

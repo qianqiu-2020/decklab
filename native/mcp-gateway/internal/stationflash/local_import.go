@@ -14,35 +14,53 @@ import (
 //go:embed import.sha256
 var importDigests string
 
-// The filter enforces 1280 MiB itself. Leave additional headroom for
+// The x64 filter enforces 1280 MiB itself. Leave additional headroom for
 // extraction, the collector and other activity on the workstation.
 const importHeadroom = 3 << 30
+const importPlatform = runtime.GOOS + "-" + runtime.GOARCH
+const pipelinePlatform = "darwin-arm64"
 
-func importProgram(directory string) string {
+func importProgram(bundled string) string {
+	if !filepath.IsAbs(bundled) {
+		return ""
+	}
+	return pinnedImporter(filepath.Dir(bundled), importPlatform, importDigests)
+}
+
+func pinnedImporter(directory, platform, pins string) string {
 	suffix := ""
-	if runtime.GOOS == "windows" {
+	if strings.HasPrefix(platform, "windows-") {
 		suffix = ".exe"
 	}
-	platform := runtime.GOOS + "-" + runtime.GOARCH + "/"
-	for _, name := range []string{"decklab-import" + suffix, "decklab-rapidgzip" + suffix} {
+	programs := []string{"decklab-import" + suffix}
+	// The Apple silicon importer overlaps verification with extraction.
+	// It decodes with pgzip in-process and has no external filter.
+	if platform != pipelinePlatform {
+		programs = append(programs, "decklab-rapidgzip"+suffix)
+	}
+	for _, name := range programs {
 		path := filepath.Join(directory, name)
 		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > 8<<20 ||
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 8<<20 ||
 			(runtime.GOOS != "windows" && info.Mode().Perm()&0111 == 0) {
 			return ""
 		}
 		digest := executorDigest(path, info)
-		if digest == "" || !strings.Contains("\n"+importDigests, "\n"+digest+"  "+platform+name+"\n") {
+		if digest == "" || !strings.Contains("\n"+pins, "\n"+digest+"  "+platform+"/"+name+"\n") {
 			return ""
 		}
 	}
-	return filepath.Join(directory, "decklab-import"+suffix)
+	return filepath.Join(directory, programs[0])
 }
 
 // SupportsRapidGzip checks the installed programs against the same platform
 // pins as an import. Free memory and a busy decoder only affect a single run.
 func SupportsRapidGzip(bundled string) bool {
-	return filepath.IsAbs(bundled) && importProgram(filepath.Dir(bundled)) != ""
+	return importPlatform != pipelinePlatform && importProgram(bundled) != ""
+}
+
+func SupportsImportPipeline(bundled string) bool {
+	return importPlatform == pipelinePlatform && importProgram(bundled) != ""
 }
 
 // LocalImporter is only used for an opt-in, uncached, local preparation.
@@ -55,7 +73,7 @@ func LocalImporter(bundled, base string, normal Execute) Execute {
 		if !importMemoryAvailable() {
 			return nil
 		}
-		return Executor(importProgram(filepath.Dir(bundled)), base)
+		return Executor(importProgram(bundled), base)
 	})
 }
 

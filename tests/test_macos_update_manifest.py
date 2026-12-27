@@ -38,7 +38,7 @@ class MacUpdateManifestTests(unittest.TestCase):
         pins.start()
         self.addCleanup(pins.stop)
 
-    def bundle(self, *, internal=True, online=True, version=__version__, program=MACHO, executor=MACHO):
+    def bundle(self, *, internal=True, online=True, version=__version__, program=MACHO, executor=MACHO, importer=None):
         with TemporaryDirectory(dir=self.root) as directory:
             root = Path(directory)
             files = {*build_macos.EXECUTABLES, *macos_install.LAUNCHERS, *build_macos.FLASH_FILES,
@@ -50,6 +50,8 @@ class MacUpdateManifestTests(unittest.TestCase):
                      'CHANGELOG.md', 'index.html', 'static/app.js', 'mcp-catalog.json', 'installation.json'}
             if internal:
                 files |= macos_cases.WORKER | macos_cases.TEAM
+            if importer is not None:
+                files.add(macos_flash.IMPORTER)
             programs = build_macos.executables(dict.fromkeys(files))
             for name in files:
                 path = root / name
@@ -58,6 +60,8 @@ class MacUpdateManifestTests(unittest.TestCase):
                 path.chmod(0o755 if name in programs else 0o644)
             (root / 'decklab').write_bytes(program)
             (root / macos_flash.PROGRAM).write_bytes(executor)
+            if importer is not None:
+                (root / macos_flash.IMPORTER).write_bytes(importer)
             (root / 'installation.json').write_text(json.dumps(dict(profile='macos-complete', platform='darwin-arm64',
                 version=version, titanx_worker=internal, offline_updates=not online)), encoding='utf-8')
             build_macos.stage_release(root, complete=True, internal=internal,
@@ -170,6 +174,19 @@ class MacUpdateManifestTests(unittest.TestCase):
         previous['packages']['darwin']['name'] = plan.installer_name(previous['version'])
         self.write_baseline(previous)
         self.assertEqual(self.invoke(previous=self.baseline, output=other), current)
+
+    def test_optional_importer_requires_pinned_apple_executable(self):
+        with patch.object(macos_flash, 'importer_digest', return_value=sha256(MACHO).hexdigest()):
+            self.bundle(importer=MACHO + b'changed')
+            with self.assertRaisesRegex(ValueError, 'image importer'):
+                self.invoke()
+            self.bundle(importer=MACHO)
+            self.invoke()
+        wrong = MACHO[:4] + struct.pack('<I', 0x01000007) + MACHO[8:]
+        with patch.object(macos_flash, 'importer_digest', return_value=sha256(wrong).hexdigest()):
+            self.bundle(importer=wrong)
+            with self.assertRaisesRegex(ValueError, 'Apple silicon executable'):
+                self.invoke()
 
     def test_rejects_wrong_source_edition_profile_version_and_program(self):
         for options, expected in (

@@ -9,11 +9,13 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zlib
 from urllib.error import HTTPError
 
@@ -669,16 +671,44 @@ def check_ram_transfer(k1, parts, case, events, lines):
         raise RuntimeError(f'Unexpected RAM transfer, retry or handoff in {case}')
 
 
+def check_transfer_counts(call, device):
+    # Same one-second topology measurement as the collector. Check the
+    # fixture command independently against the versioned binary reports.
+    meter, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    with meter, child:
+        window = time.time_ns() + 5_000_000_000
+        meter.send(struct.pack('<Q', window))
+        command = 'getvar:version-IC'
+        call('fastboot-sequence', device=device, steps=[{'command': command}], meter_fd=child.fileno())
+        meter.setblocking(False)
+        bus, *ports = device['port_path']
+        path = bytes([bus - 1, *ports]).ljust(8, b'\0')
+        for index, count in enumerate((len(command), 65)):
+            actual = struct.unpack('<QQ8sHHBBII', meter.recv(256))
+            expected = (window, int(device['usb_instance'], 16), path, device['vendor_id'],
+                        device['product_id'], device['usb_address'], index, count, index + 1)
+            if actual != expected:
+                raise RuntimeError('Flash counters do not match the claimed USB attachment and bulk transfers')
+        try:
+            meter.recv(256)
+        except BlockingIOError:
+            return
+        raise RuntimeError('Unexpected duplicate USB counters')
+
+
 def check_executor(flash, directory, *, probe_only, flags):
     request = directory / 'request.json'
     trace = directory / 'usb.log'
 
-    def call(operation, case='', *, failure=False, **body):
+    def call(operation, case='', *, failure=False, meter_fd=None, **body):
         request.write_text(json.dumps({'version': 1, **body}), encoding='utf-8')
         trace.write_bytes(b'')
+        env = dict(os.environ, MACUSB_FIXTURE_CASE=case, MACUSB_FIXTURE_LOG=str(trace), TMPDIR=str(directory))
+        env.pop('DECKLAB_USB_METER_V1_FD', None)
+        if meter_fd is not None:
+            env['DECKLAB_USB_METER_V1_FD'] = str(meter_fd)
         proc = subprocess.run([flash, operation, '--request', request], timeout=10, capture_output=True,
-                              env=dict(os.environ, MACUSB_FIXTURE_CASE=case, MACUSB_FIXTURE_LOG=str(trace),
-                                       TMPDIR=str(directory)))
+                              env=env, pass_fds=() if meter_fd is None else (meter_fd,))
         events = [json.loads(line) for line in proc.stdout.splitlines()]
         lines = trace.read_text(encoding='utf-8').splitlines()
         offline = operation in ('prepare-image', 'image-plan')
@@ -704,7 +734,9 @@ def check_executor(flash, directory, *, probe_only, flags):
     device = next(row['device'] for row in rows if row['device']['usb_serial'] == 'test-k3-001')
     for chip in ('k1', 'k3'):
         selected = next(r['device'] for r in rows if r['device']['usb_serial'] == f'test-{chip}-001')
+        check_transfer_counts(call, selected)
         standard_flash(call, directory / chip, selected, chip)
+    print('OK: K1 and K3 USB attachment, command and reply byte counts')
     check_archive_integrity(call, directory, directory / 'k3' / 'board image.tar.gz')
     check_loader(call, directory, device)
     for chip, feature in (('k1', 'ram_boot_k1'), ('k3', 'ram_boot')):
@@ -758,6 +790,10 @@ def check(bundle, probe_only):
         else:
             shutil.copyfile(bundle / macos_flash.PROGRAM, flash)
             flash.chmod(0o755)
+            importer = bundle / macos_flash.IMPORTER
+            if importer.is_file():
+                shutil.copyfile(importer, app / macos_flash.IMPORTER)
+                (app / macos_flash.IMPORTER).chmod(0o755)
         package_flash_loaders.publish(macos_flash.COMPONENTS / 'common/flash-loaders', app / 'flash-loaders')
         flag = '-dynamiclib' if sys.platform == 'darwin' else '-shared'
         subprocess.run(['cc', flag, '-std=c11', '-fPIC', '-Wall', '-Wextra', '-Werror',

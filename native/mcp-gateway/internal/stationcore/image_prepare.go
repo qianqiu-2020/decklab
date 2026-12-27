@@ -141,7 +141,8 @@ func (j *job) prepareLocked(ctx context.Context, row *stationartifact.Record, re
 	run := s.flashRun
 	_, statErr := os.Lstat(filepath.Join(dir, seal))
 	fresh := errors.Is(statErr, fs.ErrNotExist)
-	if fresh && op == "prepare-image" && s.config.LocalImport != nil && strings.HasSuffix(strings.ToLower(row.Name), ".tar.gz") && s.useRapidGzip() {
+	local := fresh && op == "prepare-image" && s.config.LocalImport != nil && strings.HasSuffix(strings.ToLower(row.Name), ".tar.gz") && s.useRapidGzip()
+	if local {
 		run = s.config.LocalImport
 		ctx = stationflash.WithEvidence(ctx, s.config.Version)
 	}
@@ -174,12 +175,24 @@ func (j *job) prepareLocked(ctx context.Context, row *stationartifact.Record, re
 		if path != filepath.Join(dir, seal) {
 			return nil, problem(502, "image receipt outside preparation directory")
 		}
-		reused := value["reused"] == true
+		invocation := value
 		value, e = stationflash.ReadReceipt(dir, seal, 16<<20)
 		if e != nil {
 			return nil, e
 		}
-		value["reused"] = reused
+		value["reused"] = invocation["reused"] == true
+		// These describe this invocation, not the cached preparation.
+		delete(value, "decoder")
+		delete(value, "parallel_readback")
+		if local && invocation["reused"] == false && invocation["artifact_sha256"] == row.SHA256 {
+			switch invocation["decoder"] {
+			case "pgzip", "rapidgzip":
+				value["decoder"] = invocation["decoder"]
+				if invocation["parallel_readback"] == true {
+					value["parallel_readback"] = true
+				}
+			}
+		}
 	}
 	files, _ := value["files"].([]any)
 	if value["artifact_sha256"] != row.SHA256 || len(files) == 0 {

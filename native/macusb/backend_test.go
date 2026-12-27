@@ -164,6 +164,20 @@ func checkFixture(t *testing.T, mode string) {
 		}
 		return
 	}
+	// A successful short transfer contributes only actual bytes, while
+	// an error or an impossible length contributes none.
+	var sent, received int
+	b.Count = func(d Device, read bool, n int) {
+		if d.Instance != "000000000000000a" || d.Address != 7 || !slices.Equal(d.PortPath, []int{1, 2, 3}) || d.Serial != "" || n <= 0 {
+			t.Fatal("counter did not use the claimed attachment")
+		}
+		if read {
+			received += n
+		} else {
+			sent += n
+		}
+	}
+	b.SetExpectedInstance("000000000000000b")
 	err = b.FlushBuffers()
 	if mode == "busy-drain" || mode == "drain-error" {
 		if err == nil {
@@ -176,6 +190,9 @@ func checkFixture(t *testing.T, mode string) {
 	}
 	err = b.Write([]byte("getvar:version-IC"))
 	if mode == "short-write" || mode == "unplug" {
+		if mode == "short-write" && sent != len("getvar:version-IC")-1 || mode == "unplug" && sent != 0 || received != 0 {
+			t.Fatal(sent, received)
+		}
 		if err == nil || mode == "short-write" && !errors.Is(err, io.ErrShortWrite) {
 			t.Fatal(err)
 		}
@@ -187,7 +204,7 @@ func checkFixture(t *testing.T, mode string) {
 	var reply [65]byte
 	n, err := b.Read(reply[:])
 	if mode == "oversize" {
-		if err == nil || n != 0 {
+		if err == nil || n != 0 || received != 0 {
 			t.Fatal(n, err)
 		}
 		return
@@ -214,6 +231,9 @@ func checkFixture(t *testing.T, mode string) {
 		if err != nil || n != 65 || string(bytes.TrimRight(reply[:], "\x00")) != step.want {
 			t.Fatal(n, err, reply)
 		}
+	}
+	if sent != len("getvar:version-IC")+len("download:00100101")+(1<<20)+257+len("flash:fixture") || received != 4*65 {
+		t.Fatal(sent, received)
 	}
 	b.Close()
 	if b.Write(nil) == nil || b.IsOpen() {

@@ -1,6 +1,6 @@
 # Local image import notices
 
-The native decoder uses [rapidgzip](https://github.com/mxmlnkn/rapidgzip/releases/tag/rapidgzip-v0.16.2) and the bundled ISA-L source. The Windows build also links zlib and the MinGW-w64 runtime. The Linux build uses the system zlib and C++ runtime. The compiler runtime is used under the [GCC Runtime Library Exception](https://www.gnu.org/licenses/gcc-exception-3.1.html).
+The Apple silicon importer uses the pgzip reader bundled with the flash executor. The x64 native decoder uses [rapidgzip](https://github.com/mxmlnkn/rapidgzip/releases/tag/rapidgzip-v0.16.2) and the bundled ISA-L source. The Windows build also links zlib and the MinGW-w64 runtime. The Linux build uses the system zlib and C++ runtime. The compiler runtime is used under the [GCC Runtime Library Exception](https://www.gnu.org/licenses/gcc-exception-3.1.html).
 
 ## rapidgzip 0.16.2 (MIT)
 

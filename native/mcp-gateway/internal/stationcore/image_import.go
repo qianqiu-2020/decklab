@@ -141,6 +141,7 @@ func (s *Station) importImage(r request, action string) (int, object, error) {
 	if lookup {
 		return 404, nil, problem(404, "找不到与路径和请求编号匹配的镜像导入")
 	}
+	path = stationpath.StoragePath(path)
 	if !stationpath.Physical(path) {
 		return 400, nil, problem(400, "请输入可访问的控制机绝对路径")
 	}

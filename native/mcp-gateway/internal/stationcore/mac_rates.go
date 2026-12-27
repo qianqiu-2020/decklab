@@ -10,11 +10,13 @@ import (
 	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationuart"
 	"decklab/mcp-gateway/internal/stationusb"
+	"decklab/mcp-gateway/internal/usbstat"
 )
 
 // macOS exposes counters for some drivers but not for all USB transfers.
 // Keep statistics out of the topology and collect deltas only on demand.
 type macSample struct {
+	flash  *usbstat.Window
 	tree   *stationusb.MacTree
 	serial map[string]map[*attachment]stationusb.MacByteCounts
 }
@@ -94,6 +96,11 @@ func macPayload(before, after macSample, path string, adb func(string, stationus
 			received += float64(rx)
 		}
 	}
+	if c, ok := before.flash.Bytes(path, after.tree); ok {
+		sources = append(sources, "flash")
+		sent += float64(c.Written)
+		received += float64(c.Read)
+	}
 	if len(sources) != 0 {
 		row["supported"], row["sources"] = true, sources
 		row["tx_bytes_per_second"] = math.RoundToEven(sent / elapsed.Seconds())
@@ -115,6 +122,8 @@ func (s *Station) macRates(ctx context.Context, read func(context.Context) (*sta
 	}
 	defer adb.Close()
 	start := time.Now()
+	before.flash = usbstat.Start(first)
+	defer before.flash.Close()
 	select {
 	case <-ctx.Done():
 		return unavailable
@@ -125,6 +134,7 @@ func (s *Station) macRates(ctx context.Context, read func(context.Context) (*sta
 		return unavailable
 	}
 	after := s.macSample(last)
+	before.flash.Close()
 	adb.Close()
 	elapsed := time.Since(start)
 	devices := object{}

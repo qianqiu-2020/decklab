@@ -147,9 +147,15 @@ func TestAutoPrepareImages(t *testing.T) {
 
 func TestLocalImportOptInAndFormat(t *testing.T) {
 	for _, test := range []struct {
-		name          string
-		enabled, fast bool
-	}{{"first.tar.gz", false, false}, {"next.tar.gz", true, true}, {"file.tgz", true, false}, {"file.zip", true, false}} {
+		name     string
+		enabled  bool
+		decoder  string
+		parallel bool
+	}{
+		{"first.tar.gz", false, "", false}, {"next.tar.gz", true, "pgzip", true},
+		{"small.tar.gz", true, "pgzip", false}, {"x64.tar.gz", true, "rapidgzip", false},
+		{"file.tgz", true, "", false}, {"file.zip", true, "", false},
+	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := apiStation(t, false)
 			f.s.config.RapidGzip = test.enabled
@@ -162,10 +168,20 @@ func TestLocalImportOptInAndFormat(t *testing.T) {
 					counter.Add(1)
 					artifact := child(q, "artifact")
 					digest := text(artifact, "sha256")
-					if err := os.WriteFile(filepath.Join(text(q, "workspace"), "prepared-"+digest+".json"), []byte("{}"), 0600); err != nil {
+					seal := filepath.Join(text(q, "workspace"), "prepared-"+digest+".json")
+					// Never infer a new invocation's decoder from the on-disk receipt.
+					raw, _ := json.Marshal(object{"artifact_sha256": digest, "files": []any{object{"name": "file.bin"}}, "decoder": "stale", "parallel_readback": true})
+					if err := os.WriteFile(seal, raw, 0600); err != nil {
 						return nil, err
 					}
-					return object{"artifact_sha256": digest, "files": []any{object{"name": "file.bin"}}}, nil
+					out := object{"ok": true, "artifact_sha256": digest, "receipt_path": seal, "reused": normal.Load()+fast.Load() > 1}
+					if counter == &fast {
+						out["decoder"] = test.decoder
+						if test.parallel {
+							out["parallel_readback"] = true
+						}
+					}
+					return out, nil
 				}
 			}
 			f.s.config.Flash, f.s.config.LocalImport = runner(&normal), runner(&fast)
@@ -173,15 +189,26 @@ func TestLocalImportOptInAndFormat(t *testing.T) {
 			// Force the second request through the executor. An existing receipt,
 			// even one needing revalidation, must always use the original path.
 			for round := range 2 {
-				task := child(f.call(t, "image-prepare", object{"id": file["id"], "request_id": randomID()}, 202), "task")
-				if row := f.waitJob(t, text(task, "id")); row["state"] != "completed" {
+				request := object{"id": file["id"], "request_id": randomID()}
+				task := child(f.call(t, "image-prepare", request, 202), "task")
+				row := f.waitJob(t, text(task, "id"))
+				if row["state"] != "completed" {
 					t.Fatal(row)
 				}
-				if round == 0 && (fast.Load() == 1) != test.fast {
-					t.Fatal("first invocation", normal.Load(), fast.Load())
+				again := child(f.call(t, "image-prepare", request, 202), "task")
+				prep := child(child(again, "result"), "preparation")
+				if again["id"] != task["id"] || prep["receipt_path"] != nil || prep["reused"] != (round == 1) {
+					t.Fatal("request replay", again)
+				}
+				if round == 0 && test.decoder != "" {
+					if fast.Load() != 1 || prep["decoder"] != test.decoder || (prep["parallel_readback"] == true) != test.parallel {
+						t.Fatal("import result", prep)
+					}
+				} else if prep["decoder"] != nil || prep["parallel_readback"] != nil {
+					t.Fatal("unexpected stale import result", prep)
 				}
 			}
-			if normal.Load()+fast.Load() != 2 || (fast.Load() == 1) != test.fast {
+			if normal.Load()+fast.Load() != 2 || (fast.Load() == 1) != (test.decoder != "") {
 				t.Fatal(normal.Load(), fast.Load())
 			}
 		})

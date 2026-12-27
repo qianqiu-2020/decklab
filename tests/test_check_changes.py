@@ -12,6 +12,9 @@ class FocusedChecks(unittest.TestCase):
         for path, required in {
             'tools/build_macos.py': ['macos', 'macos_desktop', 'macos_install', 'macos_cases',
                                      'macos_platform_tools', 'modbus_driver_package', 'package_docs'],
+            'tools/rapidgzip/importer/build_importer.py': ['macos', 'macos_update_manifest'],
+            'tools/rapidgzip/importer/flashplan/pipeline_darwin.go': ['macos', 'macos_update_manifest'],
+            'native/mcp-gateway/internal/stationflash/import.sha256': ['macos', 'macos_update_manifest', 'package'],
             'tools/package_docs.py': ['package_docs', 'macos_install'],
             'docs/operations/install-macos.md': ['package_docs'],
             'packaging/macos/Install-DeckLab.command': ['macos_install', 'macos'],
@@ -29,6 +32,13 @@ class FocusedChecks(unittest.TestCase):
                     self.assertEqual(suites.count(f'test_{expected}.py'), 1)
                 for suite in suites:
                     self.assertTrue((checks.ROOT / 'tests' / suite).is_file(), suite)
+        for name in ('native/mcp-gateway/internal/usbstat/wire.go',
+                     'native/mcp-gateway/internal/stationflash/import.sha256'):
+            with self.subTest(path=name):
+                commands, other = checks.plan(checks.ROOT, {name})
+                self.assertEqual(other, [])
+                self.assertIn('test_package.py', [c[-1] for c in commands])
+                self.assertTrue(any('./internal/' + Path(name).parent.name in c for c in commands))
         commands, other = checks.plan(checks.ROOT, {'native/mcp-gateway/internal/stationweb/login.html'})
         self.assertEqual(other, [])
         self.assertIn('./internal/stationweb', commands[0])

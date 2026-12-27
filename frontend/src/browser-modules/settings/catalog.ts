@@ -1,3 +1,5 @@
+import type {SettingsSnapshot} from './client';
+
 export type SettingPart = readonly [name: string, fields: readonly string[], collapsed?: boolean, documents?: readonly string[]];
 export type SettingGroup = readonly [id: string, title: string, sections: readonly SettingPart[]];
 export const servicePaths = ['BASE', 'STATIC', 'SOCKET', 'HANDOFF', 'BY_PATH'] as const;
@@ -28,6 +30,16 @@ export const groups: SettingGroup[] = [
     ['板卡配置与图形接入', ['PROFILES', 'DESKTOP'], true, ['profiles', 'desktop']]
   ]]
 ];
+// Older stations may omit both capabilities and still support rapidgzip.
+export function imageImportMode(snapshot: SettingsSnapshot) {
+  if (snapshot.image_rapidgzip_supported !== false) return 'rapidgzip';
+  return snapshot.image_import_pipeline_supported === true ? 'pipeline' : 'standard';
+}
+
+export function settingLabel(name: string, snapshot: SettingsSnapshot) {
+  return name === 'IMAGE_RAPIDGZIP' && imageImportMode(snapshot) === 'pipeline' ? '加速本地镜像导入' : labels[name];
+}
+
 export const labels: Record<string, string> = {
   PUBLIC_ORIGIN: '工位对外地址',
   IMAGE_INTERNAL_BROWSE: '组织 Nexus 地址', IMAGE_INTERNAL_DOWNLOAD: '自定义下载地址（可选）',

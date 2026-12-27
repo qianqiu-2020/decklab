@@ -10,6 +10,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationcore"
 	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationpath"
 )
 
 func configureCollector(o *stationcore.Options, socket *string, overrides map[string]string) error {
@@ -64,7 +65,7 @@ func configureCollector(o *stationcore.Options, socket *string, overrides map[st
 			}
 			o.Loaders = filepath.Join(root, "flash-loaders", "manifest.json")
 		}
-		base := filepath.Join(o.Base, "flashing")
+		base := filepath.Join(stationpath.StoragePath(o.Base), "flashing")
 		o.Flash = stationflash.Executor(o.FlashProgram, base)
 		if o.FlashProgram == bundled {
 			o.LocalImport = stationflash.LocalImporter(bundled, base, o.Flash)

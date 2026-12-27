@@ -64,6 +64,13 @@ def plan(root, paths):
                 package = path.parent.relative_to(module).as_posix()
                 packages.add('.' if package == '.' else './' + package)
             contract |= module == 'native/mcp-gateway'
+            if name.startswith('native/mcp-gateway/internal/usbstat/'):
+                suites.add('test_package.py')
+        elif name == 'native/mcp-gateway/internal/stationflash/import.sha256':
+            modules.setdefault(module, set()).add('./internal/stationflash')
+            suites.update(('test_package.py', 'test_macos.py', 'test_macos_update_manifest.py'))
+        elif name.startswith('tools/rapidgzip/importer/') and path.suffix in ('.go', '.py'):
+            suites.update(('test_macos.py', 'test_macos_update_manifest.py'))
         elif name == 'native/mcp-gateway/internal/stationweb/login.html':
             modules.setdefault(module, set()).add('./internal/stationweb')
         elif name == 'native/mcp-gateway/mcp-catalog.json' or name.startswith('tests/contracts/'):

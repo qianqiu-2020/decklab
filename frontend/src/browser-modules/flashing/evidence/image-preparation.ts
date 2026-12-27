@@ -11,7 +11,7 @@ export interface FlashImagePreparationJob extends FlashFirmwareJob {
   cancel_requested?: boolean;
   progress?: {phase?: string; done?: number; total?: number};
   flash?: NonNullable<Attempt['flash']> & {preview_progress?: FlashStageProgress};
-  result?: NonNullable<Attempt['result']> & {preparation?: FlashCataloguePreparation};
+  result?: NonNullable<Attempt['result']> & {artifact?: Pick<FlashImageArtifact, 'id' | 'name'>; preparation?: FlashCataloguePreparation};
 }
 
 export const {createImagePreparation, mountImagePreparation} = (function (browser: Window) {
@@ -157,7 +157,13 @@ export const {createImagePreparation, mountImagePreparation} = (function (browse
     const total = progress.total || 0, done = progress.done || 0;
     const bytes = running && total ? presentation.format(done) + ' / ' + presentation.format(total)
       + (timing ? '' : ' · ' + Math.floor(100 * done / total) + '%') : '';
-    const receipt = trouble && error ? error : tr(status);
+    const {artifact, preparation} = job.result || {};
+    // A reused workspace can retain the decoder settings from its original import.
+    const parallel = job.kind === 'image-prepare' && state === 'completed' && job.outcome === 'acknowledged'
+      && !error && !job.flash?.recovery_required && !directory && artifact?.id === artifactId
+      && /^[^/\\]+\.tar\.gz$/i.test(artifact.name)
+      && preparation?.reused === false && preparation.decoder === 'pgzip' && preparation.parallel_readback === true;
+    const receipt = trouble && error ? error : tr(status) + (parallel ? ' · ' + tr('已并行校验') : '');
     return h(Fragment, null,
       h('div', {class:'fl-preparation-head'},
         h('div', null, h('strong', {id:'fl-image-preparation-status', 'data-i18n-ignore':''}, receipt),

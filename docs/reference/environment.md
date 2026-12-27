@@ -519,18 +519,26 @@ RAM-only FSBL/U-Boot files; the package default is `flash-loaders/manifest.json`
 The collector verifies the chip family and SHA-256 before staging either file.
 
 Set `DECKLAB_IMAGE_RAPIDGZIP=1` to opt into faster first-time imports of local
-single-member `.tar.gz` images on Ubuntu amd64 and Windows x64. The default is
-`0` (pgzip). Saving this option in the Web settings affects future imports.
-The Mac package uses pgzip. The Web UI disables the accelerator switch when
-`image_rapidgzip_supported` is false. Only one decoder runs at a time. Missing components, custom executors and low
-memory retain the default path. The URL streaming and flashing paths do not
-use this option.
+single-member `.tar.gz` images. The default is `0` (pgzip). The Web setting
+affects future imports. On Ubuntu amd64 and Windows x64, an installation with
+`image_rapidgzip_supported=true` can use rapidgzip. On Apple silicon, a package
+with `image_import_pipeline_supported=true` uses the same preference to read
+back large files while pgzip extracts them. The Mac option requires normal
+system memory pressure. One accelerated import can run at a time. Missing
+components, custom executors and low memory retain the default path.
+This option does not affect URL streaming or readback from the target disk.
 
 Set `DECKLAB_FLASH_K3_USB_SPEED` to `auto` (default, request USB 3.0) or
 `usb2` (skip the request) for K3 loading from BootROM. The saved Web setting
 takes precedence and applies to subsequent loader preparation on the collector.
 `DECKLAB_FLASH_USB2_PORTS` lists dot-separated USB paths, separated by commas,
 that use USB 2.0 even when the station prefers USB 3.0.
+
+On Apple silicon the collector passes an internal socket descriptor in
+`DECKLAB_USB_METER_V1_FD` to the bundled flash executor. Leave it unset.
+During a USB speed measurement the executor reports device identifiers and
+byte counts only. Flashing also works with older executors that omit these
+reports.
 
 `DECKLAB_DESKTOP` selects the server-owned desktop configuration JSON. The Web `desktop` document uses the same schema and overrides that path; see [desktop sessions](../modules/remote-desktop.md). It binds native VNC/RDP or a fixed helper to a registered serial, with private connection credentials and optional original-console reservation.
 

@@ -11412,6 +11412,24 @@ test('quick start watches actual UARTs without waiting for a rack or issuing boa
   assert.ok(![...h.timers].some(([,t]) => t.delay > 8000 && t.delay <= 9000));
 });
 
+test('quick start can reopen before the previous close event and still receive a new UART', async () => {
+  const {h, dialog, poll, access, fleet} = await firstBoardGuide();
+  const start = h.findId(h.get('wiring-entry'), 'b-first-board');
+  dialog.close();
+  start.click();
+  const next = h.document.body.children.at(-1);
+  assert.ok(next !== dialog && next.open);
+  assert.equal(dialog.parentNode, null);
+  dialog.emit('close');
+  access.resolve({});
+  fleet.resolve({enrolled:false});
+  start.click();
+  assert.equal(h.document.body.children.at(-1), next, 'a delayed close must not allow duplicate dialogs');
+  await poll([{key:'fixture', dev:'COM8', connection_id:'new', alive:true, state:'pending'}]);
+  assert.match(next.textContent, /COM8.*打开串口/);
+  assert.equal(h.sends().length, 0);
+});
+
 test('an incomplete controller list does not hide a UART or expose an internal exception', async () => {
   const {h, dialog, consoles} = await firstBoardGuide({devices:[
     {key:'uart',dev:'COM5',connection_id:'v1',alive:true}]});

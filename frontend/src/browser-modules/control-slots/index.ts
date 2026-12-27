@@ -51,7 +51,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
   const api = <T>(data: object) => requestWiring<T>(global.DeckLabUI.fetch.bind(global.DeckLabUI), data);
   let degraded = false;
   let refresh: (() => void) | undefined;
-  let active: HTMLDialogElement | null = null;
+  let active: {dialog: HTMLDialogElement; dispose: () => void} | null = null;
   let pendingRack: Promise<void> | undefined;
   const warnPendingRack = (event: BeforeUnloadEvent) => {
     event.preventDefault();
@@ -64,13 +64,15 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
 
   async function open(source?: string | Binding | {controlOnly:true} | null, unrecognized?: PendingDevice | null,
     openTaskDetails?: ((id: string) => void) | null, targetPort?: string, guideStep?: 'access' | 'wiring' | 'status', secureAutomatically = false) {
-    if (active) return;
+    if (active?.dialog.open) return;
+    // close() clears open immediately, but the close event may follow a new click.
+    active?.dispose();
     const serial = typeof source === 'string' ? source : '';
     const hint = source && typeof source === 'object' && 'key' in source ? source : null;
     const controlOnly = !!source && typeof source === 'object' && 'controlOnly' in source && source.controlOnly === true;
     const guided = !!guideStep;
     const dialog = document.createElement('dialog');
-    active = dialog;
+    active = {dialog, dispose};
     dialog.className = guided ? 'wiring-dialog wiring-onboarding' : controlOnly ? 'wiring-dialog wiring-quick-slot' : 'wiring-dialog';
     dialog.setAttribute('aria-labelledby', 'wiring-title');
     document.body.appendChild(dialog);
@@ -88,7 +90,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
     if (fixed) unrecognized = null;
     let sequence = 0, revisionRequest = 0, historyRequest = 0;
     let accessTimer = 0, checkingAccess = false, accessGeneration = 0;
-    const present = () => active === dialog && dialog.open;
+    const present = () => active?.dialog === dialog && dialog.open;
     const writable = (inventory: Inventory | null): inventory is Inventory =>
       present() && !degraded && !!inventory && inventory === state.inventory;
     const batch = createBatchPanel(global, () => draw(), present, async stale => {
@@ -1417,17 +1419,20 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         draw();
       });
     }
-    dialog.addEventListener('close', () => {
+    function dispose() {
+      if (active?.dialog !== dialog) return;
+      active = null;
+      refresh = undefined;
       stopFirst?.();
       document.removeEventListener('visibilitychange', checkRack);
       finishAccess();
       batch.dispose();
       state.token = '';
       if (guided) global.clearTimeout(accessTimer);
-      if (active === dialog) { active = null; refresh = undefined; }
       render(null, dialog);
       dialog.remove();
-    });
+    }
+    dialog.addEventListener('close', dispose);
     draw();
     dialog.showModal();
     watchFirstStep();

@@ -49,7 +49,7 @@ def files(root, *, installed=False):
                 digest.update(chunk)
                 size += len(chunk)
         native = path.suffix.lower() in ('.exe', '.dll', '.pyd', '.dylib') or relative in (
-            'decklab', 'terminal-worker/decklab-terminal-worker', 'flash/decklab-flash',
+            'decklab', 'terminal-worker/decklab-terminal-worker', 'flash/decklab-flash', 'flash/decklab-import',
             'desktop-worker/decklab-mcp-worker', 'platform-tools/adb', 'platform-tools/fastboot',
             'decklab-visual-runner', 'titanx/edge', 'titanx/case-cli')
         result[relative] = {'size': size, 'sha256': digest.hexdigest(), 'kind': 'native' if native else 'resource'}

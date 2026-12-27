@@ -128,7 +128,7 @@ func newTestStation(t *testing.T, opts Options) *Station {
 
 func prepareStation(t *testing.T, opts Options, ports ...testPort) []priorConnection {
 	t.Helper()
-	var records []priorConnection
+	records := make([]priorConnection, 0, len(ports))
 	previous := newTestStation(t, opts)
 	for i, v := range ports {
 		serial := fmt.Sprintf("BOARD-%d", i+1)
@@ -143,7 +143,12 @@ func prepareStation(t *testing.T, opts Options, ports ...testPort) []priorConnec
 	if e := previous.Close(); e != nil {
 		t.Fatal(e)
 	}
-	if e := saveHandoff(filepath.Join(opts.Base, "collector-handoff.json"), records); e != nil {
+	// Model a previous collector that stopped one second ago. A small wall
+	// clock correction between saving this fixture and Open must not turn
+	// it into future evidence. Use the real startup and expiry checks.
+	created, stamp := epoch()-1, uptime()-1
+	record := restartRecord{Version: 1, Created: &created, Boot: bootID(), Connections: records, Tick: &stamp}
+	if e := publishRecord(filepath.Join(opts.Base, "collector-handoff.json"), record, nil); e != nil {
 		t.Fatal(e)
 	}
 	return records

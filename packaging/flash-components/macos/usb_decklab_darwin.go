@@ -6,11 +6,20 @@ import (
 	"time"
 
 	"goflash/internal/macusb"
+	"goflash/internal/usbstat"
 	"goflash/internal/utils"
 )
 
+var meter = usbstat.Inherited()
+
 func NewDefaultBackend() USBBackend {
-	return macusb.New(uint32(DefaultTimeout / time.Millisecond))
+	b := macusb.New(uint32(DefaultTimeout / time.Millisecond))
+	if meter != nil {
+		b.Count = func(d macusb.Device, read bool, n int) {
+			meter.Count(d.PortPath, d.Instance, d.Address, d.Vendor, d.Product, read, n)
+		}
+	}
+	return b
 }
 
 func ListDevices() ([]DeviceInfo, error) {

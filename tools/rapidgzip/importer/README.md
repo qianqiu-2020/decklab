@@ -1,5 +1,7 @@
 # 本地镜像导入组件
 
+## Ubuntu 和 Windows x64
+
 系统配置中开启 rapidgzip 后，工位只在首次导入本地单成员 `.tar.gz` 时使用这两个原生组件。它们和 `decklab-flash` 安装在同一目录。工位沿用原来的任务、缓存和回执格式。URL 极速刷机、设备操作及复用缓存仍交给原来的执行器。
 
 - `decklab-import` 只接受 `prepare-image --request`。从经授权的 goflash 源码编译，复用原来的镜像包校验、展开限额、稀疏文件写入、分区解析和回执检查。Go 的构建覆盖文件只用于此入口，不改动执行器源码。
@@ -30,8 +32,25 @@ python3 "$builder/build_importer.py" "$EXECUTOR_SOURCE" "$OUTPUT/windows-amd64" 
 复核架构、依赖、许可和摘要后，将四个文件放入 `packaging/image-import/` 对应的平台目录。在仓库根目录更新清单并运行测试。
 
 ```bash
-(cd packaging/image-import && sha256sum */decklab-*) > native/mcp-gateway/internal/stationflash/import.sha256
+manifest=native/mcp-gateway/internal/stationflash/import.sha256
+mac_pin=$(grep '  darwin-arm64/decklab-import$' "$manifest") || exit 1
+( cd packaging/image-import && sha256sum */decklab-* && printf '%s\n' "$mac_pin" ) > "$manifest.next" && mv "$manifest.next" "$manifest"
 PYTHONPATH=tests python3 -m unittest test_image_import
 ```
 
 在两个平台对照原路径导入同一包，逐文件核对内容和回执。记录首次导入耗时、同时采样的内存峰值、缓存命中、损坏包失败和取消清理。参见[第三方许可](../../../docs/reference/image-import-notices.md)和[性能记录](../../../docs/reference/flash-performance.md)。
+
+## Apple 芯片
+
+Mac 的「加速本地镜像导入」开关默认关闭。组件只接受 `prepare-image`，使用自带的 pgzip，保留 gzip 尾部检查。工位在系统内存压力正常时允许一项导入并行校验。若读到了尚未写完的文件中已提交的部分，成功回执才会带有 `parallel_readback=true`。缓存命中不沿用上次结果。
+
+使用[构建指南](../../../docs/development/complete-build.md)中的社区版执行器源码副本和 Go 1.26.12。两个发行渠道复用同一个导入程序。构建脚本在临时副本中选用不连接 USB 的后端，保留原执行器的 USB 支持。`SOURCE` 指向已应用 macOS 补丁的模块根目录，`COMPONENTS` 指向外部组件目录。在 DeckLab 仓库根目录运行以下命令。
+
+```bash
+mkdir -p "$COMPONENTS/darwin-arm64"
+python3 tools/rapidgzip/importer/build_importer.py "$SOURCE" "$COMPONENTS/darwin-arm64" --macos
+(cd "$COMPONENTS" && shasum -a 256 darwin-arm64/decklab-import)
+grep '  darwin-arm64/decklab-import$' native/mcp-gateway/internal/stationflash/import.sha256
+```
+
+复核两行摘要相同后再打包。组件升级时独立核对新的 Mac 摘要，保留 x64 的四条记录。用 `tools/check_macos_usb.py` 在 Apple 芯片上验收安装包，脚本会用两平台共用的 `test_image_import.LocalImageImport` 检查缓存、稀疏文件、补齐摘要和损坏包。

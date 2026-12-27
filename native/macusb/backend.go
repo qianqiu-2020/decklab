@@ -102,8 +102,11 @@ type Backend struct {
 	lib         *library
 	ctx, handle uintptr
 	expected    Device
-	pipes       pipes
-	timeout     uint32
+	opened      Device
+	// Count is optional. Only completed transfers on the claimed device reach it.
+	Count   func(Device, bool, int)
+	pipes   pipes
+	timeout uint32
 }
 
 func New(timeout uint32) *Backend { return &Backend{timeout: timeout} }
@@ -174,7 +177,7 @@ func (b *Backend) OpenByPortPath(path []int) error {
 		if rc := lib.claim(handle, endpoints.number); rc != 0 {
 			return fmt.Errorf("libusb_claim_interface(%d) failed: %d", endpoints.number, rc)
 		}
-		b.handle, b.pipes = handle, endpoints
+		b.handle, b.pipes, b.opened = handle, endpoints, actual
 		return nil
 	})
 	if err != nil {
@@ -188,6 +191,7 @@ func (b *Backend) Close() {
 		b.lib.release(b.handle, b.pipes.number)
 		b.lib.close(b.handle)
 		b.handle = 0
+		b.opened = Device{}
 	}
 	if b.ctx != 0 {
 		b.lib.exit(b.ctx)
@@ -224,6 +228,9 @@ func (b *Backend) transfer(endpoint byte, data []byte, timeout uint32) (int, err
 	if n < 0 || int(n) > len(data) {
 		return 0, errors.New("invalid USB transfer length")
 	}
+	if b.Count != nil && n > 0 {
+		b.Count(b.opened, endpoint&0x80 != 0, int(n))
+	}
 	return int(n), nil
 }
 
@@ -249,6 +256,9 @@ func (b *Backend) FlushBuffers() error {
 		}
 		if rc != 0 {
 			return fmt.Errorf("USB drain failed: %d", rc)
+		}
+		if b.Count != nil && n > 0 && n <= int32(len(buf)) {
+			b.Count(b.opened, true, int(n))
 		}
 	}
 	return errors.New("USB endpoint did not become idle")

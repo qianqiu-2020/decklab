@@ -105,6 +105,9 @@ func (s *Station) serveSettings(w http.ResponseWriter, raw *http.Request, r requ
 		if raw.Header.Get("X-DeckLab-Owner") == "1" {
 			data["k3_usb_speed_supported"] = s.flashFeatures(r.ctx)["k3_usb_speed"]
 			data["image_rapidgzip_supported"] = s.config.LocalImport != nil && stationflash.SupportsRapidGzip(s.config.FlashProgram)
+			if s.config.LocalImport != nil && stationflash.SupportsImportPipeline(s.config.FlashProgram) {
+				data["image_import_pipeline_supported"] = true
+			}
 			if live := s.wiring.Load(); live != nil {
 				data["wiring_revision"] = svc.WiringRevision(*live)
 			}

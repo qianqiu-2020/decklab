@@ -116,7 +116,7 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
         h('p', {id:'usb-topology-status', role:'status'}, state.status,
           state.platform === 'darwin' && !state.ready && !state.reading && h('span', null, ' ', '请点「刷新」重试。')),
         state.measuring && state.payloadOnly && h('p', {id:'usb-throughput-scope'},
-          '仅统计 DeckLab 串口、原生 ADB 通道和系统可计量的 USB 存储读写。'),
+          '仅统计 DeckLab 串口、原生 ADB、系统记录的 USB 存储读写，以及刷机工具上报的已完成 USB 传输。'),
         h('p', {id:'usb-throughput-status', role:'status', hidden:!state.throughputStatus}, state.throughputStatus),
         h('details', {class:'usb-topology-path-help'},
           h('summary', null, '怎么看 USB 路径'),
@@ -161,6 +161,7 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     if (data?.platform === 'darwin') {
       if (rate.sources?.includes('serial')) prefix.push(translate('串口'));
       if (rate.sources?.includes('adb')) prefix.push('ADB');
+      if (rate.sources?.includes('flash')) prefix.push(translate('USB 刷机'));
       if (rate.sources?.includes('storage')) prefix.push(translate('USB 存储'));
       if (!prefix.length) return '实时速率不可用';
     }
@@ -197,7 +198,14 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
       const result: RateReply = await response.json();
       if (current !== measurement || !dialog.open) return;
       if (!response.ok || !result.available) throw new Error(result.reason || '当前控制机无法读取 USB 实时速率。');
-      if (!result.pending) {
+      if (result.pending) {
+        // Another window owns this sample. Retire our last transfer rate until we have a fresh one.
+        if (rates !== null) {
+          rates = null;
+          throughputStatus = '';
+          draw();
+        }
+      } else {
         if (data?.platform === 'darwin' && result.throughput_scope !== 'payload') throw new Error('当前控制机无法读取 USB 实时速率。');
         rates = result.devices || {};
         throughputStatus = result.dropped ? '本轮有采样丢失，显示的速率可能偏低。' : '';
@@ -261,9 +269,15 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     if (snapshot.platform !== 'darwin') return '';
     const roots = snapshot.buses.flatMap(bus => bus.children);
     if (!roots.length) return 'macOS 未列出 USB 设备。请解锁 Mac 后重新连接，在提示时允许配件连接，再刷新。';
-    const hasSerial = (node: UsbNode): boolean => !!node.serial_state || node.children.some(hasSerial);
-    return roots.some(node => node.hub) && !roots.some(hasSerial)
-      ? '已发现 USB 集线器，未发现串口。请检查集线器与串口转换器之间的连接。' : '';
+    const isHub = (node: UsbNode) => !!(node.hub || node.hub_ports);
+    const hasSerial = (node: UsbNode): boolean => !!node.serial_state ||
+      node.bindings.some(row => row.kind === 'serial') || node.children.some(hasSerial);
+    if (roots.some(hasSerial)) return '';
+    // A non-hub device could be a download port or an unrelated accessory.
+    const hubsOnly = (node: UsbNode): boolean => isHub(node) && node.children.every(hubsOnly);
+    return roots.every(hubsOnly)
+      ? '已发现 USB 集线器。若设备未显示，请检查数据线和供电。'
+      : '下载模式下，仅接 USB 即可刷机，无需串口。';
   }
   function serialStatus(node: UsbNode) {
     if (node.serial_state === 'no_callout') return h('small', null, '已发现串口转换器，macOS 尚未列出串口。请核对芯片型号和驱动。');
@@ -488,13 +502,13 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     }
     [...serials].sort().forEach((serial, index) => boardTones.set(serial, index % 6));
   }
-  function paint() {
+  function paint(keepHighlight = false) {
     boardTones.clear();
     groupTones.clear();
     recordedByPath.clear();
     pairedPortRates.clear();
     activeHubCompanions.clear();
-    hoveredBoard = focusedBoard = '';
+    if (!keepHighlight) hoveredBoard = focusedBoard = '';
     layout = {session};
     if (data?.available) {
       const physical = physicalGroups(data);
@@ -564,6 +578,8 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     void load();
   }
   launcher.addEventListener('click', open);
+  // The cached tree mixes translated labels with raw device names and paths.
+  window.addEventListener('decklab-language-change', () => { if (dialog.open && data?.available) paint(true); });
   dialog.addEventListener('close', () => { if (!dialog.open) resetRequests(); });
   return open;
 }

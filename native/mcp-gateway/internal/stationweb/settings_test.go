@@ -63,7 +63,7 @@ func TestSettingsFirstRunAndOwnerBoundary(t *testing.T) {
 	call(t, s, bad, 400)
 	w := call(t, s, post(""), 200)
 	current := output(t, w)
-	if _, ok := current["image_rapidgzip_supported"]; ok {
+	if _, ok := current["image_rapidgzip_supported"]; ok || current["image_import_pipeline_supported"] != nil {
 		t.Fatal("legacy collector did not advertise importer support")
 	}
 	if current["active_revision"] != current["revision"] || current["k3_usb_speed_supported"] != true || bytes.Contains(w.Body.Bytes(), []byte(password)) {
@@ -89,20 +89,32 @@ func TestSettingsFirstRunAndOwnerBoundary(t *testing.T) {
 }
 
 func TestSettingsRapidGzipCapability(t *testing.T) {
-	for _, supported := range []bool{false, true} {
+	for _, tc := range []struct {
+		rapid     bool
+		pipeline  any
+		advertise bool
+	}{{false, false, false}, {true, nil, false}, {false, true, true}, {true, true, false}, {false, "true", false}} {
 		svc := stationcore.NewSettings(t.TempDir(), "web")
 		s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
-			reply(w, 200, object{"image_rapidgzip_supported": supported})
+			reply(w, 200, object{"image_rapidgzip_supported": tc.rapid, "image_import_pipeline_supported": tc.pipeline})
 		}, func(c *Config) { c.Settings = svc })
 		get := func() object {
 			return output(t, call(t, s, bearer(request("/api/settings", ""), s.admin()), 200))
 		}
 		current := get()
-		if current["image_rapidgzip_supported"] != supported {
+		pipeline, present := current["image_import_pipeline_supported"]
+		if current["image_rapidgzip_supported"] != tc.rapid || present != tc.advertise || present && pipeline != true {
 			t.Fatal("incorrect local image capability")
 		}
-		body := `{"action":"save","revision":"` + current["revision"].(string) + `","configuration":{"version":1,"environment":{"image_rapidgzip_supported":"1"}}}`
-		call(t, s, bearer(request("/api/settings", body), s.admin()), 400)
+		api := stationapi.InProcess(s).Session("Bearer "+s.admin(), "web", "")
+		settings, err := api.Action(t.Context(), stationapi.Attachment{}, "get_station_settings", nil)
+		if err != nil || settings["image_rapidgzip_supported"] != tc.rapid || settings["image_import_pipeline_supported"] != current["image_import_pipeline_supported"] {
+			t.Fatal("MCP capability does not match the Web snapshot", err)
+		}
+		for _, key := range []string{"image_rapidgzip_supported", "image_import_pipeline_supported"} {
+			body := `{"action":"save","revision":"` + current["revision"].(string) + `","configuration":{"version":1,"environment":{"` + key + `":"1"}}}`
+			call(t, s, bearer(request("/api/settings", body), s.admin()), 400)
+		}
 		if get()["revision"] != current["revision"] {
 			t.Fatal("capability must be read only")
 		}
@@ -226,7 +238,7 @@ func TestSettingsCombinedCollectorRoundTrip(t *testing.T) {
 		t.Fatal("missing native health")
 	}
 	state := action("get_station_settings", nil)
-	if state["image_rapidgzip_supported"] != false {
+	if state["image_rapidgzip_supported"] != false || state["image_import_pipeline_supported"] != nil {
 		t.Fatal("collector without a packaged importer advertised acceleration")
 	}
 	saved := action("save_station_settings", object{"revision": state["revision"], "configuration": object{"version": 1, "environment": object{"BAUD": "9600"}}})

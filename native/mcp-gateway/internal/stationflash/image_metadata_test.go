@@ -8,8 +8,19 @@ import (
 	"testing"
 )
 
+// The executor expects the station to pass physical workspace paths,
+// even if the host's default temporary directory starts with a symlink.
+func physicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestPreparedPackageDetails(t *testing.T) {
-	base := t.TempDir()
+	base := physicalTempDir(t)
 	dir := filepath.Join(base, "images", strings.Repeat("b", 64))
 	root := filepath.Join(dir, "package")
 	if err := os.MkdirAll(root, 0700); err != nil {

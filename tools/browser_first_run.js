@@ -239,9 +239,12 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
   await evaluate('document.querySelector("#usb-topology-close").click()');
   await evaluate(`window.demoPorts = [{key:"fixture",state:"pending",alive:true,dev:"COM8",connection_id:"new"}];
     document.querySelector("#b-first-board").click()`);
-  await wait('!!document.querySelector(".first-ports button")');
+  assert.equal(await evaluate('!!document.querySelector(".wiring-onboarding[open]")'), true);
+  await wait('!!document.querySelector(".wiring-onboarding[open] .first-ports button:enabled")');
+  assert.equal(await evaluate('document.querySelector(".first-ports strong").textContent'), 'COM8');
   assert.equal(await evaluate('!!document.querySelector("#b-first-usb-topology")'), false);
   assert.equal(await evaluate('window.topologyReads'), 1);
+  assert.equal(await evaluate('window.inputRequests'), 0);
   await rpc('Network.clearBrowserCookies');
   await rpc('Page.navigate', {url:address + '/'});
   await loaded('location.pathname === "/login" && !!document.querySelector("details")');

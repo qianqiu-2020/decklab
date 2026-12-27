@@ -47,7 +47,7 @@ NATIVE_COLLECTOR_PACKAGES = (
     'esphomeboard', 'hostnetwork', 'logscan', 'stationaccess', 'stationartifact', 'stationboard',
     'stationcases', 'stationconfig', 'stationcore', 'stationdb', 'stationdemo', 'stationdesktop', 'stationimage',
     'stationlog', 'stationpath', 'stationram', 'stationrelease', 'stationsettings', 'stationshell', 'stationterm',
-    'stationtitanx', 'stationtransfer', 'stationusb', 'teamrounds',
+    'stationtitanx', 'stationtransfer', 'stationusb', 'teamrounds', 'usbstat',
 )
 
 

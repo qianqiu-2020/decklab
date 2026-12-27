@@ -175,6 +175,43 @@ test('image preparation is independent, reports byte progress and gates preview 
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
 });
 
+test('only a confirmed fresh local archive reports parallel verification in the preparation result', async () => {
+  const archive = {...artifact, name:'local.tar.gz'};
+  const preparation = {decoder:'pgzip', parallel_readback:true, reused:false};
+  const receipt = {id:'prepared', kind:'image-prepare', state:'completed', outcome:'acknowledged',
+    result:{artifact:archive, preparation}};
+  async function status(task, restored = false) {
+    const h = harness();
+    h.api.open(board);
+    h.take('/api/flash-capabilities').resolve({...capabilities,artifacts:[archive],image_preparation_supported:true});
+    await drain();
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    if (restored) {
+      h.get('fl-cache').click();
+      h.chooseImage({...archive, preparation_task:task}); await drain();
+      assert.equal(h.requests.some(r => r.url === '/api/image-prepare'), false);
+    } else {
+      h.get('fl-artifact').value = archive.id; h.get('fl-artifact').emit('change');
+      h.take('/api/image-prepare').resolve({task}); await drain();
+    }
+    return h.get('fl-image-preparation-status').textContent;
+  }
+  const ready = '镜像已准备，可复用于其他板卡';
+  assert.equal(await status(receipt), ready + ' · 已并行校验');
+  assert.equal(await status(receipt, true), ready + ' · 已并行校验');
+  for (const delta of [{reused:true}, {reused:undefined}, {decoder:'rapidgzip'},
+    {parallel_readback:false}, {parallel_readback:undefined}, {parallel_readback:'true'}]) {
+    assert.equal(await status({...receipt, result:{artifact:archive, preparation:{...preparation,...delta}}}), ready);
+  }
+  for (const delta of [{outcome:'unknown'}, {outcome:undefined}, {error:'not confirmed'}, {kind:'image-download'}, {flash:{recovery_required:true}},
+    {result:{artifact:{...archive,name:'https://example.test/local.tar.gz'},preparation}},
+    {result:{artifact:{...archive,id:'another'},preparation}}, {result:{artifact,preparation}}]) {
+    assert.equal(await status({...receipt,...delta}), ready);
+  }
+  assert.equal(await status({...receipt,state:'failed',error:'previous failure'}), 'previous failure');
+  assert.equal(await status({...receipt,state:'cancelled'}), '已取消镜像准备，可更换镜像。');
+});
+
 test('normal flash can cancel each extraction and choose a new image while cancellation completes', async () => {
   const h=harness();
   h.api.open(board);

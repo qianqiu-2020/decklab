@@ -156,7 +156,7 @@ func TestBundleScopeAndPresentation(t *testing.T) {
 	}
 }
 func TestImageCatalogueAndMemberChecks(t *testing.T) {
-	base := t.TempDir()
+	base := physicalTempDir(t)
 	dir := filepath.Join(base, "images", strings.Repeat("c", 64))
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		t.Fatal(e)

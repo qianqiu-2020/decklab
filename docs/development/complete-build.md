@@ -251,6 +251,7 @@ goflash 独立于 DeckLab 的 Apache-2.0 许可证。完整包按组件授权公
 components/
   darwin-arm64/
     decklab-flash
+    decklab-import  (可选)
     libusb-1.0.dylib
   notices/
   libusb-1.0.30.tar.bz2
@@ -261,9 +262,11 @@ components/
 拥有对应执行器源码的维护者可从上节已应用四个通用补丁、复制完公共模块的临时源码副本继续构建。仅在此副本中按下列步骤操作。
 
 1. 用 `git apply --unidiff-zero` 应用本仓库的 `packaging/flash-components/macos/attachment.patch`，把连接标识传递到发现、打开及加载器重连流程。
-2. 将 `internal/transport/` 下的 `usb_darwin_dlopen.go`、`usb_darwin_dlopen_backend.go`、`usb_darwin_embed.go` 移出临时源码树。把 `packaging/flash-components/macos/usb_decklab_darwin.go` 放入 `internal/transport/`，把 `native/macusb/` 中的 `backend.go` 和 `libusb.go` 放入 `internal/macusb/`。
+2. 将 `internal/transport/` 下的 `usb_darwin_dlopen.go`、`usb_darwin_dlopen_backend.go`、`usb_darwin_embed.go` 移出临时源码树。把 `packaging/flash-components/macos/usb_decklab_darwin.go` 放入 `internal/transport/`，把 `native/macusb/` 中的 `backend.go` 和 `libusb.go` 放入 `internal/macusb/`。将 `native/mcp-gateway/internal/usbstat/wire.go` 单独复制到执行器的 `internal/usbstat/`，用于向工位上报 USB 传输字节数。
 3. 使用 `git apply --unidiff-zero` 应用 `packaging/flash-components/macos/cache.patch`，将同目录的 `gzip_cache.go` 复制到 `internal/flashplan/`。运行 `gofmt -w internal/flashplan/image_preparation.go`。这个版本在复用旧缓存时重新核对 gzip 结尾。
 4. 使用 Go 1.26.12，设 `CGO_ENABLED=0`、`GOOS=darwin` 和 `GOARCH=arm64`。从执行器临时源码根目录运行 `python3 /path/to/decklab/tools/prepare_pgzip.py`，在该目录生成独立的模块文件和带严格尾部校验的 pgzip 副本。该步骤不修改 Go 全局缓存。执行 `go build -mod=readonly -trimpath -buildvcs=false -modfile=.decklab-gzip/build.mod -tags remote -ldflags="-s -w" -o decklab-flash ./cmd/decklab-flash`。核对摘要，并放到对应架构的组件目录。
+
+如需在 Apple 芯片上加速本地镜像导入，按照[导入组件构建说明](../../tools/rapidgzip/importer/README.md)另行生成 `darwin-arm64/decklab-import`。两个渠道共用同一个仅支持导入的程序。旧组件目录可以不含此文件，工位仍能导入镜像。提供该文件时，打包程序会核对架构、文件类型和工位内置摘要。
 
 回到 DeckLab 仓库构建并验收。
 

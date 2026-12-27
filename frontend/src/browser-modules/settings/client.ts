@@ -10,6 +10,7 @@ export interface SettingsSnapshot {
   restart_available?: boolean;
   k3_usb_speed_supported?: boolean;
   image_rapidgzip_supported?: boolean;
+  image_import_pipeline_supported?: boolean;
   local_password_copy_available?: boolean;
 }
 export interface PreferencesSnapshot {revision: string; configuration: JSONObject; connections?: Record<string, {serial: string}>}

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/strictjson"
+	"decklab/mcp-gateway/internal/usbstat"
 )
 
 type Document = map[string]any
@@ -237,6 +239,9 @@ func runProgram(ctx context.Context, cmd *exec.Cmd, read func(io.Reader) (Docume
 		if value, ok := os.LookupEnv(name); ok {
 			cmd.Env = append(cmd.Env, name+"="+value)
 		}
+	}
+	if runtime.GOOS == "darwin" && filepath.Base(cmd.Path) == "decklab-flash" && len(cmd.Args) == 4 && cmd.Args[2] == "--request" {
+		defer usbstat.Attach(cmd)()
 	}
 	r, w, e := os.Pipe()
 	if e != nil {

@@ -1173,10 +1173,13 @@ permissions. A connected endpoint without a verified trace mapping is marked
 On macOS, `throughput_scope: "payload"` reports byte rates from observed
 channels. Each measured device lists its `sources`. The collector counts
 serial input and accepted writes (`serial`), standard input and output including
-stderr from native ADB channels (`adb`), and completed USB storage reads and
-writes reported by the OS block storage driver (`storage`). Storage counters
-include other applications. Protocol overhead, external ADB clients, and
-flash progress estimates are excluded. These rates do not measure total bus
+stderr from native ADB channels (`adb`), USB storage reads and writes reported
+by the OS block storage driver (`storage`), and completed bulk transfers on
+the flash executor’s claimed device (`flash`). Storage counters include other
+applications. Flash counters include command and response bytes. A legacy
+executor, a changed USB attachment or a detected gap in the sample supplies
+no flash rate. USB framing, external ADB clients and flash progress estimates
+are excluded. These rates do not measure total bus
 traffic. A device without a matching counter, or with a changed or reset
 counter, returns `supported: false` and no rates. An absent device or a changed
 `instance` requires a topology refresh.

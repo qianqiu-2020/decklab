@@ -12,8 +12,8 @@ import (
 )
 
 func TestLoaderTrainingAndReuse(t *testing.T) {
-	base := t.TempDir()
-	dir := t.TempDir()
+	base := physicalTempDir(t)
+	dir := physicalTempDir(t)
 	work := filepath.Join(base, "cache", "plan-01234567")
 	if e := os.MkdirAll(work, 0700); e != nil {
 		t.Fatal(e)

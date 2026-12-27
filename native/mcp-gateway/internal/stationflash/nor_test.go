@@ -13,7 +13,7 @@ import (
 func TestNORCheckedTail(t *testing.T) {
 	for _, mib := range []int{4, 8, 32} {
 		t.Run(fmt.Sprintf("%dMiB", mib), func(t *testing.T) {
-			dir, id := t.TempDir(), strings.Repeat("b", 24)
+			dir, id := physicalTempDir(t), strings.Repeat("b", 24)
 			data := make([]byte, mib<<20)
 			const start = 2112 << 10
 			const payload = "U-Boot 2026.01"
@@ -105,7 +105,7 @@ func TestNORCheckedTail(t *testing.T) {
 func TestNORReadbackChecks(t *testing.T) {
 	for _, protocol := range []string{K1NOR, K3RAM} {
 		t.Run(protocol, func(t *testing.T) {
-			dir, task := t.TempDir(), strings.Repeat("d", 24)
+			dir, task := physicalTempDir(t), strings.Repeat("d", 24)
 			data := make([]byte, 8<<20)
 			if protocol == K1NOR {
 				data = data[:4<<20]
