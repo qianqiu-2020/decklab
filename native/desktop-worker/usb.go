@@ -25,12 +25,20 @@ type pipe struct {
 	once  sync.Once
 }
 
-func adbPipe(argv []string, endpoint string) (*pipe, error) {
+func adbCommand(argv []string, endpoint string) (*exec.Cmd, error) {
 	if len(argv) != 6 || argv[0] == "" || argv[1] != "-t" || !transportID(argv[2]) ||
 		(endpoint != "" && endpoint != argv[2]) || argv[3] != "shell" || argv[4] != "-T" || argv[5] == "" {
 		return nil, errConfig
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
+	return cmd, nil
+}
+
+func adbPipe(argv []string, endpoint string) (*pipe, error) {
+	cmd, err := adbCommand(argv, endpoint)
+	if err != nil {
+		return nil, err
+	}
 	r, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -59,11 +67,56 @@ func (p *pipe) Close() error {
 	return nil
 }
 
+// Leave time for the desktop worker to exit within its 1500 ms shutdown
+// budget. This grace period applies only to the USB RDP monitor.
+const handoverCloseGrace = 750 * time.Millisecond
+
+type handoverProcess struct {
+	stdin io.WriteCloser
+	cmd   *exec.Cmd
+	done  chan struct{}
+}
+
+func startADBHandover(argv []string, endpoint string) (*handoverProcess, error) {
+	cmd, err := adbCommand(argv, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	if err := cmd.Start(); err != nil {
+		stdin.Close()
+		return nil, err
+	}
+	p := &handoverProcess{stdin: stdin, cmd: cmd, done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		close(p.done)
+	}()
+	return p, nil
+}
+
+func (p *handoverProcess) close() {
+	// adb shell forwards EOF to the board. Let the monitor finish its own
+	// cleanup before falling back to stopping just this local adb process.
+	p.stdin.Close()
+	timer := time.NewTimer(handoverCloseGrace)
+	defer timer.Stop()
+	select {
+	case <-p.done:
+	case <-timer.C:
+		_ = p.cmd.Process.Kill()
+		<-p.done
+	}
+}
+
 type relay struct {
 	listener net.Listener
 	cancel   context.CancelFunc
 	done     chan struct{}
-	handover *pipe
+	handover *handoverProcess
 }
 
 func newRelay(endpoint string, port int, argv []string) (*relay, error) {
@@ -77,13 +130,12 @@ func newRelay(endpoint string, port int, argv []string) (*relay, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &relay{listener: listener, cancel: cancel, done: make(chan struct{})}
 	if len(argv) != 0 {
-		r.handover, err = adbPipe(argv, endpoint)
+		r.handover, err = startADBHandover(argv, endpoint)
 		if err != nil {
 			listener.Close()
 			cancel()
 			return nil, err
 		}
-		go io.Copy(io.Discard, r.handover)
 	}
 	go r.serve(ctx, endpoint, port)
 	return r, nil
@@ -93,7 +145,7 @@ func (r *relay) close() {
 	r.cancel()
 	r.listener.Close()
 	if r.handover != nil {
-		r.handover.Close()
+		r.handover.close()
 	}
 	<-r.done
 }

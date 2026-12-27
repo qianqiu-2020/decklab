@@ -66,6 +66,67 @@ class FirstUserTests(unittest.TestCase):
                     self.assertIn('--auto-start=no', call.args)
                     self.assertEqual(call.args[-3:], (root, 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects'))
 
+    def test_handover_reaps_only_its_children_on_eof_or_interrupt(self):
+        target = embedded('desktop_gnome_target')
+        for interrupt in (None, 'query', 'start'):
+            child = mock.Mock(poll=mock.Mock(return_value=None))
+            handlers = {}
+
+            def remember(sig, handler):
+                handlers[sig] = handler
+
+            def pending(session):
+                if interrupt == 'query':
+                    handlers[target.signal.SIGHUP]()
+                return True
+
+            def launch(session):
+                if interrupt == 'start':
+                    handlers[target.signal.SIGTERM]()
+                return child
+
+            existing = ('/display', '/old', 'c1')
+            fresh = ('/new', '/client', 'c2')
+            with self.subTest(interrupt=interrupt), \
+                    mock.patch.object(target, 'remote_sessions', return_value=[existing, fresh]), \
+                    mock.patch.object(target, 'network_offline', return_value=True), \
+                    mock.patch.object(target.signal, 'signal', side_effect=remember), \
+                    mock.patch.object(target.select, 'select', side_effect=[([],), ([0],)]), \
+                    mock.patch.object(target, 'handover_pending', side_effect=pending), \
+                    mock.patch.object(target, 'start_handover', side_effect=launch) as start:
+                target.monitor_handover([existing])
+                if interrupt == 'query':
+                    start.assert_not_called()
+                    child.terminate.assert_not_called()
+                else:
+                    start.assert_called_once_with('c2')
+                    child.terminate.assert_called_once_with()
+                    child.wait.assert_called_once()
+                    self.assertLess(child.wait.call_args.kwargs['timeout'], .75)
+                child.kill.assert_not_called()
+
+    def test_handover_helpers_share_one_cleanup_deadline(self):
+        target = embedded('desktop_gnome_target')
+        finished, slow, last = mock.Mock(), mock.Mock(), mock.Mock()
+        finished.poll.return_value = 0
+        slow.poll.return_value = last.poll.return_value = None
+
+        def timeout(**kwargs):
+            # All active helpers must receive the stop before waiting for any one.
+            last.terminate.assert_called_once_with()
+            raise subprocess.TimeoutExpired('helper', kwargs['timeout'])
+
+        slow.wait.side_effect = timeout
+        with mock.patch.object(target.time, 'monotonic', side_effect=[0., .01, 1.]):
+            target.stop_handovers([finished, slow, last])
+        finished.terminate.assert_not_called()
+        slow.terminate.assert_called_once_with()
+        slow.wait.assert_called_once()
+        self.assertGreater(slow.wait.call_args.kwargs['timeout'], 0)
+        for child in (finished, slow, last):
+            child.kill.assert_not_called()
+        last.wait.assert_not_called()
+
     def test_login_snapshot_restarts_only_on_changed_membership(self):
         s = self.setup
         greeter = 'Id=c1\nClass=greeter'

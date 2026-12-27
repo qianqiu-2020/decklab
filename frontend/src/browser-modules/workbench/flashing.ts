@@ -7,7 +7,7 @@ export function createWorkbenchFlashEntry(options: Parameters<typeof flashing.cr
   let controller: Controller | undefined;
   let loading: Promise<typeof import('../flashing')> | undefined;
   let loadFailures = 0;
-  let latestOpen = 0, enabled = true;
+  let latestOpen = 0, enabled = false;
 
   function load() {
     // A failed import stays cached by URL until the page is reloaded.
@@ -43,6 +43,7 @@ export function createWorkbenchFlashEntry(options: Parameters<typeof flashing.cr
   }
 
   function setEnabled(value: boolean) {
+    if (enabled === value) return;
     enabled = value;
     if (!value) {
       latestOpen++;

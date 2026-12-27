@@ -205,6 +205,11 @@ func (s *Server) applyPlatformAccess(ctx context.Context, payload object, platfo
 		doc, status, err := s.cfg.Backend.query(ctx, "/api/capabilities", nil, nil)
 		features, _ := doc["features"].(object)
 		available := err == nil && status == http.StatusOK
+		// A collector reload can leave Web online. Keep the actions off
+		// until a fresh access check confirms the installed components.
+		if !available && (payload["board_recovery_authorized"] == true || payload["maintainer_recovery_authorized"] == true) {
+			payload["collector_capabilities_pending"] = true
+		}
 		payload["flashing_enabled"] = available && features["flashing"] == true
 		payload["adb_enabled"] = available && features["adb"] == true
 		for _, key := range []string{"desktop_preview_enabled", "desktop_quick_connect_enabled"} {

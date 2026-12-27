@@ -12,6 +12,7 @@ export interface Offer {
   loadingHistory?: boolean;
   pkg?: PackageOffer;
   blocker?: string;
+  macForeground?: boolean;
 }
 export interface CheckResponse {
   current?: string;
@@ -134,8 +135,10 @@ export function checkedOffer(update: CheckResponse, installed?: string): Offer {
   if (current && (current !== update.current || update.package_version && update.package_version !== installed)) {
     throw new Error('工位版本已变化，请刷新页面后重新检查更新。');
   }
+  const macForeground = update.platform === 'darwin' && update.local_install === false && update.install_blocker === 'mac-foreground';
   if (update.platform === 'darwin' && update.channel === 'offline') {
-    return {status:translate('此版本只支持离线更新。请获取适用于 Apple 芯片的完整包，解压后打开 Install-DeckLab.command。')};
+    return {macForeground, status:translate(macForeground ? '此版本只支持离线更新。请获取适用于 Apple 芯片的完整包。'
+      : '此版本只支持离线更新。请获取适用于 Apple 芯片的完整包，解压后打开 Install-DeckLab.command。')};
   }
   const release = update.channel === 'nexus' ? 'Nexus 内部版' : 'GitHub 正式版';
   const offer: Offer = {status:translate('当前版本') + ' v' + update.current + ' · ' + translate(release) + ' v' + update.latest};
@@ -155,7 +158,9 @@ export function checkedOffer(update: CheckResponse, installed?: string): Offer {
       const local = update.local_install === true;
       offer.pkg = {version:update.latest, url, platform, local,
         prepare:local && update.local_prepare === true};
-      if (!local && update.install_blocker === 'local-browser-required') {
+      if (macForeground) {
+        offer.macForeground = true;
+      } else if (!local && update.install_blocker === 'local-browser-required') {
         offer.blocker = '要一键更新，请在运行 DeckLab 的控制机上直接打开工位网页并登录管理账号。';
       } else if (!local && update.install_blocker === 'installer-unavailable') {
         offer.blocker = '控制机的更新服务不可用，请手动安装。';

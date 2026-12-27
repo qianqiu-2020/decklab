@@ -1,4 +1,4 @@
-import {docs, groups, labels, type SettingGroup} from './catalog';
+import {docs, groups, labels, servicePaths, type SettingGroup} from './catalog';
 import {configuration, documentChanges, documentText, fieldChanges, fill, groupParts, loginChanged,
   maskedValue, relation, type DraftState} from './draft';
 import {FleetSharing} from './fleet-sharing';
@@ -187,8 +187,14 @@ async function importFile(view: View, file: File) {
   if (view !== session) return;
   const config = pack.configuration;
   const snapshot = view.snapshot;
+  let keptPaths = false;
   if (view.fields.get('BASE')?.read_only && config?.environment) {
-    delete config.environment.BASE;
+    // The managed Mac can otherwise load the preview's pages or another host's serial directory.
+    for (const name of servicePaths) {
+      const path = config.environment[name];
+      if (path !== undefined && path !== snapshot.configuration.environment[name]) keptPaths = true;
+      delete config.environment[name];
+    }
   }
   if (snapshot.image_rapidgzip_supported === false && config?.environment) {
     // Importing another station's settings must not overwrite a hidden preference.
@@ -222,7 +228,8 @@ async function importFile(view: View, file: File) {
   fill(view, {version:1, environment:{...snapshot.configuration.environment, ...config.environment},
     documents:{...snapshot.configuration.documents, ...config.documents}});
   const names = descriptions(reviewed.changes);
-  message(view, '已载入配置，尚未保存。' + (names.length ? ' 服务端改动：' + names.join('、') + '。' : '')
+  message(view, '已载入配置，尚未保存。' + (keptPaths ? ' 已保留本机服务路径，可在「高级」中查看。' : '')
+    + (names.length ? ' 服务端改动：' + names.join('、') + '。' : '')
     + (preferenceError ? ' 请检查「设备偏好」中的错误。' : pack.preferences != null ? ' 设备偏好需单独保存。' : ''));
 }
 

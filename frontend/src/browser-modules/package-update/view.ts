@@ -66,7 +66,9 @@ export function UpdateDialog({offer, busy, hidePackage, installStatus,
   const pkg = hidePackage ? undefined : offer.pkg;
   const command = pkg?.platform === 'linux' ? 'sudo decklab-update ' + pkg.version : '';
   const manualCommand = !!command && !pkg?.local;
-  const instructions = !pkg ? '' : pkg.prepare ? '点“仅准备更新”可先下载并校验安装包，现有连接可继续使用。'
+  const foreground = !hidePackage && offer.macForeground;
+  const instructions = foreground ? '在 Mac 上解压新包。工位空闲后，在原启动终端按 Control-C 停止前台工位。使用默认数据目录时，打开 Install-DeckLab.command。使用自定义目录时，在新包目录里按原命令启动。'
+    : !pkg ? '' : pkg.prepare ? '点“仅准备更新”可先下载并校验安装包，现有连接可继续使用。'
     : pkg.local ? '下载安装后，DeckLab 会自动重新启动。' : pkg.platform === 'darwin'
     ? '在运行 DeckLab 的 Mac 上下载并解压，打开 Install-DeckLab.command 完成更新。'
     : pkg.platform === 'windows'
@@ -87,9 +89,9 @@ export function UpdateDialog({offer, busy, hidePackage, installStatus,
       history ? h('div', {id:'update-notes-body', 'data-i18n-ignore':''}, h(ReleaseHistory, {history}))
         : notes && 'html' in notes ? h('div', {...notesProps, dangerouslySetInnerHTML:{__html:notes.html}})
         : h('div', notesProps, notes?.text)),
-    h('section', {id:'update-install', hidden:!pkg},
+    h('section', {id:'update-install', hidden:!pkg && !foreground},
       offer.blocker && h('p', {id:'update-blocker'}, offer.blocker),
-      h('p', null, pkg?.prepare ? '安装前请等任务、SSH、ADB 和远程桌面会话结束。重启时连接可能短暂中断。'
+      !foreground && h('p', null, pkg?.prepare ? '安装前请等任务、SSH、ADB 和远程桌面会话结束。重启时连接可能短暂中断。'
         : '请先结束正在运行的板卡任务，再在运行 DeckLab 的控制机上安装。'),
       h('p', {id:'update-instructions', hidden:prepared && !!pkg?.prepare}, instructions),
       h('p', {id:'update-command-row', hidden:!manualCommand},

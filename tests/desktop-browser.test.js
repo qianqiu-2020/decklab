@@ -354,6 +354,24 @@ let chrome, ws;
     await until(`$('desktop-overlay').textContent.includes('重新连接画面')`, 'network setup must not retry credentials in the background');
     assert.equal(await evaluate('fixture.posts.length'),1);
     await reloadDesktop();
+    await evaluate(savedRDP + `fixture.openError='desktop-connection-timeout'; fixture.openStatus=502;
+      fixture.errorMessage='fixture connection failure'; $('b-desktop').click()`);
+    await until(`$('desktop-auto-detect')?.offsetWidth`, 'saved entry timeout offers auto-detection');
+    assert.equal(await evaluate("$('desktop-recovery-title').innerText"), '远程桌面连接超时');
+    assert.equal(await evaluate('fixture.posts.length'),1);
+    await evaluate('DeckLabI18n.setLocale("en")');
+    await until(`$('desktop-recovery-title').innerText.includes('timed out')`, 'timeout recovery title in English');
+    await evaluate("$('desktop-auto-detect').click()");
+    await until(`$('desktop-overlay').offsetWidth && $('desktop-overlay').innerText.includes('timed out') &&
+      $('desktop-overlay').innerText.includes('Reconnect viewer') && $('desktop-refresh').offsetWidth`,
+      'automatic detection timeout offers a manual reconnect');
+    await evaluate('DeckLabI18n.setLocale("zh-CN")');
+    await until(`$('desktop-overlay').innerText.includes('连接超时') && $('desktop-overlay').innerText.includes('重新连接画面')`,
+      'timeout guidance in Chinese');
+    assert.equal(await evaluate("$('desktop-error-details').textContent"),'fixture connection failure');
+    assert.deepEqual(await evaluate('fixture.posts.map(p=>[p.url,!!p.body.auto_detect])'),
+      [['/api/desktop/quick-open',false],['/api/desktop/quick-open',true]]);
+    await reloadDesktop();
     await evaluate(savedRDP + `fixture.openError='desktop-authentication-failed'; fixture.openStatus=502;
       fixture.savedEntry=true; fixture.loginStage='usb-unavailable'; $('b-desktop').click()`);
     await until(`$('desktop-auto-detect')?.offsetWidth && $('desktop-retry-saved')?.offsetWidth`, 'saved entry refusal via quick-open');

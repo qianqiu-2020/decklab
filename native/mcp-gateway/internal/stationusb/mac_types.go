@@ -17,6 +17,8 @@ type MacTree struct {
 	Instances  map[string]Instance
 	ADB        map[string]Instance
 	Storage    map[string]map[uint64]MacByteCounts
+	// Keep interface zero distinct from a missing interface descriptor.
+	CalloutInterfaces map[string]string `json:"-"`
 	// libusb uses the device sessionID, not the IORegistryEntryID.
 	Sessions      map[string]uint64
 	adbPaths      map[string]string

@@ -122,6 +122,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
         return Promise.resolve(Response.json(result));
       }
       if (url.pathname === '/api/visual-case-catalog') return Promise.resolve(Response.json({
+        desktop_available:fixture.worker,
         ...(fixture.fixed && {initial_user_supported:true,test_user:'bianbu'}),
         can_edit:true, desktop_usb_supported:true, pinyin_input_supported:fixture.input, revision:'fixture-catalogue', cases:[login,{session:'desktop',id:'DESKTOP',title:'内置桌面用例'}]}));
       if (url.pathname === '/api/visual-login-account') {
@@ -408,6 +409,9 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await evaluate(`teamFixture.override={review_status:1};teamNode('list').querySelector('button').click()`);
   await until(() => evaluate(`teamNode('detail').textContent.includes('尚未通过评审')`), 'unreviewed steps');
   assert.equal(await evaluate(`!!teamNode('local-visual')`), false);
+  await evaluate(`teamFixture.override={desktop_available:false,runnable:false};teamNode('list').querySelector('button').click()`);
+  await until(() => evaluate(`teamNode('detail').textContent.includes('此工位尚未安装桌面组件') &&
+    !teamNode('local-visual') && !teamNode('detail').querySelector('.team-run-actions')`), 'missing worker preserves review and disables both launches');
   await evaluate(`teamFixture.override={projects_explicit:false,projects:[{code:'K3',name:'K3'}]};
     teamNode('list').querySelector('button').click()`);
   await until(() => evaluate(`teamNode('detail').textContent.includes('尚未指定适用项目') &&
@@ -484,8 +488,9 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await until(() => evaluate(`localNode('status').textContent.includes('团队用例版本已变化')`), 'stale reference');
   // A direct selection of the pinned definition needs a true marker too.
   // Reading the catalogue never starts another test.
-  for (const [input,noCode] of [[null,false],['true',false],[true,true],[true,false]]) {
+  for (const [input,noCode,worker] of [[null,false],['true',false],[true,true],[true,false,false],[true,false]]) {
     const blocked=input!==true || noCode;
+    await evaluate(`teamFixture.worker=${worker}`);
     await evaluate(`teamFixture.pinyin=true;teamFixture.noCode=${noCode};teamFixture.input=${JSON.stringify(input)};teamNode('tab').click();teamSearch('拼音')`);
     await until(() => evaluate(`teamNode('list').textContent.includes('拼音专项')`), 'Pinyin selection');
     await evaluate(`teamNode('list').querySelector('button').click()`);
@@ -494,7 +499,8 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     await evaluate(`teamNode('local-visual').click()`);
     await until(() => evaluate(`localNode('case').value==='TX-4931' && localNode('login-first')?.checkVisibility()`),
       'read Pinyin catalogue');
-    assert.equal(await evaluate(`localNode('run').disabled`),blocked);
+    assert.equal(await evaluate(`localNode('run').disabled`),blocked || worker===false);
+    assert.equal(await evaluate(`localNode('launch').textContent.includes('此工位尚未安装桌面组件')`),worker===false);
     assert.equal(await evaluate(`localNode('launch').textContent.includes('当前工位无法核验拼音输入')`),blocked);
   }
   assert.deepEqual(await evaluate('[teamFixture.starts.length,teamFixture.localRuns.length]'),[previousStarts,3]);

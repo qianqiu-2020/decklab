@@ -122,7 +122,8 @@ func MacTopology(r io.Reader) (*MacTree, error) {
 	}
 	tree := &MacTree{
 		Nodes: map[string]node{}, SerialPorts: map[string]string{},
-		CalloutIDs: map[string]uint64{}, Instances: map[string]Instance{}, ADB: map[string]Instance{},
+		CalloutInterfaces: map[string]string{},
+		CalloutIDs:        map[string]uint64{}, Instances: map[string]Instance{}, ADB: map[string]Instance{},
 		Sessions: map[string]uint64{}, adbPaths: map[string]string{},
 		Protocols: map[string]int{}, companions: map[string]string{},
 		Storage:       map[string]map[uint64]MacByteCounts{},
@@ -137,7 +138,7 @@ func MacTopology(r io.Reader) (*MacTree, error) {
 		seen[bus] = true
 		tree.rootPorts(root, bus)
 		b := node{"bus": bus, "children": []node{}}
-		if err := tree.walk(root, b, bus); err != nil {
+		if err := tree.walk(root, b, bus, ""); err != nil {
 			return nil, err
 		}
 		tree.Buses = append(tree.Buses, b)
@@ -146,7 +147,7 @@ func MacTopology(r io.Reader) (*MacTree, error) {
 	return tree, nil
 }
 
-func (tree *MacTree) walk(parent macEntry, owner node, bus int) error {
+func (tree *MacTree) walk(parent macEntry, owner node, bus int, parentInterface string) error {
 	path := field(owner, "path")
 	for _, entry := range parent.children {
 		branch := owner
@@ -255,17 +256,31 @@ func (tree *MacTree) walk(parent macEntry, owner node, bus int) error {
 				tree.ADB[path] = gen
 			}
 		}
+		// IOCalloutDevice can be several levels below the interface. Neither
+		// sibling order nor the BSD suffix identifies a channel after replug.
+		iface := parentInterface
+		if field(branch, "path") != path {
+			iface = ""
+		} else if ifaceClass >= 0 || class == "IOUSBHostInterface" || class == "IOUSBInterface" {
+			iface = ""
+			if n := entry.number("bInterfaceNumber"); n >= 0 && n <= 255 {
+				iface = strconv.Itoa(n)
+			}
+		}
 		if dev := entry.values["IOCalloutDevice"]; stationuart.MacCallout(dev) && field(branch, "path") != "" {
 			if previous := tree.SerialPorts[dev]; previous != "" {
 				return errMacInventory
 			}
 			tree.SerialPorts[dev] = field(branch, "path")
+			if iface != "" {
+				tree.CalloutInterfaces[dev] = iface
+			}
 			if id := entry.registryID(); id != 0 {
 				tree.CalloutIDs[dev] = id
 			}
 			branch["serial_state"] = "unbound"
 		}
-		if err := tree.walk(entry, branch, bus); err != nil {
+		if err := tree.walk(entry, branch, bus, iface); err != nil {
 			return err
 		}
 	}

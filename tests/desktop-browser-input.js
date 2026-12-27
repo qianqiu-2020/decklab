@@ -123,6 +123,31 @@ module.exports = async function checkInput({rpc, evaluate, until, output}) {
   await until("fixture.localCopies.includes('fresh remote fixture')", 'fresh board clipboard copied locally');
   receipt.scenarios.push('stale-local-and-remote-clipboard-after-board-switch');
 
+  // A textarea exposes LF. The explicit copy and paste actions use the original
+  // clipboard value, including a possible CRLF from an RDP peer.
+  for (const text of ['中文 🐧\n第二行\n', '中文 🐧\r\n第二行\r\n']) {
+    await click('desktop-clipboard-toggle');
+    await evaluate('delete fixture.sockets.at(-1).finishClipboard');
+    await showClipboard();
+    await until("typeof fixture.sockets.at(-1).finishClipboard === 'function'", 'new clipboard request');
+    await evaluate('fixture.sockets.at(-1).finishClipboard(' + JSON.stringify(text) + ')');
+    await until("!$('desktop-copy-local').disabled", 'new multiline clipboard is ready');
+    assert.equal(await evaluate("$('desktop-text').value"), '中文 🐧\n第二行\n');
+    const copies = await evaluate('fixture.localCopies.length');
+    await click('desktop-copy-local');
+    await until('fixture.localCopies.length > ' + copies, 'multiline clipboard copied locally');
+    assert.deepEqual(await evaluate('fixture.localCopies.slice(' + copies + ')'), [text]);
+
+    const read = await holdPaste();
+    const start = await evaluate('fixture.sockets.at(-1).inputs.length');
+    await evaluate('fixture.reads[' + read + '](' + JSON.stringify(text) + ')');
+    const sent = 'fixture.sockets.at(-1).inputs.slice(' + start + ')';
+    await until(sent + '.length >= 5', 'clipboard transfer and Ctrl+V press and release');
+    assert.deepEqual(await evaluate(sent + ".map(e => e.type === 'key' ? [e.code, e.down] : e)"),
+      [{type:'clipboard',text}, ['ControlLeft',true], ['KeyV',true], ['KeyV',false], ['ControlLeft',false]]);
+  }
+  receipt.scenarios.push('unicode-clipboard-lf-crlf-and-paste-order');
+
   receipt.sockets = await evaluate('fixture.sockets.map(s => ({sid:s.sid,serial:s.serial,events:s.inputs.length}))');
   fs.writeFileSync(path.join(output, 'input-receipt.json'), JSON.stringify(receipt, null, 2) + '\n');
   console.log('Desktop toolbar inputs passed: ' + receipt.scenarios.join(', '));

@@ -102,10 +102,7 @@ func (s *Server) visualBind(r *http.Request, p principal, board object) stationv
 		}
 		b.Actor = g.Actor
 		b.Request = func(ctx context.Context, path string, args object, post bool) (object, error) {
-			limit := 15 * time.Second
-			if args["initial_setup"] == true || args["system_login"] == true {
-				limit = 40 * time.Second
-			}
+			limit := desktopRequestLimit(path)
 			if path == "/api/desktop/reserved-initial-user" {
 				if !p.managesCases() {
 					return nil, denied

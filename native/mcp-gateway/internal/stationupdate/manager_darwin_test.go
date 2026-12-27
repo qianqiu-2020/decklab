@@ -243,22 +243,33 @@ func TestMacFirstInstallBusyHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer busy.Close()
-	h.listen = net.Listen
-	port := busy.Addr().(*net.TCPAddr).Port
-	raw := fmt.Appendf(nil, `{"version":1,"environment":{"PORT":"%d"}}`, port)
-	macFile(t, h.base, "web-settings.json", raw, 0600)
-	if _, err = h.call(bundle, "y\n", "install", "--open", "--confirm"); err == nil || !strings.Contains(err.Error(), busy.Addr().String()) {
-		t.Fatal("missing occupied HTTP address", err)
-	}
-	for _, path := range []string{h.root, h.plist, h.statePath()} {
-		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("installed %s despite occupied port", filepath.Base(path))
+	h.listen = func(network, addr string) (net.Listener, error) {
+		if addr != busy.Addr().String() {
+			return nil, errors.New("unexpected setup address")
 		}
+		return net.Listen(network, addr)
 	}
-	if data, err := os.ReadFile(filepath.Join(h.base, "web-settings.json")); err != nil || !bytes.Equal(data, raw) {
-		t.Fatal("preview settings changed", err)
+	port := busy.Addr().(*net.TCPAddr).Port
+	// With a retained LAN bind, the installer must still check the port
+	// the setup listener will actually use, without changing the settings.
+	for _, raw := range [][]byte{
+		fmt.Appendf(nil, `{"version":1,"environment":{"PORT":"%d"}}`, port),
+		fmt.Appendf(nil, `{"version":1,"environment":{"BIND":"192.0.2.1","PORT":"%d"}}`, port),
+	} {
+		macFile(t, h.base, "web-settings.json", raw, 0600)
+		if _, err = h.call(bundle, "y\n", "install", "--open", "--confirm"); err == nil || !strings.Contains(err.Error(), busy.Addr().String()) {
+			t.Fatal("missing occupied HTTP address", err)
+		}
+		for _, path := range []string{h.root, h.plist, h.statePath()} {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("installed %s despite occupied port", filepath.Base(path))
+			}
+		}
+		if data, err := os.ReadFile(filepath.Join(h.base, "web-settings.json")); err != nil || !bytes.Equal(data, raw) {
+			t.Fatal("preview settings changed", err)
+		}
+		h.expect("", false)
 	}
-	h.expect("", false)
 	if err = busy.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +322,20 @@ func TestMacInstallOverPreview(t *testing.T) {
 	}
 	raw := save(object{"BASE": h.base, "SOCKET": filepath.Join(h.base, "decklab.sock")})
 	h.commandOK(true, bundle, "install", "--open", "--confirm")
-	h.expect("1.0.0", true)
+	status := h.expect("1.0.0", true)
+	installed, err := macDirectory(h.root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if get(status, "manifest_sha256") != installed.hash || get(status, "url") != macFakeURL || status["previous_manifest_sha256"] != nil {
+		t.Fatal("unexpected first background installation", status)
+	}
+	if _, err := h.call(h.root, "y\n", "rollback", "--confirm"); err == nil || !strings.Contains(err.Error(), "没有可回退") {
+		t.Fatal("portable preview is not a rollback target", err)
+	}
+	if h.expect("1.0.0", true)["manifest_sha256"] != status["manifest_sha256"] || h.stops != 0 {
+		t.Fatal("missing rollback target interrupted the first installation")
+	}
 	check(raw)
 }
 

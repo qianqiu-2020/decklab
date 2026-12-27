@@ -52,7 +52,7 @@ function create(options: Options) {
   let ownershipRevision = 0, pollSeq = 0, applied = 0, failed = 0, polling = 0, requestedDevice = '';
   let visibleOrder: string[] = [], directoryOrder: string[] = [];
   let visibleDevices = new Map<string, Board>();
-  let rowViews = new Map<string, RowView>(), emptyMessage = '', flashingEnabled = true;
+  let rowViews = new Map<string, RowView>(), emptyMessage = '', flashingEnabled = false;
   // Port aliases are owner-only. Other viewers see only aliases carried by the
   // device rows their grant already exposes.
   let ownerAliases: PortAliases = {};

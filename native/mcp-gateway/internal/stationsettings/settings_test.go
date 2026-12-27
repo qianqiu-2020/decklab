@@ -314,3 +314,51 @@ func TestMacSerialExclusions(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalDriverImportDistinguishesApplicationBundleAndProgram(t *testing.T) {
+	base := t.TempDir()
+	s := stationcore.NewSettings(base, "web")
+	bundle := filepath.Join(base, "板控 工具.app")
+	programDir := filepath.Join(bundle, "Contents", "MacOS")
+	if err := os.MkdirAll(programDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	program := filepath.Join(programDir, "板控 驱动")
+	if err := os.WriteFile(program, []byte("fixture: preflight must not execute this"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := filepath.Join(bundle, "驱动 清单.json")
+	control := doc{"provider": "external", "manifest": manifest, "controller": "fixture",
+		"slot": 2, "actions": []any{"reset"}}
+	change := patch(nil, doc{"hardware": doc{"boards": doc{"BOARD-FIXTURE": doc{"control": control}}}})
+	writeManifest := func(executable string) {
+		t.Helper()
+		raw, err := json.Marshal(doc{"id": "fixture", "protocol": 1, "platforms": []string{runtime.GOOS},
+			"actions": []string{"reset"}, "argv": []string{executable, "中文 参数"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(manifest, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeManifest(bundle)
+	request := edit(s.Revision(), change)
+	request["action"] = "preview"
+	got := api(t, s, policy{}, request, 400)
+	if !strings.Contains(got["error"].(string), "Contents/MacOS") {
+		t.Fatal("preflight did not explain how to select the program")
+	}
+	api(t, s, policy{}, edit(s.Revision(), change), 400)
+	if _, err := os.Stat(stationconfig.Path(base)); !os.IsNotExist(err) {
+		t.Fatal("invalid import wrote station settings")
+	}
+	writeManifest(program)
+	api(t, s, policy{}, request, 200)
+	writeManifest(filepath.Join(base, "未挂载的驱动", "executable"))
+	saved := api(t, s, policy{}, edit(s.Revision(), change), 200)
+	writeManifest(bundle)
+	// An existing unrelated settings edit does not recheck the executable.
+	api(t, s, policy{}, edit(saved["revision"], patch(doc{"LOG_RETENTION_DAYS": "8"}, nil)), 200)
+}

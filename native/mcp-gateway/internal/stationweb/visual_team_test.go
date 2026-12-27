@@ -3,6 +3,7 @@
 package stationweb
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -15,6 +16,48 @@ import (
 	"decklab/mcp-gateway/internal/stationagent"
 	"decklab/mcp-gateway/internal/stationcases"
 )
+
+func TestDesktopOpenWaitsForWorker(t *testing.T) {
+	board := object{"key": "desk", "serial": "TEST", "connection_id": "attached", "alive": true}
+	devices := object{"devices": []any{board}}
+	var limit time.Duration
+	var start time.Time
+	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/devices" {
+			reply(w, 200, devices)
+			return
+		}
+		deadline, ok := r.Context().Deadline()
+		if !ok || deadline.Before(start.Add(limit)) || deadline.After(time.Now().Add(limit)) {
+			t.Errorf("unexpected time left for %s: %s, wanted budget %s", r.URL.Path, time.Until(deadline), limit)
+		}
+		reply(w, 200, object{"ok": true})
+	}, nil)
+	r := bearer(request("/api/visual-case-run", "{}"), s.admin())
+	b, err := s.visualBind(r, s.resolve(r), board)(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := assistantDesktop{server: s, board: &stationagent.Board{
+		Key: "desk", Serial: "TEST", ConnectionID: "attached",
+		Check:   func(context.Context) error { return nil },
+		Request: func(context.Context, string, object, bool) (object, error) { return devices, nil },
+	}}
+	for _, tc := range []struct {
+		name string
+		want time.Duration
+	}{{"open", 40 * time.Second}, {"close", 15 * time.Second}} {
+		limit = tc.want
+		start = time.Now()
+		if _, err := d.request(t.Context(), "/api/desktop/"+tc.name, object{}, true); err != nil {
+			t.Fatal(err)
+		}
+		start = time.Now()
+		if _, err := b.Request(t.Context(), "/api/desktop/reserved-"+tc.name, object{}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 func TestVisualFailedOpenReceipt(t *testing.T) {
 	board := object{"key": "desk", "serial": "TEST", "connection_id": "attached", "alive": true}
@@ -30,7 +73,7 @@ func TestVisualFailedOpenReceipt(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&data); err != nil || (data["auto_usb"] == true) != (r.Header.Get("X-DeckLab-Desktop-Maintainer") == "1") {
 			t.Error("wrong maintainer assertion", err)
 		}
-		reply(w, 502, object{"ok": false, "error": "远程桌面连接失败", "closed_sid": "original", "details": object{"endpoint": "private"}})
+		reply(w, 502, object{"ok": false, "error": "远程桌面连接超时", "closed_sid": "original", "details": object{"endpoint": "private"}})
 	}, nil)
 	r := bearer(request("/api/visual-case-run", "{}"), s.admin())
 	r.Header.Set("X-DeckLab-Desktop-Maintainer", "1")
@@ -40,7 +83,7 @@ func TestVisualFailedOpenReceipt(t *testing.T) {
 	}
 	for _, sid := range []string{"original", "different"} {
 		out, err := b.Request(t.Context(), "/api/desktop/reserved-open", object{"sid": sid, "auto_usb": sid == "original"}, true)
-		if err == nil || err.Error() != "远程桌面连接失败" {
+		if err == nil || err.Error() != "远程桌面连接超时" {
 			t.Fatal("lost desktop error", err)
 		}
 		if sid == "original" && (len(out) != 1 || out["closed_sid"] != sid) || sid != "original" && out != nil {

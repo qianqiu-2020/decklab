@@ -38,7 +38,7 @@ export interface ReplayAgent {
 const {h, render:mount, Fragment, createRef} = window.preact;
 
 type VisualCase = visualRuns.VisualCase;
-interface VisualCatalog {test_user?:string; initial_user_supported?:boolean; desktop_usb_supported?: boolean; pinyin_input_supported?: boolean; cases: VisualCase[]; revision: string; can_edit?: boolean}
+interface VisualCatalog {test_user?:string; initial_user_supported?:boolean; desktop_available?: boolean; desktop_usb_supported?: boolean; pinyin_input_supported?: boolean; cases: VisualCase[]; revision: string; can_edit?: boolean}
 const maxVisualPairs = 16;
 interface EditorPair {key: number; command: string; expected: string}
 type VisualEditorAction = 'draft' | 'save';
@@ -249,7 +249,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     const team = teamChoice();
     if (team && (missingPinyin() || profileId() && !teamProfile() || teamProfile()?.camera_test_card && !visualCamera ||
         teamStage() === 'team-login' && !login.revision())) return false;
-    return !!(shown && !visualRunBusy() && selected?.connectionId && visualCatalog &&
+    return !!(shown && !visualRunBusy() && selected?.connectionId && visualCatalog && visualCatalog.desktop_available !== false &&
       (team ? !scopedVisual() && visualCaseId === 'TX-' + team.id : visualCaseId ? item : cases.some(entry => !entry.custom)) &&
       (!usesLogin() || login.ready()));
   }
@@ -294,6 +294,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     if (!usesCamera) visualCamera = false;
     const connected = Boolean(selected?.connectionId);
     const unassigned = !selected?.serial;
+    const missingDesktop = visualCatalog?.desktop_available === false;
     const visualBusy = visualRunBusy();
     const team = teamChoice();
     const previous = visualFocus !== visualLatest && visualLatest?.busy ? visualLatest : undefined;
@@ -337,7 +338,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     mount(h('section', {class:'case-run-settings'},
       h('div', {class:'case-title'}, h('h3', {'data-i18n-ignore':item || team ? '' : undefined}, available ? launchTitle : '图形用例'),
         unassigned ? h('button',{type:'button',id:'case-visual-debug',class:'pri',
-          disabled:!item || !visualCaseId || !!item.camera_test_card || !canEdit() || !visualCatalog,
+          disabled:!item || !visualCaseId || !!item.camera_test_card || !canEdit() || !visualCatalog || missingDesktop,
           onClick:()=>{
             if (!item || !visualCatalog || !visualCaseId || !canEdit() || item.camera_test_card) return;
             add?.({kind:'visual',case_id:visualCaseId,stage:visualStage,catalogue_revision:visualCatalog.revision},launchTitle,true);
@@ -345,7 +346,8 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
         h('button', {type:'button', id:'board-tests-visual-run', class:'pri', disabled:!canLaunchVisual(), onClick:launchVisual},
           runLabel)),
       h(Route,{where:'上位机 · DeckLab 图形执行器',via:'远程桌面操作板卡'}),
-      unassigned && h('p',{class:'log-note'},usesCamera ? '相机用例需要从单板入口确认测试卡。' : '选择一条用例后，可在本机预检并选择执行板卡。'),
+      missingDesktop ? h('p',{role:'status'},'此工位尚未安装桌面组件') :
+        unassigned && h('p',{class:'log-note'},usesCamera ? '相机用例需要从单板入口确认测试卡。' : '选择一条用例后，可在本机预检并选择执行板卡。'),
       add && visualCatalog && (team || item && visualCaseId) && canEdit() && !scopedVisual() &&
         h('button',{type:'button',id:'case-visual-add-step',disabled:visualBusy || visualCamera || !!preferredApp.trim() || missingPinyin(),
           title:visualCamera || preferredApp.trim() ? '计划使用已保存的用例参数，请取消临时覆盖' : '按当前桌面阶段加入计划',

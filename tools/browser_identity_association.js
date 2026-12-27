@@ -230,4 +230,47 @@ module.exports = async function identityAssociation({evaluate, rpc, out, fixture
     && ${status}.textContent.includes('识别完成')`, 'receipt did not finish the board already promoted on the same connection');
   assert.deepEqual(await terminalBox(), pollFirstBox, 'a directory update before the receipt keeps the terminal viewport');
   await evaluate('identityStatusObserver.disconnect(); delete window.identityStatusObserver; delete window.identityStatusChanges');
+
+  // USB adapters often differ only in the last digit. On a phone both
+  // the port suffix and the pending state must survive the status pill.
+  const adapters = ['14700123', '14700124'].map(n => ({
+    key:'unprovisioned-' + n, label:'unprovisioned-' + n, state:'pending', alive:true,
+    dev:'/dev/cu.usbserial-' + n, by_path:'usb-' + n, connection_id:'connection-' + n
+  }));
+  adapters.push({...adapters[0], key:'pending3', label:'pending3', by_path:'usb-3',
+    dev:'/dev/cu.usbmodem00000000000000013', connection_id:'connection-3'});
+  fixtures.push(...adapters);
+  await wait("document.querySelectorAll('#grid .pending-name').length >= 3", 'USB serial devices did not appear');
+  for (const [port, width, english] of [[adapters[0],390], [adapters[1],320], [adapters[2],320,true]]) {
+    if (english) {
+      await evaluate('{const s=' + id('language-select') + ';s.value="en";s.dispatchEvent(new Event("change",{bubbles:true}));}');
+    }
+    await rpc('Emulation.setDeviceMetricsOverride', {width,height:844,deviceScaleFactor:1,mobile:true});
+    await select(port.key);
+    await wait(`${id('d-dev')}.textContent === ${JSON.stringify(port.dev)}`, 'not the selected port');
+    await evaluate(`document.querySelector('#grid [data-key="${port.key}"]').scrollIntoView({inline:'center',block:'nearest'})`);
+    const shot = await rpc('Page.captureScreenshot', {format:'png'});
+    fs.writeFileSync(path.join(out, 'pending-adapters-' + width + (english ? '-en' : '') + '.png'), Buffer.from(shot.data, 'base64'));
+    const visible = await evaluate(`Array.from(document.querySelectorAll('#grid .pending-name')).map(node => {
+      const card = node.closest('[data-key]');
+      const bounds = card.getBoundingClientRect();
+      const end = node.lastElementChild.getBoundingClientRect();
+      return !node.clientWidth || node.scrollWidth > node.clientWidth + 1 || end.bottom > bounds.bottom ||
+        end.right > bounds.right || end.left < bounds.left ? '' : node.lastElementChild.textContent;
+    })`);
+    for (const a of adapters) assert.ok(visible.includes(a.dev.slice(5)), 'hidden port suffix ' + a.dev + ' at ' + width);
+    assert.equal(await evaluate(id('d-name') + '.textContent'), english ? 'Unidentified' : '待识别');
+    assert.ok(await evaluate(id('d-dev') + '.getBoundingClientRect().right <= ' +
+      id('d-dev') + '.closest(".board-heading").getBoundingClientRect().right + 1'));
+  }
+  // A saved cable label must be just as visible next to the longer English status.
+  const named = {...adapters[0], key:'labelled-cable', label:'uart-left', attachment_label:'uart-left',
+    dev:'/dev/cu.usbserial-14700125', connection_id:'connection-5', by_path:'usb-5'};
+  fixtures.push(named);
+  const name = `document.querySelector('#grid [data-key="${named.key}"] .nm')`;
+  await wait(`${name}?.textContent === 'uart-left'`, 'saved label missing');
+  await select(named.key);
+  await wait(`${id('d-name')}.textContent === 'uart-left'`, 'saved label not in heading');
+  assert.ok(await evaluate(`${name}.clientWidth > 0 && ${name}.scrollWidth <= ${name}.clientWidth + 1`),
+    'status hides the saved cable label');
 };

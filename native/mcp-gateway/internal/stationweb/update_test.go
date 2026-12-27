@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"decklab/mcp-gateway/internal/stationsettings"
 	"decklab/mcp-gateway/internal/stationupdate"
 )
 
@@ -66,6 +67,35 @@ func TestUpdateOwnerAndOrigin(t *testing.T) {
 				r.Header.Set("X-Forwarded-For", "192.0.2.1")
 			}
 			call(t, s, r, 403)
+		}
+	}
+}
+
+func TestMacForegroundUpdateGuidance(t *testing.T) {
+	s := &Server{cfg: Config{Settings: &stationsettings.Service{}}}
+	foreground := &stationsettings.MacServicePaths{}
+	managed := &stationsettings.MacServicePaths{Managed: true}
+	for _, tc := range []struct {
+		platform, channel  string
+		paths              *stationsettings.MacServicePaths
+		available, install bool
+		want               string
+	}{
+		{"darwin", "offline", foreground, false, false, "mac-foreground"},
+		{"darwin", "github", foreground, true, false, "mac-foreground"},
+		{"darwin", "github", foreground, false, false, ""},
+		{"darwin", "github", managed, true, true, ""},
+		{"darwin", "github", managed, true, false, "local-browser-required"},
+		{"darwin", "offline", managed, false, false, ""},
+		{"darwin", "github", nil, true, false, "local-browser-required"},
+		{"windows", "github", nil, true, false, "local-browser-required"},
+		{"linux", "github", nil, true, false, "local-browser-required"},
+	} {
+		s.cfg.Settings.MacPaths = tc.paths
+		m := object{"platform": tc.platform, "available": tc.available, "channel": tc.channel, "local_install": tc.install}
+		s.describeManualUpdate(m, tc.install || tc.paths == foreground)
+		if str(m, "install_blocker") != tc.want {
+			t.Errorf("%+v: %v", tc, m)
 		}
 	}
 }

@@ -146,7 +146,7 @@ func (e *macEntry) decode(d *xml.Decoder, depth int) error {
 			case "IOObjectClass", "IOCalloutDevice", "IORegistryEntryID", "USB Product Name", "locationID", "sessionID", "PortNum", "bNbrPorts", "bcdDevice",
 				"port", "usb-port-number", "UsbCPortNumber", "usb-c-port-number",
 				"USB Address", "idVendor", "idProduct", "bDeviceClass", "bInterfaceClass",
-				"bInterfaceSubClass", "bInterfaceProtocol", "USBSpeed":
+				"bInterfaceNumber", "bInterfaceSubClass", "bInterfaceProtocol", "USBSpeed":
 				if kind != "integer" && kind != "string" && kind != "data" {
 					err = d.Skip()
 					break

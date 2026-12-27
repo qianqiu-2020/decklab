@@ -85,7 +85,8 @@ import {mountWorkbenchToolbar} from './toolbar';
   });
   let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false, desktopQuickConnect = false;
   let stationCases = false, caseManager = false, caseOwner = false;
-  let fastbootSequenceAuthorized = false, flashingEnabled = true, adbSupported = true;
+  let fastbootSequenceAuthorized = false, adbSupported = false;
+  let flashLaunchers: boolean | null = false;
   // Board maintainers recover holds on their boards; owner-only controls keep boardRecoveryAuthorized.
   let maintainerRecoveryAuthorized = false;
   const canRecoverHolds = () => boardRecoveryAuthorized || maintainerRecoveryAuthorized;
@@ -112,17 +113,22 @@ import {mountWorkbenchToolbar} from './toolbar';
       refreshToolbar();
     }
     maintainerRecoveryAuthorized = result.maintainer_recovery_authorized === true;
-    // Older stations omit this field. An explicit false suppresses even the
-    // USB-only shortcuts, which can otherwise open without a selected board.
-    const canFlash = result.flashing_enabled !== false;
-    if (flashingEnabled !== canFlash) {
-      flashingEnabled = canFlash;
-      flashing.setEnabled(canFlash);
+    // Only a successful access response may imply support on an older station.
+    const supported = result.collector_capabilities_pending ? null :
+      result.flashing_enabled === undefined || result.flashing_enabled === true;
+    flashing.setEnabled(supported === true);
+    // A collaborator can read existing tasks without permission to probe USB.
+    const role = result.collaborator?.role;
+    const canFlash = role === 'observer' || role === 'operator' ? false : supported;
+    if (flashLaunchers !== canFlash) {
+      flashLaunchers = canFlash;
       workspace.setFlashing(canFlash);
-      deviceDirectory.setFlashing(canFlash);
+      deviceDirectory.setFlashing(canFlash === true);
     }
-    if (adbSupported !== (result.adb_enabled !== false)) {
-      adbSupported = result.adb_enabled !== false;
+    // A legacy station omits this flag. Wait for its first successful response.
+    const canUseAdb = result.adb_enabled ?? true;
+    if (adbSupported !== canUseAdb) {
+      adbSupported = canUseAdb;
       renderTabs();
     }
     const canViewTopology = result.usb_topology_enabled === true;
@@ -252,6 +258,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   const deviceDirectory: Directory = deviceDirectoryModule.create({
     byId: $, fetch: fetch, age: ago, devicesChanged(boards, serverTime, warnings) {
       if (deviceDirectory.degraded()) flashing.invalidateUSB();
+      else access.devicesReady();
       controlSlots.setDegraded(deviceDirectory.degraded());
       wiringEntry.devices(boards, deviceDirectory.degraded(), serverTime, warnings);
       serialIdentify.refresh();
@@ -381,6 +388,7 @@ import {mountWorkbenchToolbar} from './toolbar';
       if (selected) fileTransfer.open(selected, deviceDirectory.items);
     },
     openFlash: function (flow, discover) {
+      if (!flashLaunchers) return;
       const selected = discover ? null : deviceDirectory.find(deviceDirectory.selected);
       if (discover || selected) flashing.open(selectedBoardStillCurrent(selected), selected, null, discover, flow);
     }

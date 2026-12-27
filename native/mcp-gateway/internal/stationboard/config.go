@@ -171,6 +171,27 @@ func readDriver(path string) (*Driver, error) {
 	}
 	return ParseManifest(data, runtime.GOOS)
 }
+
+// ExternalProgramIsDirectory checks an explicit settings edit. A program on
+// a volume that is not mounted yet may still be imported.
+func ExternalProgramIsDirectory(doc object) bool {
+	for _, row := range stationconfig.ObjectAt(doc, "boards") {
+		board, _ := row.(object)
+		control := stationconfig.ObjectAt(board, "control")
+		if str(control, "provider") != "external" {
+			continue
+		}
+		driver, err := readDriver(str(control, "manifest"))
+		if err != nil {
+			continue // the normal hardware validation handles invalid manifests
+		}
+		if info, err := os.Stat(driver.Argv[0]); err == nil && info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 func validPort(port string) bool {
 	return utf8.RuneCountInString(port) <= 512 && !strings.ContainsFunc(port, func(ch rune) bool { return ch < 32 }) && (strings.HasPrefix(port, "/") || com.MatchString(port))
 }

@@ -7,7 +7,7 @@ import {createTerminalLayout} from './layout';
 import type {Fit, Geometry, Mode, Options, Payload, SizeRequest, TerminalOptions, View, Xterm} from './model';
 import {startTerminalOutput} from './output-stream';
 import {splitBoot} from './serial-boot';
-import {grubFrame, grubHistory, hasGrubTitle} from './serial-grub';
+import {grubHistory, hasGrubTitle, rememberGrubMenu, writeFirmware} from './serial-grub';
 import {bindTerminalScrolling} from './scroll';
 import {createSessionClient} from './session-client';
 import {install as installTerminalPolicy} from './terminal-policy';
@@ -192,8 +192,7 @@ function create(options: Options) {
       ctx.term.parser.registerCsiHandler({final: 'J'}, function (params) {
         if (params[0] === 2 && isCurrent(ctx) && !ctx.screenManaged && ctx.serialMode === 'firmware') {
           // GRUB can clear twice. Preserve the last menu across blank screens.
-          const frame = grubFrame(ctx.term);
-          if (frame) ctx.bootScan.grubMenu = frame;
+          rememberGrubMenu(ctx);
         }
         return false;
       });
@@ -622,7 +621,14 @@ function create(options: Options) {
         return text.replace(/\x1b\[(?:[01]?;(\d*))?r/g, (seq, bottom) =>
           !Number(bottom) || Number(bottom) === ctx.term.rows ? '\x1b[2;' + ctx.term.rows + 'r' : seq);
       }
-      if (first < 0) { write(ctx.serialMode === 'firmware' ? menuBytes(raw) : raw, nextStage); return; }
+      function menu(text: string) {
+        writeFirmware(ctx, text, write, () => isCurrent(ctx) && epoch === ctx.renderEpoch, nextStage);
+      }
+      if (first < 0) {
+        if (ctx.serialMode === 'firmware') menu(menuBytes(raw));
+        else write(raw, nextStage);
+        return;
+      }
       const entering = ctx.serialMode !== 'firmware';
       const resize = rows !== ctx.term.rows;
       const {cursorY, cursorX} = ctx.term.buffer.active;
@@ -640,13 +646,13 @@ function create(options: Options) {
         const region = '\x1b[2;' + ctx.term.rows + 'r';
         if (!entering) {
           const cursor = '\x1b[' + (cursorY + 1) + ';' + (cursorX + 1) + 'H';
-          write((resize ? region + cursor : '') + menuBytes(raw), nextStage);
+          menu((resize ? region + cursor : '') + menuBytes(raw));
           return;
         }
         // Measure occupied rows after the text before the first CUP/ED.
         write(raw.slice(0, first), () => {
           if (!isCurrent(ctx) || epoch !== ctx.renderEpoch) return;
-          write('\x1b[r' + scrollText() + region + menuBytes(raw.slice(first)), nextStage);
+          menu('\x1b[r' + scrollText() + region + menuBytes(raw.slice(first)));
         });
       });
     }

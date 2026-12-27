@@ -509,27 +509,64 @@ func TestDiscoveryBeforeReaderHangup(t *testing.T) {
 	}
 }
 
-// A Linux hangup can precede removal of the original tty. Model a scan
+// A hangup can precede removal of the original tty. Model a scan
 // which still saw that node, then lost it while trying the same reader.
-func TestLinuxRetryDuringHangup(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("Linux tty lifetime")
+func TestRetryDuringHangup(t *testing.T) {
+	reasons := []string{"gone", "recycled", "busy", "late", "external"}
+	if runtime.GOOS == "darwin" {
+		reasons = append(reasons, "unknown", "new-instance")
 	}
-	for _, reason := range []string{"gone", "busy"} {
+	for _, reason := range reasons {
 		t.Run(reason, func(t *testing.T) {
 			s, p := readerFixture(t)
 			old := failReader(t, s, assertReader(t, s, p, "BOARD-1"))
+			// Closing a PTY master frees its system name for immediate reuse.
+			// Keep both masters alive and model the failing open through a
+			// private link so we can distinguish disappearance from replacement.
+			endpoint := filepath.Join(t.TempDir(), "callout")
+			if err := os.Symlink(p.port.Device, endpoint); err != nil {
+				t.Fatal(err)
+			}
+			p.port.Device, old.port.Device = endpoint, endpoint
+			old.readFailedAt = time.Now().Add(-250 * time.Millisecond)
+			old.banners.last.Store(&banner{Family: "debian"})
+			if reason == "late" {
+				old.readFailedAt = time.Now().Add(-briefInterruption - time.Millisecond)
+			}
+			if runtime.GOOS == "darwin" && reason != "late" {
+				// The working reader's one early scan already saw the old node.
+				w := reconnectWatch{p.port.Key: old.watchAfterFailure("darwin")}
+				if !w.changed([]stationuart.Port{p.port}, "darwin") || len(w) != 0 {
+					t.Fatal("did not consume the early scan")
+				}
+			}
 			next := virtualPort(t, t.TempDir(), p.port.Key)
 			s.rememberReader(old, p.port, time.Time{})
 			s.mu.Lock()
 			delete(s.ports, p.port.Key)
 			s.mu.Unlock()
 			want := ""
-			if reason == "gone" {
-				if err := replacePTY(next.fd, p.fd); err != nil {
+			observed := observedCallout{instance: old.callout}
+			var external *stationuart.Conflict
+			switch reason {
+			case "gone":
+				want = "BOARD-1"
+			case "external":
+				external = &stationuart.Conflict{Kind: "reader"}
+			case "unknown":
+				observed.instance = ""
+			case "new-instance":
+				observed.instance += "1"
+			}
+			if reason != "busy" {
+				if err := os.Remove(endpoint); err != nil {
 					t.Fatal(err)
 				}
-				want = "BOARD-1"
+				if reason == "recycled" {
+					if err := os.Symlink(next.port.Device, endpoint); err != nil {
+						t.Fatal(err)
+					}
+				}
 			} else {
 				fd, err := unix.Open(p.port.Device, unix.O_WRONLY|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 				if err != nil {
@@ -540,8 +577,31 @@ func TestLinuxRetryDuringHangup(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := s.attach(t.Context(), p.port, nil, observedCallout{}); err == nil || s.failed[p.port.Key] == nil {
-				t.Fatal("expected original tty open failure")
+			err := s.attach(t.Context(), p.port, external, observed)
+			if (err == nil) != (external != nil) || s.failed[p.port.Key] == nil {
+				t.Fatalf("expected original tty open failure or conflict: %v", err)
+			}
+			if reason == "gone" && !os.IsNotExist(err) {
+				t.Fatalf("expected the old endpoint to disappear: %v", err)
+			}
+			if reason == "recycled" && (os.IsNotExist(err) || stationuart.OpenConflict(err) != nil) {
+				t.Fatalf("expected a different endpoint under the old name: %v", err)
+			}
+			if runtime.GOOS == "darwin" {
+				select {
+				case watch := <-s.readerLost:
+					if reason != "gone" || watch.port != p.port || watch.failedCallout != old.callout || watch.until != old.readFailedAt.Add(briefInterruption) {
+						t.Error("unexpected recovery or extended observation")
+					}
+					w := reconnectWatch{p.port.Key: watch}
+					if w.changed([]stationuart.Port{p.port}, "darwin") || !w.changed([]stationuart.Port{next.port}, "darwin") {
+						t.Error("must wake on replacement, not on the failed node")
+					}
+				default:
+					if reason == "gone" {
+						t.Errorf("lost the short watch after %v: %v", time.Since(old.readFailedAt), err)
+					}
+				}
 			}
 			path := filepath.Join(s.config.Directory, p.port.Key)
 			if err := os.Remove(path); err != nil {
@@ -553,6 +613,9 @@ func TestLinuxRetryDuringHangup(t *testing.T) {
 			current := assertReader(t, s, next, want)
 			if current.id == old.id || current.banners.last.Load() != nil || len(s.retries) != 0 {
 				t.Fatal("reader state followed a replacement")
+			}
+			if want != "" && (current.brief.elapsedMS < 250 || current.brief.elapsedMS > 2000) {
+				t.Fatal("reopen reset the measured interruption")
 			}
 		})
 	}

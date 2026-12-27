@@ -207,6 +207,7 @@ type attachment struct {
 	probeEdited          atomic.Bool
 	port                 stationuart.Port
 	callout              string // immutable registration of the open macOS callout and its USB parent
+	usbInterface         string // optional USB interface number of this callout
 	id, temporary, label string
 	settings             Settings
 	board                *board
@@ -340,7 +341,7 @@ func (a *attachment) readGeneration() *attachment {
 		}
 		if err != nil && next == nil && !a.stopping.Load() {
 			a.readFailedAt = time.Now()
-			a.notifyLoss(a.watchAfterFailure(runtime.GOOS))
+			notifyLoss(a.readerLost, a.watchAfterFailure(runtime.GOOS))
 		}
 		done := err != nil || a.stopping.Load()
 		if done {
@@ -734,10 +735,12 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 			return ctx.Err()
 		}
 		p := byKey[v.Key]
-		if previous := s.failed[v.Key]; previous != nil && time.Now().Before(previous.retryAt) {
+		observed := instances[p.Device]
+		// devfs can reuse the node. Backoff belongs to the old registration.
+		if previous := s.failed[v.Key]; previous != nil && time.Now().Before(previous.retryAt) && !changedCallout(previous.callout, observed.instance) {
 			continue
 		}
-		if e := s.attach(ctx, p, readers[p], instances[p.Device]); e != nil && first == nil {
+		if e := s.attach(ctx, p, readers[p], observed); e != nil && first == nil {
 			first = e
 		}
 	}
@@ -762,10 +765,19 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 	instance := observed.instance
 	// A known USB controller cannot be the returning board's UART. This
 	// also protects a recycled device node and a stale restart record.
-	if observed.controller {
+	// On a multi-port bridge the driver may also assign an old BSD name
+	// to another interface. Only reject positive evidence of a mismatch.
+	changedInterface := old.usbInterface != "" && observed.usbInterface != "" && old.usbInterface != observed.usbInterface
+	if observed.controller || changedInterface {
 		delete(s.retries, p.Key)
 		delete(s.detached, p.Key)
 		old = detachedPort{}
+	}
+	// devfs can reuse every field in a port fingerprint. Only the original
+	// USB device and client can inherit the reader after an I/O error. A
+	// different registration can only use the normal brief reconnect rule.
+	if r, retry := s.retries[p.Key]; retry && s.callouts != nil && (external != nil || instance == "" || instance != r.callout) {
+		delete(s.retries, p.Key)
 	}
 	var retrying detachedPort
 	if old.confirmed != nil {
@@ -774,20 +786,11 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 		s.detached[p.Key] = hint
 		if external != nil {
 			old.confirmed = nil
-		} else if runtime.GOOS == "linux" && old.identity == p.Identity && s.retries[p.Key].matches(p, time.Now()) {
+		} else if r := s.retries[p.Key]; (runtime.GOOS == "linux" || s.callouts != nil) &&
+			r.board == old.confirmed && old.identity == p.Identity && r.matches(p, time.Now()) {
 			// This is the old tty, not its replacement. Use the ordinary
 			// same-reader retry, including its original screen and profile.
 			retrying = old
-			old.confirmed = nil
-		}
-	}
-	// devfs can reuse every field in a port fingerprint. Only the original
-	// USB device and client can inherit the reader after an I/O error. A
-	// different registration can only use the normal brief reconnect rule.
-	if r, retry := s.retries[p.Key]; retry && s.callouts != nil {
-		if external != nil || instance == "" || instance != r.callout {
-			delete(s.retries, p.Key)
-		} else {
 			old.confirmed = nil
 		}
 	}
@@ -801,7 +804,7 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 	}
 	hash := sha256.Sum256([]byte(p.Key))
 	a := &attachment{echo: &s.echo, port: p, id: randomID(), temporary: hex.EncodeToString(hash[:8]), label: *alias.Label, started: epoch()}
-	a.callout = instance
+	a.callout, a.usbInterface = instance, observed.usbInterface
 	if instance != "" {
 		a.written = new(atomic.Int64)
 	}
@@ -821,9 +824,13 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 	if e != nil {
 		// A tty which went away during its own retry must not spend the
 		// replacement's one chance or restart the two-second clock.
-		if retrying.confirmed != nil && !skipBoard && s.failed[p.Key] == a &&
+		if retrying.confirmed != nil && !skipBoard && s.failed[p.Key] == a && retrying.briefReconnect(time.Now()).elapsedMS != 0 &&
 			(errors.Is(e, os.ErrNotExist) || errors.Is(e, syscall.EIO) || errors.Is(e, syscall.ENODEV) || errors.Is(e, syscall.ENXIO)) {
 			s.detached[p.Key] = retrying
+			if instance != "" {
+				// A Mac may already have spent its one early wakeup.
+				notifyLoss(s.readerLost, watchedReader{port: p, until: retrying.lost.Add(briefInterruption), failedCallout: instance})
+			}
 		}
 		return e
 	}
@@ -981,7 +988,7 @@ func (s *Station) noteOpenFailure(a *attachment) {
 		s.failed = map[string]*attachment{}
 	}
 	a.failCount = 1
-	if old := s.failed[a.port.Key]; old != nil && old.port == a.port {
+	if old := s.failed[a.port.Key]; old != nil && old.port == a.port && !changedCallout(old.callout, a.callout) {
 		a.id, a.started = old.id, old.started
 		a.failCount += old.failCount
 	}

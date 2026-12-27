@@ -1006,6 +1006,9 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 		if details["code"] == "desktop-authentication-failed" && r.owner && r.actor == "web" {
 			failedOpen["saved_entry"] = savedEntry
 		}
+		if details["code"] == "desktop-connection-timeout" {
+			return failedOpen, problem(502, "远程桌面连接超时")
+		}
 		return failedOpen, problem(502, "远程桌面连接失败")
 	}
 	d.worker = worker

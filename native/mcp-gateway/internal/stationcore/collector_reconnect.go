@@ -92,15 +92,16 @@ const briefInterruption = 2 * time.Second
 type reconnectWatch map[string]watchedReader
 
 type watchedReader struct {
-	port      stationuart.Port
-	until     time.Time
-	missing   bool
-	retrySame bool
+	port          stationuart.Port
+	until         time.Time
+	missing       bool
+	retrySame     bool
+	failedCallout string
 }
 
-func (a *attachment) notifyLoss(watch watchedReader) {
+func notifyLoss(queue chan<- watchedReader, watch watchedReader) {
 	select {
-	case a.readerLost <- watch:
+	case queue <- watch:
 	default: // the normal scan is always available
 	}
 }
@@ -175,6 +176,39 @@ func (w reconnectWatch) changed(found []stationuart.Port, platform string) bool 
 	return changed
 }
 
+func changedCallout(before, after string) bool {
+	return before != "" && after != "" && before != after
+}
+
+// After an old Mac reader disappears during reopen, an unchanged devfs
+// node may already belong to a replacement. Only check those specific
+// failed registrations, together, until the original deadline.
+func (w reconnectWatch) replacedCallout(ctx context.Context, s *Station, found []stationuart.Port) bool {
+	var same []stationuart.Port
+	var until time.Time
+	for _, p := range found {
+		if watch := w[p.Key]; watch.failedCallout != "" && p == watch.port {
+			same = append(same, p)
+			if until.Before(watch.until) {
+				until = watch.until
+			}
+		}
+	}
+	if len(same) == 0 || s.callouts == nil {
+		return false
+	}
+	ctx, cancel := context.WithDeadline(ctx, until)
+	defer cancel()
+	current := s.callouts(ctx, same)
+	for _, p := range same {
+		if changedCallout(w[p.Key].failedCallout, current[p.Device].instance) {
+			delete(w, p.Key)
+			return true
+		}
+	}
+	return false
+}
+
 func (w reconnectWatch) wait(ctx context.Context, s *Station, tick <-chan time.Time) {
 	var retry <-chan time.Time
 	for {
@@ -206,7 +240,7 @@ func (w reconnectWatch) wait(ctx context.Context, s *Station, tick <-chan time.T
 				continue
 			}
 			found, err := stationuart.Discover(s.config.Directory, keys)
-			if err == nil && w.changed(found, runtime.GOOS) {
+			if err == nil && (w.changed(found, runtime.GOOS) || w.replacedCallout(ctx, s, found)) {
 				return
 			}
 		}
@@ -218,6 +252,7 @@ func (w reconnectWatch) wait(ctx context.Context, s *Station, tick <-chan time.T
 // but cannot turn a pending reader into a confirmed one.
 type detachedPort struct {
 	identity       [3]uint64
+	usbInterface   string
 	until          time.Time
 	lost           time.Time
 	confirmed      *board
@@ -266,7 +301,7 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port, missi
 	lost := a.readFailedAt
 	if !missingSince.IsZero() && (lost.IsZero() || missingSince.Before(lost)) {
 		lost = missingSince
-		a.notifyLoss(watchedReader{port: a.port, until: lost.Add(briefInterruption), missing: true})
+		notifyLoss(a.readerLost, watchedReader{port: a.port, until: lost.Add(briefInterruption), missing: true})
 	}
 	// Darwin may recycle a device node. Linux may still show the dying
 	// tty in this scan. Keep a brief recovery candidate in both cases.
@@ -276,7 +311,7 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port, missi
 		if s.detached == nil {
 			s.detached = make(map[string]detachedPort)
 		}
-		d := detachedPort{identity: a.port.Identity, until: time.Now().Add(2 * time.Minute), lost: lost}
+		d := detachedPort{identity: a.port.Identity, usbInterface: a.usbInterface, until: time.Now().Add(2 * time.Minute), lost: lost}
 		if !d.lost.IsZero() {
 			events := view{a: a}.captureEvents()
 			if n := len(events); n > 0 && events[n-1].Event == "serial-reader-disconnected" {
@@ -395,7 +430,7 @@ func (s *Station) currentCallout(ctx context.Context, a *attachment) bool {
 	if a.callout == "" {
 		return false
 	}
-	want := observedCallout{instance: a.callout}
+	want := observedCallout{instance: a.callout, usbInterface: a.usbInterface}
 	if a.controller != nil {
 		want.controller = true
 		want.controllerID = a.controller.identity

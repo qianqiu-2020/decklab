@@ -1,5 +1,6 @@
 export type SettingPart = readonly [name: string, fields: readonly string[], collapsed?: boolean, documents?: readonly string[]];
 export type SettingGroup = readonly [id: string, title: string, sections: readonly SettingPart[]];
+export const servicePaths = ['BASE', 'STATIC', 'SOCKET', 'HANDOFF', 'BY_PATH'] as const;
 export const groups: SettingGroup[] = [
   ['access', '访问与共享', [
     ['网页登录', ['PORT', 'BIND', 'PUBLIC_ORIGIN', 'AUTH_TOKEN', 'UI_LANGUAGE', 'SHARE_SECONDS']],
@@ -23,7 +24,7 @@ export const groups: SettingGroup[] = [
     ['传输与会话限额', ['TRANSFER_MAX_FILES', 'TRANSFER_MAX_FILE_BYTES', 'TRANSFER_MAX_TOTAL_BYTES', 'TRANSFER_MIN_FREE_BYTES', 'TRANSFER_IDLE_SECONDS', 'TRANSFER_RETENTION_SECONDS', 'SCROLLBACK', 'SSH_LIMIT', 'SSH_IDLE'], true]
   ]],
   ['advanced', '高级', [
-    ['服务路径', ['BASE', 'STATIC', 'SOCKET', 'HANDOFF', 'BY_PATH'], true],
+    ['服务路径', servicePaths, true],
     ['板卡配置与图形接入', ['PROFILES', 'DESKTOP'], true, ['profiles', 'desktop']]
   ]]
 ];

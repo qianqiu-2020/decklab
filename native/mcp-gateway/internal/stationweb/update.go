@@ -114,6 +114,28 @@ func (s *Server) coordinatedUpdate() bool {
 	return s.cfg.Updates.Platform != "windows" || s.cfg.Settings != nil && !s.cfg.Settings.Combined
 }
 
+func (s *Server) describeManualUpdate(m object, local bool) {
+	if m["local_install"] == true {
+		return
+	}
+	// A foreground station retains its data lock until the launcher exits.
+	// A remote browser on a managed station also lacks one-click updates.
+	cfg := s.cfg.Settings
+	if m["platform"] == "darwin" && (m["available"] == true || m["channel"] == "offline") &&
+		cfg != nil && cfg.MacPaths != nil && !cfg.MacPaths.Managed {
+		m["install_blocker"] = "mac-foreground"
+		return
+	}
+	if m["available"] == true {
+		switch {
+		case !local:
+			m["install_blocker"] = "local-browser-required"
+		case !s.cfg.Updates.Available() || !s.coordinatedUpdate():
+			m["install_blocker"] = "installer-unavailable"
+		}
+	}
+}
+
 func updateSubmissionError(w http.ResponseWriter, e error) {
 	status := http.StatusConflict
 	if errors.Is(e, stationupdate.ErrUnconfirmed) {
@@ -164,13 +186,8 @@ func (s *Server) updateRequest(w http.ResponseWriter, r *http.Request, p princip
 			if e == nil && q.Get("history") == "summary" && m["available"] == true {
 				m["history_pending"] = !stationrelease.Adjacent(str(m, "current"), str(m, "latest")) || str(m, "notes") == ""
 			}
-			if e == nil && m["available"] == true && m["local_install"] != true {
-				switch {
-				case !local:
-					m["install_blocker"] = "local-browser-required"
-				case !svc.Available() || !s.coordinatedUpdate():
-					m["install_blocker"] = "installer-unavailable"
-				}
+			if e == nil {
+				s.describeManualUpdate(m, local)
 			}
 		}
 		if e != nil {

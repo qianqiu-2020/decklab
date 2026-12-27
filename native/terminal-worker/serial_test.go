@@ -232,17 +232,55 @@ func TestSerialGrubScrollback(t *testing.T) {
 	}
 }
 
+func TestSerialGrubTitleScroll(t *testing.T) {
+	const menu = "OpenSBI\r\n\x1b[2J\x1b[1;10HGNU GRUB  version 2.12\x1b[5;2H|*Desktop\x1b[48;2HBoot in 0s"
+	const boot = "\x1b[48;2HBooting Desktop\r\n"
+	const clear = "\x1b[2J\x1b[H\x1b[2J"
+	const loading = "Loading Linux ...\r\n"
+	const kernel = "[    0.000000] Booting Linux on hartid 0\r\n"
+	for _, mode := range []string{"packet", "bytes", "handoff", "no clear", "colored no clear"} {
+		t.Run(mode, func(t *testing.T) {
+			s := bootSession(t)
+			switch mode {
+			case "packet":
+				serialFeed(t, s, menu+boot+clear+loading+kernel)
+			case "bytes":
+				for _, c := range []byte(menu + boot + clear + loading + kernel) {
+					serialFeed(t, s, string(c))
+				}
+			case "handoff":
+				serialFeed(t, s, menu+boot)
+				s = reconnectBoot(t, s, false)
+				serialFeed(t, s, clear+loading+kernel)
+			case "no clear":
+				serialFeed(t, s, menu+boot+loading+kernel)
+			case "colored no clear":
+				serialFeed(t, s, menu+"\x1b[48;2H\x1b[44m\x1b[KBooting Desktop\x1b[0m\r\n"+loading+kernel)
+			}
+			s = reconnectBoot(t, s, false)
+			view := string(observerSnapshot(s.term))
+			for _, label := range []string{"OpenSBI", "GNU GRUB", "*Desktop", "Booting Desktop", "Loading Linux", "Booting Linux"} {
+				if strings.Count(view, label) != 1 {
+					t.Fatalf("expected %q once after scroll, got %q", label, view)
+				}
+			}
+		})
+	}
+}
+
 func TestSerialGrubMenuScope(t *testing.T) {
 	const clear = "\x1b[2J\x1b[H"
 	const title = "\x1b[2;10HGNU GRUB  version 2.12\x1b[5;1H"
 	const menu = clear + title + "|*First"
 	const linux = "\r\nLinux version 6.18\r\n"
 	for name, stream := range map[string]string{
-		"firmware":     clear + "Setup\x1b[5;1H|*Other" + clear + linux,
-		"editor":       clear + title + "edit commands" + clear + linux,
-		"masked input": clear + title + "******" + clear + linux,
-		"new boot":     menu + clear + "\x00sys: 0x1" + linux,
-		"application":  linux + "\x1b[?1049h" + menu + clear + "\x1b[?1049l" + linux,
+		"editor scroll": clear + "\x1b[1;1HGNU GRUB\x1b[5;1Hedit commands\x1b[48;1H\r\n" + clear + linux,
+		"shell scroll":  linux + "\x1b[?1049h\x1b[1;1HGNU GRUB\x1b[5;1H|*Other\x1b[24;1H\r\n\x1b[?1049l" + linux,
+		"firmware":      clear + "Setup\x1b[5;1H|*Other" + clear + linux,
+		"editor":        clear + title + "edit commands" + clear + linux,
+		"masked input":  clear + title + "******" + clear + linux,
+		"new boot":      menu + clear + "\x00sys: 0x1" + linux,
+		"application":   linux + "\x1b[?1049h" + menu + clear + "\x1b[?1049l" + linux,
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := bootSession(t)

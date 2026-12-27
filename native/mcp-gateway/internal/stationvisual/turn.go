@@ -85,6 +85,9 @@ func (s *Service) AdHoc(ctx context.Context, p, board Object, bind Bind, load Lo
 	if e != nil {
 		return nil, 400, e
 	}
+	if e := s.checkDesktop(); e != nil {
+		return nil, 409, e
+	}
 	b, e := bind(ctx)
 	if e != nil {
 		return nil, 403, e

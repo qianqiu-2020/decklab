@@ -23,13 +23,13 @@ import (
 	"syscall"
 	"time"
 
+	"decklab/mcp-gateway/internal/hostnetwork"
 	"decklab/mcp-gateway/internal/hostsetup"
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/stationcore"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationweb"
-	"decklab/mcp-gateway/internal/stationwindows"
 	"decklab/mcp-gateway/internal/strictjson"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -220,9 +220,11 @@ func serveStationWebFrom(parent context.Context, args []string, restart func(), 
 		return errors.New("invalid station-web address")
 	}
 	httpsBind := *bind
-	if runtime.GOOS == "windows" {
-		*bind = stationwindows.StartupBind(*bind, cfg.Password != "")
+	platform := runtime.GOOS
+	if cfg.Settings.MacPaths != nil {
+		platform = "darwin"
 	}
+	*bind = hostnetwork.StartupBind(platform, *bind, cfg.Password != "")
 	if cfg.Settings.Saved("BASE") {
 		*base = env["BASE"]
 	}
@@ -243,8 +245,7 @@ func serveStationWebFrom(parent context.Context, args []string, restart func(), 
 			return e
 		}
 	}
-	// A fresh installation listens on the configured address. Setup itself
-	// requires a direct loopback request and all other access stays locked.
+	// Setup requires a direct loopback request. All other access stays locked.
 	if *cert == "" && !net.ParseIP(*bind).IsLoopback() && cfg.Password == "" && (!cfg.RequireLogin || cfg.SavePassword == nil) {
 		return errors.New("unprotected Web listener requires loopback")
 	}
@@ -288,7 +289,7 @@ func serveStationWebFrom(parent context.Context, args []string, restart func(), 
 	defer h.CloseAgent()
 	if *cert == "" {
 		start := h.StartHTTPS
-		if runtime.GOOS == "windows" && cfg.Password == "" {
+		if cfg.Password == "" && (platform == "windows" || *bind != httpsBind) {
 			start = h.StartHTTPSAfterSetup
 		}
 		stopHTTPS := start(ctx, *base, httpsBind, env)

@@ -53,7 +53,7 @@ func TestPlanUSBReceipts(t *testing.T) {
 		{"request-missing", "team-login", "interrupted"}, {"missing", "team-setup", "interrupted"}, {"network", "team-login", "interrupted"},
 		{"boot", "team-login", "interrupted"}, {"wrong-frame", "team-setup", "interrupted"}, {"cleanup", "team-login", "interrupted"},
 		{"denied", "team-setup", "blocked"}, {"old-worker", "team-setup", "blocked"}, {"old-collector", "team-setup", "blocked"},
-		{"no-login", "team-login", "blocked"},
+		{"no-login", "team-login", "blocked"}, {"missing-desktop", "team-setup", "blocked"},
 	} {
 		t.Run(test.mode, func(t *testing.T) {
 			step := usbPlanStep(test.stage)
@@ -85,6 +85,9 @@ func TestPlanUSBReceipts(t *testing.T) {
 					}
 					if test.mode == "old-collector" {
 						delete(item, "desktop_usb_available")
+					}
+					if test.mode == "missing-desktop" {
+						item["desktop_available"] = false
 					}
 					send(Object{"case": item, "mapped": true, "configured": true})
 				case visualRunPath:

@@ -23,6 +23,7 @@ func TestMacInstallPathsReadOnly(t *testing.T) {
 	t.Setenv("DECKLAB_SOCKET", "foreground-only")
 	t.Setenv("DECKLAB_BIND", "127.0.0.2")
 	t.Setenv("DECKLAB_PORT", "19222")
+	t.Setenv("DECKLAB_AUTH_TOKEN", "shell-only")
 	settings := stationconfig.Path(base)
 	receipt := settings + ".activation-web.json"
 	applying := `{"phase":"restarting-web","steps":[{"phase":"restarting-web","at_ms":1}],"mode":"web","state":"applying","revision":"` + strings.Repeat("a", 64) + `"}`
@@ -37,6 +38,13 @@ func TestMacInstallPathsReadOnly(t *testing.T) {
 		{`{"version":1}`, "127.0.0.1:8898"},
 		{`{"version":1,"environment":{"BIND":"::1","PORT":"10989"}}`, "[::1]:10989"},
 		{`{"version":1,"environment":{"BIND":"localhost"}}`, "127.0.0.1:8898"},
+		{`{"version":1,"environment":{"BIND":"192.0.2.1","PORT":"18898"}}`, "127.0.0.1:18898"},
+		{`{"version":1,"environment":{"BIND":"2001:db8::1"}}`, "127.0.0.1:8898"},
+		{`{"version":1,"environment":{"BIND":"127.0.0.2"}}`, "127.0.0.1:8898"},
+		{`{"version":1,"environment":{"BIND":"0.0.0.0"}}`, "0.0.0.0:8898"},
+		{`{"version":1,"environment":{"BIND":"::"}}`, "[::]:8898"},
+		{`{"version":1,"environment":{"BIND":"192.0.2.1","PORT":"18898","AUTH_TOKEN":"fixture-only"}}`, "192.0.2.1:18898"},
+		{`{"version":1,"environment":{"BIND":"2001:db8::1","AUTH_TOKEN":"fixture-only"}}`, "[2001:db8::1]:8898"},
 		{`{"version":1,"environment":{"BIND":"example.test"}}`, ""},
 		{`{"version":1,"environment":{"PORT":"0"}}`, ""},
 		{`{"version":1,"environment":{"BASE":"other"}}`, ""},

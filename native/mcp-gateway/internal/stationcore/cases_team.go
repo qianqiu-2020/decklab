@@ -76,7 +76,9 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 		return out, err
 	}
 	if !r.teamDeviceScope() {
-		return p.Browse(r.ctx, q)
+		out, err := p.Browse(r.ctx, q)
+		s.checkTeamComponent(child(out, "case"))
+		return out, err
 	}
 	v, e := r.target(s)
 	if e != nil || !v.live() || q.Get("connection_id") != v.connection() {
@@ -180,6 +182,7 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 			item["desktop_usb_available"] = r.managesCases() && item["desktop_access"] == "allowed" && s.desktopUSBAvailable(v, config)
 			item["runnable"] = item["runnable"] == true && item["desktop_access"] == "allowed" && m != nil &&
 				(config != nil || s.desktopUSBAvailable(v, nil))
+			s.checkTeamComponent(item)
 		}
 		if !s.current(v) {
 			return nil, problem(409, "当前板卡连接已变化")
@@ -341,6 +344,14 @@ func (c *teamCase) check(ctx context.Context, j *job, result object) error {
 	return nil
 }
 
+// Availability of the local worker is independent of the board's access
+// policy. The owner can also view details before selecting a board.
+func (s *Station) checkTeamComponent(item object) {
+	if item["execution_mode"] == "ai_visual" && s.missingMacDesktop() {
+		item["desktop_available"], item["desktop_usb_available"], item["runnable"] = false, false, false
+	}
+}
+
 // The remote desktop always runs as the Edge agent, even when the station
 // owner submits the plan. Recheck the live setting before creating and issuing.
 func (s *Station) checkTeamDesktop(serial string) error {
@@ -350,6 +361,9 @@ func (s *Station) checkTeamDesktop(serial string) error {
 	}
 	if desktopAccess(config) != "allowed" {
 		return problem(403, "本板已关闭 AI 桌面访问，请在「桌面 → 连接设置」中开启")
+	}
+	if s.missingMacDesktop() {
+		return problem(409, "此工位尚未安装桌面组件")
 	}
 	if config == nil {
 		v, err := s.selectView("", serial, "")

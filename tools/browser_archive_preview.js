@@ -84,6 +84,7 @@ module.exports = async function archivePreview({evaluate, rpc, until, boardKey, 
       originalPage.lines[8].text = stamp + 'GNU GRUB  version 2.12';
       originalPage.lines[9].text = stamp + '*Linux'.padEnd(77) + 'UEFI Firmware Settings';
       originalPage.lines[10].text = stamp + [2,1,0].map(n => timer + n + 's.').join('     ') + '   Booting Linux';
+      originalPage.lines[11].text = stamp + '*Debian GNU/LinuxAdvanced options for Debian GNU/LinuxUEFI Firmware Settings';
       return Promise.resolve(Response.json({...originalPage,next:{file:historicalFile,off:8000}}));
     };
   }, currentFile, historicalFile);
@@ -160,7 +161,8 @@ module.exports = async function archivePreview({evaluate, rpc, until, boardKey, 
       + " && !document.querySelector('#archive-pages tag')"), true);
     const menu = () => evaluate("Array.from(document.querySelectorAll('#archive-pages .archive-grub'), n => n.textContent)");
     assert.deepEqual(await menu(), ['*Linux\n UEFI Firmware Settings',
-      'The highlighted entry will be executed automatically in 2s → 0s.\nBooting Linux']);
+      'The highlighted entry will be executed automatically in 2s → 0s.\nBooting Linux',
+      '*Debian GNU/Linux\n Advanced options for Debian GNU/Linux\n UEFI Firmware Settings']);
     const hidden = await search('in 1s.');
     assert.deepEqual(hidden.hits, ['in 1s.']);
     assert.equal(hidden.requestCount, requestCount);
@@ -172,7 +174,7 @@ module.exports = async function archivePreview({evaluate, rpc, until, boardKey, 
     assert.deepEqual(await menu(), []);
     assert.ok(Math.abs(await anchorTop() - top) < 2);
     await click('#archive-grub-source');
-    assert.equal((await menu()).length, 2);
+    assert.equal((await menu()).length, 3);
     assert.ok(Math.abs(await anchorTop() - top) < 2);
     assert.equal(await evaluate("archivePreviewFixture.requests.length"), requestCount);
     await click('#archive-later');

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"decklab/mcp-gateway/internal/hostnetwork"
 	"decklab/mcp-gateway/internal/stationconfig"
 )
 
@@ -64,6 +65,7 @@ func MacInstallAddress(base string) (string, error) {
 	if net.ParseIP(host) == nil || err != nil || port < 1 || port > 65535 {
 		return "", invalid("工位 HTTP 地址或端口无效")
 	}
+	host = hostnetwork.StartupBind("darwin", host, env["AUTH_TOKEN"] != "")
 	return net.JoinHostPort(host, strconv.Itoa(port)), nil
 }
 

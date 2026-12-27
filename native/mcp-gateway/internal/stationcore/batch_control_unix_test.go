@@ -27,7 +27,7 @@ func TestBatchSlotLifecycle(t *testing.T) {
 				time.Sleep(50 * time.Millisecond)
 				f.call(t, "task-cancel", object{"id": id}, 200)
 			}
-			task := f.waitJob(t, id)
+			task := f.waitLocalJob(t, id)
 			result := child(task, "result")
 			entries, _ := result["slots"].([]any)
 			if len(entries) != 1 {

@@ -20,6 +20,7 @@ import (
 )
 
 const MaxMessage = 12 << 20
+const workerTimeout = 25 * time.Second
 
 var ErrWorker = errors.New("desktop worker did not confirm the operation")
 var ErrMissing = errors.New("desktop component unavailable")
@@ -135,13 +136,22 @@ func open(ctx context.Context, path string, config Object, stream *wayVNCStream)
 			params[k] = config[k]
 		}
 	}
-	result, e := w.Call(ctx, Object{"config": params})
+	// The worker also has a first-frame deadline. If our timer wins it
+	// cannot send a diagnosis before we close the pipe. Capture the cause
+	// before cleanup, without masking a native response or a cancellation.
+	connect, cancel := context.WithTimeout(ctx, workerTimeout)
+	result, e := w.exchange(connect, Object{"config": params})
+	timedOut := connect.Err() == context.DeadlineExceeded
+	cancel()
 	w.capabilities, _ = result["capabilities"].(Object)
 	if e != nil || w.capabilities == nil {
 		w.Close()
 		detail, _ := result["error_details"].(Object)
 		if detail == nil {
 			detail = Object{"stage": "connect", "code": "desktop-connection-failed", "provider": config["provider"]}
+			if timedOut && result == nil {
+				detail["code"] = "desktop-connection-timeout"
+			}
 		}
 		if u, e := connectionURL(config); e == nil && u.Hostname() != "" {
 			port := u.Port()
@@ -227,8 +237,13 @@ func (w *Worker) Close() {
 func (w *Worker) Call(parent context.Context, command Object) (Object, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	ctx, cancel := context.WithTimeout(parent, 25*time.Second)
+	ctx, cancel := context.WithTimeout(parent, workerTimeout)
 	defer cancel()
+	return w.exchange(ctx, command)
+}
+
+// Only open (before publication) and Call (holding mu) send requests.
+func (w *Worker) exchange(ctx context.Context, command Object) (Object, error) {
 	select {
 	case <-ctx.Done():
 		return nil, ErrWorker

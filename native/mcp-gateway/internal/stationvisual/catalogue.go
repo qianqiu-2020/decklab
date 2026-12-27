@@ -285,6 +285,9 @@ func (s *Service) PlanCatalogue(withRelease bool) (Object, error) {
 	delete(c, "_release_index")
 	// Availability is a property of this installation, outside the versioned
 	// definition. Only inspect names validated by loadCatalogue.
+	if s.DesktopAvailable != nil {
+		c["desktop_available"] = s.DesktopAvailable()
+	}
 	for _, item := range rows(c["cases"]) {
 		if name := str(item, "fixture"); name != "" && item["custom"] != true {
 			st, err := os.Stat(filepath.Join(s.mediaRoot(), name))

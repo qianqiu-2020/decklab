@@ -21,7 +21,7 @@ const blockedTask = '0123456789abcdef01234567', taskReads = [];
 const notes = '## Release preview\n\n- **Verified changes**\n- `literal`\n\n[reference](https://docs.example.test/release)\n\n![sample](/inert-update-image)\n\n<i data-note>raw text</i>';
 let channel = 'nexus', checkStatus = 200, downloadURL = fullPackageURL;
 let holdInstall = false, deferredInstall, dropReply = false, blockPackage = false;
-let canPrepare = false;
+let canPrepare = false, foreground = false;
 let accessOverride = {}, accessStatus = 200;
 const mime = new Map([['.html', 'text/html'], ['.js', 'text/javascript'], ['.mjs', 'text/javascript'],
   ['.css', 'text/css'], ['.svg', 'image/svg+xml'], ['.png', 'image/png'], ['.woff2', 'font/woff2']]);
@@ -64,13 +64,13 @@ const server = http.createServer(async (request, response) => {
         return json(response, {current:previous, latest:historyTarget, available:true, platform, channel:'nexus',
           history_pending:searchParams.get('history') === 'summary',
           local_install:local, local_prepare:local, package:{url:fullPackageURL.replace(latest, historyTarget)},
-          install_blocker:local ? undefined : 'local-browser-required', notes:changes[0].notes,
+          install_blocker:local ? undefined : foreground ? 'mac-foreground' : 'local-browser-required', notes:changes[0].notes,
           history, history_complete:history ? true : undefined});
       }
       if (channel === 'offline' || channel === 'missing') {
         const offline = channel === 'offline';
         return json(response, {current:baseline, latest:offline ? baseline : latest, available:false, platform,
-          channel:offline ? 'offline' : 'github', local_install:false});
+          channel:offline ? 'offline' : 'github', local_install:false, install_blocker:foreground ? 'mac-foreground' : undefined});
       }
       const code = checkStatus;
       const result = code === 200 ? {current:baseline, latest, available:true, platform, channel,
@@ -293,6 +293,8 @@ const server = http.createServer(async (request, response) => {
   assert.match(await evaluate(notesBody+'.textContent'), /<i data-note>raw text<\/i>/);
   await screenshot('choices.png');
 
+  const dialog = element('update-dialog'), dialogText = dialog + '.innerText';
+  assert.doesNotMatch(await evaluate(dialogText), /Control-C/);
   if (platform === 'darwin') {
     channel = 'offline';
     await press('update-check');
@@ -301,10 +303,23 @@ const server = http.createServer(async (request, response) => {
     assert.equal(await evaluate(element('update-download') + '.checkVisibility()'), false);
     assert.equal(await evaluate(prepareButton + '.checkVisibility()'), false);
     assert.equal(await evaluate(element('update-command-row') + '.checkVisibility()'), false);
+    assert.doesNotMatch(await evaluate(dialogText), /Control-C/);
     await screenshot('offline.png');
+    foreground = true;
+    await press('update-check');
+    await until(`/启动终端.*Control-C.*Install-DeckLab[.]command.*自定义/.test(${dialogText})`, 'stop the Mac preview before installing an offline package');
+    assert.equal(await evaluate(fullButton + '.checkVisibility()'), false);
+    assert.equal(await evaluate(element('update-download') + '.checkVisibility()'), false);
+    await rpc('Emulation.setDeviceMetricsOverride', {width:390, height:760, deviceScaleFactor:1, mobile:true});
+    await paint();
+    assert.ok(await evaluate(dialog + '.scrollWidth <= ' + dialog + '.clientWidth'));
+    await screenshot('foreground-offline.png');
+    await rpc('Emulation.setDeviceMetricsOverride', {width:1280, height:840, deviceScaleFactor:1, mobile:false});
     channel = 'missing';
     await press('update-check');
     await until(`/当前平台暂无可校验/.test(${status}) && !${fullButton}.checkVisibility()`, 'no Apple silicon package in latest release');
+    assert.doesNotMatch(await evaluate(dialogText), /Control-C/);
+    foreground = false;
   }
   channel = 'github';
   downloadURL = 'data:text/plain,inert-download';
@@ -515,7 +530,6 @@ const server = http.createServer(async (request, response) => {
   assert.deepEqual(await evaluate(visibleVersions), changes.map(row => 'v' + row.version));
   await rpc('Emulation.setDeviceMetricsOverride', {width:390, height:760, deviceScaleFactor:1, mobile:true});
   await paint();
-  const dialog = element('update-dialog');
   assert.equal(await evaluate(dialog + '.scrollWidth <= ' + dialog + '.clientWidth'), true);
   assert.equal(await evaluate(fullButton + '.getBoundingClientRect().bottom < innerHeight'), true);
   await screenshot('history-mobile.png');
@@ -528,7 +542,19 @@ const server = http.createServer(async (request, response) => {
     assert.equal(await evaluate(element('update-command-row') + '.checkVisibility()'), false);
     assert.equal(await evaluate(element('update-command') + '.textContent'), '');
   }
+  assert.doesNotMatch(await evaluate(dialogText), /Control-C/);
   await screenshot('remote.png');
+  if (platform === 'darwin') {
+    foreground = true;
+    await evaluate('DeckLabI18n.setLocale("en")');
+    await press('update-check');
+    await until(`/terminal.*Control-C.*Install-DeckLab[.]command.*custom/.test(${dialogText})`, 'English Mac preview guidance');
+    assert.equal(await evaluate(element('update-download') + '.checkVisibility()'), true);
+    assert.equal(await evaluate(fullButton + '.checkVisibility()'), false);
+    await screenshot('foreground-manual-en.png');
+    await evaluate('DeckLabI18n.setLocale("zh-CN")');
+    foreground = false;
+  }
   await press('update-close');
   historyMode = 'installed';
   accessOverride = {version:historyTarget, package_version:historyTarget, admin_signed_in:true};
@@ -549,7 +575,7 @@ const server = http.createServer(async (request, response) => {
   assert.equal(preparations.length, 1);
   assert.deepEqual(errors, []);
   fs.writeFileSync(path.join(evidence, 'acceptance.json'), JSON.stringify({platform, checks, preparations, installs, access, lostReplyRecovered:true, markdown:{preloadedByShell:eager,beforeOffer,afterOffer:1},
-    browser:(await rpc('Browser.getVersion')).product, screenshots:[...(platform === 'darwin' ? ['offline.png'] : []), 'choices.png','access-denied.png','refresh.png','prepared.png','external-install.png','available.png','history.png','history-mobile.png','remote.png','installed.png']}, null, 2) + '\n');
+    browser:(await rpc('Browser.getVersion')).product, screenshots:[...(platform === 'darwin' ? ['offline.png','foreground-offline.png','foreground-manual-en.png'] : []), 'choices.png','access-denied.png','refresh.png','prepared.png','external-install.png','available.png','history.png','history-mobile.png','remote.png','installed.png']}, null, 2) + '\n');
   console.log(`ok - Chromium validates ${platform} package updates, stale offers and interrupted installer responses`);
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
   if (socket) socket.close();

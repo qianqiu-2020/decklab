@@ -16,6 +16,31 @@ var (
 	numericSuffix = regexp.MustCompile(`^(?:[0-9]+|0x[0-9a-f]*)$`)
 )
 
+// StartupBind chooses a reachable primary listener for local password setup.
+// Keep the configured address for HTTPS after setup and for later launches.
+func StartupBind(platform, bind string, hasPassword bool) string {
+	if hasPassword {
+		return bind
+	}
+	ip, err := netip.ParseAddr(bind)
+	if err != nil || ip.Zone() != "" {
+		return bind // Leave invalid input for the listener to reject.
+	}
+	switch platform {
+	case "windows":
+		if !ip.IsLoopback() {
+			return "127.0.0.1"
+		}
+	case "darwin":
+		// A wildcard already serves the local setup address. A specific
+		// LAN address or a 127/8 alias cannot accept the required Host.
+		if !ip.Unmap().IsUnspecified() && ip != netip.IPv6Loopback() {
+			return "127.0.0.1"
+		}
+	}
+	return bind
+}
+
 func URLHost(host string) string {
 	if strings.Contains(host, ":") {
 		return "[" + host + "]"

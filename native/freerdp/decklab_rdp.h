@@ -53,7 +53,9 @@ DL_RDP_API dl_rdp* dl_rdp_new(const dl_rdp_options* options, dl_rdp_frame_cb fra
     dl_rdp_closed_cb closed, void* user);
 /* Returns 1 on success and 0 on failure/timeout. A failed command is never retried. */
 DL_RDP_API int dl_rdp_start(dl_rdp* session, uint32_t timeout_ms);
-/* Static FreeRDP reason and certificate decision; never credentials or stderr.
+/* The bridge wait expired before FreeRDP returned a result. */
+#define DL_RDP_START_TIMEOUT "DECKLAB_RDP_START_TIMEOUT"
+/* Static FreeRDP reason, bridge timeout or certificate decision; never credentials or stderr.
  * Returns the native error code and writes a bounded, NUL-terminated reason. */
 DL_RDP_API uint32_t dl_rdp_error(dl_rdp* session, char* reason, uint32_t capacity);
 /* buttons: left=1, middle=2, right=4; positive wheel steps scroll down. */

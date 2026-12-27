@@ -12,6 +12,7 @@ import ssl
 import stat
 import subprocess
 import sys
+import time
 
 
 queried = []
@@ -124,6 +125,25 @@ def start_handover(session):
     return None
 
 
+def stop_handovers(processes):
+    # Only stop children of this monitor. Give all helpers a shared
+    # part of the worker's 750 ms USB shutdown window to leave their scopes.
+    pending = []
+    deadline = time.monotonic() + 0.4
+    for process in processes:
+        if process.poll() is None:
+            process.terminate()
+            pending.append(process)
+    for process in pending:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            process.wait(timeout=remaining)
+        except subprocess.TimeoutExpired:
+            break
+
+
 def monitor_handover(baseline):
     # GSD 48 can withhold the handover daemon while NetworkManager is offline.
     # Assist only a new, unambiguous remote display while this USB link is open.
@@ -131,13 +151,20 @@ def monitor_handover(baseline):
     selected = None
     processes = {}
 
+    # A signal can arrive between Popen and recording its return value.
+    # Finish registering that child before entering cleanup.
+    stopping = False
+
     def stop(*_):
-        raise SystemExit()
+        nonlocal stopping
+        stopping = True
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGHUP, stop)
     try:
-        while not select.select([0], [], [], 1)[0]:
+        while not stopping:
+            if select.select([0], [], [], 1)[0] or stopping:
+                break
             try:
                 candidates = [row for row in remote_sessions() if row not in original]
                 if selected:
@@ -153,16 +180,14 @@ def monitor_handover(baseline):
                     continue
                 selected = candidates[0]
                 session = selected[2]
-                if session not in processes and network_offline() and handover_pending(session):
+                if session not in processes and network_offline() and handover_pending(session) and not stopping:
                     process = start_handover(session)
                     if process is not None:
                         processes[session] = process
             except (OSError, ValueError, KeyError, subprocess.SubprocessError):
                 continue
     finally:
-        for process in processes.values():
-            if process.poll() is None:
-                process.terminate()
+        stop_handovers(processes.values())
 
 
 def run(*args):

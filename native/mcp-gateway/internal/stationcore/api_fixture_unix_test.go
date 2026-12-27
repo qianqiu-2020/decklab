@@ -162,6 +162,39 @@ func (f *apiFixture) waitJob(t *testing.T, id string) object {
 	t.Fatal("job did not stop")
 	return nil
 }
+
+// These routes register the local worker before acknowledging admission.
+// Wait for that exact worker to leave the pool, then verify its durable receipt
+// over HTTP. Repeated receipt reads would compete with the registry writer.
+func (f *apiFixture) waitLocalJob(t *testing.T, id string) object {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		f.s.jobs.mu.Lock()
+		active := f.s.jobs.active[id]
+		f.s.jobs.mu.Unlock()
+		if active == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("local %s worker %s still active: %v", active.kind, id, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+	row := f.call(t, "task?id="+id, nil, 200)["task"].(object)
+	switch row["state"] {
+	case "completed", "failed", "cancelled", "interrupted":
+		return row
+	default:
+		t.Fatalf("local worker %s exited without a terminal receipt: state=%v progress=%v", id, row["state"], child(row, "progress")["phase"])
+		return nil
+	}
+}
+
 func (f *apiFixture) serialArgs(t *testing.T) object {
 	args := object{"scope": "board", "serial": "BOARD-1", "connection_id": f.a.id, "client_id": "first"}
 	proof := f.call(t, "input-claim", args, 200)["execution_lease"]
@@ -228,7 +261,7 @@ func (f *apiFixture) openArgs(kind string) object {
 func (f *apiFixture) openShell(t *testing.T, args object) string {
 	t.Helper()
 	id := text(f.call(t, "task-start", args, 202)["task"].(object), "id")
-	task := f.waitJob(t, id)
+	task := f.waitLocalJob(t, id)
 	result, _ := task["result"].(object)
 	if task["state"] != "completed" || text(result, "sid") == "" {
 		t.Fatal("open", task["state"], task["error"], task["progress"], result["code"])

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"decklab/mcp-gateway/internal/hostnetwork"
 	"decklab/mcp-gateway/internal/stationrelease"
 	"decklab/mcp-gateway/internal/strictjson"
 )
@@ -89,14 +90,8 @@ type Options struct {
 	NoBrowser bool
 }
 
-// An upgrade can retain a LAN bind without an administrator password.
-// Keep HTTP on loopback during this launch. The Web service can start the
-// configured HTTPS listener once the administrator password has been saved.
 func StartupBind(bind string, hasPassword bool) string {
-	if ip := net.ParseIP(bind); ip != nil && !hasPassword && !ip.IsLoopback() {
-		return "127.0.0.1"
-	}
-	return bind
+	return hostnetwork.StartupBind("windows", bind, hasPassword)
 }
 
 func Parse(role string, args []string, active map[string]string, saved func(string) bool) (Options, error) {

@@ -29,9 +29,29 @@
  	return cell
  }
  
+--- a/bufferservice.go
++++ b/bufferservice.go
+@@ -30,6 +30,7 @@
+ 	OnScrollEmitter EventEmitter[int]
+ 
+ 	cachedBlankLine *BufferLine
++	beforeScroll    func()
+ 
+ 	windowsPtyOptionDisposable Disposable
+ }
+@@ -106,6 +107,9 @@
+ 
+ 	if buffer.ScrollTop == 0 {
+ 		willBufferBeTrimmed := buffer.Lines.IsFull()
++		if willBufferBeTrimmed && bs.beforeScroll != nil {
++			bs.beforeScroll()
++		}
+ 
+ 		if bottomRow == buffer.Lines.Length()-1 {
+ 			if willBufferBeTrimmed {
 --- /dev/null
 +++ b/decklab_prototype.go
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,21 @@
 +package xterm
 +
 +// DeckLabActivateFirmwareScreen changes the buffer directly from a CSI
@@ -46,6 +66,12 @@
 +// DeckLabCharsets exposes the current designation and shift for VT replay.
 +func (t *Terminal) DeckLabCharsets() ([]Charset, int) {
 +	return t.charsetService.Charsets(), t.charsetService.GLevel
++}
++
++// DeckLabBeforeScroll observes a screen before its top line is recycled.
++// OnScroll fires after the previous contents have been overwritten.
++func (t *Terminal) DeckLabBeforeScroll(fn func()) {
++	t.bufferService.beforeScroll = fn
 +}
 --- a/serialize_addon.go
 +++ b/serialize_addon.go

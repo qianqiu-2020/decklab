@@ -25,11 +25,19 @@ import (
 type Object = map[string]any
 
 type Service struct {
+	DesktopAvailable func() bool // optional per-installation check, independent of USB connectivity
 	once             sync.Once
 	mu               sync.Mutex
 	base, root, runs string
 	active           map[string]string // run ID to serial
 	archived         bool
+}
+
+func (s *Service) checkDesktop() error {
+	if s.DesktopAvailable != nil && !s.DesktopAvailable() {
+		return &Error{Status: 409, Code: "desktop-component-missing", Message: "此工位尚未安装桌面组件"}
+	}
+	return nil
 }
 
 func (s *Service) Init(base, root string, archive bool) {

@@ -95,6 +95,13 @@ func (s *session) grubHistory(prefix string) string {
 	// Do not copy unrelated full-screen prompts, editors or a split banner.
 	var history strings.Builder
 	history.WriteString(s.GrubMenu)
+	// A loader may scroll the title off the top instead of erasing the
+	// menu. Its last row then appears in both the saved and live frames.
+	saved := make(map[string]bool)
+	for row := range strings.SplitSeq(grubSGR.ReplaceAllString(s.GrubMenu, ""), "\r\n") {
+		// Empty background cells are spaces only in the colored frame.
+		saved[strings.TrimRight(row, " ")] = true
+	}
 	buf := s.term.Buffer()
 	for row := 0; row <= buf.Y; row++ {
 		line := buf.Lines.Get(row)
@@ -104,7 +111,7 @@ func (s *session) grubHistory(prefix string) string {
 		text := line.TranslateToString(true, 0, min(line.Len, s.term.Cols()))
 		plain := strings.TrimSpace(text)
 		if (strings.HasPrefix(plain, "Booting ") || strings.HasPrefix(plain, "Loading ")) &&
-			strings.IndexFunc(text, unicode.IsControl) < 0 {
+			strings.IndexFunc(text, unicode.IsControl) < 0 && !saved[strings.TrimRight(text, " ")] {
 			history.WriteString(text)
 			history.WriteString("\r\n")
 		}

@@ -64,14 +64,41 @@ export function grubFrame(term: Xterm, prefix = ''): string {
   return frame;
 }
 
+export function rememberGrubMenu(ctx: View) {
+  const frame = grubFrame(ctx.term);
+  if (frame) ctx.bootScan.grubMenu = frame;
+}
+
+// The loader may leave the cursor on the bottom row. Read the menu
+// before LF discards its title, including when LF begins the next packet.
+// Once the title is gone, batch ordinary output until the next menu.
+export function writeFirmware(ctx: View, text: string, write: (text: string, next: () => void) => void,
+    current: () => boolean, done: () => void) {
+  let start = 0;
+  function send(from: number) {
+    const lf = from < 0 ? -1 : text.indexOf('\n', from);
+    if (lf < 0) { write(text.slice(start), done); return; }
+    write(text.slice(start, lf), () => {
+      if (!current()) return;
+      start = lf;
+      const title = hasGrubTitle(ctx.term);
+      if (title && ctx.term.buffer.active.cursorY === ctx.term.rows - 1) rememberGrubMenu(ctx);
+      send(title ? lf + 1 : text.indexOf('GNU GRUB', lf + 1));
+    });
+  }
+  send(0);
+}
+
 export function grubHistory(ctx: View, prefix: string): string {
   const visible = grubFrame(ctx.term, prefix);
   if (visible || !ctx.bootScan.grubMenu) return visible;
   let history = ctx.bootScan.grubMenu;
+  // Without a clear, the same Booting line may still be on screen.
+  const saved = new Set(history.replace(/\x1b\[[0-9;]+m/g, '').split('\r\n').map(line => line.trimEnd()));
   const buffer = ctx.term.buffer.active;
   for (let row = 0; row <= buffer.cursorY; row++) {
     const line = buffer.getLine(buffer.baseY + row)?.translateToString(true);
-    if (line && /^\s*(Booting|Loading) /.test(line) && !/[\x00-\x1f\x7f-\x9f]/.test(line)) history += line + '\r\n';
+    if (line && /^\s*(Booting|Loading) /.test(line) && !/[\x00-\x1f\x7f-\x9f]/.test(line) && !saved.has(line.trimEnd())) history += line + '\r\n';
   }
   return history;
 }

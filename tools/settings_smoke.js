@@ -297,8 +297,10 @@ let station, chrome, ws;
   await click('.settings-header button');
   await wait('!document.querySelector(".settings-dialog")');
   assert.equal((await (await fetch(address + '/api/settings')).json()).configuration.environment.BAUD, '19200');
-  // Reopen against a station with verified helpers and against a legacy station.
-  for (const supported of [true, undefined]) {
+  // Only the managed Mac keeps its own service paths when importing a draft.
+  for (const host of ['mac-managed', 'mac-foreground', 'linux', 'windows']) {
+    const managed = host === 'mac-managed', mac = host.startsWith('mac-');
+    const windows = host === 'windows';
     await evaluate(`(() => {
       const original = window.fetch;
       window.fetch = async (...args) => {
@@ -306,37 +308,87 @@ let station, chrome, ws;
         if (response.url !== location.origin + '/api/settings') return response;
         window.fetch = original;
         const snapshot = await response.json();
-        snapshot.image_rapidgzip_supported = ${supported};
-        if (${supported}) {
-          snapshot.fields.find(f => f.name === 'BASE').read_only = true;
-          snapshot.fields.find(f => f.name === 'SOCKET').max_bytes = 103;
-        }
+        snapshot.image_rapidgzip_supported = ${mac ? false : windows ? undefined : true};
+        if (${managed}) snapshot.fields.find(f => f.name === 'BASE').read_only = true;
+        if (${mac}) snapshot.fields.find(f => f.name === 'SOCKET').max_bytes = 103;
+        if (${windows}) snapshot.configuration.environment.BY_PATH = 'Windows COM';
         return Response.json(snapshot);
       };
     })()`);
     await click('#b-settings');
     await wait('!!document.querySelector(".settings-dialog[open]")');
-    assert.equal(await evaluate('document.querySelector("#setting-base").readOnly'), supported === true);
-    assert.equal(await evaluate('document.querySelector("[data-field=SOCKET]").textContent.includes("103")'), supported === true);
-    if (supported) {
-      const base = await sizeValue('#setting-base');
-      await click('#settings-tab-transfer');
+    assert.equal(await evaluate('document.querySelector("#setting-base").readOnly'), managed);
+    assert.equal(await evaluate('document.querySelector("[data-field=SOCKET]").textContent.includes("103")'), mac);
+    const imported = windows ? 'C:\\Example\\Preview' : '/example/preview';
+    const original = await sizeValue('#setting-static');
+    const status = 'document.querySelector(".settings-status").textContent';
+    await click('#settings-tab-transfer');
+    if (managed) {
+      const paths = ['base', 'static', 'socket', 'handoff', 'by-path'];
+      const hostPaths = () => Promise.all(paths.map(name => sizeValue('#setting-' + name)));
+      const before = await hostPaths();
       settingsRequests.length = 0;
       await rpc('Network.enable', {maxPostDataSize:65536});
-      await importPack({format:'decklab-settings',version:1,configuration:{version:1,environment:{BASE:'/example/imported'}}});
-      assert.equal(await sizeValue('#setting-base'), base, 'import must preserve the managed directory');
+      await importPack({format:'decklab-settings',version:1,configuration:{version:1,environment:{
+        BASE:'/example/imported',STATIC:imported,SOCKET:'/example/collector.sock',
+        HANDOFF:'/example/handoff.json',BY_PATH:'/dev/serial/by-path',BAUD:'9600'
+      }}});
       await rpc('Network.disable');
       assert.deepEqual(settingsRequests.map(r => r.body.action), ['preview']);
-      assert.equal(settingsRequests[0].body.configuration.environment.BASE, undefined);
+      assert.deepEqual(settingsRequests[0].body.configuration.environment, {BAUD:'9600'});
+      assert.deepEqual(await hostPaths(), before);
+      assert.equal(await sizeValue('#setting-baud'), '9600');
+      assert.match(await evaluate(status), /已保留本机服务路径/);
+      const screenshot = async language => {
+        const shot = await rpc('Page.captureScreenshot',{format:'png'});
+        fs.writeFileSync(path.join(output, 'settings-mac-import-' + language + '.png'), Buffer.from(shot.data, 'base64'));
+      };
+      await screenshot('zh');
+      await evaluate('DeckLabI18n.setLocale("en")');
+      await wait(status + '.includes("Kept this station’s service paths")');
+      assert.deepEqual(await evaluate('[...document.querySelectorAll("#settings-panel-transfer h4")].map(h=>h.textContent)'), ['Import','Export']);
+      await screenshot('en');
+      await evaluate('DeckLabI18n.setLocale("zh-CN")');
+      await enter('#setting-baud', '19200');
+      for (const name of paths.slice(1)) {
+        assert.equal(await evaluate(`document.querySelector("#setting-${name}").readOnly`), false);
+      }
+      await enter('#setting-static', imported);
+    } else {
+      // The fixture intentionally rejects path edits. Capture just this preview in the browser.
+      await evaluate(`(() => {
+        const original = window.fetch;
+        window.fetch = async (...args) => {
+          if (!String(args[0]).endsWith('/api/settings') || args[1]?.method !== 'POST') return original(...args);
+          window.fetch = original;
+          window.pathPreview = JSON.parse(args[1].body);
+          return Response.json({changes:['STATIC']});
+        };
+      })()`);
+      await importPack({format:'decklab-settings',version:1,configuration:{version:1,environment:{STATIC:imported}}});
+      assert.equal(await evaluate('window.pathPreview.action'), 'preview');
+      assert.equal(await evaluate('window.pathPreview.configuration.environment.STATIC'), imported);
+      assert.doesNotMatch(await evaluate(status), /已保留本机服务路径/);
+    }
+    assert.equal(await sizeValue('#setting-static'), imported, host);
+    await enter('#setting-static', original);
+    if (managed) {
+      await importPack({format:'decklab-settings',version:1,configuration:{version:1,environment:{STATIC:original}}});
+      assert.doesNotMatch(await evaluate(status), /已保留本机服务路径/);
     }
     await click('#settings-tab-flash');
-    assert.equal(await evaluate('document.querySelector("#setting-image-rapidgzip").value'), '0');
-    assert.match(await evaluate('document.querySelector("[data-field=IMAGE_RAPIDGZIP]").textContent'), /3 GiB.*pgzip/);
-    await enter('#setting-image-rapidgzip', '1');
-    await wait('document.querySelector("#setting-image-rapidgzip").value === "1"');
-    await enter('#setting-image-rapidgzip', '0');
+    if (mac) {
+      assert.equal(await evaluate('!!document.querySelector("#setting-image-rapidgzip")'), false);
+    } else {
+      assert.equal(await evaluate('document.querySelector("#setting-image-rapidgzip").value'), '0');
+      assert.match(await evaluate('document.querySelector("[data-field=IMAGE_RAPIDGZIP]").textContent'), /3 GiB.*pgzip/);
+      await enter('#setting-image-rapidgzip', '1');
+      await wait('document.querySelector("#setting-image-rapidgzip").value === "1"');
+      await enter('#setting-image-rapidgzip', '0');
+    }
     await click('.settings-header button');
     await wait('!document.querySelector(".settings-dialog")');
+    console.log('Settings draft paths checked for ' + host);
   }
   assert.deepEqual(errors,[]);
   console.log('Settings browser checks passed: HTTPS validation, local preview/save/restart, per-OS login masking, import, personal order, desktop/mobile. Only an offline registry fixture was used.');

@@ -15,6 +15,17 @@ import (
 var bootBanner = regexp.MustCompile(`(?i)\x00sys:[ \t]*0x[0-9a-f]|(?:^|[\r\n])(?:U-Boot(?: SPL)? [0-9]{4}\.[0-9]{2}|(?:<\d+>)?(?:(?:\[[^\r\n]{1,40}\][ \t]*)?Linux version [0-9]|\[[ \t]*[0-9]+\.[0-9]{6}\] ))`)
 
 func (s *session) registerSerialGeometry() {
+	s.term.DeckLabBeforeScroll(func() {
+		if s.restoring || s.Linux || s.Phase != "firmware" || !s.term.IsAltBufferActive() {
+			return
+		}
+		// A final newline at the bottom can scroll away the GRUB title
+		// before the loader clears the screen. Save just that last menu.
+		line := s.term.Buffer().Lines.Get(0)
+		if line != nil && grubTitle.MatchString(line.TranslateToString(true, 0, min(line.Len, s.term.Cols()))) {
+			s.rememberGrubMenu("")
+		}
+	})
 	enterFirmware := func() {
 		if s.Phase != "firmware" || !s.term.IsAltBufferActive() {
 			s.term.DeckLabActivateFirmwareScreen()

@@ -23,10 +23,30 @@ func TestMacAccessKeepsSerialSetup(t *testing.T) {
 					access["usb_topology_enabled"] != (owner && (!mac || demo)) ||
 					access["desktop_preview_enabled"] != (owner && !mac && !demo) ||
 					access["desktop_quick_connect_enabled"] != (owner && !mac && !demo) ||
-					(access["flashing_enabled"] == false) != (mac && !demo) {
+					(access["flashing_enabled"] == false) != (mac && !demo) ||
+					(access["collector_capabilities_pending"] == true) != (mac && !demo && owner) {
 					t.Fatal(platform, demo, owner, access)
 				}
 			}
+		}
+	}
+}
+
+func TestMacMaintainerUSBAccessRecoversAfterCollectorReload(t *testing.T) {
+	ready := false
+	s := fixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		if !ready {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		reply(w, http.StatusOK, object{"features": object{"flashing": true, "usb_topology": true}})
+	}, nil)
+	for _, ready = range []bool{false, true} {
+		out := object{"board_recovery_authorized": false, "maintainer_recovery_authorized": true, "usb_topology_enabled": false}
+		s.applyPlatformAccess(t.Context(), out, "darwin", false)
+		if (out["collector_capabilities_pending"] == true) != !ready || out["flashing_enabled"] != ready ||
+			out["board_recovery_authorized"] != false || out["usb_topology_enabled"] != false {
+			t.Fatal(ready, out)
 		}
 	}
 }
@@ -51,9 +71,9 @@ func TestMacUSBAccessFollowsCollector(t *testing.T) {
 	}
 	for _, topology = range []any{true, false, "true", nil} {
 		for _, owner := range []bool{true, false} {
-			out := object{"usb_topology_enabled": owner}
+			out := object{"board_recovery_authorized": owner, "usb_topology_enabled": owner}
 			s.applyPlatformAccess(t.Context(), out, "darwin", false)
-			if out["usb_topology_enabled"] != (owner && topology == true) || out["flashing_enabled"] != false {
+			if out["collector_capabilities_pending"] != nil || out["usb_topology_enabled"] != (owner && topology == true) || out["flashing_enabled"] != false {
 				t.Fatal("topology requires the owner and explicit support, independent of flashing", owner, topology, out)
 			}
 		}

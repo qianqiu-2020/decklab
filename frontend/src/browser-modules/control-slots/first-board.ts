@@ -20,7 +20,7 @@ export interface FirstPort {
   warning?:{label:string; description:string; holder?:string};
 }
 
-export type FirstSnapshot = {state:'ready'; ports:FirstPort[]; warnings:SerialWarning[]; flashing:boolean; topology:boolean} |
+export type FirstSnapshot = {state:'ready'; ports:FirstPort[]; warnings:SerialWarning[]; flashing:boolean|null; topology:boolean} |
   {state:'loading'|'denied'|'degraded'|'stale'};
 
 export interface FirstBoards {
@@ -138,6 +138,7 @@ export function FirstBoard({state, actions}:{state:WiringState; actions:WiringAc
         h('button', {type:'button', onClick:actions.guideRefreshConsole}, '刷新设备列表')),
     ports.length > 0 && h(PortList, {ports, state, actions}),
     warnings.length > 0 && h(AdapterWarnings, {rows:warnings}),
+    ready && snapshot.flashing === null && h('p', {role:'status'}, '正在确认 USB 刷机功能…'),
     ready && snapshot.flashing && h('div', {className:'first-usb-flash'},
       h('span', null, '板卡已进下载模式？只接刷机线就能刷写或制卡。'),
       h('button', {id:'b-first-usb-flash', type:'button', className:available.length ? '' : 'pri', 'aria-haspopup':'dialog',

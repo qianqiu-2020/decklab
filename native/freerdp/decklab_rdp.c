@@ -55,7 +55,7 @@ struct dl_rdp {
     rdpContext* context;
     HANDLE thread, stop, ready, queued;
     CRITICAL_SECTION lock;
-    BOOL connected, fenced;
+    BOOL connected, fenced, start_timed_out;
     uint32_t last_error, certificate_error;
     dl_command* queue[DL_QUEUE_CAPACITY];
     size_t head, count;
@@ -878,7 +878,18 @@ int dl_rdp_start(dl_rdp* session, uint32_t timeout_ms)
     if (!session || session->thread || !timeout_ms || timeout_ms > DL_MAX_TIMEOUT) return 0;
     session->thread = CreateThread(NULL, 0, dl_run, session, 0, NULL);
     if (!session->thread) return 0;
-    if (WaitForSingleObject(session->ready, timeout_ms) != WAIT_OBJECT_0) { dl_fence(session); return 0; }
+    DWORD wait = WaitForSingleObject(session->ready, timeout_ms);
+    if (wait != WAIT_OBJECT_0) {
+        if (wait == WAIT_TIMEOUT) {
+            /* Record the local deadline before aborting the transport. The
+             * connect thread may subsequently report a cancellation. */
+            EnterCriticalSection(&session->lock);
+            session->start_timed_out = TRUE;
+            LeaveCriticalSection(&session->lock);
+        }
+        dl_fence(session);
+        return 0;
+    }
     EnterCriticalSection(&session->lock);
     int connected = session->connected && !session->fenced;
     LeaveCriticalSection(&session->lock);
@@ -892,7 +903,12 @@ uint32_t dl_rdp_error(dl_rdp* session, char* reason, uint32_t capacity)
     if (!session) return 0;
     EnterCriticalSection(&session->lock);
     uint32_t code = session->last_error, certificate = session->certificate_error;
+    BOOL timed_out = session->start_timed_out;
     LeaveCriticalSection(&session->lock);
+    if (timed_out && !certificate) {
+        (void)snprintf(reason, capacity, "%s", DL_RDP_START_TIMEOUT);
+        return 0;
+    }
     const char* name = freerdp_get_last_error_name(code);
     const char* description = freerdp_get_last_error_string(code);
     (void)snprintf(reason, capacity, "%s%s: %s",

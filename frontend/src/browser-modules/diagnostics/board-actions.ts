@@ -177,9 +177,18 @@ function bind(options: Options) {
         current.restored === target.restored) options.select(current.key);
   }
 
+  // A pending port's fallback key identifies a connection, not a label to
+  // display or propose when the operator wants to give it a name.
+  function unnamedPort(current?: Board) {
+    return current?.state === 'pending' && !current.serial && !current.controller &&
+      current.management_mode !== 'port' && !current.attachment_label && !!heading?.port &&
+      heading.connectionId === current.connection_id && heading.label === current.key;
+  }
+
   function paint() {
     const board = heading;
-    const current = board && options.board(board.key);
+    const current = board ? options.board(board.key) : undefined;
+    const unnamed = unnamedPort(current);
     const managed = current?.management_mode === 'port';
     const canManage = !!(options.managePorts() && current?.management_mode && current.by_path && current.alive
       && !current.controller && current.connection_id && current.connection_id === board?.connectionId);
@@ -200,11 +209,11 @@ function bind(options: Options) {
     const busy = (action: Action) => !board || !!board.missing || !!board.degraded || pending.has(actionKey(action, board));
     render(h(Fragment, null,
       h('button', {id:'d-name', className:'nm', type:'button', title:'点击修改设备名称',
-        disabled:busy('label') || managed && !canManage, onClick:rename}, board?.label || '—'),
-      h('span', {id:'d-dev', className:'k'}, board?.degraded ? translate('注册库响应慢，暂时无法写入，请等待恢复') : board ? board.port : '—'),
+        disabled:busy('label') || managed && !canManage, onClick:rename}, unnamed ? translate('待识别') : board?.label || '—'),
+      h('span', {id:'d-dev', className:unnamed ? 'k pending-port' : 'k', title:unnamed ? board?.key : undefined}, board?.degraded ? translate('注册库响应慢，暂时无法写入，请等待恢复') : board ? board.port : '—'),
       board?.silent && h('span', {id:'d-serial-warning', className:'pill pending', role:'status',
         title:translate('采集器在线，串口命令发出后一直未收到数据。')}, translate('串口无回传')),
-      h('span', {id:'d-key', className:'k'}, managed ? '接口模式' : board ? board.serial ? 'SN ' + board.serial : board.key : '—')), identityHost);
+      h('span', {id:'d-key', className:'k', hidden:unnamed}, managed ? '接口模式' : board ? board.serial ? 'SN ' + board.serial : board.key : '—')), identityHost);
     render(h('button', {id:'b-switch', type:'button', hidden:managed ? !canManage : !board?.serial || !board.alive, disabled:busy('switch-mode'),
       title:managed ? '在同一接口上换板并开始新的连接记录' : '在同一串口位置更换开发板前点击；旧身份立即离线，新日志先进入待识别目录',
       onClick:() => switchBoard()},
@@ -295,7 +304,8 @@ function bind(options: Options) {
     const managed = board?.management_mode === 'port';
     const question = managed ? '修改接口别名，换板后仍沿用' : serial ? '修改设备标签（日志目录仍为设备序列号）'
       : '修改串口标签（1–64 位字母、数字、点、下划线或连字符，不改变设备身份）';
-    const label = window.prompt(translate(question), managed ? board.port_alias || '' : heading?.label || board?.label || '');
+    const initial = managed ? board.port_alias : unnamedPort(board) ? '' : heading?.label || board?.label;
+    const label = window.prompt(translate(question), initial || '');
     if (label === null || !label && !managed || !target.matches()) return;
     pending.add(lock);
     paint();

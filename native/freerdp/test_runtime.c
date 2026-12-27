@@ -99,10 +99,13 @@ int main(int argc,char** argv) {
     session.last_error=FREERDP_ERROR_CONNECT_WRONG_PASSWORD;
     assert(dl_rdp_error(&session,reason,sizeof(reason))==FREERDP_ERROR_CONNECT_WRONG_PASSWORD);
     assert(strstr(reason,"ERRCONNECT_WRONG_PASSWORD"));
+    session.start_timed_out=TRUE;
+    assert(dl_rdp_error(&session,reason,sizeof(reason))==0 && !strcmp(reason, DL_RDP_START_TIMEOUT));
     session.certificate_error=2;
     (void)dl_rdp_error(&session,reason,sizeof(reason));assert(strstr(reason,"certificate: pinned SHA-256"));
     char tiny[4];(void)dl_rdp_error(&session,tiny,sizeof(tiny));assert(tiny[3]==0);
     assert(dl_rdp_error(NULL,reason,sizeof(reason))==0 && !reason[0]);
+    session.start_timed_out=FALSE;
     session.last_error=session.certificate_error=0;
     gdi.width=1280; gdi.height=800;
     const uint16_t pair[]={0xd83d,0xde00};

@@ -250,11 +250,12 @@ function TerminalTools({options, display, expanded, toggle, setFont}: {
 function create(options: Options) {
   const workspace = $('workspace'), detail = $('detail'), tools = $('terminal-view-tools');
   const paneHost = $('device-pane-toggle');
-  function setFlashing(enabled: boolean) {
-    render(enabled ? h(FlashLaunchers, {discover:true, open:options.openFlash}) : null, $('directory-flash-actions'));
-    render(enabled ? h(FlashLaunchers, {discover:false, open:options.openFlash}) : null, $('board-flash-actions'));
+  function setFlashing(enabled: boolean | null) {
+    const actions = (discover: boolean) => enabled === null ? h('span', {role:'status'}, '正在确认 USB 刷机功能…') :
+      enabled ? h(FlashLaunchers, {discover, open:options.openFlash}) : null;
+    render(actions(true), $('directory-flash-actions'));
+    render(actions(false), $('board-flash-actions'));
   }
-  setFlashing(true);
   render(h('button', {id:'b-file-transfer', type:'button', title:'上传、下载或在开发板之间复制文件',
     onClick:options.openTransfer}, icon('transfer'), '文件传输'), $('terminal-transfer-action'));
   const storageKey = 'decklab-pane-collapsed';

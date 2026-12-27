@@ -737,7 +737,7 @@ begun: a truncated download or dropped SSE connection requires client recovery.
 | GET `/healthz` | Control-process health, not proof of board health |
 | GET `/api/components/desktop` | The primary Web operator can resolve the missing desktop component for the installed station version and release channel. The response gives the name, URL, SHA-256 and size. Use `?status=1` to check installation locally without contacting the repository. On Apple silicon both requests check the bundled worker. If it is missing, `needed: true`, `platform: darwin` and `local_install: false` mean the complete Mac ZIP is required. There is no separate package. |
 | POST `/api/components/desktop/install` | Same-origin loopback and primary credential. Accepts only `{ "version": "…" }`. Linux installs the matching Debian add-on. Windows installs the matching desktop ZIP or opens the verified full installer when needed. |
-| GET `/api/update-check` | Primary Web credential. Returns the current and latest versions, release notes, installer metadata and `local_install`. Offer preparation only when `local_install` and `local_prepare` are both true. Recognized Linux `+local.g…` builds report their exact `package_version` and compare the base version to offer strictly newer whole packages from the same channel. Show the update notice for `available` even when no installer is available. `install_blocker` can be `local-browser-required` or `installer-unavailable`. Use `?history=summary` to show the latest release first. When `history_pending` is true, request `?history=1` separately for changes since the current version. Match both versions and the channel before displaying the result. Install only from the original checked offer. Use `?installed_since=X.Y.Z` for local notes through the installed version without a channel request. `history` contains `version`, optional `date` and `notes` in descending order, excluding the starting version. Check `history_complete` before presenting the list as complete. Background, CLI and MCP checks request only the latest release. |
+| GET `/api/update-check` | Primary Web credential. Returns the current and latest versions, release notes, installer metadata and `local_install`. Offer preparation only when `local_install` and `local_prepare` are both true. Recognized Linux `+local.g…` builds report their exact `package_version` and compare the base version to offer strictly newer whole packages from the same channel. Show the update notice for `available` even when no installer is available. `install_blocker` can be `local-browser-required`, `installer-unavailable` or `mac-foreground`. The last value also applies to offline packages. Wait for idle and stop the foreground workstation with Control-C in its launch terminal before switching packages. Use `?history=summary` to show the latest release first. When `history_pending` is true, request `?history=1` separately for changes since the current version. Match both versions and the channel before displaying the result. Install only from the original checked offer. Use `?installed_since=X.Y.Z` for local notes through the installed version without a channel request. `history` contains `version`, optional `date` and `notes` in descending order, excluding the starting version. Check `history_complete` before presenting the list as complete. Background, CLI and MCP checks request only the latest release. |
 | GET `/api/update-status` | Primary Web credential. Reports `version`, `package_version` and recorded progress or failures from local data. `local_web_actions` has `install_package`, `install_desktop` and `install_titanx`. These flags indicate local availability. Each request still checks origin, channel and version. |
 | POST `/api/components/titanx/install` | Primary credential and same-origin loopback. Accepts only `{ "version": "…" }` for the current internal station. Installs the hash-verified matching optional component and retains the station configuration. |
 | POST `/api/update-install` | Primary Web credential and same origin. Connect directly through loopback or use an authenticated administrator browser on the same host at its own active HTTPS origin. Remote and forwarded requests cannot install. Send exactly one field. `{ "prepare_version": "…" }` downloads and verifies the full package and returns `state: "prepare-started"`. `{ "version": "…" }` requests installation and returns `state: "install-started"`. Check the original receipt on local `/api/access` and verify the installed version after restart. A completed package receipt may include `previous_version` for the upgrade summary. |
@@ -2227,6 +2227,14 @@ A retained catalogue without a `release_plan` uses the packaged index only when
 the entire catalogue matches the bundle after resolving legacy login actions.
 Local edits and explicit indexes take priority. A malformed explicit index
 stops execution. This lookup never rewrites the catalogue.
+
+On macOS, `desktop_available=false` on the catalogue or a TitanX graphical
+case detail means the bundled desktop worker is unavailable. The station
+rejects new graphical runs and their plan previews. Existing receipts remain
+readable. Protocol flags such as `desktop_usb_supported` and the board's
+`desktop_access` policy do not confirm that a worker is installed or a USB
+device is connected. Older stations can omit `desktop_available`.
+
 Each case has a unique `id` for selection and archived evidence. Each case with
 `session: "login"` must also declare its GNOME action in `login_action`.
 Setup and desktop cases omit this field.
@@ -2491,6 +2499,17 @@ and command examples; do not call the collector's internal revocation endpoint.
 | POST `/api/agent-share` with `scope=team-cases` | HTTPS owner session only. `role=author` grants definition creation. `role=debugger` requires `confirmed=true` and the live `serial`, `key` and `connection_id` of an identified board. Optional `case_code` selects one existing case. `pc_script_sha256` requires that code and pins the approved host file. Both roles expire in one hour and work over MCP only. |
 | POST `/api/agent-revoke` | Grant `id` (16 lowercase hex characters); returns `id`, `revocation_generation`, `sessions_closed` and `revocation_pending`; repeat calls query/reconcile the same revocation |
 | POST `/api/share-link` | No payload required; primary credential only; returns relative `path` and `expires_in` |
+
+The browser waits for its first successful `GET /api/access` response before
+showing flash actions. Older stations can omit `flashing_enabled`. Observers
+and operators can still review their existing tasks.
+
+On macOS, `GET /api/access` reports `flashing_enabled` from the collector.
+If Web cannot reach the collector, it reports `flashing_enabled=false`
+and sets `collector_capabilities_pending=true` for owners and board maintainers.
+Leave flashing disabled until access is confirmed. After a successful device
+list refresh, even an empty one, the browser checks access once before
+returning to the normal polling interval. This check does not start a task.
 
 For installed stations, `GET /api/access` reports `managed_auth`, `admin_signed_in`,
 and `grant_role` (the Agent's role, or `null`).

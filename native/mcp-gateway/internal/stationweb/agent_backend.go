@@ -134,8 +134,19 @@ type assistantDesktop struct {
 	grant        *stationaccess.Grant
 }
 
+// Desktop workers have up to 25 seconds to connect. Leave time for the
+// collector to close a failed connection and return its original receipt.
+func desktopRequestLimit(path string) time.Duration {
+	switch path {
+	case "/api/desktop/open", "/api/desktop/reserved-open":
+		return 40 * time.Second
+	default:
+		return 15 * time.Second
+	}
+}
+
 func (d *assistantDesktop) request(ctx context.Context, path string, fields object, post bool) (object, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, desktopRequestLimit(path))
 	defer cancel()
 	b := d.board
 	if e := b.Check(ctx); e != nil {

@@ -132,13 +132,15 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 			return nil, nil, problem(400, "请为单项桌面用例填写应用名称，最多 80 字，不要填写路径或命令")
 		}
 	}
+	// Keep original receipts readable after the desktop component is removed.
+	desktopErr := s.checkDesktop()
 	if team {
 		if !manager || loadTeam == nil {
 			return nil, nil, problem(403, "仅工位主用户或板卡维护者可在本地运行团队图形用例")
 		}
 		// Fetch outside the mutex. Existing requests must remain readable even
 		// when the remote definition has changed or the platform is offline.
-		if _, statErr := os.Stat(filepath.Join(s.runs, id, "run.json")); errors.Is(statErr, os.ErrNotExist) {
+		if _, statErr := os.Stat(filepath.Join(s.runs, id, "run.json")); desktopErr == nil && errors.Is(statErr, os.ErrNotExist) {
 			var err error
 			definition, business, err = teamSteps(payload, func(id int64) (Object, error) {
 				detail, err := loadTeam(id)
@@ -171,6 +173,9 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	var issue *Error
 	if !errors.As(err, &issue) || issue.Status != 404 {
 		return nil, nil, err
+	}
+	if desktopErr != nil {
+		return nil, nil, desktopErr
 	}
 	catalogue, e := s.catalogue()
 	if e != nil {

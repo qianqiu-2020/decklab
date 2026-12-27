@@ -52,6 +52,16 @@ func TestLegacyXrdpURL(t *testing.T) {
 	}
 }
 
+func TestFirstFrameTimeout(t *testing.T) {
+	timeout := make(chan time.Time)
+	close(timeout)
+	err := new(rdp).waitFirstFrame(newFrames(), timeout)
+	d := failure(&config{Provider: "rdp"}, err)
+	if d["code"] != "desktop-connection-timeout" || d["stage"] != "connect" || d["native_reason"] != nil {
+		t.Fatal("a first-frame timeout is not a native rejection")
+	}
+}
+
 func TestNativeFailureReason(t *testing.T) {
 	for _, tc := range []struct{ message, name, code string }{
 		{"ERRCONNECT_WRONG_PASSWORD: private-input", "ERRCONNECT_WRONG_PASSWORD", "desktop-authentication-failed"},
@@ -74,23 +84,28 @@ func TestNativeFailureReason(t *testing.T) {
 
 func buildRDPFixture(t *testing.T, root string, trace bool) string {
 	t.Helper()
-	link, suffix := "-shared", ".so"
+	cc, link, name := "cc", "-shared", "libdecklab-freerdp.so"
 	switch runtime.GOOS {
 	case "linux":
 	case "darwin":
-		link, suffix = "-dynamiclib", ".dylib"
+		link, name = "-dynamiclib", "libdecklab-freerdp.dylib"
+	case "windows":
+		cc, name = os.Getenv("CC"), "decklab-freerdp.dll"
+		if cc == "" {
+			cc = "gcc"
+		}
 	default:
-		t.Skip("test shared object is built on Linux and macOS")
+		t.Skip("no test library for this platform")
 	}
-	lib := filepath.Join(root, "_internal", "desktop-runtime", "freerdp", "libdecklab-freerdp"+suffix)
+	lib := filepath.Join(root, "_internal", "desktop-runtime", "freerdp", name)
 	if err := os.MkdirAll(filepath.Dir(lib), 0700); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"-fPIC", link, "-o", lib, "testdata/rdp_test_double.c"}
+	args := []string{"-fPIC", link, "-DDECKLAB_RDP_BUILD", "-o", lib, "testdata/rdp_test_double.c"}
 	if trace {
 		args = append(args, "-DTRACE_LIVE")
 	}
-	if b, err := exec.Command("cc", args...).CombinedOutput(); err != nil {
+	if b, err := exec.Command(cc, args...).CombinedOutput(); err != nil {
 		t.Fatalf("cc: %v %s", err, b)
 	}
 	return lib
@@ -109,6 +124,20 @@ func TestRDPLiveUnicodeKeysyms(t *testing.T) {
 		if _, err := r.liveKey("Unidentified", sym); err == nil {
 			t.Fatalf("accepted unsupported keysym %#x", sym)
 		}
+	}
+}
+
+func TestRDPStartTimeout(t *testing.T) {
+	lib := buildRDPFixture(t, t.TempDir(), false)
+	c := config{Provider: "rdp", URL: "rdp+ntlm-password://LAB%5Coperator:demo@timeout.test"}
+	opts, err := parseRDP(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = openBridge(c, opts, newFrames(), lib)
+	d := failure(&c, err)
+	if d["code"] != "desktop-connection-timeout" || d["stage"] != "connect" || d["native_code"] != nil {
+		t.Fatal("bridge wait expired before the server gave a native response")
 	}
 }
 
@@ -142,6 +171,15 @@ func TestRDPCallbacksAndClipboard(t *testing.T) {
 	if s, ok, err := r.readClipboard(); err != nil || !ok || s != "中文" {
 		t.Fatal("secret entered clipboard")
 	}
+	// The ABI fixture echoes UTF-16 code units, including the peer's line endings.
+	for _, text := range []string{"中文 🐧\n第二行\n", "中文 🐧\r\n第二行\r\n"} {
+		if err := r.writeClipboard(text); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok, err := r.readClipboard(); err != nil || !ok || got != text {
+			t.Fatalf("clipboard: got %q, available=%t, err=%v, want %q", got, ok, err, text)
+		}
+	}
 	if k, err := r.liveKey("NumpadEnter", 0xff0d); err != nil || k.value != 0x11c {
 		t.Fatal(k, err)
 	}
@@ -162,6 +200,9 @@ func TestRDPLostCollector(t *testing.T) {
 	root := t.TempDir()
 	buildRDPFixture(t, root, true)
 	worker := filepath.Join(root, "worker")
+	if runtime.GOOS == "windows" {
+		worker += ".exe"
+	}
 	if b, err := exec.Command("go", "build", "-buildvcs=false", "-o", worker, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, b)
 	}

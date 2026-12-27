@@ -16,6 +16,7 @@ import (
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationagent"
 	"decklab/mcp-gateway/internal/stationowner"
+	"decklab/mcp-gateway/internal/stationupdate"
 	"decklab/mcp-gateway/internal/stationvisual"
 )
 
@@ -205,10 +206,64 @@ func TestVisualHistoryPrivateAgent(t *testing.T) {
 	query("run_id="+id, 503)
 	body := agentBody(in)
 	call(t, s, bearer(request(path, body), s.admin()), 503)
+	// The replacement process has no desktop worker. It can recover a
+	// previous request but must not register a new one.
+	s.cfg.Updates = &stationupdate.Service{Platform: "darwin", Root: base}
 	next, _ := connect()
 	check("interrupted")
 	reread := output(t, call(t, s, bearer(request(path, body), s.admin()), 202))
 	if reread["run_id"] != id || reread["state"] != "interrupted" || !next.Idle() {
 		t.Fatal("replayed an interrupted run")
+	}
+	for _, stage := range []string{"desktop", "team-desktop"} {
+		in["run_id"], in["stage"] = stationagent.NewID(), stage
+		if stage == "team-desktop" {
+			in["case_id"], in["visual_sha256"] = "TX-42", data["revision"]
+		}
+		if got := output(t, call(t, s, bearer(request(path, agentBody(in)), s.admin()), 409)); got["code"] != "desktop-component-missing" || !next.Idle() {
+			t.Fatal("submitted a new run without a desktop worker", got["code"])
+		}
+	}
+	check("interrupted")
+}
+
+func TestVisualMacMissingDesktopPreview(t *testing.T) {
+	board := object{"key": "port", "serial": "ok", "connection_id": "link", "alive": true}
+	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/devices" {
+			t.Errorf("unexpected request: %s", r.URL.Path)
+		}
+		reply(w, 200, object{"devices": []object{board}})
+	}, func(c *Config) {
+		c.Updates = &stationupdate.Service{Platform: "darwin", Root: c.StaticRoot}
+		if err := ConfigureAgent(c, AgentOptions{Base: c.StaticRoot, Root: c.StaticRoot}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	defer s.CloseAgent()
+	catalog := `{"gui_checks":[{"id":"UI","title":"Read","steps":"Observe","assertion":"Visible","session":"desktop","desktop":"observe"}]}`
+	if err := os.WriteFile(filepath.Join(s.cfg.Agent.Base, "visual-cases.json"), []byte(catalog), 0600); err != nil {
+		t.Fatal(err)
+	}
+	auth := s.admin()
+	cat := output(t, call(t, s, bearer(request("/api/visual-case-catalog", ""), auth), 200))
+	if cat["desktop_available"] != false || cat["desktop_usb_supported"] != true || cat["session_handoff_supported"] != true {
+		t.Fatal("a missing desktop worker must not change protocol support")
+	}
+	preview := func(step object, status int) object {
+		t.Helper()
+		body := object{"key": "port", "serial": "ok", "connection_id": "link", "action": "preview", "plan": object{"name": "demo", "steps": []object{step}}}
+		return output(t, call(t, s, bearer(request("/api/case-plans", agentBody(body)), auth), status))
+	}
+	d := preview(object{"kind": "visual", "case_id": "UI", "stage": "desktop", "catalogue_revision": cat["revision"]}, 409)
+	if d["error"] != "此工位尚未安装桌面组件" {
+		t.Fatal("missing desktop worker not reported", d["error"])
+	}
+	preview(object{"kind": "check", "channels": []string{"serial"}, "systems": []string{"debian"}}, 200)
+	device := issue(t, s, "device", "")
+	task := object{"key": "port", "connection_id": "link", "message": "Observe", "assertion": "Visible", "desktop": "observe",
+		"execution_lease": object{"id": stationagent.NewID(), "generation": 1, "token": stationagent.NewID()}}
+	if got := output(t, call(t, s, bearer(request("/api/board-visual-test", agentBody(task)), device), 409)); got["code"] != "desktop-component-missing" {
+		t.Fatal("ad hoc desktop request did not fail at admission", got["code"])
 	}
 }

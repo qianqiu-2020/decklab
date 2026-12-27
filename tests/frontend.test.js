@@ -1687,6 +1687,8 @@ test('registry degradation invalidates a pending clipboard read even after input
 test('registry degradation pauses the open flash workspace refresh until a healthy inventory arrives', async () => {
   let refreshes = 0;
   const h = await setup({flashCapture:true, refreshUSB:() => refreshes++});
+  h.take('/api/access').resolve({});
+  await drain();
   h.get('b-flash-discover').click();
   await drain();
   const tick = h.intervals.find(item => item.delay === 3000).fn;
@@ -1704,6 +1706,7 @@ test('registry degradation pauses the open flash workspace refresh until a healt
 test('registry degradation survives an empty directory and late polls until explicit station recovery', async () => {
   let refreshes = 0;
   const h = harness({sse:true, flashCapture:true, refreshUSB:() => refreshes++});
+  h.take('/api/access').resolve({});
   const board = {key:'A', serial:'SN-A', alive:true, connection_id:'uart'};
   h.take('/api/devices').resolve({devices:[board]});
   await drain();
@@ -2497,6 +2500,7 @@ test('closing a terminal disposes its stream and prevents queued input or fallba
 
 test('late session, log and identify responses stay with their original device', async () => {
   const h = await setup(); h.select('A');
+  h.take('/api/access').resolve({}); await drain();
   const sessions = h.take('/api/sessions'), logs = h.take('/api/logs');
   h.get('b-identify').click(); const identify = h.take('/api/task-start');
   h.select('B');
@@ -2871,6 +2875,9 @@ test('pending view follows its promoted board after collector restart', async ()
     connection_id: 'old-connection', by_path: 'usb-port-1', alive: true, dev: '/mock/ttyUSB2',
   }] });
   await drain(); const old = h.select('unprovisioned-path');
+  assert.equal(h.get('d-name').textContent, '待识别');
+  assert.equal(h.get('d-dev').textContent, '/mock/ttyUSB2');
+  assert.equal(h.get('d-key').hidden, true);
   h.intervals.find(interval => interval.delay === 3000).fn();
   h.take('/api/devices').resolve({ devices: [{
     key: 'milkv', label: 'milkv', serial: 'SAMPLE-K1-000001', state: 'online',
@@ -2908,7 +2915,8 @@ test('preparing a board swap moves the live UART to an unprovisioned view', asyn
   await drain();
   assert.equal(h.get('d-key').textContent, 'unprovisioned-path');
   assert.equal(h.get('d-info').hidden, true);
-  assert.equal(h.get('d-name').textContent, 'unprovisioned-path');
+  assert.equal(h.get('d-name').textContent, '待识别');
+  assert.equal(h.get('d-key').hidden, true);
   assert.ok(h.get('d-status').textContent.includes('串口和刷机关联已解除'));
 });
 
@@ -2962,11 +2970,43 @@ function sshAuthFailure(request, user = 'root') {
     result: {code: 'ssh-authentication-failed', ssh_user: user}}});
 }
 
-test('a station without ADB withdraws its tab, including a stale connect action', async () => {
+async function adbFixture() {
   const h = await sshCredentialFixture();
+  h.take('/api/access').resolve({adb_enabled: true});
+  await drain();
+  return h;
+}
+
+test('ADB waits for the first successful capability check and still supports older stations', async () => {
+  const h = await sshCredentialFixture();
+  const connect = () => h.get('d-tabs').children.find(button => button.textContent === 'ADB');
+  const refresh = h.intervals.find(item => item.delay === 20000).fn;
+  assert.equal(connect(), undefined);
+  h.take('/api/access').resolve({}, 503);
+  await drain();
+  assert.equal(connect(), undefined);
+  refresh();
+  h.take('/api/access').resolve({adb_enabled: false});
+  await drain();
+  h.select('B');
+  assert.equal(connect(), undefined);
+  assert.equal(h.requests.filter(r => r.url === '/api/task-start').length, 0);
+  refresh();
+  h.take('/api/access').resolve({});
+  await drain();
+  assert.equal(connect().disabled, false);
+  connect().click();
+  const task = h.take('/api/task-start');
+  assert.equal(task.body.kind, 'adb-connect');
+  assert.equal(task.body.key, 'B');
+});
+
+test('a station without ADB withdraws its tab, including a stale connect action', async () => {
+  const h = await adbFixture();
   const connect = () => h.get('d-tabs').children.find(button => button.textContent === 'ADB');
   const stale = connect();
   assert.ok(stale);
+  h.intervals.find(item => item.delay === 20000).fn();
   h.take('/api/access').resolve({adb_enabled: false});
   await drain();
   assert.equal(connect(), undefined);
@@ -2978,7 +3018,7 @@ test('a station without ADB withdraws its tab, including a stale connect action'
 });
 
 test('ADB tabs open independent terminals on the selected USB board', async () => {
-  const h = await sshCredentialFixture();
+  const h = await adbFixture();
   const tabs = () => h.get('d-tabs').children;
   for (const [label, sid] of [['ADB', 'adb000001'], ['+ ADB 会话', 'adb000002']]) {
     tabs().find(button => button.textContent === label).click();
@@ -3004,7 +3044,7 @@ test('ADB tabs open independent terminals on the selected USB board', async () =
 });
 
 test('a lost ADB response looks up the original task without opening a second session', async () => {
-  const h = await sshCredentialFixture();
+  const h = await adbFixture();
   const tabs = () => h.get('d-tabs').children;
   tabs().find(button => button.textContent === 'ADB').click();
   const start = h.take('/api/task-start');
@@ -3033,7 +3073,7 @@ test('a lost ADB response looks up the original task without opening a second se
 });
 
 test('ADB submission is shared across views of the same connection', async () => {
-  const h = await sshCredentialFixture();
+  const h = await adbFixture();
   const connect = () => h.get('d-tabs').children.find(button => button.textContent === 'ADB');
   const starts = () => h.requests.filter(request => request.url === '/api/task-start');
   connect().click();
@@ -3062,7 +3102,7 @@ test('ADB submission is shared across views of the same connection', async () =>
 });
 
 test('an ADB receipt and the start button are fenced when the board connection changes', async () => {
-  const h = await sshCredentialFixture();
+  const h = await adbFixture();
   const connect = () => h.get('d-tabs').children.find(button => button.textContent === 'ADB');
   const starts = () => h.requests.filter(request => request.url === '/api/task-start');
   const terminal = h.terminals.at(-1);
@@ -3508,10 +3548,11 @@ test('bulk close keeps serial, foreign sessions and local sessions that failed t
 });
 
 test('pending serial labels update display without rekeying identity or replacing the terminal', async () => {
-  const h = harness();
+  const prompts = [];
+  const h = harness({prompt:(_message, value) => { prompts.push(value); return prompts.length === 1 ? 'uart-left' : null; }});
   const key = 'unprovisioned-fixed-port';
   h.take('/api/devices').resolve({ devices: [{key, label: key, serial: '', state: 'pending',
-    connection_id: 'pending-generation', by_path: 'usb-port-1', alive: true, info: {}}] });
+    connection_id: 'pending-generation', dev:'/mock/ttyUSB2', by_path: 'usb-port-1', alive: true, info: {}}] });
   await drain();
   const terminal = h.select(key);
   h.get('d-name').click();
@@ -3522,6 +3563,8 @@ test('pending serial labels update display without rekeying identity or replacin
   request.resolve({ok: true, device_key: key, serial: '', label: 'uart-left', attachment_label: 'uart-left'});
   await drain();
   assert.equal(h.get('d-name').textContent, 'uart-left');
+  h.get('d-name').click();
+  assert.deepEqual(prompts, ['', 'uart-left']);
   assert.equal(h.terminals.at(-1), terminal);
   assert.equal(h.sends().length, 0);
 });
@@ -4656,7 +4699,9 @@ test('GRUB archive preview untangles redraws and keeps the original line links a
   const other = ' Linux'.padEnd(77) + '*Advanced options for Linux'.padEnd(77) + 'UEFI Firmware Settings';
   const rows = ['GNU GRUB  version 2.12', border + hint, entries, countdown + '     ' + boot,
     'Loading Linux ...', '*unrelated           note', tick + '3s.    ERROR    ' + tick + '1s.',
-    other, tick + '0s.      ' + boot, tick + '3s.   ' + tick + '5s.'];
+    other, tick + '0s.      ' + boot, tick + '3s.   ' + tick + '5s.',
+    border.trimEnd() + hint, entries.replace(/ {8,}/g, ''), 'LinuxAdvanced options for Linux*UEFI Firmware Settings',
+    '*LinuxAdvanced options for BSDUEFI Firmware Settings', '*LinuxAdvanced options for Linux!'];
   h.take('/api/boot-log').resolve({file, complete:true, range:{start:0,end:5000,size:5000},
     lines:rows.map((text, i) => ({file,off:100 + i * 600,text:at + text}))});
   await drain();
@@ -4673,12 +4718,18 @@ test('GRUB archive preview untangles redraws and keeps the original line links a
   assert.equal(lines[7].textContent, at + ' Linux\n*Advanced options for Linux\n UEFI Firmware Settings');
   assert.equal(lines[8].textContent, at + tick + '0s.\n' + boot);
   assert.equal(lines[9].textContent, at + rows[9]);
+  assert.equal(lines[10].textContent, at + hint);
+  assert.equal(lines[11].textContent, lines[2].textContent);
+  assert.equal(lines[12].textContent, at + ' Linux\n Advanced options for Linux\n*UEFI Firmware Settings');
+  assert.equal(lines[13].textContent, at + rows[13]);
+  assert.equal(lines[14].textContent, at + rows[14]);
   lines[2].click();
   assert.match(h.get('archive-copy-fallback').value, /log=serial-20260921\.log&at=1300&boot=boot-abc/);
   h.get('archive-grub-source').click();
   assert.equal(lines[1].textContent, at + rows[1]);
   assert.equal(lines[2].textContent, at + entries);
   assert.equal(lines[3].textContent, at + rows[3]);
+  assert.equal(lines[11].textContent, at + rows[11]);
   h.get('archive-grub-source').click();
   assert.equal(lines[1].textContent, at + hint);
   h.get('terminal-search').value = 'in 1s.';
@@ -6985,7 +7036,14 @@ test('task-panel USB flash action opens its original target, independent of the 
   h.take('/api/tasks').resolve({tasks:[current]});
   await drain();
   const row = h.get('d-tasks').children[0];
-  row.children[1].children.find(button => button.textContent === '查看刷机').click();
+  const receipt = row.children[1].children.find(button => button.textContent === '查看刷机');
+  receipt.click();
+  await drain();
+  assert.deepEqual(h.flashImports, []);
+  h.take('/api/access').resolve({collaborator:{role:'observer'}, flashing_enabled:true});
+  await drain();
+  assert.equal(h.get('board-flash-actions').textContent, '');
+  receipt.click();
   await drain();
   assert.equal(h.flashCalls.length, 1);
   assert.equal(h.flashCalls[0][0].target_id, 'original-usb-target');
@@ -6995,8 +7053,54 @@ test('task-panel USB flash action opens its original target, independent of the 
   assert.equal(h.requests.some(request => request.url === '/api/task-start'), false);
 });
 
+test('flash actions require a successful access check, including for an empty USB-only directory', async () => {
+  for (const [status, access, enabled] of [
+    [401, {}, false], [403, {}, false], [200, [], false],
+    [200, {flashing_enabled:false}, false], [200, {flashing_enabled:'false'}, false],
+    [200, {collaborator:{role:'operator'}}, false],
+    [200, {grant_scope:'device', grant_role:'maintainer', maintainer_recovery_authorized:true}, true],
+    [200, {collaborator:{role:'maintainer'}, flashing_enabled:true}, true],
+    [200, {collaborator:{role:'maintainer'}, maintenance_browser_session:true, fleet_allocation_id:'sample'}, true],
+    [200, {board_recovery_authorized:true}, true], [200, {}, true],
+  ]) {
+    const h = harness({flashCapture:true});
+    const controls = () => [
+      !!h.findId(h.get('directory-flash-actions'), 'b-usb-direct-flash'),
+      !!h.findId(h.get('board-flash-actions'), 'b-flash'),
+      h.get('grid').textContent.includes('只接了刷机线'),
+    ];
+    h.take('/api/devices').resolve({devices:[]});
+    await drain();
+    assert.deepEqual(controls(), [false, false, false]);
+    h.take('/api/access').resolve(access, status);
+    await drain();
+    assert.deepEqual(controls(), [enabled, enabled, enabled]);
+    assert.deepEqual(h.flashImports, []);
+  }
+});
+
+test('a transient initial access failure gets one retry, a denial waits for the normal poll', async () => {
+  for (const status of [503, 403]) {
+    const h = harness({flashCapture:true});
+    h.take('/api/access').resolve({}, status);
+    await drain();
+    h.take('/api/devices').resolve({devices:[]});
+    await drain();
+    assert.equal(h.get('directory-flash-actions').textContent, '');
+    if (status === 403) {
+      assert.equal(h.requests.filter(r => r.url === '/api/access').length, 1);
+      h.intervals.find(item => item.delay === 20000).fn();
+    }
+    h.take('/api/access').resolve({flashing_enabled:true});
+    await drain();
+    assert.match(h.get('directory-flash-actions').textContent, /仅接 USB 刷机/);
+    assert.deepEqual(h.flashImports, []);
+  }
+});
+
 test('the workbench retries a failed flash module and reuses the loaded controller', async () => {
   const h = harness({flashCapture:'retry'});
+  h.take('/api/access').resolve({});
   h.take('/api/devices').resolve({devices: []});
   await drain();
   assert.deepEqual(h.flashImports, []);
@@ -7075,6 +7179,8 @@ test('flash wiring shortcuts locate only a freshly matched network origin, contr
 
 test('without native popovers the workbench still starts and flash menus open and dismiss', async () => {
   const h = await setup({flashCapture:true});
+  h.take('/api/access').resolve({});
+  await drain();
   const trigger = h.get('b-home-flash-menu'), menu = h.get('home-flash-menu');
   const open = () => menu.matches('[data-menu-open]');
   let focused = false, positions = 0;
@@ -7115,6 +7221,7 @@ test('without native popovers the workbench still starts and flash menus open an
 
 test('workbench launchers preserve USB-only and selected-board flashing scopes', async () => {
   const h = harness({flashCapture:true});
+  h.take('/api/access').resolve({});
   const devices = ['A', 'B'].map(key => ({
     key, label:key, alive:true, serial:'SN-' + key, connection_id:'connection-' + key
   }));
@@ -11340,6 +11447,74 @@ test('setup opens USB-only flashing without a UART and ignores stale callbacks',
   assert.equal(h.terminals.length, 0);
 });
 
+test('a healthy empty directory rechecks unavailable collector capabilities before offering USB-only flashing', async () => {
+  const {h, dialog, poll, buttons} = await firstBoardGuide({flashCapture:true});
+  const accessReads = () => h.requests.filter(r => r.url === '/api/access').length;
+  const old = h.get('b-usb-direct-flash');
+  h.document.visibilityState = 'visible';
+  h.intervals.find(item => item.delay === 20000).fn();
+  h.take('/api/access').resolve({board_recovery_authorized:true, flashing_enabled:false, collector_capabilities_pending:true});
+  await drain();
+  const before = accessReads();
+  old.click();
+  await poll([], 503);
+  await poll([], 200, true);
+  assert.equal(accessReads(), before);
+  await poll([]);
+  assert.equal(buttons('仅接 USB 刷机').length, 0);
+  assert.match(dialog.textContent, /正在确认 USB 刷机功能/);
+  assert.match(h.get('directory-flash-actions').textContent, /正在确认 USB 刷机功能/);
+  assert.equal(accessReads(), before + 1, 'a recovered device list should recheck access without waiting for the 20 s poll');
+  h.take('/api/access').resolve({board_recovery_authorized:true, flashing_enabled:true});
+  await drain();
+  assert.match(h.get('directory-flash-actions').textContent, /仅接 USB 刷机/);
+  assert.ok(dialog.open);
+  assert.equal(h.flashImports.length, 0);
+  buttons('仅接 USB 刷机')[0].click();
+  await drain();
+  assert.deepEqual(h.flashCalls, [[null, null, 'usb', 'normal']]);
+});
+
+test('an unavailable collector gets one access retry per outage without reopening a closed guide', async () => {
+  const {h, dialog, poll} = await firstBoardGuide({flashCapture:true});
+  const accessReads = () => h.requests.filter(r => r.url === '/api/access').length;
+  const refresh = h.intervals.find(item => item.delay === 20000).fn;
+  const unavailable = {board_recovery_authorized:true, flashing_enabled:false, collector_capabilities_pending:true};
+  h.document.visibilityState = 'visible';
+  refresh();
+  h.take('/api/access').resolve(unavailable);
+  await drain();
+  const before = accessReads();
+  await poll([]);
+  const retry = h.take('/api/access');
+  dialog.close();
+  dialog.emit('close');
+  await poll([]);
+  assert.equal(accessReads(), before + 1);
+  retry.resolve(unavailable);
+  await drain();
+  await poll([]);
+  await poll([]);
+  assert.equal(accessReads(), before + 1);
+  refresh();
+  h.take('/api/access').resolve({board_recovery_authorized:true, flashing_enabled:true});
+  await drain();
+  assert.equal(dialog.open, false);
+  assert.equal(h.flashImports.length, 0);
+  assert.match(h.get('directory-flash-actions').textContent, /仅接 USB 刷机/);
+  refresh();
+  h.take('/api/access').resolve(unavailable);
+  await drain();
+  await poll([]);
+  h.take('/api/access').resolve({board_recovery_authorized:false, flashing_enabled:false});
+  await drain();
+  await poll([]);
+  assert.equal(accessReads(), before + 4);
+  assert.equal(h.get('directory-flash-actions').textContent, '');
+  assert.equal(h.get('wiring-entry').textContent, '');
+  assert.equal(h.requests.some(r => r.url === '/api/task-start'), false);
+});
+
 test('a serial-only workstation removes flash shortcuts and ignores stale buttons without losing the UART', async () => {
   const {h, dialog, poll, consoles, buttons} = await firstBoardGuide({flashCapture:true});
   const guide = buttons('仅接 USB 刷机')[0], directory = h.get('b-usb-direct-flash');
@@ -11355,7 +11530,9 @@ test('a serial-only workstation removes flash shortcuts and ignores stale button
   await drain();
   assert.equal(h.flashImports.length, 0);
   assert.ok(dialog.open);
+  const before = h.requests.filter(r => r.url === '/api/access').length;
   await poll([{key:'uart',dev:'/dev/cu.usbserial-1',alive:true,connection_id:'live',state:'pending'}]);
+  assert.equal(h.requests.filter(r => r.url === '/api/access').length, before);
   assert.equal(buttons('仅接 USB 刷机').length, 0);
   assert.match(dialog.textContent, /cu\.usbserial-1/);
   consoles()[0].click();

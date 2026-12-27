@@ -9,6 +9,7 @@ package main
 import "C"
 
 import (
+	"context"
 	"encoding/hex"
 	"image"
 	"net"
@@ -174,16 +175,25 @@ func openBridge(c config, o options, f *frames, path string) (transport, error) 
 	if C.bridge_start(r.driver, 20000) != 1 {
 		return nil, r.failure()
 	}
-	select {
-	case <-f.changed:
-		if f.bounds().Empty() {
-			return nil, r.failure()
-		}
-	case <-timeout:
-		return nil, r.failure()
+	if err := r.waitFirstFrame(f, timeout); err != nil {
+		return nil, err
 	}
 	ok = true
 	return r, nil
+}
+
+func (r *rdp) waitFirstFrame(f *frames, timeout <-chan time.Time) error {
+	select {
+	case <-f.changed:
+		if f.bounds().Empty() {
+			return r.failure()
+		}
+		return nil
+	case <-timeout:
+		// The bridge started successfully but the server hasn't painted.
+		// Its last native error does not describe this local deadline.
+		return context.DeadlineExceeded
+	}
 }
 
 func (r *rdp) init(o options) bool {
@@ -206,7 +216,11 @@ func (r *rdp) init(o options) bool {
 func (r *rdp) failure() error {
 	var reason [2048]C.char
 	code := C.bridge_error(r.driver, &reason[0], C.uint32_t(len(reason)))
-	return &nativeError{uint32(code), C.GoString(&reason[0])}
+	message := C.GoString(&reason[0])
+	if code == 0 && message == C.DL_RDP_START_TIMEOUT {
+		return context.DeadlineExceeded
+	}
+	return &nativeError{uint32(code), message}
 }
 
 //export desktopClosed

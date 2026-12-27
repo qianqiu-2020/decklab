@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 
+	"decklab/mcp-gateway/internal/stationboard"
 	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationowner"
 )
@@ -173,6 +174,9 @@ func (s *Service) patch(before *stationconfig.Snapshot, incoming Object, policy 
 	}
 	if e = s.validate(next); e != nil {
 		return nil, e
+	}
+	if has(child(incoming, "documents"), "hardware") && stationboard.ExternalProgramIsDirectory(child(next.Documents, "hardware")) {
+		return nil, invalid("外置板控驱动清单的 argv[0] 指向目录，请填写可执行文件的绝对路径。macOS 应用请选择 Contents/MacOS 中的程序。")
 	}
 	return next, nil
 }

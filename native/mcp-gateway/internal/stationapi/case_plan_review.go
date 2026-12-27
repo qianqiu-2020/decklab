@@ -125,6 +125,9 @@ func (s *Session) readPlanTeam(ctx context.Context, a Attachment, step CaseStep)
 	if item["projects_explicit"] == false && stationcases.RequiresDebian(item, project) {
 		return nil, errors.New("Debian 用例需要已评审的显式项目归属")
 	}
+	if item["execution_mode"] == "ai_visual" && item["desktop_available"] == false {
+		return nil, errors.New("此工位尚未安装桌面组件")
+	}
 	if step.DesktopTransport != "" && (reply["configured"] != true || reply["mapped"] != true || item["personal"] != true ||
 		item["target"] != "desktop" || item["execution_mode"] != "ai_visual" || item["runnable"] != true ||
 		item["desktop_access"] != "allowed" || item["desktop_usb_available"] != true) {
@@ -216,6 +219,9 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 			}
 			if err != nil || visual["revision"] != step.Catalog {
 				return r, fmt.Errorf("第 %d 步的桌面用例目录已变化，请重新选择", i+1)
+			}
+			if visual["desktop_available"] == false {
+				return r, errors.New("此工位尚未安装桌面组件")
 			}
 			if step.Stage == "login-desktop" && (step.DesktopTransport != "" || plan.loginStage(i-1) != "" || plan.loginStage(i+1) != "") && visual["local_login_sequence_supported"] != true {
 				return r, fmt.Errorf("第 %d 步需要支持本机专用桌面交接的执行器", i+1)

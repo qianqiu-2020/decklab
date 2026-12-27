@@ -89,9 +89,18 @@ func TestTerminalParserExitIsIsolated(t *testing.T) {
 }
 
 func TestSerialGrubHistorySurvivesRejoin(t *testing.T) {
+	const title = "OpenSBI\r\n\x1b[2J"
+	t.Run("clear", func(t *testing.T) {
+		testGrubRejoin(t, title+"\x1b[2;10HGNU GRUB  version 2.12\x1b[5;2H|*Desktop\x1b[48;2HBoot in 0s", "Boot in 0s")
+	})
+	t.Run("scroll then clear", func(t *testing.T) {
+		testGrubRejoin(t, title+"\x1b[1;10HGNU GRUB  version 2.12\x1b[5;2H|*Desktop\x1b[48;2HBoot in 0s\x1b[48;2HBooting Desktop\r\n", "Booting Desktop")
+	})
+}
+
+func testGrubRejoin(t *testing.T, menu, lastLine string) {
 	engine := installed(t)
 	screen := engine.Screen("serial", 80, 24, 8192)
-	const menu = "OpenSBI\r\n\x1b[2J\x1b[2;10HGNU GRUB  version 2.12\x1b[5;2H|*Desktop\x1b[48;2HBoot in 0s"
 	const clear = "\x1b[2J\x1b[H\x1b[2JLoading Linux ...\r\n"
 	const kernel = "[    0.000000] Booting Linux on hartid 0\r\n"
 	var off int64
@@ -124,7 +133,7 @@ func TestSerialGrubHistorySurvivesRejoin(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"OpenSBI", "GNU GRUB", "*Desktop", "Boot in 0s", "Loading Linux", "Booting Linux"} {
+		for _, want := range []string{"OpenSBI", "GNU GRUB", "*Desktop", lastLine, "Loading Linux", "Booting Linux"} {
 			if bytes.Count(data, []byte(want)) != 1 {
 				t.Fatalf("missing or repeated %q in restored view", want)
 			}

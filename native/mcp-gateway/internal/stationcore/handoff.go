@@ -43,6 +43,7 @@ type calloutObserver func(context.Context, []stationuart.Port) map[string]observ
 
 type observedCallout struct {
 	instance     string
+	usbInterface string
 	controllerID string
 	controller   bool
 }

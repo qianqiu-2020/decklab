@@ -6,11 +6,17 @@ export function grubPreview(file: string, text: string) {
   const row = /^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d  ) *(.*)$/.exec(text);
   if (!row) return;
   const [, stamp, body] = row;
-  const border = /^\/(-{16,})\\\|{4,}\\\1\/ +(?=Use .*keys to select )/.exec(body);
+  const border = /^\/(-{16,})\\\|{4,}\\\1\/ *(?=Use .*keys to select )/.exec(body);
   if (border) return {stamp, content:body.slice(border[0].length)};
 
   if (body.includes('*')) {
-    const entries = body.split(/ {8,}/);
+    let entries = body.split(/ {8,}/);
+    // Some loaders draw adjacent entries using only cursor moves. Split a
+    // compact menu only when the advanced entry repeats the same OS name.
+    if (entries.length === 1 && body.indexOf('*') === body.lastIndexOf('*')) {
+      const compact = /^(\*?([^*]{1,160}))(\*?Advanced options for \2)(\*?UEFI Firmware Settings)? *$/.exec(body);
+      if (compact) entries = [compact[1], compact[3], compact[4] || ''].filter(Boolean);
+    }
     if (entries.some(entry => entry.startsWith('*')) &&
         entries.slice(1).some(entry => /^\*?(?:Advanced options for |UEFI Firmware Settings)/.test(entry))) {
       return {stamp, content:entries.map(entry => entry.startsWith('*') ? entry : ' ' + entry).join('\n')};

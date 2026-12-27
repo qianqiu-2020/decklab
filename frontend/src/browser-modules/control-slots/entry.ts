@@ -24,7 +24,8 @@ function WiringEntry({free, connected, bound, open, start}: {
 /* Reuse the owner-only list and the device directory's accepted polling cycle.
    A status view may observe them, but cannot replace a binding form's draft. */
 export function mountWiringEntry(browser: Window, host: HTMLElement | null, open: (inspect?:boolean) => void, start?:() => void) {
-  let authorized = false, flashing = true, topology = false, connected = true, attachments = '';
+  let authorized = false, topology = false, connected = true, attachments = '';
+  let flashing: boolean | null = true;
   let inventory: Inventory | null = null, request = 0;
   let observer: ((value:RackSnapshot) => void) | undefined;
   let directory: {boards:Board[]; warnings:SerialWarning[]} | undefined;
@@ -167,7 +168,7 @@ export function mountWiringEntry(browser: Window, host: HTMLElement | null, open
   return {
     watch, unavailable, watchFirst, current,
     reload: () => { void reload(); },
-    authorize(value: boolean, canFlash = true, canViewTopology = false) {
+    authorize(value: boolean, canFlash: boolean | null = true, canViewTopology = false) {
       if (value === authorized && canFlash === flashing && canViewTopology === topology) return;
       flashing = canFlash;
       topology = canViewTopology;

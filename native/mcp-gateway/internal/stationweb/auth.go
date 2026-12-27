@@ -93,6 +93,10 @@ func New(cfg Config) (*Server, error) {
 		return nil, errors.New("invalid share lifetime")
 	}
 	s := &Server{cfg: cfg, password: cfg.Password, wake: make(chan struct{}, 1), streams: make(chan struct{}, 128)}
+	// Mac requires the bundled worker. Other platforms can use a per-board helper.
+	if pkg := cfg.Updates; pkg != nil && pkg.Platform == "darwin" {
+		s.visual.DesktopAvailable = func() bool { return pkg.Installed("desktop") }
+	}
 	s.cfg.Password = ""
 	s.assets.init(cfg.StaticRoot)
 	s.mcpSlots = make(chan struct{}, 16)

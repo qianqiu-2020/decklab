@@ -1453,11 +1453,18 @@
     .workspace.selected .dev .nm{font-size:15px}
     .workspace.selected .dev .r1{flex-wrap:nowrap;gap:4px}
     .workspace.selected .dev .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    /* Keep adjacent ports distinguishable, even if only the last digit differs. */
+    .workspace.selected .dev .r1:has(.pending-name,.pill.pending){flex-wrap:wrap}
+    .workspace.selected .dev .r1:has(.pill.pending)>.nm:not(.pending-name){flex-basis:auto}
+    .workspace.selected .dev .pending-name{flex:0 0 100%;white-space:normal;font-size:13px;line-height:16px}
+    .workspace.selected .dev .pending-name>:first-child{display:none}
     .workspace.selected .dev .r1>.pill{flex:none}
     .workspace.selected .dev .r1{flex-shrink:0}
     .workspace.selected .dev>.device-activity,.workspace.selected .dev .meta,.workspace.selected .dev .last,
     .workspace.selected .dev .stat,.workspace.selected .dev .identity-error,.workspace.selected .dev .quiet-note{display:none}
     .detail .hd{padding:7px 9px;row-gap:5px}
+    .board-heading:has(.pending-port){flex-wrap:wrap;row-gap:4px}
+    .board-heading .pending-port{max-width:100%;white-space:normal;overflow-wrap:anywhere}
     .detail .hd .sp{justify-content:flex-start}
     .detail .hd .sp button:not(.icon-button,.action-menu button){padding-inline:6px;gap:3px}
     .detail .hd .sp button:not(.icon-button,.action-menu button)>.icon{display:none}

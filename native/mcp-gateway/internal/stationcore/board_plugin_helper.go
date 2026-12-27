@@ -11,6 +11,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationdriver"
 	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationuart"
 )
@@ -100,6 +101,9 @@ func (h *hardwareRoute) commandHelper(ctx context.Context, s *Station, issue, ch
 		return e
 	}
 	cmd := exec.Command(args[0], args[1:]...)
+	if e = stationowner.InheritTask(j.ctx, cmd); e != nil {
+		return problem(503, "cannot secure the board helper")
+	}
 	if e = issue(); e != nil {
 		return e
 	}
@@ -168,6 +172,9 @@ func (h *hardwareRoute) externalHelper(ctx context.Context, s *Station, key stri
 	cmd.Stdin, cmd.Stdout = stdin, stdout
 	if e = check(); e != nil {
 		return e
+	}
+	if e = stationowner.InheritTask(j.ctx, cmd); e != nil {
+		return problem(503, "cannot secure the board helper")
 	}
 	stop, e := stationflash.StartBoardHelper(cmd)
 	if e != nil {

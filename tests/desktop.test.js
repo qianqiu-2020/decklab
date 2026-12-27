@@ -656,6 +656,28 @@ function fixture(configuration = {}) {
     assert.strictEqual(attempts().length, 3);
     changed.desktop.close();
   }
+  for (const code of ['desktop-connection-timeout','desktop-connection-failed',undefined]) {
+    const failure = {code,error:'连接失败',details:{stage:'connect'}};
+    const timedOut = code === 'desktop-connection-timeout';
+    for (const recovery of [false,true]) {
+      const f = await enter({setup:true, saved:networkRDP, connectionId:attached.connectionId, recovery,
+        connectionFailure:failure});
+      const showUSB = !!code && recovery;
+      assert.equal(f.$('desktop-recovery').hidden,!showUSB);
+      if (showUSB) {
+        assert.equal(f.$('desktop-recovery-title').textContent,timedOut ? '远程桌面连接超时' : '无法连接已保存的桌面');
+        assert.match(f.$('desktop-recovery').textContent,/通过 USB 自动连接/);
+      } else if (timedOut) {
+        assert.match(f.$('desktop-overlay').textContent,/远程桌面连接超时.*重新连接画面/);
+      } else assert.equal(f.$('desktop-overlay').textContent,'连接失败');
+      assert.deepEqual(JSON.parse(f.$('desktop-error-details').textContent),failure.details);
+      assert.equal(f.$('desktop-connect-without-pin').hidden,true);
+      assert.deepEqual(f.calls.map(call => call.url.split('?')[0]),
+        ['/api/desktop/sessions','/api/desktop/open','/api/desktop/sessions'],
+        'check the original session after HTTP 502 without retrying');
+      f.desktop.close();
+    }
+  }
   for (const stage of ['lxqt-not-installed','lxqt-unavailable','']) {
     let switches = 0;
     const missing = fixture({setup:true, saved:{provider:'rdp'}, recovery:true, connectionId:attached.connectionId,

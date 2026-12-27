@@ -219,6 +219,8 @@ Windows 通过 COM 口关联的 USB 描述符筛选控制器，Linux 从串口�
 
 `controller` 要与驱动清单 `argv` 里的 `--controller` 值一致。插件市场安装的 ESPHome 驱动使用 `board-controller-a`，Modbus 驱动使用 `relay-a`。为同一次动作选择一种连接方式。由 Home Assistant 切换到 USB 串口前，先在「工位接线」解除该槽位与板卡的绑定，再应用 USB 配置。复位动作有独立的任务与回执。串口 `status` 用于确认控制器协议，复位后的板卡状态从板卡日志确认。若回执丢失，先查原任务和板卡状态，再发下一次动作。
 
+自定义 macOS 驱动时，清单的 `argv[0]` 填应用包内 `Contents/MacOS` 下可执行文件的绝对路径。含空格或中文的路径写在同一个 JSON 字符串里。
+
 安装步骤参见 [ESPHome 板控驱动说明](../../packaging/esphome-board-driver/README.md)。
 
 #### Windows 串口接线与无动作核对

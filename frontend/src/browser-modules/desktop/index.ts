@@ -103,6 +103,7 @@ function desktopRecovery(code: string, stage: string, usb: boolean, savedRDP: bo
     return {title:ssh ? '已识别板卡，请检查 SSH 连接' : '暂时无法自动连接桌面', message, ssh, networkHost,
       automatic:code !== 'desktop-identity-changed' && code !== 'desktop-serial-unconfirmed' && !ssh};
   }
+  const title = code === 'desktop-connection-timeout' ? '远程桌面连接超时' : '无法连接已保存的桌面';
   if (automatic) {
     if (savedRDP && code === 'desktop-authentication-failed') {
       return {title:'已保存的 RDP 入口凭据未通过验证', automatic, retrySaved:true,
@@ -110,7 +111,7 @@ function desktopRecovery(code: string, stage: string, usb: boolean, savedRDP: bo
     }
     if (['desktop-network-failed', 'desktop-connection-failed',
       'desktop-connection-refused', 'desktop-connection-timeout'].includes(code)) {
-      return {title:'无法连接已保存的桌面', automatic,
+      return {title, automatic,
         message:'可改用自动识别。未接 USB ADB 时，将通过空闲的串口核对板卡，再用 SSH 获取桌面入口。原设置会保留。'};
     }
   }
@@ -121,7 +122,7 @@ function desktopRecovery(code: string, stage: string, usb: boolean, savedRDP: bo
   }
   if (['desktop-network-failed', 'desktop-connection-failed', 'desktop-connection-refused',
       'desktop-connection-timeout'].includes(code) && stage !== 'usb-unavailable') {
-    return {title:'无法连接已保存的桌面', usb,
+    return {title, usb,
       message:'可通过 USB 重新识别当前系统的桌面并连接。本次连接不会修改已保存的设置。'};
   }
 }
@@ -327,6 +328,7 @@ function create(options: Options) {
         && saved && saved.provider === 'rdp' && saved.host && saved.password_saved && saved.certificate_policy !== 'accept')
     });
     const summaries: Record<string, string> = {'desktop-certificate-rejected':'远程桌面证书与连接设置不符。请核对板卡，或在连接设置中更新指纹。',
+      'desktop-connection-timeout':'远程桌面连接超时。请确认板上的桌面服务已就绪，再点击「重新连接画面」。',
       'desktop-authentication-failed':'远程桌面拒绝了入口凭据，请在连接设置中更新账号和密码。'};
     overlay(summaries[result.code || ''] || error.message); status('');
     return !!recovery;

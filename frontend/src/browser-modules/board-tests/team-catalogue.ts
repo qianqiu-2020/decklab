@@ -25,6 +25,7 @@ export interface Entry extends Environment {
   visual_sha256?: string;
   reviewed?: boolean;
   desktop_usb_available?: boolean;
+  desktop_available?: boolean;
   desktop_access?: 'allowed' | 'disabled' | 'unconfigured';
   personal?: boolean;
   target?: string;
@@ -263,6 +264,7 @@ function Execution({data, blocked, bind, run, add, prepareLocal, target, hostPre
   if (visual) {
     if (data.case.review_status !== 2) return h('p', null, '此图形用例尚未通过评审。');
     if (!data.case.visual_sha256) return h('p', null, '请在 TitanX 补齐图形用例的执行条件、操作步骤和每步预期结果。');
+    if (data.case.desktop_available === false) return h('p', {role:'status'}, '此工位尚未安装桌面组件');
     if (!choices && data.case.desktop_access !== 'allowed') {
       return h('p', null, data.case.desktop_access === 'unconfigured'
         ? '请先在本板的「远程桌面」中配置连接，并按需开启「允许 Agent 使用桌面」。'

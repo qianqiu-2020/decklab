@@ -112,6 +112,7 @@ function issue(expected:Item, data:Details, project?:string) {
       item.review_status !== expected.review_status) return '用例版本已变化，请重新打开用例。';
   if (item.device_state !== undefined && item.device_state !== 'idle') return 'TitanX 板卡离线、未就绪或正被占用。';
   const visual = item.execution_mode === 'ai_visual';
+  if (visual && item.desktop_available === false) return '此工位尚未安装桌面组件';
   if (!/^[a-f0-9]{64}$/.test((visual ? item.visual_sha256 : item.script_sha256) || '')) return '无法核对用例版本。';
   if (visual && (item.target !== 'desktop' || item.desktop_access !== 'allowed'))
     return '请在本板的远程桌面设置中开启「允许 Agent 使用桌面」。';

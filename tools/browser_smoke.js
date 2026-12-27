@@ -1263,6 +1263,23 @@ let chrome, ws;
   assert.deepEqual(highlight, ['*',4,true]);
   await evaluate('testTerm.scrollToBottom()');
   assert.deepEqual(posts,[], 'GRUB history must not send input');
+  // Booting overwrites the countdown on the bottom row. The following
+  // line feed scrolls away the GRUB title even before the screen is erased.
+  const lastRow = '\x00sys: 0x5678\r\nOpenSBI\r\n\x1b[2J\x1b[2;10HGNU GRUB  version 2.12'
+    + '\x1b[5;2H|*Desktop\x1b[48;2HBoot in 0s\x1b[48;2HBooting Desktop\r';
+  for (const clear of [true, false]) {
+    const nextKernel = '[    0.000000] Booting kernel ' + (clear ? 'A' : 'B');
+    const loading = 'Loading Linux ...\r\n' + nextKernel + '\r\n';
+    if (clear) serialLiveChunks.push(lastRow + '\n\x1b[2J\x1b[H\x1b[2J' + loading);
+    else serialLiveChunks.push(lastRow.replace('Booting Desktop', '\x1b[44m\x1b[KBooting Desktop\x1b[0m'), '\n' + loading);
+    for (let n=0;n<60 && !await evaluate(logicalRows + '.includes(' + JSON.stringify(nextKernel) + ')');n++) await delay(50);
+    const afterScroll = await evaluate(logicalRows);
+    assert.deepEqual(afterScroll.map(row => row.trim()).filter(Boolean), [
+      'sys: 0x5678', 'OpenSBI', 'GNU GRUB  version 2.12', '|*Desktop', 'Booting Desktop', 'Loading Linux ...', nextKernel
+    ]);
+    assert.equal(await evaluate(visibleRows + '[0]'), nextKernel);
+  }
+  assert.deepEqual(posts, [], 'retaining a scrolling menu must not send input');
   // The records pane holds the terminal's pre-open dimensions, including
   // across our synthetic mobile-to-desktop switch. Start the large viewport
   // replay at the size a full-width desktop user actually has.

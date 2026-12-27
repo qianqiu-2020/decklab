@@ -6,16 +6,22 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"decklab/mcp-gateway/internal/modbusrtu"
+	"decklab/mcp-gateway/internal/stationboard"
+	"decklab/mcp-gateway/internal/stationowner"
+	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationuart"
 	"golang.org/x/sys/unix"
 )
@@ -26,10 +32,13 @@ func TestBoardPluginChild(t *testing.T) {
 		return
 	}
 	args := os.Args[i+1:]
-	if len(args) == 3 && args[0] == "command" && args[1] == "BOARD-1" && args[2] == "demo" {
+	if (len(args) == 3 || len(args) == 4) && args[0] == "command" && args[1] == "BOARD-1" && args[2] == "demo" {
+		if len(args) == 4 {
+			takeBoardPluginAction(args[3])
+		}
 		os.Exit(0)
 	}
-	if len(args) != 1 || args[0] != "driver" {
+	if (len(args) != 1 && len(args) != 2) || args[0] != "driver" {
 		os.Exit(1)
 	}
 	scanner := bufio.NewScanner(os.Stdin)
@@ -43,6 +52,10 @@ func TestBoardPluginChild(t *testing.T) {
 	var req object
 	if json.Unmarshal(scanner.Bytes(), &req) != nil || child(req, "params")["serial"] != "BOARD-1" || child(req, "params")["slot"] != float64(2) {
 		os.Exit(4)
+	}
+	if len(args) == 2 {
+		takeBoardPluginAction(args[1])
+		os.Exit(0)
 	}
 	fmt.Println(`{"jsonrpc":"2.0","method":"control.progress","params":{"id":"execute","done":1,"total":2}}`)
 	fmt.Println(`{"jsonrpc":"2.0","id":"execute","result":{"outcome":"acknowledged","receipt_id":"receipt-1"}}`)
@@ -211,5 +224,164 @@ func TestManagedBoardRelay(t *testing.T) {
 	got := f.waitJob(t, text(task, "id"))
 	if got["state"] != "completed" || child(got, "result", "control")["slot"] != float64(3) {
 		t.Fatalf("relay failed: %v %v", got["state"], got["error"])
+	}
+}
+
+// The fake action reaches a private marker after dispatch. Its bounded
+// fallback also exits when a test is interrupted before releasing it.
+func takeBoardPluginAction(base string) {
+	if err := os.WriteFile(filepath.Join(base, "ready"), nil, 0600); err != nil {
+		os.Exit(5)
+	}
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(base, "finish")); err == nil {
+			if err := os.WriteFile(filepath.Join(base, "finished"), nil, 0600); err != nil {
+				os.Exit(6)
+			}
+			return
+		}
+	}
+	os.Exit(7)
+}
+
+func TestBoardHelperRecoveryWhilePreviousWorkerAlive(t *testing.T) {
+	const baseEnv = "DECKLAB_TEST_BOARD_HELPER_RECOVERY"
+	const providerEnv = "DECKLAB_TEST_BOARD_HELPER_PROVIDER"
+	const requestID = "fixture-board-reset"
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base := os.Getenv(baseEnv); base != "" {
+		ports := filepath.Join(base, "ports")
+		if err := os.Mkdir(ports, 0700); err != nil {
+			t.Fatal(err)
+		}
+		opts := Options{Base: base, Directory: ports}
+		port := virtualPort(t, opts.Directory, "demo")
+		prepareStation(t, opts, port)
+		f := openAPIStation(t, opts, port)
+		argv := []string{exe, "-test.run=^TestBoardPluginChild$", "--"}
+		switch provider := os.Getenv(providerEnv); provider {
+		case "command":
+			cmd := object{"argv": []any{exe, "-test.run=^TestBoardPluginChild$", "--", "command", "{serial}", "{port}", base}}
+			doc := object{"boards": object{"BOARD-1": object{"reset": cmd}}}
+			f.s.wiring.Store(&doc)
+		case "external":
+			manifest, _ := json.Marshal(object{"id": "fixture", "protocol": 1,
+				"platforms": []string{runtime.GOOS}, "actions": []string{"reset"},
+				"argv": append(argv, "driver", base)})
+			path := filepath.Join(base, "driver.json")
+			if err := os.WriteFile(path, manifest, 0600); err != nil {
+				t.Fatal(err)
+			}
+			managementTarget(t, f, "BOARD-1", object{"provider": "external",
+				"manifest": path, "controller": "fixture", "slot": 2, "actions": []any{"reset"}})
+		default:
+			t.Fatal("unknown fixture provider", provider)
+		}
+		f.call(t, "task-start", object{"kind": "hardware-reset", "serial": "BOARD-1",
+			"connection_id": f.a.id, "client_id": "fixture", "request_id": requestID}, 202)
+		waitBoardPluginMarker(t, base, "ready")
+		os.Exit(84) // lose only the collector, with no shutdown hooks
+	}
+
+	for _, provider := range []string{"command", "external"} {
+		t.Run(provider, func(t *testing.T) {
+			base := stationTestBase(t)
+			finishPath := filepath.Join(base, "finish")
+			t.Cleanup(func() {
+				_ = os.WriteFile(finishPath, nil, 0600)
+				if _, err := os.Stat(filepath.Join(base, "ready")); err == nil {
+					waitBoardPluginMarker(t, base, "finished")
+				}
+			})
+			collector := exec.Command(exe, "-test.run=^TestBoardHelperRecoveryWhilePreviousWorkerAlive$")
+			collector.Env = append(os.Environ(), baseEnv+"="+base, providerEnv+"="+provider)
+			collector.Stdout, collector.Stderr = os.Stdout, os.Stderr
+			if err := collector.Run(); collector.ProcessState == nil || collector.ProcessState.ExitCode() != 84 {
+				t.Fatal(err)
+			}
+
+			s := newTestStation(t, Options{Base: base, Directory: filepath.Join(base, "ports")})
+			q := stationtask.ReceiptQuery{Actor: "web", RequestID: new(requestID)}
+			d, err := s.registry.Receipt(t.Context(), q)
+			if err != nil || d.Task == nil || d.Task.State != "interrupted" ||
+				string(d.Task.Outcome) != `"unknown"` || !pendingRecovery(d.Task) {
+				t.Fatal("missing interrupted receipt", err, d.Task)
+			}
+			r := request{ctx: t.Context(), owner: true, actor: "web", data: object{
+				"id": d.Task.ID, "expected_updated": json.Number(strconv.FormatFloat(d.Task.Updated, 'g', -1, 64)),
+				"reason": "fixture collector exited", "process_stopped_confirmed": true,
+			}}
+			var failure *stationtask.QueueFailure
+			if _, err = s.recoverJob(r); !errors.As(err, &failure) || failure.Status != 409 {
+				t.Error("confirmed recovery while the previous board helper was live", err)
+			}
+			pending, err := s.registry.Receipt(t.Context(), q)
+			if err != nil || !pendingRecovery(pending.Task) {
+				t.Error("the hold changed while the board helper was live", err)
+			}
+			if err := os.WriteFile(finishPath, nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			waitBoardPluginMarker(t, base, "finished")
+			if t.Failed() {
+				return
+			}
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if _, err = s.recoverJob(r); err == nil {
+					break
+				}
+				if !errors.As(err, &failure) || failure.Status != 409 || time.Now().After(deadline) {
+					t.Fatal("could not recover after the previous board helper exited", err)
+				}
+			}
+			after, err := s.registry.Receipt(t.Context(), q)
+			if err != nil || after.Task == nil || after.Task.State != "interrupted" ||
+				string(after.Task.Outcome) != `"unknown"` || pendingRecovery(after.Task) {
+				t.Fatal("recovery changed the outcome or did not clear the hold", err, after.Task)
+			}
+		})
+	}
+}
+
+func waitBoardPluginMarker(t *testing.T, base, marker string) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(base, marker)); err == nil {
+			return
+		}
+	}
+	t.Fatalf("board helper did not publish %q", marker)
+}
+
+func TestBoardHelperFailsBeforeIssueWithoutTaskLock(t *testing.T) {
+	base := stationTestBase(t)
+	ctx, finish := stationowner.WithTask(t.Context(), filepath.Join(base, "missing"), randomID())
+	defer finish()
+	marker := filepath.Join(base, "launched")
+	argv := []string{"/bin/sh", "-c", `: > "$1"`, "fixture", marker}
+	j := &job{ctx: ctx}
+	h := &hardwareRoute{managed: &managedControl{job: j, config: &stationboard.Control{
+		Argv: argv, Driver: &stationboard.Driver{Argv: argv},
+	}}}
+	issued := false
+	issue := func() error { issued = true; return nil }
+	check := func() error { return nil }
+	for _, e := range []error{
+		h.commandHelper(ctx, nil, issue, check),
+		h.externalHelper(ctx, nil, "", issue, check, nil),
+	} {
+		var failure *stationtask.QueueFailure
+		if !errors.As(e, &failure) || failure.Status != 503 {
+			t.Fatalf("unverifiable helper did not fail before launch: %v", e)
+		}
+	}
+	if issued {
+		t.Fatal("recorded a control issue without a task lock")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("launched a helper without a task lock", err)
 	}
 }

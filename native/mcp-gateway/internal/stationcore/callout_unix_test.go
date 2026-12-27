@@ -61,8 +61,40 @@ func TestMacControllerObservation(t *testing.T) {
 	}
 }
 
+func TestMacBridgeCallouts(t *testing.T) {
+	// A multi-channel adapter has one path but distinct interfaces and
+	// client registrations. Neither ordering nor the BSD suffix is proof.
+	client := func(suffix, number, id string) string {
+		return `<dict><key>bInterfaceClass</key><integer>255</integer>
+			<key>bInterfaceNumber</key><integer>` + number + `</integer>
+			<key>IORegistryEntryChildren</key><array><dict>
+			<key>IOCalloutDevice</key><string>/dev/cu.usbserial-` + suffix + `</string>
+			<key>IORegistryEntryID</key><integer>` + id + `</integer>
+			</dict></array></dict>`
+	}
+	tree, err := stationusb.MacTopology(strings.NewReader(`<plist><array><dict>
+		<key>locationID</key><integer>0</integer><key>IORegistryEntryChildren</key><array>
+		<dict><key>locationID</key><integer>0</integer>
+		<key>PortNum</key><integer>1</integer>
+		<key>idVendor</key><integer>1027</integer><key>idProduct</key><integer>24592</integer>
+		<key>IORegistryEntryID</key><integer>171</integer>
+		<key>USB Address</key><integer>7</integer>
+		<key>IORegistryEntryChildren</key><array>` + client("A", "1", "181") + client("B", "0", "180") +
+		`</array></dict></array></dict></array></plist>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const a, b = "/dev/cu.usbserial-A", "/dev/cu.usbserial-B"
+	got := macObservations(tree)
+	if len(got) != 2 || tree.SerialPorts[a] != "1-1" || tree.SerialPorts[b] != "1-1" ||
+		got[a] != (observedCallout{instance: "181:171:7", usbInterface: "1"}) ||
+		got[b] != (observedCallout{instance: fixtureCallout, usbInterface: "0"}) {
+		t.Fatal("mixed callout interfaces", got)
+	}
+}
+
 func TestMacRapidReconnect(t *testing.T) {
-	for _, kind := range []string{"quick", "late", "switched", "controller", "controller-no-serial", "switched-controller"} {
+	for _, kind := range []string{"quick", "same-interface", "other-interface", "late", "switched", "controller", "controller-no-serial", "switched-controller"} {
 		t.Run(kind, func(t *testing.T) {
 			opts, p, s := calloutFixture(t)
 			a := s.ports[p.port.Key]
@@ -82,6 +114,12 @@ func TestMacRapidReconnect(t *testing.T) {
 			}
 			other := virtualPort(t, opts.Directory, p.port.Key)
 			evidence := observedCallout{instance: "181:172:9"}
+			switch kind {
+			case "same-interface":
+				evidence.usbInterface = "0"
+			case "other-interface":
+				evidence.usbInterface = "1"
+			}
 			if kind == "controller" || kind == "switched-controller" {
 				evidence.controller, evidence.controllerID = true, stationuart.ControllerIdentity("Fixture")
 			} else if kind == "controller-no-serial" {
@@ -101,7 +139,7 @@ func TestMacRapidReconnect(t *testing.T) {
 			if b == nil || b.id == a.id || b.callout == a.callout {
 				t.Fatal("did not replace the old reader")
 			}
-			if kind == "quick" {
+			if kind == "quick" || kind == "same-interface" {
 				if b.serial() != "BOARD-1" || b.brief.elapsedMS < 250 || b.brief.elapsedMS > 2000 {
 					t.Fatal("brief reconnect lost known board")
 				}
@@ -137,7 +175,7 @@ func openCalloutStation(t *testing.T, opts Options, p testPort, instance string)
 		if len(ports) != 1 || ports[0] != p.port {
 			t.Fatalf("unexpected port inventory: %v", ports)
 		}
-		return map[string]observedCallout{p.port.Device: {instance: instance}}
+		return map[string]observedCallout{p.port.Device: {instance: instance, usbInterface: "0"}}
 	}
 	return s
 }

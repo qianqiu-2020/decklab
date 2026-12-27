@@ -15,25 +15,32 @@ struct dl_rdp {
     void* user;
     uint16_t data[128];
     uint32_t length;
+    int timeout;
 };
 
 uint32_t dl_rdp_abi_version(void) { return DL_RDP_ABI_VERSION; }
 dl_rdp* dl_rdp_new(const dl_rdp_options* o, dl_rdp_frame_cb paint, dl_rdp_closed_cb closed, void* user) {
     if (!o || o->size != sizeof(*o) || o->abi_version != DL_RDP_ABI_VERSION ||
-        strcmp(o->hostname, "example.test") || strcmp(o->domain, "LAB") ||
+        (strcmp(o->hostname, "example.test") && strcmp(o->hostname, "timeout.test")) || strcmp(o->domain, "LAB") ||
         strcmp(o->username, "operator") || strcmp(o->password, "demo") ||
         o->port != 3389 || o->width != 1280 || o->height != 800 ||
         strcmp(o->certificate_sha256, "")) return NULL;
     dl_rdp* s = calloc(1, sizeof(*s));
+    s->timeout = !strcmp(o->hostname, "timeout.test");
     s->paint = paint; s->closed = closed; s->user = user;
     return s;
 }
 int dl_rdp_start(dl_rdp* s, uint32_t ms) {
+    if (s->timeout) return 0;
     uint8_t pixels[24] = {0xe0,0x90,0x30,0, 1,2,3,0, 0,0,0,0, 4,5,6,0, 7,8,9,0, 0,0,0,0};
     s->paint(s->user,pixels,2,2,12,0,0,2,2,1);
     return ms == 20000;
 }
-uint32_t dl_rdp_error(dl_rdp* s,char* p,uint32_t n) { return 0; }
+uint32_t dl_rdp_error(dl_rdp* s,char* p,uint32_t n) {
+    if (s->timeout && n >= sizeof("DECKLAB_RDP_START_TIMEOUT"))
+        memcpy(p, "DECKLAB_RDP_START_TIMEOUT", sizeof("DECKLAB_RDP_START_TIMEOUT"));
+    return 0;
+}
 int dl_rdp_pointer(dl_rdp* s,uint32_t x,uint32_t y,uint32_t b,int32_t steps,uint32_t ms) {
     if (b == 1) TRACE("left ");
     return x<2 && y<2 && b<=7 && steps>=-20 && steps<=20 && ms==2500;

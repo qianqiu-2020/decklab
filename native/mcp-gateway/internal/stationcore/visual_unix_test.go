@@ -93,17 +93,28 @@ func reservedRunCaller(t *testing.T, f *apiFixture, actor string, maintainer boo
 }
 
 func TestVisualReservedOpenFailureReceipt(t *testing.T) {
+	for _, tc := range []struct{ code, message string }{
+		{"desktop-network-failed", "远程桌面连接失败"},
+		{"desktop-connection-timeout", "远程桌面连接超时"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			testReservedOpenFailure(t, tc.code, tc.message)
+		})
+	}
+}
+
+func testReservedOpenFailure(t *testing.T, code, message string) {
 	f, c, base := desktopUSBFixture(t, "initial")
 	worker := filepath.Join(t.TempDir(), "worker")
 	// The failed worker stays alive until the collector closes its pipe.
 	const script = `#!/bin/sh
 IFS= read -r request || exit 1
 case "$request" in *'"usb_rdp_endpoint":"8"'*) ;; *) exit 1 ;; esac
-printf '%s\n' '{"type":"reply","id":1,"ok":false,"error_details":{"provider":"rdp","stage":"connect","code":"desktop-network-failed"}}'
+printf '%s\n' '{"type":"reply","id":1,"ok":false,"error_details":{"provider":"rdp","stage":"connect","code":"__CODE__"}}'
 while IFS= read -r line; do :; done
 : > "$0.stopped"
 `
-	if err := os.WriteFile(worker, []byte(script), 0700); err != nil {
+	if err := os.WriteFile(worker, []byte(strings.Replace(script, "__CODE__", code, 1)), 0700); err != nil {
 		t.Fatal(err)
 	}
 	f.s.config.DesktopWorkerResolver = func() string { return worker }
@@ -119,8 +130,11 @@ while IFS= read -r line; do :; done
 	lease["execution_lease"] = f.call(t, "input-claim", lease, 200)["execution_lease"]
 	base["execution_lease"] = lease["execution_lease"]
 	out := call("open", base, 502)
-	if out["ok"] != false || out["closed_sid"] != base["sid"] || out["login_stage"] != "initial" || out["code"] != "desktop-network-failed" {
+	if out["ok"] != false || out["closed_sid"] != base["sid"] || out["login_stage"] != "initial" || out["code"] != code {
 		t.Fatal("missing failed-open receipt", out["code"], out["login_stage"], out["closed_sid"])
+	}
+	if out["error"] != message {
+		t.Errorf("automation cannot tell why the connection failed: %v", out["error"])
 	}
 	if _, err := os.Stat(worker + ".stopped"); err != nil || c.count.Load() != 1 || c.closed.Load() != 1 || f.s.desktops.get(sn) != nil {
 		t.Fatal("cleanup receipt preceded worker or USB cleanup", err)

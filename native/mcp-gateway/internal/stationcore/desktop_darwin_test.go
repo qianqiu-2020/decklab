@@ -27,8 +27,35 @@ func TestDesktopMissingMacBundle(t *testing.T) {
 	if got := f.call(t, "desktop/discover", object{"serial": f.a.serial()}, 409); got["code"] != "desktop-component-missing" {
 		t.Fatal("missing worker allowed network discovery", got["code"])
 	}
+	if err := f.s.checkTeamDesktop(f.a.serial()); err == nil || err.Error() != "此工位尚未安装桌面组件" {
+		t.Fatal("missing worker did not block a new team run", err)
+	}
+	item := object{"execution_mode": "ai_visual", "runnable": true, "desktop_access": "allowed", "desktop_usb_available": true}
+	f.s.checkTeamComponent(item)
+	if item["desktop_access"] != "allowed" || item["runnable"] != false || item["desktop_usb_available"] != false || item["desktop_available"] != false {
+		t.Fatal("desktop availability conflated with permission", item)
+	}
+	script := object{"execution_mode": "script", "runnable": true}
+	f.s.checkTeamComponent(script)
+	if script["runnable"] != true || script["desktop_available"] != nil {
+		t.Fatal("missing worker affected a script", script)
+	}
 	if adb.probes.Load() != 0 || f.s.desktops.get(f.a.serial()) != nil {
 		t.Fatal("missing worker created an ADB or desktop session")
 	}
 	f.expect(t, "")
+}
+
+func TestTeamDesktopMacBundleWithSavedConnection(t *testing.T) {
+	f, c, _ := desktopRecoveryFixture(t, "login", "rdp", 3389, true)
+	f.s.desktops.adbPath = func() string { return "" }
+	if err := f.s.checkTeamDesktop(f.a.serial()); err != nil {
+		t.Fatal("a saved desktop connection must not require ADB", err)
+	}
+	f.s.config.DesktopWorkerResolver = nil
+	f.s.config.DesktopWorker = ""
+	f.s.config.BundleRoot = t.TempDir()
+	if err := f.s.checkTeamDesktop(f.a.serial()); err == nil || err.Error() != "此工位尚未安装桌面组件" || c.workers.Load() != 0 {
+		t.Fatal("saved settings cannot replace the desktop worker", err)
+	}
 }
