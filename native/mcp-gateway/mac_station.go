@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"decklab/mcp-gateway/internal/stationsettings"
 	"decklab/mcp-gateway/internal/stationweb"
 )
 
@@ -36,7 +37,7 @@ func macFlashProgram(root string) string {
 // Run the three station services in the foreground for the current user.
 // Keep the private Unix links and independent Web/collector restart loops.
 // On an error or terminal close, wait for every service to release its locks.
-func serveMacStation(parent context.Context, root, base string, webArgs []string, ready func(string)) error {
+func serveMacStation(parent context.Context, root, base string, webArgs []string, managed bool, ready func(string)) error {
 	if !filepath.IsAbs(base) || !filepath.IsAbs(root) {
 		return errors.New("absolute station data and installation paths required")
 	}
@@ -55,53 +56,64 @@ func serveMacStation(parent context.Context, root, base string, webArgs []string
 	if err != nil {
 		return err
 	}
-	env := cfg.Settings.Environment()
-	stationweb.ConfigureUpdates(&cfg, root, env["BASE"])
-	agentSocket := filepath.Join(base, "agent.sock")
-	// Darwin sockaddr_un has 104 bytes including the terminating NUL.
-	// Validate both services before starting a collector or opening a UART.
-	for _, socket := range []string{agentSocket, env["SOCKET"]} {
-		if !filepath.IsAbs(socket) || len(socket) >= 104 {
-			return errors.New("macOS requires absolute socket paths up to 103 bytes. Use a shorter --base or socket path")
-		}
+	paths := stationsettings.MacServicePaths{Base: base, Managed: managed}
+	if err = paths.Validate(cfg.Settings.Environment()); err != nil {
+		return err
 	}
-	opts := stationweb.AgentOptions{Base: env["BASE"], Root: root, Socket: agentSocket}
 	collectorArgs := []string{"--base", base, "--terminal-worker", terminal, "--version", cfg.Version, "--per-board-audit"}
 	if flash := macFlashProgram(root); flash != "" {
 		collectorArgs = append(collectorArgs, "--bundled-flash-executor", flash)
 	}
-	webArgs = append(webArgs, "--base", base, "--static", root, "--agent-socket", agentSocket, "--catalog", catalog)
+	webArgs = append(webArgs, "--base", base, "--static", root, "--agent-socket", paths.AgentSocket(), "--catalog", catalog)
+	return withMacService(parent, "collector", func(ctx context.Context, up func()) error {
+		return serveConfigured(func(restart func()) error { return serveCollector(ctx, collectorArgs, restart, up) })
+	}, func(ctx context.Context) error {
+		// The collector switches first. Keep the Agent and TitanX alive on
+		// ordinary Web restarts, and replace both only after the collector
+		// has acknowledged the new service paths.
+		return serveConfigured(func(restartWorkers func()) error {
+			env := cfg.Settings.Environment()
+			stationweb.ConfigureUpdates(&cfg, root, env["BASE"])
+			cfg.LocalAgent = new(stationweb.LocalAgent)
+			opts := stationweb.AgentOptions{Base: env["BASE"], Root: root, Socket: paths.AgentSocket()}
+			err := withMacService(ctx, "agent", func(work context.Context, up func()) error {
+				return stationweb.ServeAgent(work, opts, cfg, up)
+			}, func(work context.Context) error {
+				return serveMacStationWeb(work, root, env["BASE"], cfg, webArgs, paths, restartWorkers, ready)
+			})
+			if err == nil && ctx.Err() == nil && cfg.LocalAgent.Restarting() {
+				cfg, err = stationweb.ReadConfig(base, root)
+				if err == nil {
+					err = paths.Validate(cfg.Settings.Environment())
+				}
+			}
+			return err
+		})
+	})
+}
+
+// Failure of either service cancels its peer. Always wait for the listener
+// and its lock to be released before another generation starts.
+func withMacService(parent context.Context, role string, serve func(context.Context, func()) error, run func(context.Context) error) error {
 	ctx, stop := context.WithCancel(parent)
 	defer stop()
-	var wg sync.WaitGroup
-	failures := make(chan error, 2)
-	start := func(role string, serve func(func()) error) bool {
-		up := make(chan struct{})
-		wg.Go(func() {
-			defer stop()
-			if e := serve(sync.OnceFunc(func() { close(up) })); e != nil {
-				failures <- fmt.Errorf("%s: %w", role, e)
-			}
-		})
-		select {
-		case <-up:
-			return ctx.Err() == nil
-		case <-ctx.Done():
-			return false
+	up := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		defer stop()
+		done <- serve(ctx, sync.OnceFunc(func() { close(up) }))
+	}()
+	var err error
+	select {
+	case <-up:
+		if ctx.Err() == nil {
+			err = run(ctx)
 		}
+	case <-ctx.Done():
 	}
-	if start("collector", func(up func()) error {
-		return serveConfigured(func(restart func()) error { return serveCollector(ctx, collectorArgs, restart, up) })
-	}) && start("agent", func(up func()) error {
-		return stationweb.ServeAgent(ctx, opts, cfg, up)
-	}) {
-		err = serveMacStationWeb(ctx, root, env["BASE"], cfg, webArgs, ready)
-		stop()
-	}
-	wg.Wait()
-	close(failures)
-	for failure := range failures {
-		err = errors.Join(err, failure)
+	stop()
+	if e := <-done; e != nil {
+		err = errors.Join(err, fmt.Errorf("%s: %w", role, e))
 	}
 	return err
 }

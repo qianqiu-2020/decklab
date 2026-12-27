@@ -20,18 +20,6 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-func (f *apiFixture) seedFlashKey(t *testing.T, key *boardKey) {
-	t.Helper()
-	j := job{s: f.s, target: view{f.a, f.a.board}, r: request{actor: "web"}, ctx: t.Context()}
-	if err := j.writeBoardKey(key); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func testHostKey() string {
-	return string(ssh.MarshalAuthorizedKey(newBoardKey("host", "lab").signer().PublicKey()))
-}
-
 func TestBoardKeyRestorePreference(t *testing.T) {
 	f := apiStation(t, false)
 	key := newBoardKey(f.a.serial(), "lab")

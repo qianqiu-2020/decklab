@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -84,6 +85,12 @@ func newLeaveFixture(t *testing.T) *leaveFixture {
 		"version": 1, "environment": object{"BASE": f.base}, "documents": object{},
 	})))
 	write(t, filepath.Join(f.root, "release-edition.txt"), "internal")
+	if runtime.GOOS == "darwin" {
+		write(t, filepath.Join(f.root, "installation.json"), string(stationconfig.Canonical(object{
+			"version": "1.0.0", "profile": "macos-complete", "platform": "darwin-arm64",
+			"titanx_worker": true, "offline_updates": true,
+		})))
+	}
 	write(t, filepath.Join(f.root, "fleet-center.json"), string(stationconfig.Canonical(object{
 		"url": f.url, "ca_pem": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw})),
 	})))
@@ -259,6 +266,37 @@ func TestLeaveCenterUnconfirmedKeepsOriginal(t *testing.T) {
 	f.response.Store(200)
 	if result := run(t, f.launch, "leave-center", "--apply"); result["retired"] != true || f.calls.Load() != 5 {
 		t.Fatal("unable to reconcile the original registration")
+	}
+}
+
+func TestLeaveCenterRequiresMacTeamPackage(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS installation metadata")
+	}
+	f := newLeaveFixture(t)
+	path := filepath.Join(f.base, "fleet-node.sqlite3")
+	before := read(t, path)
+	metadata := filepath.Join(f.root, "installation.json")
+	valid := []byte(read(t, metadata))
+	changes := object{"": nil, "profile": "macos-usb-preview", "titanx_worker": false, "offline_updates": false}
+	for field, value := range changes {
+		if field == "" {
+			if err := os.Remove(metadata); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			var record object
+			if err := json.Unmarshal(valid, &record); err != nil {
+				t.Fatal(err)
+			}
+			record[field] = value
+			write(t, metadata, string(stationconfig.Canonical(record)))
+		}
+		fail(t, f.launch, "leave-center")
+		fail(t, f.launch, "leave-center", "--apply", "--uninstall")
+		if f.calls.Load() != 0 || read(t, path) != before {
+			t.Fatal("untrusted installation changed the original registration")
+		}
 	}
 }
 

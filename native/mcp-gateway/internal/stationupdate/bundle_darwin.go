@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"decklab/mcp-gateway/internal/stationfleet"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
@@ -191,7 +192,7 @@ func macIdentity(dir, hash string) (macBundle, error) {
 	record := installationRecord(dir)
 	svc := New(dir, dir, "")
 	if record["profile"] != "macos-complete" || record["platform"] != "darwin-arm64" ||
-		svc.setupErr != nil && svc.setupErr != errOfflineMac {
+		svc.setupErr != nil && svc.setupErr != errOfflineMac || !stationfleet.ValidPackagedCenter(dir) {
 		return macBundle{}, errVersion
 	}
 	programs := []string{"decklab", "decklabctl", "Start-DeckLab.command", "Install-DeckLab.command", "Stop-DeckLab.command", "Rollback-DeckLab.command", "Uninstall-DeckLab.command",
@@ -232,6 +233,12 @@ func macIdentity(dir, hash string) (macBundle, error) {
 	exe.Close()
 	if exe.Cpu != macho.CpuArm64 || exe.Type != macho.TypeExec {
 		return macBundle{}, errArchive
+	}
+	// Legacy local builds had no release marker. The checked worker above
+	// already distinguishes offline editions. Center defaults may change
+	// between releases without changing the trusted update source.
+	if svc.setupErr == errOfflineMac {
+		return macBundle{dir: dir, hash: hash, version: svc.Version, channel: channel}, nil
 	}
 	for _, file := range []string{"release-edition.txt", "update-channel.json", "update-nexus-ca.pem"} {
 		raw, err := read(filepath.Join(dir, file), 128<<10)

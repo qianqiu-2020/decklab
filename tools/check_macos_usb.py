@@ -2,6 +2,7 @@
 """Run the macOS USB checks in a disposable bundle with a memory-only libusb fixture."""
 import argparse
 import base64
+import gzip
 import hashlib
 import io
 import json
@@ -18,7 +19,7 @@ from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools import bundle_manifest, check_macos, macos_flash, package_flash_loaders
+from tools import check_macos, macos_flash, package_flash_loaders
 
 
 def check_targets(api, directory, token, *, internal=False):
@@ -80,7 +81,7 @@ def fixture_gpt(last_lba):
     return prefix
 
 
-def station_flash(api, directory, targets, content, *, chip, readback, corrupt):
+def station_flash(api, directory, targets, content, *, chip, readback, corrupt, card=None):
     def finish(task, state='completed'):
         done = check_macos.retry(lambda: api('/api/task?id=' + task['id'])['task'],
                                  lambda t: t['state'] in ('completed', 'failed', 'cancelled'),
@@ -116,6 +117,10 @@ def station_flash(api, directory, targets, content, *, chip, readback, corrupt):
     if live['serial'] != serial or not live['supported'] or live['mode'] != 'loader':
         raise RuntimeError('RAM loader did not retain the verified board')
     binding.update(serial=serial, binding_revision=1)
+    if card:
+        from tools.check_macos_cards import check_card
+        return check_card(api, directory, binding, content, finish, chip=chip, slot=card[0], mode=card[1],
+                          readback=readback, corrupt=corrupt)
     disk = dict(binding, kind='nor-backup', request_id='127967cb0d492198be351848', inventory_only=True, read_system=True)
     inventory = finish(api('/api/task-start', disk)['task'])['storage_inventory']
     storage, = inventory['storages']
@@ -180,6 +185,46 @@ def station_flash(api, directory, targets, content, *, chip, readback, corrupt):
     print(f'OK: {chip.upper()} station EEPROM, inventory, archive, preview, GPT and rootfs,',
           'corruption rejected without retry' if corrupt else
           'verified 1392640 bytes by readback' if readback else 'readback off by default')
+
+
+def check_archive_integrity(call, directory, sample):
+    # Exercise both the original member and the drain after tar end markers.
+    # The preview reader mistook an eight-byte missing trailer for clean EOF.
+    original = sample.read_bytes()
+    extra = gzip.compress(b'', mtime=0)
+    wrong_crc = bytearray(original)
+    wrong_crc[-8] ^= 1
+    for name, content, valid in [
+        ('valid-chain', original + extra, True),
+        ('cut', original[:-8], False),
+        ('cut-chain', (original + extra)[:-8], False),
+        ('wrong-crc', bytes(wrong_crc), False),
+    ]:
+        source = directory / (name + '.tar.gz')
+        source.write_bytes(content)
+        workspace = directory / name
+        digest = hashlib.sha256(content).hexdigest()
+        artifact = dict(path=str(source), name=source.name, size=len(content), sha256=digest)
+        request = dict(workspace=str(workspace), artifact=artifact,
+                       max_expanded_bytes=32 << 20, max_cache_bytes=64 << 20)
+        events, _ = call('prepare-image', failure=not valid, **request)
+        receipt = workspace / ('prepared-' + digest + '.json')
+        if receipt.exists() != valid:
+            raise RuntimeError('Unexpected preparation receipt for ' + name)
+        if not valid:
+            continue
+        if events[-1]['result']['artifact_sha256'] != digest:
+            raise RuntimeError('Unexpected prepared image')
+        # Revalidate a marker made by the earlier reader exactly once.
+        record = json.loads(receipt.read_bytes())
+        del record['checked_gzip']
+        receipt.write_text(json.dumps(record), encoding='utf-8')
+        for index in range(2):
+            rows, _ = call('prepare-image', **request)
+            if (not rows[-1]['result']['reused'] or not json.loads(receipt.read_bytes()).get('checked_gzip')
+                    or (index == 1 and len(rows) != 1)):
+                raise RuntimeError('Unexpected cache handling for ' + name)
+    print('OK: gzip member chain, cut trailers, CRC, and previous preparation cache')
 
 
 def standard_flash(call, directory, device, chip):
@@ -358,6 +403,7 @@ def check_executor(flash, directory, *, probe_only):
     for chip in ('k1', 'k3'):
         selected = next(r['device'] for r in rows if r['device']['usb_serial'] == f'test-{chip}-001')
         standard_flash(call, directory / chip, selected, chip)
+    check_archive_integrity(call, directory, directory / 'k3' / 'board image.tar.gz')
     check_loader(call, directory, device)
     data = bytes(1024 * 1024 + 257)
     file = directory / 'fixture.bin'
@@ -381,7 +427,7 @@ def check_executor(flash, directory, *, probe_only):
 
 
 def check(bundle, probe_only):
-    bundle_manifest.verify(bundle)
+    check_macos.check_bundle(bundle)
     module = ROOT / 'native/macusb'
     with tempfile.TemporaryDirectory(prefix='dl-usb-', dir='/tmp') as temp:
         directory = Path(temp).resolve()
@@ -412,11 +458,12 @@ def check(bundle, probe_only):
         subprocess.run(['cc', flag, '-std=c11', '-fPIC', '-Wall', '-Wextra', '-Werror',
                         module / 'testdata/libusb.c', '-o', app / macos_flash.LIBRARY], check=True)
         internal = False
+        flags = {}
         if not probe_only:
             internal = json.loads((bundle / 'installation.json').read_bytes()).get('titanx_worker') is True
+            flags = json.loads(subprocess.check_output([flash, '--capabilities'], timeout=10))
             if internal:
                 from tools.install_components import INTERNAL_FLASH_CAPABILITIES
-                flags = json.loads(subprocess.check_output([flash, '--capabilities'], timeout=10))
                 if not all(flags.get(name) is True for name in INTERNAL_FLASH_CAPABILITIES):
                     raise RuntimeError('Missing internal flashing capability')
                 print(f'OK: {len(INTERNAL_FLASH_CAPABILITIES)} internal executor features')
@@ -427,14 +474,23 @@ def check(bundle, probe_only):
 
         for chip in ('k1', 'k3'):
             content = (directory / chip / 'board image.tar.gz').read_bytes()
-            for readback, corrupt in [(False, False), (True, False), (True, True)]:
-                def exercise(api, work, token, chip=chip, content=content, readback=readback, corrupt=corrupt):
+            scenarios = [(False, False, None), (True, False, None), (True, True, None)]
+            if sys.platform == 'darwin' and flags.get('removable_media'):
+                scenarios.extend([(False, False, ('mmc:0', 'boot-card')),
+                                  (True, False, ('mmc:0', 'production-card'))])
+                if chip == 'k3':
+                    scenarios.extend([(True, False, ('usb:2', 'boot-card')),
+                                      (False, False, ('usb:2', 'production-card')),
+                                      (True, True, ('usb:2', 'production-card'))])
+            for readback, corrupt, card in scenarios:
+                def exercise(api, work, token, chip=chip, content=content, readback=readback, corrupt=corrupt,
+                             card=card):
                     targets = check_targets(api, work, token, internal=internal)
-                    station_flash(api, work, targets, content, chip=chip, readback=readback, corrupt=corrupt)
+                    station_flash(api, work, targets, content, chip=chip, readback=readback, corrupt=corrupt, card=card)
 
                 with tempfile.TemporaryDirectory(prefix='dl-web-', dir='/tmp') as work:
                     check_macos.check(app, Path(work).resolve(), usb_fixture=exercise,
-                                      check_plugins=chip == 'k1' and not readback)
+                                      check_plugins=chip == 'k1' and not readback and card is None)
 
 
 if __name__ == '__main__':

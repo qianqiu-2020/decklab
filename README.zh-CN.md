@@ -2,9 +2,9 @@
 
 **昨晚板子启动失败，今天串口又换了号。按板名找到它，出错那次的日志还在。**
 
-DeckLab 是给 OS 和 BSP 开发者用的工作台。板子接到 Windows 或 Ubuntu 电脑上，就能在浏览器里看串口、连 SSH、对比启动日志、远程刷机，也能授权同事和 AI 一起排障。
+DeckLab 是给 OS 和 BSP 开发者用的工作台。板子接到 Windows、Ubuntu 电脑或搭载 Apple 芯片的 Mac 上，就能在浏览器里看串口、连 SSH、对比启动日志、远程刷机，也能授权同事和 AI 一起排障。
 
-[下载 Windows / Ubuntu 安装包](https://github.com/qianqiu-2020/decklab/releases/latest) · [macOS 源码预览版（Apple 芯片）](docs/operations/install-macos.md) · [使用文档](docs/index.md) · [English](README.md)
+[下载 Windows / Ubuntu 安装包](https://github.com/qianqiu-2020/decklab/releases/latest) · [macOS 安装说明（Apple 芯片）](docs/operations/install-macos.md) · [使用文档](docs/index.md) · [English](README.md)
 
 ## 为什么用 DeckLab
 
@@ -17,8 +17,11 @@ DeckLab 是给 OS 和 BSP 开发者用的工作台。板子接到 Windows 或 Ub
 
 ## 先接一根串口线
 
-1. 在接板子的电脑上安装[最新完整包](https://github.com/qianqiu-2020/decklab/releases/latest)。[Windows x64](docs/operations/install-windows.md) 安装后从开始菜单启动。[Ubuntu amd64](docs/operations/install-linux.md) 用 `sudo apt install ./decklab_<版本>_amd64.deb`，换成实际文件名。
-2. 在这台电脑打开 **DeckLab**（Ubuntu 也可运行 `decklab-open`），在[本机工作台](http://127.0.0.1:8898/)设置管理员密码。接好 UART 日志串口并给板卡供电，在「先看串口日志」点 **打开串口**。待识别的板也能看日志。详见[第一次使用和排查](docs/operations/first-run.md)。
+1. 在接板子的电脑上安装并打开 DeckLab。
+   - [Windows x64](docs/operations/install-windows.md) · 运行完整安装器，从开始菜单打开 **DeckLab**。
+   - [Ubuntu amd64](docs/operations/install-linux.md) · 用 `sudo apt install ./decklab_<版本>_amd64.deb` 安装，换成实际文件名，再运行 `decklab-open`。
+   - [Mac（Apple 芯片）](docs/operations/install-macos.md) · 解压本地构建的完整包 `decklab-<版本>-macos-arm64-complete.zip`，双击 `Install-DeckLab.command`，按提示输入 `y` 并回车。
+2. 在这台电脑的[本机工作台](http://127.0.0.1:8898/)设置管理员密码。接好 UART 日志串口并给板卡供电，在「先看串口日志」点 **打开串口**。待识别的板也能看日志。详见[第一次使用和排查](docs/operations/first-run.md)。
 3. 核对板卡身份，起个好认的名字。下次重启后，点[历史日志](docs/operations/log-operations.md#boot-records)回看输出，或点 **启动对比** 比较两次启动。
 
 **只接了刷机线？** 让板卡进入下载模式，在向导或设备列表点 **仅接 USB 刷机**。按 USB 位置选设备，核对板号后就能[刷写板卡、制作启动卡或量产卡](docs/modules/flashing.md)。

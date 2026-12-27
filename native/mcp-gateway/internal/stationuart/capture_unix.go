@@ -5,6 +5,7 @@ package stationuart
 import (
 	"errors"
 	"io"
+	"io/fs"
 	"path/filepath"
 	"runtime"
 	"time"
@@ -44,7 +45,7 @@ func openUART(req CaptureRequest, flushInput bool) (*Capture, error) {
 	}
 	fd, err := unix.Open(req.Path, unix.O_RDONLY|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, openError(err, unix.EACCES, unix.EBUSY)
+		return nil, unixOpenError(err)
 	}
 	capture := &Capture{fd: fd, writer: -1}
 	opened := false
@@ -57,7 +58,7 @@ func openUART(req CaptureRequest, flushInput bool) (*Capture, error) {
 		return nil, err
 	}
 	if err := capture.ownPort(req); err != nil {
-		return nil, err
+		return nil, unixOpenError(err)
 	}
 	settings, err := unix.IoctlGetTermios(fd, tcGet)
 	if err != nil {
@@ -103,6 +104,11 @@ func openUART(req CaptureRequest, flushInput bool) (*Capture, error) {
 	opened = true
 	capture.nextHealth = time.Now().Add(30 * time.Second)
 	return capture, nil
+}
+
+func unixOpenError(err error) error {
+	// ErrPermission covers both EACCES and EPERM on Unix.
+	return openError(err, fs.ErrPermission, unix.EBUSY)
 }
 
 // Hold the advisory lock on the one reader until Close. On Darwin a PTY

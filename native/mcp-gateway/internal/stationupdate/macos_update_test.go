@@ -36,7 +36,7 @@ func TestMacChannel(t *testing.T) {
 		return (&Service{Root: root, Base: root, Platform: "darwin", setupErr: errInstallation}).configure(arch)
 	}
 	metadata := func(profile, platform string) {
-		b, _ := json.Marshal(object{"version": "1.0.0", "profile": profile, "platform": platform})
+		b, _ := json.Marshal(object{"version": "1.0.0", "profile": profile, "platform": platform, "titanx_worker": profile == "macos-complete"})
 		macFile(t, root, "installation.json", b, 0600)
 	}
 	metadata("macos-complete", "darwin-amd64")
@@ -88,5 +88,50 @@ func TestMacChannel(t *testing.T) {
 		if _, err = s.resolveInstall(t.Context(), request{version: "1.0.1"}); err == nil {
 			t.Fatal("accepted", bad)
 		}
+	}
+}
+
+func TestMacEditionDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name, profile, edition                string
+		team, offline, channel, center, valid bool
+	}{
+		{"offline-internal", "macos-complete", "internal", true, true, false, true, true},
+		{"offline-community", "macos-complete", "community", false, true, false, false, true},
+		{"online-internal", "macos-complete", "internal", true, false, true, true, true},
+		{"online-no-center", "macos-complete", "internal", true, false, true, false, true},
+		{"missing-source", "macos-complete", "internal", true, false, false, false, false},
+		{"offline-with-source", "macos-complete", "internal", true, true, true, false, false},
+		{"community-with-center", "macos-complete", "community", false, true, false, true, false},
+		{"wrong-edition", "macos-complete", "community", true, true, false, false, false},
+		{"missing-worker", "macos-complete", "internal", false, true, false, true, false},
+		{"missing-marker", "macos-complete", "", true, true, false, false, false},
+		{"serial-preview", "macos-preview", "internal", true, true, false, true, false},
+		{"usb-preview", "macos-usb-preview", "internal", true, true, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			b, _ := json.Marshal(object{"version": "1.0.0", "profile": tc.profile, "platform": "darwin-arm64", "titanx_worker": tc.team, "offline_updates": tc.offline})
+			macFile(t, root, "installation.json", b, 0600)
+			if tc.edition != "" {
+				macFile(t, root, "release-edition.txt", []byte(tc.edition+"\n"), 0600)
+			}
+			if tc.channel {
+				macFile(t, root, "update-channel.json", []byte(`{"nexus_base":"https://mirror.example.test/repository/releases/workstation"}`), 0600)
+			}
+			if tc.center {
+				macFile(t, root, "fleet-center.json", []byte(`{"url":"https://center.example.test"}`), 0600)
+			}
+			s := (&Service{Root: root, Base: root, Platform: "darwin", setupErr: errInstallation}).configure("arm64")
+			if (s.setupErr == nil || s.setupErr == errOfflineMac) != tc.valid || s.InternalEdition() != (tc.valid && tc.team) {
+				t.Fatal("edition", s.InternalEdition(), "error", s.setupErr)
+			}
+			if tc.valid && tc.offline {
+				offer, err := s.Check(t.Context(), true)
+				if err != nil || offer["channel"] != "offline" || s.Available() {
+					t.Fatal(offer, err)
+				}
+			}
+		})
 	}
 }

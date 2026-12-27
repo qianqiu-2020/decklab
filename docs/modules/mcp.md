@@ -679,12 +679,12 @@ SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用�
 | `skip_flash_verification` | 经操作者明确确认后，停止原刷机任务允许跳过的剩余回读。按任务编号和原目标查询实际校验结果 |
 | `list_agent_grants` / `create_agent_grant` / `revoke_agent_grant` | 查看网页中的授权记录，按全部设备、序列号或当前串口连接签发授权，并按编号撤销。新令牌只在签发回执中返回。撤销回执说明关联会话是否已关闭 |
 | `create_web_share_link` | 创建全站访问链接，返回相对工位网页地址的路径。指定设备只决定打开哪块板，不缩小网页访问范围 |
-| `get_usb_diagnostics` | 工位主用户用 `view=topology` 查询 USB 接线。macOS 可查看集线器、串口转换器和当前串口关联。Linux 和 Windows 另支持 `view=throughput` 采样实时吞吐，按 USB 路径和枚举代次关联 |
+| `get_usb_diagnostics` | 工位主用户用 `view=topology` 查询 USB 接线。Linux、Windows 和 macOS 都可核对 ADB 关联，通过 `view=throughput` 采样一秒，按 USB 路径和枚举代次关联。Mac 只统计可测的有效数据，缺值表示未知 |
 | `get_station_diagnostics` | 查看网页版本、后端通路和监听状态，以及脱敏后的采集时长、日志状态、磁盘占用和设备在线情况。工位局部失联时，`read_errors` 提供失败的部分及 HTTP 状态，仍可读取其余状态 |
 | `rename_device` | 修改设备的显示名称。使用设备列表中的当前连接编号，保留日志历史。板卡维护者可修改已核实的授权板卡，工位管理员也可修改待识别串口 |
 | `confirm_device_archive_association` | 先用 `get_task` 查看失败的识别任务给出的归档建议。操作者核实实物、原归档和重复板后，提供原任务编号、待识别连接、归档板号和核实原因。采集器重新读取板载编号，保存结果到新的识别任务 |
 | `prepare_device_replacement` | 工位主用户或全设备维护者核对 `device`、`connection_id` 后传 `confirmed=true`。指定 `management_mode=port` 按接口管理，`board` 按板卡管理。省略模式用于换板。操作可能解除原绑定，完成后重新读取设备列表 |
-| `reconnect_serial` | 在支持后台重连任务的 Linux 工位，对指定连接申请 USB 软重连。用 `get_task` 和原请求编号查询回执 |
+| `reconnect_serial` | 工位主用户确认中断后才申请重连指定串口。Linux 可重新绑定 USB 转换器，macOS 只重新打开同一 USB 实例的采集读端。用 `get_task` 和原请求编号查询回执 |
 | `get_device_preferences` / `change_device_preferences` | 查询、预览和保存板卡标签及端口探测偏好。使用同一份包含连接状态的版本号，适合提交少量变更 |
 | `get_probe_settings` / `set_probe_settings` | 单板和全设备维护者可按当前连接检查系统及登录规则来源。全设备维护者可选 `linux` 或 `manual`。自定义探测命令由主用户维护。保存设置不会向串口发命令 |
 | `get_station_settings` / `preview_station_settings` / `save_station_settings` | 读取隐藏了密码和令牌的工位配置，按当前配置版本预览和保存补丁 |

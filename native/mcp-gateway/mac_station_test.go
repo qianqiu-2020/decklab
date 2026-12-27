@@ -17,7 +17,8 @@ import (
 	"decklab/mcp-gateway/internal/stationowner"
 )
 
-func TestMacStationLifecycle(t *testing.T) {
+func macStationFixture(t *testing.T) (string, string) {
+	t.Helper()
 	// Avoid the host's settings and serial ports. Use short socket paths on Darwin.
 	for _, pair := range os.Environ() {
 		k, v, _ := strings.Cut(pair, "=")
@@ -54,12 +55,17 @@ func TestMacStationLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	return root, base
+}
+
+func TestMacStationLifecycle(t *testing.T) {
+	root, base := macStationFixture(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	// A long path can exceed sun_path even with a short character count.
 	tooLong := filepath.Join(root, strings.Repeat("串", 30))
-	err = serveMacStation(ctx, root, tooLong, nil, func(string) { t.Error("unexpected readiness") })
-	if err == nil || !strings.Contains(err.Error(), "103 bytes") {
+	err := serveMacStation(ctx, root, tooLong, nil, false, func(string) { t.Error("unexpected readiness") })
+	if err == nil || !strings.Contains(err.Error(), "103 字节") {
 		t.Fatal("long socket paths should fail before starting the station", err)
 	}
 	if _, err = os.Stat(filepath.Join(tooLong, "registry.sqlite3")); !errors.Is(err, os.ErrNotExist) {
@@ -69,7 +75,7 @@ func TestMacStationLifecycle(t *testing.T) {
 	if err = os.Chmod(worker, 0600); err != nil {
 		t.Fatal(err)
 	}
-	err = serveMacStation(ctx, root, base, nil, func(string) { t.Error("unexpected readiness") })
+	err = serveMacStation(ctx, root, base, nil, false, func(string) { t.Error("unexpected readiness") })
 	if err == nil || !strings.Contains(err.Error(), "not executable") {
 		t.Fatal("expected a missing execute bit to prevent startup", err)
 	}
@@ -100,7 +106,7 @@ func TestMacStationLifecycle(t *testing.T) {
 	}
 	defer busy.Close()
 	port := strconv.Itoa(busy.Addr().(*net.TCPAddr).Port)
-	err = serveMacStation(ctx, root, base, []string{"--port", port}, func(string) {
+	err = serveMacStation(ctx, root, base, []string{"--port", port}, false, func(string) {
 		t.Error("unexpected readiness after failed bind")
 	})
 	if !errors.Is(err, syscall.EADDRINUSE) {
@@ -108,7 +114,7 @@ func TestMacStationLifecycle(t *testing.T) {
 	}
 	checkReleased()
 	var url string
-	err = serveMacStation(ctx, root, base, []string{"--port", "0"}, func(value string) {
+	err = serveMacStation(ctx, root, base, []string{"--port", "0"}, false, func(value string) {
 		url = value
 		cancel()
 	})

@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"decklab/mcp-gateway/internal/stationpath"
+	"decklab/mcp-gateway/internal/stationram"
 	"decklab/mcp-gateway/internal/stationupdate"
 )
 
@@ -37,6 +38,10 @@ func init() {
 			return false, nil
 		}
 		switch args[0] {
+		case "prepare-ramboot":
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+			defer stop()
+			return true, stationram.Run(ctx, args[1:], out)
 		case "start", "install", "uninstall", "service", "update", "rollback":
 			exe, err := os.Executable()
 			if err != nil {
@@ -51,7 +56,7 @@ func init() {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 			defer stop()
 			handled, err := stationupdate.MacCommand(ctx, root, base, args, out, func(work context.Context, ready func(string)) error {
-				return serveMacStation(work, root, base, nil, ready)
+				return serveMacStation(work, root, base, nil, true, ready)
 			})
 			if handled {
 				return true, err
@@ -98,7 +103,7 @@ func startMac(args []string, out io.Writer) error {
 	syscall.Umask(0077)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	return serveMacStation(ctx, filepath.Dir(exe), *base, webArgs, func(url string) {
+	return serveMacStation(ctx, filepath.Dir(exe), *base, webArgs, false, func(url string) {
 		fmt.Fprintf(out, "DeckLab: %s  (Ctrl+C to stop)\n", url)
 		if *open {
 			*open = false

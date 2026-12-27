@@ -1,6 +1,7 @@
 package stationflash
 
 import (
+	"context"
 	"path"
 	"slices"
 	"strconv"
@@ -38,7 +39,7 @@ func usbNotice(packet []byte, ports []string) Document {
 
 // Listen only for kernel notices. Do not enumerate targets, claim a device
 // or start another executor for evidence collection.
-func observeUSB(port string, start Document) usbMonitor {
+func observeUSB(_ context.Context, port, _ string, start Document) usbMonitor {
 	ports := []string{port}
 	paths, _ := stationuart.DownloadPorts(port)
 	for _, p := range paths {

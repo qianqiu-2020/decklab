@@ -29,6 +29,7 @@ func localDial(ctx context.Context) (net.Conn, error) {
 
 type adbChannel struct {
 	conn     net.Conn
+	usb      usbEndpoint
 	path, id string
 	used     atomic.Bool
 }
@@ -57,7 +58,7 @@ func prepareADB(ctx context.Context, d Device, path string, dial Dial) (Channel,
 		conn.Close()
 		return nil, ErrListing
 	}
-	return &adbChannel{conn: conn, id: d.Transport}, nil
+	return &adbChannel{conn: conn, id: d.Transport, usb: usbEndpoint{d.Port, d.Generation}}, nil
 }
 func (a *adbChannel) Engine() string {
 	if a.conn == nil {
@@ -105,9 +106,12 @@ func (a *adbChannel) Run(ctx context.Context, script string, input io.Reader, ou
 			raw := make([]byte, 32<<10)
 			for {
 				n, err := input.Read(raw)
-				if n > 0 && (frame{channel: stdinChannel, data: raw[:n]}).write(conn) != nil {
-					failed.Store(true)
-					return
+				if n > 0 {
+					if (frame{channel: stdinChannel, data: raw[:n]}).write(conn) != nil {
+						failed.Store(true)
+						return
+					}
+					a.usb.count(n, 0)
 				}
 				if errors.Is(err, io.EOF) {
 					break
@@ -140,6 +144,7 @@ func (a *adbChannel) Run(ctx context.Context, script string, input io.Reader, ou
 		}
 		switch f.channel {
 		case stdoutChannel, stderrChannel:
+			a.usb.count(0, len(f.data))
 			dest := out
 			if f.channel == stderrChannel {
 				dest = stderr

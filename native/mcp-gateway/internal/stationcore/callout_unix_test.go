@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,12 +36,38 @@ func TestMacCalloutInstances(t *testing.T) {
 	}
 }
 
+func TestMacControllerObservation(t *testing.T) {
+	const dev = "/dev/cu.usbmodem-example"
+	tree, err := stationusb.MacTopology(strings.NewReader(`<plist><array><dict>
+		<key>locationID</key><integer>0</integer><key>IORegistryEntryChildren</key><array>
+		<dict><key>locationID</key><integer>0</integer>
+		<key>PortNum</key><integer>1</integer>
+		<key>idVendor</key><integer>12346</integer>
+		<key>idProduct</key><integer>4097</integer>
+		<key>USB Serial Number</key><string>Fixture</string>
+		<key>IORegistryEntryID</key><integer>171</integer>
+		<key>USB Address</key><integer>7</integer>
+		<key>IORegistryEntryChildren</key><array><dict>
+		<key>IOCalloutDevice</key><string>` + dev + `</string>
+		<key>IORegistryEntryID</key><integer>180</integer>
+		</dict></array></dict></array></dict></array></plist>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := macObservations(tree)
+	key := fingerprint("303a:1001:fixture")
+	if len(got) != 1 || got[dev] != (observedCallout{instance: fixtureCallout, controllerID: key, controller: true}) {
+		t.Fatal("controller number and callout did not follow the same USB device")
+	}
+}
+
 func TestMacRapidReconnect(t *testing.T) {
-	for _, kind := range []string{"quick", "late", "switched"} {
+	for _, kind := range []string{"quick", "late", "switched", "controller", "controller-no-serial", "switched-controller"} {
 		t.Run(kind, func(t *testing.T) {
 			opts, p, s := calloutFixture(t)
 			a := s.ports[p.port.Key]
-			if kind == "switched" {
+			switched := kind == "switched" || kind == "switched-controller"
+			if switched {
 				if _, err := s.prepareSwitch(request{ctx: t.Context(), actor: "web", owner: true, data: object{
 					"key": a.key(), "connection_id": a.id, "serial": a.serial(), "client_id": "mine",
 				}}); err != nil {
@@ -54,8 +81,14 @@ func TestMacRapidReconnect(t *testing.T) {
 				t.Fatal(err)
 			}
 			other := virtualPort(t, opts.Directory, p.port.Key)
-			s.callouts = func(context.Context, []stationuart.Port) map[string]string {
-				return map[string]string{other.port.Device: "181:172:9"}
+			evidence := observedCallout{instance: "181:172:9"}
+			if kind == "controller" || kind == "switched-controller" {
+				evidence.controller, evidence.controllerID = true, stationuart.ControllerIdentity("Fixture")
+			} else if kind == "controller-no-serial" {
+				evidence.controller = true
+			}
+			s.callouts = func(context.Context, []stationuart.Port) map[string]observedCallout {
+				return map[string]observedCallout{other.port.Device: evidence}
 			}
 			a.readFailedAt = time.Now().Add(-250 * time.Millisecond)
 			if kind == "late" {
@@ -75,6 +108,20 @@ func TestMacRapidReconnect(t *testing.T) {
 			} else if b.serial() != "" {
 				t.Fatal("unexpected board restoration")
 			}
+			if (b.controller != nil) != (evidence.controller && !switched) {
+				t.Fatal("wrong controller classification or explicit switch lost")
+			}
+			if b.controller != nil {
+				if b.controllerReady() || b.controller.identity != evidence.controllerID || b.brief.elapsedMS != 0 {
+					t.Fatal("controller inherited a board or was trusted without a help response")
+				}
+				other.feed(t, help)
+				awaitBytes(t, b, help)
+				if !b.controllerReady() {
+					t.Fatal("controller help was ignored")
+				}
+				return
+			}
 			other.feed(t, "new reader\r\n")
 			awaitBytes(t, b, "new reader\r\n")
 		})
@@ -86,11 +133,11 @@ const fixtureCallout = "180:171:7"
 func openCalloutStation(t *testing.T, opts Options, p testPort, instance string) *Station {
 	t.Helper()
 	s := newTestStation(t, opts)
-	s.callouts = func(ctx context.Context, ports []stationuart.Port) map[string]string {
+	s.callouts = func(ctx context.Context, ports []stationuart.Port) map[string]observedCallout {
 		if len(ports) != 1 || ports[0] != p.port {
 			t.Fatalf("unexpected port inventory: %v", ports)
 		}
-		return map[string]string{p.port.Device: instance}
+		return map[string]observedCallout{p.port.Device: {instance: instance}}
 	}
 	return s
 }
@@ -221,8 +268,8 @@ func TestMacCollectorRestart(t *testing.T) {
 			next := openCalloutStation(t, opts, p, id)
 			if kind == "replaced-at-open" {
 				read := next.callouts
-				next.callouts = func(ctx context.Context, ports []stationuart.Port) map[string]string {
-					next.callouts = func(context.Context, []stationuart.Port) map[string]string { return nil }
+				next.callouts = func(ctx context.Context, ports []stationuart.Port) map[string]observedCallout {
+					next.callouts = func(context.Context, []stationuart.Port) map[string]observedCallout { return nil }
 					return read(ctx, ports)
 				}
 				if err := next.Scan(t.Context()); err == nil || len(next.ports) != 0 {

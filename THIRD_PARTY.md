@@ -105,11 +105,15 @@ The headless xterm assets retain the upstream and transformed hashes and compile
 
 ## ADB and Fastboot
 
-Complete amd64/x64 installers include the ADB and Fastboot components from
+Complete Ubuntu amd64, Windows x64 and Apple silicon Mac packages include ADB and Fastboot from
 Android SDK Platform Tools 37.0.3, including the ADB WinUSB support DLLs on
 Windows. The corresponding upstream NOTICE and revision metadata accompany
 these files in `platform-tools/`. Build inputs and digests are pinned in
 `tools/stage_platform_tools.py`.
+
+The Apple silicon desktop worker loads its own FreeRDP bridge from
+`desktop-worker/_internal/desktop-runtime/freerdp/`. Its component manifest
+records the FreeRDP, OpenSSL and OpenH264 inputs and notices.
 
 ## Local image import
 
@@ -127,7 +131,7 @@ goflash source is included. DeckLab's Apache-2.0 license does not apply to that
 component or grant additional rights to its source or binaries. Its component
 notices and dependency licenses remain in the distribution.
 
-The optional macOS USB preview loads libusb 1.0.30 (LGPL-2.1-or-later) from
+Both the complete Mac package and the macOS USB preview load libusb 1.0.30 (LGPL-2.1-or-later) from
 `flash/libusb-1.0.dylib`. The library is a separate, replaceable file. Its
 unmodified source archive, license and the Homebrew bottle digests are in
 `flash-third-party/` alongside the Go dependency notices. Building a macOS

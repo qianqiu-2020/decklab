@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 module.exports = async function workbenchActions({evaluate, rpc, until}) {
   const selector = name => 'document.querySelector(' + JSON.stringify(name) + ')';
   const menuTrigger = '[popovertarget="platform-menu"]';
-  const controls = ['#b-image-store', menuTrigger, '#b-shortcuts', '#b-settings', '#language-select',
+  const controls = ['#b-image-store', '#b-station-cases', menuTrigger, '#b-shortcuts', '#b-settings', '#language-select',
     '#platform-menu', '#web-share-platform-controls'];
   const nodes = JSON.stringify(controls) + '.map(id=>document.querySelector(id))';
   const focused = name => evaluate('document.activeElement === ' + selector(name));
@@ -26,8 +26,9 @@ module.exports = async function workbenchActions({evaluate, rpc, until}) {
     assert.equal(await focused(trigger), true, trigger + ' regains focus');
   }
 
+  await until(() => evaluate('!!' + selector('#b-station-cases')), 'station case launcher');
   assert.deepEqual(await evaluate('Array.from(document.querySelector("#workbench-actions").children, n => n.id || n.getAttribute("popovertarget"))'),
-    ['b-image-store', 'platform-menu', 'b-shortcuts', 'b-settings']);
+    ['b-image-store', 'b-station-cases', 'platform-menu', 'b-shortcuts', 'b-settings']);
   await evaluate('window.workbenchProof=' + nodes + '; void 0');
 
   const menu = selector('#platform-menu');
@@ -40,6 +41,8 @@ module.exports = async function workbenchActions({evaluate, rpc, until}) {
   await escape('#b-shortcuts', '!' + selector('#device-shortcuts') + '.open');
   await open('#b-image-store', selector('#image-store-dialog') + '.open');
   await escape('#b-image-store', '!' + selector('#image-store-dialog') + '.open');
+  await open('#b-station-cases', selector('#board-tests-dialog') + '.open');
+  await escape('#b-station-cases', '!' + selector('#board-tests-dialog') + '.open');
 
   await evaluate('(() => { const field = ' + selector('#language-select') + '; field.focus(); field.value="en"; ' +
     'field.dispatchEvent(new Event("change",{bubbles:true})); })()');

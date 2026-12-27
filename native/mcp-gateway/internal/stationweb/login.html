@@ -200,6 +200,13 @@ window.addEventListener('blur', () => displayPassword(false));
 <code>.\decklab.exe station-stop</code>
 <code>.\decklab-admin.cmd <span>reset-password --apply</span></code>
 <p>{{t . "按提示输入两次新密码，从开始菜单重新打开 DeckLab。" "Enter the new password twice and reopen DeckLab from the Start menu."}}</p>
+{{else if and .macos .managedMac}}
+<p>{{t . "用安装后台工位的 macOS 账户打开终端，等任务结束后停止服务。" "Open Terminal as the macOS user who installed the background station. Wait for jobs to finish, then stop the service."}}</p>
+<code>cd "$HOME/Applications/DeckLab Station"</code>
+<code>./decklab service stop</code>
+<p>{{t . "确认服务已停止，再按提示输入两次新密码。重置成功后启动服务。" "Confirm that the service has stopped, enter the new password twice when prompted, then restart the service after a successful reset."}}</p>
+<code>./decklab admin <span>reset-password --apply</span></code>
+<code>./decklab service start</code>
 {{else if .macos}}
 <p>{{t . "用原来的 macOS 账户，在启动终端按 Control-C 停止工位。进入 DeckLab 解压目录，按提示两次输入新密码。使用自定义数据目录时，请沿用启动时的 DECKLAB_BASE 或在 admin 后加上原来的 --base 参数。" "Use the original macOS account. Press Control-C to stop the station, open Terminal in the unpacked DeckLab folder and enter the new password twice. For a custom data directory, keep the original DECKLAB_BASE or pass the same --base option after admin."}}</p>
 <code>./decklab admin <span>reset-password --apply</span></code>

@@ -13,7 +13,7 @@ from zipfile import BadZipFile, ZipFile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.release_inputs.updates import component_name, package_name, version_key
 from tools.build_go_fleet_center import archive_name as center_archive_name
-from tools.build_modbus_driver import ESPHOME, MODBUS, PLATFORMS as DRIVER_PLATFORMS, archive_name, verify_archive
+from tools.build_modbus_driver import ESPHOME, MODBUS, RELEASE_PLATFORMS as DRIVER_PLATFORMS, archive_name, verify_archive
 from tools.build_native_gateway import GATEWAY_SOURCE_SCHEMA, gateway_source_inputs
 from tools.build_terminal_worker import (XTERM_GO_REVISION, check_windows_worker_source, check_worker_provenance,
                                          terminal_source_digests)

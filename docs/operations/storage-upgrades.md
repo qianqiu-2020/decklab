@@ -131,7 +131,9 @@ application version. Keep the reported backup for diagnosis. To restore a snapsh
 1. Finish active jobs and stop every process using the data directory. On
    Linux, run `sudo systemctl stop decklab decklab-agent-runner decklab-collector`.
    On Windows, run `.\decklab.exe station-stop` from the installation directory
-   as the workstation user. Wait for the processes to exit before copying files.
+   as the workstation user. On macOS, open `Stop-DeckLab.command` for the
+   installed service or press Control-C in the foreground terminal.
+   Wait for the processes to exit before copying files.
 2. Preserve the current database and its `-wal`/`-shm` files together in a separate
    recovery directory before replacing anything.
 3. Copy the matching backup to the original database filename, without carrying
@@ -167,7 +169,8 @@ sudo -u decklab decklab-admin --base "$BASE" export-legacy-registry --output "$O
 ```
 
 On Windows, run `.\decklab-admin.cmd` from the installation directory with
-the same arguments as the workstation user. The default export converts
+the same arguments as the workstation user. On macOS, run `./decklab admin`
+from the `DeckLab` folder with the same arguments. The default export converts
 a schema-17 registry to a schema-16 copy with committed terminal audits
 and merged command history.
 

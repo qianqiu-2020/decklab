@@ -1,0 +1,16 @@
+--- a/internal/flashplan/image_preparation.go
++++ b/internal/flashplan/image_preparation.go
+@@ -26,0 +27 @@
++	CheckedGzip bool `json:"checked_gzip,omitempty"`
+@@ -158,0 +160,9 @@
++		if !ready.CheckedGzip {
++			if err = verifyLegacyStream(req); err != nil {
++				return nil, err
++			}
++			ready.CheckedGzip = true
++			if err = writePreparation(marker, req.Workspace, &ready); err != nil {
++				return nil, err
++			}
++		}
+@@ -377,0 +388 @@
++	ready.CheckedGzip = true

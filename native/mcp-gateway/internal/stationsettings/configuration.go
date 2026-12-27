@@ -87,7 +87,16 @@ func (s *Service) snapshot(snapshot *stationconfig.Snapshot, secrets bool) Objec
 	definitions := []Object{}
 	for _, field := range fields {
 		k := field.name
-		definitions = append(definitions, metadata(k))
+		info := metadata(k)
+		if s.MacPaths != nil {
+			if k == "BASE" && s.MacPaths.Managed {
+				info["read_only"] = true
+			}
+			if k == "SOCKET" {
+				info["max_bytes"] = MacSocketLimit
+			}
+		}
+		definitions = append(definitions, info)
 		env[k] = environment[k]
 		if !secrets && secret[k] && environment[k] != "" {
 			env[k] = hidden()

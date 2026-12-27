@@ -1,6 +1,6 @@
 import type {Configuration, JSONObject} from './transfer';
 
-export interface Field {name: string; secret?: boolean; choices?: string[]}
+export interface Field {name: string; secret?: boolean; choices?: string[]; read_only?: boolean; max_bytes?: number}
 export interface SettingsSnapshot {
   configuration: Configuration;
   fields: Field[];
@@ -9,6 +9,7 @@ export interface SettingsSnapshot {
   activation?: {state?: string; error?: string};
   restart_available?: boolean;
   k3_usb_speed_supported?: boolean;
+  image_rapidgzip_supported?: boolean;
   local_password_copy_available?: boolean;
 }
 export interface PreferencesSnapshot {revision: string; configuration: JSONObject; connections?: Record<string, {serial: string}>}

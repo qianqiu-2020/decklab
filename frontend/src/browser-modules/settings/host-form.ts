@@ -15,6 +15,10 @@ interface DraftProps {
 
 function FieldControl({view, field, onChange}: DraftProps & {field: Field}) {
   const name = field.name, draft = view.draft.fields.get(name)!;
+  if (name === 'IMAGE_RAPIDGZIP' && view.snapshot.image_rapidgzip_supported === false) {
+    return h('p', {className:'settings-wide', 'data-field':name},
+      '此工位暂不支持 rapidgzip。本地 .tar.gz 镜像仍可正常导入，使用 pgzip 解压。');
+  }
   const deviceProbe = view.draft.fields.get('PROBE');
   const forceUSB = view.snapshot.k3_usb_speed_supported === true;
   const clearPorts = name === 'FLASH_USB2_PORTS' && !forceUSB;
@@ -39,10 +43,12 @@ function FieldControl({view, field, onChange}: DraftProps & {field: Field}) {
   } else if (name === 'PROBE_COMMAND') {
     control = h('textarea', {...common, rows:4});
   } else {
-    control = h('input', {...common, type:field.secret ? 'password' : 'text', readOnly:clearPorts,
+    control = h('input', {...common, type:field.secret ? 'password' : 'text', readOnly:clearPorts || field.read_only,
       inputMode:['PORT', 'BAUD', 'LOG_RETENTION_DAYS'].includes(name) ? 'numeric' : undefined});
   }
-  const help = name === 'FLASH_K3_USB_SPEED'
+  const help = name === 'BASE' && field.read_only ? 'macOS 后台工位使用固定目录，更新和回退时会用到。'
+    : name === 'SOCKET' && field.max_bytes === 103 ? 'macOS 的完整路径最多 103 字节。中文字符通常占 3 字节。'
+    : name === 'FLASH_K3_USB_SPEED'
     ? (forceUSB ? '下次从 BootROM 加载临时刷机环境时生效。连接不稳定时可选仅 USB 2.0。'
       : '当前刷机工具不支持强制 USB 2.0。请选择自动并保存。')
     : clearPorts ? '当前刷机工具不支持强制 USB 2.0。可清除已保存的端口。' : fieldHelp[name];

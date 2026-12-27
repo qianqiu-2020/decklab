@@ -203,16 +203,7 @@ func (s *Service) configure(arch string) *Service {
 		return s
 	}
 	record := installationRecord(root)
-	if platform == "darwin" {
-		if record["platform"] != "darwin-arm64" {
-			return s
-		}
-		switch record["profile"] {
-		case "macos-complete", "macos-preview", "macos-usb-preview":
-		default:
-			return s
-		}
-	} else {
+	if platform != "darwin" {
 		switch record["profile"] {
 		case "station":
 			s.thin = true
@@ -241,28 +232,19 @@ func (s *Service) configure(arch string) *Service {
 	} else if installed != s.Version {
 		return s
 	}
-	if platform == "darwin" && stationrelease.ValidVersion(channelVersion) {
-		// A preview or an unchannelled local build cannot select a remote
-		// edition on its own. Damaged channel metadata must still fail.
-		if _, e := os.Lstat(filepath.Join(root, "release-edition.txt")); errors.Is(e, os.ErrNotExist) {
-			for _, name := range []string{"update-channel.json", "update-nexus-ca.pem"} {
-				if _, err := os.Lstat(filepath.Join(root, name)); !errors.Is(err, os.ErrNotExist) {
-					return s
-				}
-			}
+	if platform == "darwin" {
+		s.channel, s.internalEdition, s.setupErr = stationrelease.MacChannel(root, channelVersion)
+		if s.setupErr == nil && s.channel == nil {
 			s.setupErr = errOfflineMac
-			return s
 		}
-		if record["profile"] != "macos-complete" {
-			return s
-		}
+		return s
 	}
 	s.channel, s.setupErr = stationrelease.Open(configDir(root, platform), channelVersion)
 	s.internalEdition = s.setupErr == nil && s.channel.Internal()
 	return s
 }
 
-// InternalEdition is determined by the installed channel, never by user settings.
+// InternalEdition is determined by the installation, never by user settings.
 func (s *Service) InternalEdition() bool { return s != nil && s.internalEdition }
 
 func (s *Service) releaseVersion() string {

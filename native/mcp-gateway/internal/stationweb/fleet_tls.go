@@ -112,15 +112,9 @@ func lanHosts() []string {
 	if err == nil {
 		return addresses
 	}
-	// Windows does not have the Linux interface-addresses implementation.
-	local, _ := net.InterfaceAddrs()
-	for _, raw := range local {
-		if a, ok := raw.(*net.IPNet); ok && a.IP.IsGlobalUnicast() {
-			addresses = append(addresses, a.IP.String())
-		}
-	}
-	slices.Sort(addresses)
-	return slices.Compact(addresses)
+	// Retain the generic fallback if platform interface discovery fails.
+	addresses, _ = hostnetwork.UnicastAddresses()
+	return addresses
 }
 func httpsAddresses(bind, dedicated, list string, password bool) ([]string, error) {
 	invalid := errors.New("invalid HTTPS bind address")

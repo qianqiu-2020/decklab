@@ -39,6 +39,10 @@ func (h *hardwareRoute) commandHelper(ctx context.Context, s *Station, issue, ch
 		return problem(409, e.Error())
 	}
 	clean := true
+	// An exclusive helper releases the reader. macOS may then assign the
+	// same device node (including inode and rdev) to another USB instance.
+	// Private PTYs have no IORegistry entry.
+	checkInstance := c.Exclusive && v.a != nil && (v.a.callout != "" || stationuart.MacCallout(device))
 	if c.Exclusive {
 		if !v.live() {
 			return problem(409, "exclusive serial requires an active collector")
@@ -60,9 +64,17 @@ func (h *hardwareRoute) commandHelper(ctx context.Context, s *Station, issue, ch
 		if e := check(); e != nil {
 			return e
 		}
+		var reopen func() bool
+		if checkInstance {
+			if !s.currentCallout(ctx, a) {
+				return staleWiring()
+			}
+			// A cancelled job still needs to restore the original reader.
+			reopen = func() bool { return s.currentCallout(s.ctx, a) }
+		}
 		done := a.begin(ctx, j.stop, j.kind, j.r.actor, c.Timeout)
 		defer done()
-		finish, e := a.pauseForHelper(ctx, s.config.Directory)
+		finish, e := a.pauseChecked(ctx, s.config.Directory, reopen)
 		if e != nil {
 			return e
 		}
@@ -71,6 +83,9 @@ func (h *hardwareRoute) commandHelper(ctx context.Context, s *Station, issue, ch
 				err = e
 			}
 		}()
+	}
+	if checkInstance && !s.currentCallout(ctx, v.a) {
+		return staleWiring()
 	}
 	verify := func() error {
 		if ctx.Err() != nil {
@@ -87,6 +102,16 @@ func (h *hardwareRoute) commandHelper(ctx context.Context, s *Station, issue, ch
 	cmd := exec.Command(args[0], args[1:]...)
 	if e = issue(); e != nil {
 		return e
+	}
+	// Recording the issue may block. Revalidate once at launch, not on
+	// each 50 ms watchdog tick.
+	if checkInstance {
+		if !s.currentCallout(ctx, v.a) {
+			return staleWiring()
+		}
+		if e = verify(); e != nil {
+			return e
+		}
 	}
 	kill, e := stationflash.StartBoardHelper(cmd)
 	if e != nil {

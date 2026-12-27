@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationconfig"
@@ -103,6 +104,7 @@ func (s *Station) serveSettings(w http.ResponseWriter, raw *http.Request, r requ
 		data := object{"revision": revision, "restarting": svc.Applying(), "wiring_revision": revision}
 		if raw.Header.Get("X-DeckLab-Owner") == "1" {
 			data["k3_usb_speed_supported"] = s.flashFeatures(r.ctx)["k3_usb_speed"]
+			data["image_rapidgzip_supported"] = s.config.LocalImport != nil && stationflash.SupportsRapidGzip(s.config.FlashProgram)
 			if live := s.wiring.Load(); live != nil {
 				data["wiring_revision"] = svc.WiringRevision(*live)
 			}
@@ -134,7 +136,9 @@ func (s *Station) serveSettings(w http.ResponseWriter, raw *http.Request, r requ
 
 func (s *Station) prepareSettings(ctx context.Context, plan *stationsettings.Plan) error {
 	plan.Phase("checking-collector-idle")
-	return s.prepareRestart(ctx, false)
+	// Moving the data directory or socket replaces local workers too. Keep
+	// open desktop and terminal sessions under the same guard as an update.
+	return s.prepareRestart(ctx, runtime.GOOS == "darwin" && plan.ServicePathsChanged())
 }
 
 func (s *Station) prepareRestart(ctx context.Context, update bool) error {

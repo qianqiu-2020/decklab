@@ -17,22 +17,6 @@ import (
 	"decklab/mcp-gateway/internal/stationtask"
 )
 
-type remoteSample struct {
-	run    func(string, io.Writer) error
-	engine string
-}
-
-func (r remoteSample) Run(_ context.Context, script string, _ io.Reader, stdout, stderr io.Writer) (int, error) {
-	return 0, r.run(script, stdout)
-}
-func (r remoteSample) Close() error   { return nil }
-func (r remoteSample) Engine() string { return r.engine }
-
-func (f *apiFixture) ip() {
-	f.s.mu.Lock()
-	f.a.board.info["ips"] = []any{"docker0 192.0.2.101/24", "eth0 192.0.2.12/24"}
-	f.s.mu.Unlock()
-}
 func TestRemoteSSHProof(t *testing.T) {
 	for _, mode := range []string{"adb", "uart", "scoped-adb", "scoped-uart", "changed", "login", "denied", "saved", "profile", "profile-denied", "profile-only", "wrong-board", "unknown"} {
 		t.Run(mode, func(t *testing.T) {

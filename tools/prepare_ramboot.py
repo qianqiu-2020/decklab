@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Prepare a RAM boot directory using the Linux DeckLab gateway."""
+"""Prepare a RAM boot directory using the Linux or Apple silicon DeckLab gateway."""
 import argparse
 import json
 from pathlib import Path
+import platform
 import subprocess
 import sys
 import tempfile
@@ -18,8 +19,8 @@ def main():
     parser.add_argument('--expected-sha256', help=argparse.SUPPRESS)
     parser.add_argument('--task-result', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if not sys.platform.startswith('linux'):
-        parser.error('RAM payload preparation requires a Linux host')
+    if not (sys.platform.startswith('linux') or (sys.platform == 'darwin' and platform.machine() == 'arm64')):
+        parser.error('RAM payload preparation requires Linux or an Apple silicon Mac')
     root = Path(__file__).resolve().parents[1]
     try:
         with tempfile.TemporaryDirectory(prefix='ramboot-cli-') as stage:

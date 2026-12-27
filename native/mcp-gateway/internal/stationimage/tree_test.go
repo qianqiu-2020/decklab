@@ -116,3 +116,41 @@ func TestTreeLegacyRevision(t *testing.T) {
 		t.Fatal(string(data), e)
 	}
 }
+
+func TestForkNeverLinksOrOverwritesOriginal(t *testing.T) {
+	ctx := context.Background()
+	src, target := t.TempDir(), t.TempDir()
+	const name = "image"
+	const content = "original"
+	original := filepath.Join(src, name)
+	if err := os.WriteFile(original, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := ScanTree(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var last int64
+	report := func(done int64) error {
+		if done < last || done > tree.Bytes {
+			t.Fatalf("invalid progress %d", done)
+		}
+		last = done
+		return nil
+	}
+	if err := tree.Fork(ctx, target, report); err != nil || last != tree.Bytes {
+		t.Fatalf("copy ended at %d: %v", last, err)
+	}
+	copy := filepath.Join(target, name)
+	if err := os.WriteFile(copy, []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := tree.Fork(ctx, target, report); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("existing destination: %v", err)
+	}
+	for path, expected := range map[string]string{original: content, copy: "changed"} {
+		if data, err := os.ReadFile(path); err != nil || string(data) != expected {
+			t.Fatalf("found %q, wanted %q: %v", data, expected, err)
+		}
+	}
+}

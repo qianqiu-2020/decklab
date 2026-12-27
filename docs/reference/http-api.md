@@ -735,7 +735,7 @@ begun: a truncated download or dropped SSE connection requires client recovery.
 | Method and route | Parameters / behavior |
 | --- | --- |
 | GET `/healthz` | Control-process health, not proof of board health |
-| GET `/api/components/desktop` | The primary Web operator can resolve the missing desktop component for the installed station version and release channel. The response gives the name, URL, SHA-256 and size. Use `?status=1` to check installation locally without contacting the repository. |
+| GET `/api/components/desktop` | The primary Web operator can resolve the missing desktop component for the installed station version and release channel. The response gives the name, URL, SHA-256 and size. Use `?status=1` to check installation locally without contacting the repository. On Apple silicon both requests check the bundled worker. If it is missing, `needed: true`, `platform: darwin` and `local_install: false` mean the complete Mac ZIP is required. There is no separate package. |
 | POST `/api/components/desktop/install` | Same-origin loopback and primary credential. Accepts only `{ "version": "…" }`. Linux installs the matching Debian add-on. Windows installs the matching desktop ZIP or opens the verified full installer when needed. |
 | GET `/api/update-check` | Primary Web credential. Returns the current and latest versions, release notes, installer metadata and `local_install`. Offer preparation only when `local_install` and `local_prepare` are both true. Recognized Linux `+local.g…` builds report their exact `package_version` and compare the base version to offer strictly newer whole packages from the same channel. Show the update notice for `available` even when no installer is available. `install_blocker` can be `local-browser-required` or `installer-unavailable`. Use `?history=summary` to show the latest release first. When `history_pending` is true, request `?history=1` separately for changes since the current version. Match both versions and the channel before displaying the result. Install only from the original checked offer. Use `?installed_since=X.Y.Z` for local notes through the installed version without a channel request. `history` contains `version`, optional `date` and `notes` in descending order, excluding the starting version. Check `history_complete` before presenting the list as complete. Background, CLI and MCP checks request only the latest release. |
 | GET `/api/update-status` | Primary Web credential. Reports `version`, `package_version` and recorded progress or failures from local data. `local_web_actions` has `install_package`, `install_desktop` and `install_titanx`. These flags indicate local availability. Each request still checks origin, channel and version. |
@@ -1140,8 +1140,9 @@ can report `serial_state` as `no_callout` (no matching serial client), `unbound`
 (a serial client with no live collector binding) or `connected`. Only `bindings`
 can associate a current serial connection with a board. A missing `serial_state`
 means no serial information was recognised. An empty bus with `available: true`
-is distinct from a failed registry read. Both Mac preview packages support this
-view without opening a port. Neither offers throughput sampling.
+is distinct from a failed registry read. This view does not open serial ports.
+The optional `throughput_scope` value `payload` enables sampling on macOS.
+Older Mac packages omit this field and have no sampling support.
 On Windows, `platform` is `windows` and each bus represents a root hub.
 Bus entries contain nested `children`. USB device entries include their
 physical path and current DeckLab `bindings`. Enumeration number, enumeration
@@ -1154,12 +1155,12 @@ It includes network interfaces on each group, estimated downstream hub ports
 when consistent across companion branches, and directly attached managed serial
 ports.
 The `slots` array on a paired hub contains the relative port, its companion USB
-paths and the occupied device path, if any. On Linux and Windows, opening the owner topology can
+paths and the occupied device path, if any. On an ADB-capable installation, opening the owner topology can
 read board identity over currently available ADB sessions. An enumerated
 ADB interface can report `adb_state` without a verified board binding.
 
-`GET /api/usb-throughput` is available to the owner on a Linux or Windows collector. It
-samples one second of completed USB transfers on demand and returns
+`GET /api/usb-throughput` is available to the owner on supported collectors. It
+samples for one second on demand and returns
 `available`, `dropped` and a `devices` object keyed by USB path. Each entry
 includes the current `instance` and separate `tx_bytes_per_second` (host to
 device) and `rx_bytes_per_second` (device to host). Use entries whose instance
@@ -1168,6 +1169,17 @@ An unavailable monitor returns `available: false` with a reason.
 On Windows, USB UCX tracing requires administrator or performance logging
 permissions. A connected endpoint without a verified trace mapping is marked
 `supported: false` and carries no rates.
+
+On macOS, `throughput_scope: "payload"` reports byte rates from observed
+channels. Each measured device lists its `sources`. The collector counts
+serial input and accepted writes (`serial`), standard input and output including
+stderr from native ADB channels (`adb`), and completed USB storage reads and
+writes reported by the OS block storage driver (`storage`). Storage counters
+include other applications. Protocol overhead, external ADB clients, and
+flash progress estimates are excluded. These rates do not measure total bus
+traffic. A device without a matching counter, or with a changed or reset
+counter, returns `supported: false` and no rates. An absent device or a changed
+`instance` requires a topology refresh.
 
 Device snapshots also include `ssh_settings`. `saved` indicates
 whether this device has reusable server-side SSH credentials; `user` is the

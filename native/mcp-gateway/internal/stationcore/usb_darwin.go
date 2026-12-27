@@ -4,6 +4,9 @@ package stationcore
 
 import (
 	"context"
+	"errors"
+	"time"
+
 	"decklab/mcp-gateway/internal/stationusb"
 )
 
@@ -18,8 +21,16 @@ func platformUSB(ctx context.Context) (*usbSnapshot, error) {
 func downloadCompanion(string) string { return "" }
 
 func (s *Station) usbStatus(r request) (object, error) {
-	if r.path == "usb-throughput" {
-		return object{"available": false, "platform": "darwin", "reason": "macOS 暂不支持 USB 吞吐量采样。"}, nil
+	// A simulated station must not bypass its own USB source to read the host.
+	read := func(ctx context.Context) (*stationusb.MacTree, error) {
+		snap := s.directoryUSB(ctx)
+		if snap == nil || snap.mac == nil {
+			return nil, errors.New("USB inventory unavailable")
+		}
+		return snap.mac, nil
 	}
-	return s.macTopology(r.ctx, stationusb.ReadMacUSB), nil
+	if r.path == "usb-throughput" {
+		return s.macRates(r.ctx, read, time.Second), nil
+	}
+	return s.macTopology(r.ctx, read), nil
 }

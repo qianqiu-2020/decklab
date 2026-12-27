@@ -251,6 +251,15 @@ function create(options: Options) {
     current:current, clientId:options.clientId, maintenanceActor:options.maintenanceActor, settingsTimeout:options.settingsTimeout,
     canQuickConnect:options.canQuickConnect ?? options.isOwner,
     sessionId:function () { return sid; }, enterSettings:enterSettings, closePanel:closePanel,
+    componentMissing:function (view) {
+      target = {key:view.key, serial:view.serial, connectionId:view.connectionId};
+      sessionMethod = undefined; previousSession = null;
+      showPanel(); chrome.error(null); loginGuide('');
+      chrome.controls({actions:'refresh', settings:false, replace:false});
+      presentation.screen(false); presentation.inputTools(false);
+      overlay(''); status('');
+      void desktopComponent.show();
+    },
     sessionClosed:function (closing) { if (sid === closing) { sid = ''; detach(); } },
     open:open, showScreen:function () { presentation.screen(true); }, status:status
   });
@@ -687,7 +696,8 @@ function create(options: Options) {
     if (method && (!ctx.connectionId || !(method === 'auto' ? setup?.auto_detect === true && setup.revision : setup?.usb_recovery))) return;
     const route = method ? 'quick-open' : configuration.openRoute(manual === true);
     if (route === 'read') {
-      showPanel(); overlay('正在读取桌面连接设置…');
+      desktopComponent.clear();
+      showPanel(); presentation.screen(true); overlay('正在读取桌面连接设置…');
       configuration.read(ctx, function () { open(force, manual, requested, background); }, function (message) {
         overlay(message); status(message);
       });
@@ -769,6 +779,7 @@ function create(options: Options) {
       // Returning from SSH is a fresh user action. Do not save a temporary
       // choice, or silently retry the previously rejected network/USB entry.
       configuration.invalidate();
+      desktopComponent.clear();
       showPanel(); chrome.error(null); chrome.controls({actions:false, settings:false});
       presentation.screen(true); overlay('正在读取桌面连接设置…');
       configuration.read(ctx, function () {

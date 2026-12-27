@@ -13,10 +13,11 @@ import (
 	"runtime"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationsettings"
 )
 
-func (s *Server) prepareSettings(ctx context.Context, plan *stationsettings.Plan) error {
+func (s *Server) prepareSettings(ctx context.Context, plan *stationsettings.Plan) (err error) {
 	env, old := plan.Environment, plan.Active
 	if env["PORT"] != old["PORT"] || env["BIND"] != old["BIND"] {
 		plan.Phase("checking-web-listener")
@@ -65,6 +66,24 @@ func (s *Server) prepareSettings(ctx context.Context, plan *stationsettings.Plan
 	if !waitSettings(ctx, current, "", 5*time.Second) {
 		return &stationsettings.Failure{Status: 503, Message: "采集器尚未就绪，请检查服务状态后重试"}
 	}
+	var held *LocalAgent
+	if a := s.cfg.LocalAgent; a != nil && plan.ServicePathsChanged() {
+		if env["BASE"] != old["BASE"] {
+			lock, e := stationowner.Acquire(env["BASE"])
+			if e != nil || lock.Close() != nil {
+				return &stationsettings.Failure{Status: 409, Message: "新数据目录不可用或已被占用，当前服务保留"}
+			}
+		}
+		if !a.hold(s) {
+			return &stationsettings.Failure{Status: 423, Message: "设备助手或图形用例仍在运行，请结束后再应用配置", Blocker: "active-api"}
+		}
+		held = a
+		defer func() {
+			if err != nil {
+				a.held.Store(false)
+			}
+		}()
+	}
 	plan.Phase("requesting-collector-restart")
 	// The restart is submitted once. A lost reply is not safe to replay.
 	request, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -97,6 +116,9 @@ func (s *Server) prepareSettings(ctx context.Context, plan *stationsettings.Plan
 	if !s.cfg.Settings.Combined {
 		plan.Wait = func() error {
 			if !waitSettings(context.Background(), next, plan.Revision, 30*time.Second) {
+				if held != nil {
+					held.held.Store(false)
+				}
 				return &stationsettings.Failure{Status: 504, Message: "尚未核实采集器加载目标配置", Unknown: true}
 			}
 			return nil

@@ -50,6 +50,11 @@ window.fetch = async (url, options) => {
       auto_usb:body.auto_usb,identified_via:fixture.via};
     throw new Error('fixture lost desktop open acknowledgment');
   }
+  if (fixture.workerLostOn === url) {
+    fixture.configured=false;
+    fixture.componentCode='desktop-component-missing';
+    return {ok:false,status:409,json:async()=>({code:fixture.componentCode,error:'fixture worker changed'})};
+  }
   if (desktopOpen && fixture.openError)
     return {ok:false, status:fixture.openStatus || (fixture.openError==='desktop-network-failed'?502:409),
       json:async()=>({code:fixture.openError === 'revision-conflict' ? undefined : fixture.openError, error:fixture.errorMessage || 'fixture open error',
@@ -57,6 +62,7 @@ window.fetch = async (url, options) => {
   if (url === '/api/components/desktop') {
     fixture.componentReads=(fixture.componentReads || 0)+1;
     if (fixture.holdComponent) await new Promise(resolve => {fixture.resumeComponent=resolve;});
+    if (fixture.componentStatus) return {ok:true,json:async()=>fixture.componentStatus};
     return {ok:true,json:async()=>({needed:true,version:'1.2.3',local_install:!!fixture.localInstall,
       package:{name:'desktop-1.2.3.zip',url:'https://example.test/desktop-1.2.3.zip',sha256:'5'.repeat(64)}})};
   }
@@ -68,7 +74,7 @@ window.fetch = async (url, options) => {
   }
   if (url === '/api/components/desktop/install') return {ok:true,json:async()=>({state:'installed'})};
   const setup = () => ({revision:fixture.revision || 'fixture-revision',connection:fixture.connection,quick_connect:fixture.quick,usb_recovery:fixture.usbRecovery,auto_detect:fixture.automatic,hosts:['10.0.0.88'],os_family:fixture.osFamily,suggested_user:fixture.osFamily?'':'user'});
-  let data = url.startsWith('/api/desktop/sessions') ? {supported: fixture.configured,
+  let data = url.startsWith('/api/desktop/sessions') ? {supported: fixture.configured, code:fixture.componentCode,
     sessions:fixture.previousSession ? [fixture.previousSession] : [], setup:setup()} :
     desktopOpen ? {session: {id:fixture.sessionId, serial:fixture.board.serial,auto_detect:body.auto_detect,
       auto_usb:body.auto_usb,identified_via:fixture.via,login_stage:fixture.stage}} : {ok: true};
@@ -384,6 +390,56 @@ let chrome, ws;
     assert.deepEqual(attempts[2].body,attempts[0].body);
     assert.deepEqual(attempts[4].body,attempts[0].body);
     assert.equal(attempts[3].body.sid,'previous-desktop');
+
+    await reloadDesktop();
+    await evaluate(`fixture.configured=false; fixture.componentCode='desktop-component-missing';
+      fixture.componentStatus={platform:'darwin',needed:true,local_install:false};
+      $('b-desktop').click(); $('b-desktop').click()`);
+    await until(`$('desktop-component-status').textContent.includes('Install-DeckLab.command') || fixture.posts.length`,
+      'Mac setup instructions shown before any connection or discovery');
+    assert.deepEqual(await evaluate('fixture.posts'), [], 'a missing component cannot discover a service on the board');
+    assert.equal(await evaluate('fixture.componentReads'), 1);
+    assert.ok(await evaluate(`$('desktop-component-status').innerText.includes('Apple') &&
+      $('desktop-component-install').hidden && $('desktop-component-download').hidden &&
+      $('desktop-component-command').hidden && $('desktop-settings').hidden && $('desktop-refresh').offsetWidth`));
+    const macShot = await rpc('Page.captureScreenshot',{format:'png'});
+    fs.writeFileSync(path.join(output,'desktop-missing-mac.png'),Buffer.from(macShot.data,'base64'));
+    await evaluate('DeckLabI18n.setLocale("en")');
+    await until(`$('desktop-component-status').innerText.includes('Apple silicon') && $('desktop-refresh').innerText.includes('Reconnect')`,
+      'Mac installation guidance can switch language');
+    await evaluate(`DeckLabI18n.setLocale('zh-CN'); fixture.configured=true; fixture.componentCode=undefined; fixture.quick=true;
+      $('desktop-refresh').click(); $('desktop-refresh').click()`);
+    await until('fixture.sent.some(m=>m.type==="observed")', 'manual reconnect reads capabilities after installation');
+    assert.deepEqual(await evaluate('fixture.posts.map(p=>p.url)'), ['/api/desktop/quick-open']);
+    assert.ok(await evaluate(`$('desktop-component').hidden && $('desktop-screen').offsetWidth &&
+      $('desktop-disconnect').offsetWidth && $('desktop-scale').offsetWidth`), 'live session controls restored');
+
+    // The bundle can change after the first capability read. A failed open or
+    // discovery must not turn a missing worker into a retry with saved credentials.
+    for (const action of ['open', 'discover']) {
+      await reloadDesktop();
+      await evaluate(`fixture.configured=${action === 'open'}; fixture.workerLostOn='/api/desktop/${action}';
+        fixture.componentStatus={platform:'darwin',needed:true,local_install:false};
+        fixture.holdComponent=true; $('b-desktop').click()`);
+      await until('typeof fixture.resumeComponent==="function"', 'worker removed during ' + action);
+      assert.ok(await evaluate(`$('desktop-settings').hidden && $('desktop-connection').hidden &&
+        !$('desktop-disconnect').offsetWidth && !$('desktop-fullscreen').offsetWidth && !$('desktop-scale').offsetWidth`),
+        'no session or connection controls for a missing worker');
+      await evaluate(`fixture.holdComponent=false; $('desktop-refresh').click(); $('desktop-refresh').click()`);
+      await until(`fixture.componentReads===2 && $('desktop-component-status').innerText.includes('Apple')`,
+        'reconnect only refreshes unavailable component and capabilities');
+      assert.deepEqual(await evaluate('fixture.posts.map(p=>p.url)'), ['/api/desktop/' + action]);
+      await evaluate(`fixture.componentStatus={needed:false}; fixture.resumeComponent()`);
+      await delay(80);
+      assert.ok(await evaluate(`$('desktop-component-status').innerText.includes('Apple') && $('desktop-component-reconnect').hidden`),
+        'late status cannot mark a later missing component as ready');
+    }
+
+    await reloadDesktop();
+    await evaluate(`fixture.configured=false; fixture.owner=false;
+      fixture.componentCode='desktop-component-missing'; $('b-desktop').click()`);
+    await until(`$('desktop-component-status').textContent.includes('联系工位管理员')`, 'missing component for a shared viewer');
+    assert.ok(await evaluate('!fixture.componentReads && !fixture.posts.length'));
     assert.deepEqual(errors,[]);
     console.log('Desktop auto detection, SSH settings, narrow recovery, saved refusal, refresh, component, takeover and lost reply passed');
     return;

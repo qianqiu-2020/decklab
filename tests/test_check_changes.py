@@ -8,6 +8,29 @@ from tools import check_changes as checks
 
 
 class FocusedChecks(unittest.TestCase):
+    def test_macos_build_checks_cover_individual_components_and_shared_callers(self):
+        for path, required in {
+            'tools/build_macos.py': ['macos', 'macos_desktop', 'macos_install', 'macos_cases',
+                                     'macos_platform_tools', 'modbus_driver_package'],
+            'packaging/macos/Install-DeckLab.command': ['macos_install', 'macos'],
+            'tools/check_macos_cases.py': ['macos_cases'],
+            'tools/build_visual_runner.py': ['macos_cases'],
+            'tools/stage_platform_tools.py': ['macos_platform_tools', 'verify_release'],
+            'tools/build_modbus_driver.py': ['modbus_driver_package', 'verify_release', 'check_release_editions'],
+            'native/freerdp/macos_trust.c': ['macos_desktop', 'desktop_runtime_package'],
+        }.items():
+            with self.subTest(path=path):
+                commands, other = checks.plan(checks.ROOT, {path})
+                self.assertEqual(other, [])
+                suites = [c[-1] for c in commands if '-p' in c]
+                for expected in required:
+                    self.assertEqual(suites.count(f'test_{expected}.py'), 1)
+                for suite in suites:
+                    self.assertTrue((checks.ROOT / 'tests' / suite).is_file(), suite)
+        commands, other = checks.plan(checks.ROOT, {'native/mcp-gateway/internal/stationweb/login.html'})
+        self.assertEqual(other, [])
+        self.assertIn('./internal/stationweb', commands[0])
+
     def test_macos_usb_fixture_rebuilds_and_uses_the_packaging_tests(self):
         commands, other = checks.plan(checks.ROOT, {
             'native/macusb/testdata/libusb.c', 'tools/macos_flash.py',

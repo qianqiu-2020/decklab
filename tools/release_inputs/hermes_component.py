@@ -39,6 +39,11 @@ def image_inputs(root=None):
 
 def docker_command():
     docker = shutil.which('docker')
+    if not docker and sys.platform == 'darwin':
+        for root in (Path(os.environ.get('HOME', '')), Path('/')):
+            candidate = root / 'Applications/Docker.app/Contents/Resources/bin/docker'
+            if root.is_absolute() and candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
     if not docker and sys.platform == 'win32':
         # An already running DeckLab host retains its original PATH.
         for variable, relative in (

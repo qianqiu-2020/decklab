@@ -66,9 +66,9 @@ const mac = {
   ...macHub,
   buses:[macEmpty.buses[0], {bus:2, children:[
     {...macHub.buses[1].children[0], children:[
-      usb('2-1.1', 'USB Serial', 12, {device_number:4, usb_id:'1a86:7523', serial_state:'no_callout'}),
-      usb('2-1.2', 'CP2102', 12, {device_number:5, usb_id:'10c4:ea60', serial_state:'unbound'}),
-      usb('2-1.3', 'FT232R', 12, {device_number:6, usb_id:'0403:6001', serial_state:'connected',
+      usb('2-1.1', 'USB Serial', 12, {instance:'24:4',device_number:4, usb_id:'1a86:7523', serial_state:'no_callout'}),
+      usb('2-1.2', 'CP2102', 12, {instance:'25:5',device_number:5, usb_id:'10c4:ea60', serial_state:'unbound'}),
+      usb('2-1.3', 'FT232R', 12, {instance:'26:6',device_number:6, usb_id:'0403:6001', serial_state:'connected',
         bindings:[{...uart,device:'/dev/cu.usbserial-example'}]}),
     ]},
     macHub.buses[1].children[1],
@@ -89,7 +89,8 @@ module.exports = async function usbTopology({evaluate, rpc, until, saveScreensho
       usb('2-6', 'Direct ADB', 480, {bindings:[{kind:'adb', key:'direct-adb', label:'Direct board ADB'}]}),
     ]}, linux.buses[1],
   ]};
-  const fixtures = JSON.stringify({linux, legacyLinux, windows, mac, macEmpty, macHub, macUnavailable}, (field, value) =>
+  const macPayload = {...mac, throughput_scope:'payload'};
+  const fixtures = JSON.stringify({linux, legacyLinux, windows, mac, macEmpty, macHub, macUnavailable, macPayload}, (field, value) =>
     field === 'key' && value === uart.key ? boardKey : field === 'serial' && value === uart.serial ? boardSerial : value);
   const open = () => evaluate(`(() => {
     const button = document.querySelector('#b-usb-topology'); button.focus(); button.click();
@@ -114,6 +115,13 @@ module.exports = async function usbTopology({evaluate, rpc, until, saveScreensho
       }
       if (pathname === '/api/usb-throughput') {
         fixture.sampleCount += 1;
+        if (fixture.platform === 'macPayload') {
+          return Promise.resolve(Response.json({available:true, throughput_scope:'payload', devices:{
+            '2-1.1':{instance:'24:4', supported:false},
+            '2-1.2':{instance:'51:5', sources:['serial'], tx_bytes_per_second:7000, rx_bytes_per_second:8000},
+            '2-1.3':{instance:'26:6', sources:['serial'], tx_bytes_per_second:1200, rx_bytes_per_second:6000},
+          }}));
+        }
         if (fixture.platform === 'windows') {
           return Promise.resolve(Response.json({available:false, reason:'Windows 实时测速需要管理员或性能日志权限。'}));
         }
@@ -330,6 +338,23 @@ module.exports = async function usbTopology({evaluate, rpc, until, saveScreensho
     await until(() => evaluate(`document.querySelector('#usb-topology-status').textContent.includes('请解锁 Mac') &&
       !document.querySelector('#usb-topology-tree').textContent.includes('Fixture Pico')`), 'unplug clears stale binding');
     assert.equal(await evaluate('usbTopologyFixture.sampleCount'), samples);
+    await evaluate("usbTopologyFixture.platform = 'macPayload'");
+    await click('usb-topology-refresh');
+    await until(() => evaluate(`!document.querySelector('#usb-throughput-toggle').disabled`), 'Mac payload sampling enabled');
+    await click('usb-throughput-toggle');
+    await until(() => evaluate(`document.querySelector('#usb-topology-tree').textContent.includes('串口 · 发送 1.2 KB/s · 接收 6 KB/s')`),
+      'only the current Mac serial attachment reports rates');
+    const macTraffic = await evaluate(`document.querySelector('#usb-topology-tree').textContent`);
+    assert.match(macTraffic, /实时速率不可用/);
+    assert.match(macTraffic, /连接已变化，请刷新拓扑/);
+    assert.doesNotMatch(macTraffic, /7 KB\/s|NaN|0 B\/s/);
+    assert.match(await evaluate(`document.querySelector('#usb-throughput-scope').textContent`), /仅统计 DeckLab 串口/);
+    await saveScreenshot?.('usb-mac-narrow-rates.png');
+    await evaluate("usbTopologyFixture.platform = 'mac'");
+    await click('usb-topology-refresh');
+    await until(() => evaluate(`document.querySelector('#usb-throughput-toggle').hidden &&
+      document.querySelector('#usb-throughput-toggle').getAttribute('aria-pressed') === 'false' &&
+      !document.querySelector('#usb-throughput-scope')`), 'legacy Mac refresh stops live sampling');
     await click('usb-topology-close');
     await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
 

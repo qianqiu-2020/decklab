@@ -45,7 +45,7 @@ interface Session {
   actor?: string;
   client_id?: string;
 }
-interface Availability {supported: boolean; quick_connect?: boolean; setup?: Setup; sessions?: Session[]}
+interface Availability {supported: boolean; code?: string; quick_connect?: boolean; setup?: Setup; sessions?: Session[]}
 type OpenReply = {manual: true; login_stage?: string} | {manual?: false; session: Session};
 interface Discovery {candidates?: Service[]; reason?: string}
 export interface OpenError extends Error {
@@ -80,6 +80,7 @@ interface Options {
   settingsTimeout?: number;
   canQuickConnect(): boolean;
   sessionId(): string;
+  componentMissing(view: Target): void;
   enterSettings(): void;
   closePanel(): void;
   sessionClosed(id: string): void;
@@ -177,6 +178,18 @@ export function createConnection(options: Options) {
     editor.reset();
   }
 
+  function componentMissing(view: Target) {
+    // No board probe or saved credentials can fix a missing workstation component.
+    // Discard the cached route so reconnect starts with a fresh capability read.
+    availability = null;
+    hideForm();
+    options.componentMissing(view);
+  }
+
+  function missingWorker(data: Availability | null) {
+    return data?.code === 'desktop-component-missing' && !data.supported && !data.sessions?.length;
+  }
+
   async function read(view: Target, ready: () => void, error: (message: string) => void) {
     if (reading) return;
     const version = options.version(), controller = new AbortController();
@@ -186,6 +199,7 @@ export function createConnection(options: Options) {
     try {
       const data = await request<Availability>(sessions(view), undefined, {signal:controller.signal});
       if (!active()) return;
+      if (missingWorker(data)) return componentMissing(view);
       load(data);
       ready();
     } catch (caught) {
@@ -231,7 +245,10 @@ export function createConnection(options: Options) {
       if (active()) editor.offered(data.candidates || [], data.reason || '',
         !form.edited() && (manual || !setup()?.connection?.provider));
     } catch (caught) {
-      if (active()) editor.discoveryMessage(failure(caught).message);
+      if (!active()) return;
+      const error = failure(caught);
+      if (!options.sessionId() && error.result?.code === 'desktop-component-missing') return componentMissing(view);
+      editor.discoveryMessage(error.message);
     } finally {
       if (discovering === marker) {
         discovering = null;
@@ -316,7 +333,8 @@ export function createConnection(options: Options) {
       const lost = uncertain(error) && error.result?.code !== 'desktop-authentication-failed';
       const conflict = error.status === 409 && !error.result?.code && !!revision;
       const readSessions = () => request<Availability>(sessions(view), undefined, {signal:controller.signal}).catch(() => null);
-      let data = lost || conflict ? await readSessions() : null;
+      const recheck = lost || conflict || error.result?.code === 'desktop-component-missing';
+      let data = recheck ? await readSessions() : null;
       if (!active()) return;
       const maintainer = options.maintenanceActor?.();
       const original = lost && view.connectionId && (maintainer || options.clientId) && data?.sessions?.find(session =>
@@ -328,18 +346,19 @@ export function createConnection(options: Options) {
         await actions.connected(original);
         return;
       }
+      if (missingWorker(data)) return componentMissing(view);
       // A revision belongs to the whole workstation. A change can be
       // unrelated to this board, so refresh the choices but never silently
       // submit the old action against the new settings.
       const changed = data?.setup?.revision !== revision || method === 'auto' && !data?.setup?.auto_detect;
-      if (!editor.isOpen() && revision && (data?.setup?.revision || conflict) && changed) {
+      if ((lost || conflict) && !editor.isOpen() && revision && (data?.setup?.revision || conflict) && changed) {
         if (data?.setup?.revision) load(data);
         else availability = null;
         actions.settingsChanged(error);
         return;
       }
       if (actions.failed(error, Array.isArray(data?.sessions) && data.sessions.length === 0)) return;
-      if (!lost && !conflict) data = await readSessions();
+      if (!recheck) data = await readSessions();
       if (active()) actions.previous(data?.sessions?.[0]);
     } finally {
       if (pendingOpen === controller) {

@@ -2,9 +2,9 @@
 
 **Find the boot that failed last night, even if the serial port changed and nobody had a terminal open.**
 
-DeckLab is a browser workbench for OS and BSP development. Connect your boards to a Windows or Ubuntu computer. Find a board by name, follow its serial console, open SSH, compare boots, flash an image, or invite a colleague or AI agent to investigate.
+DeckLab is a browser workbench for OS and BSP development. Use a Windows PC, an Ubuntu computer or a Mac with Apple silicon as your workstation. Find a board by name, follow its serial console, open SSH, compare boots, flash an image, or invite a colleague or AI agent to investigate.
 
-[Download for Windows or Ubuntu](https://github.com/qianqiu-2020/decklab/releases/latest) · [macOS source preview for Apple silicon](docs/operations/install-macos.md) · [Documentation](docs/index.md) · [简体中文](README.zh-CN.md)
+[Download for Windows or Ubuntu](https://github.com/qianqiu-2020/decklab/releases/latest) · [macOS setup for Apple silicon](docs/operations/install-macos.md) · [Documentation](docs/index.md) · [简体中文](README.zh-CN.md)
 
 ## What gets easier with DeckLab
 
@@ -17,8 +17,11 @@ DeckLab is a browser workbench for OS and BSP development. Connect your boards t
 
 ## Start with one serial cable
 
-1. Install the [latest complete package](https://github.com/qianqiu-2020/decklab/releases/latest) on the computer connected to the board. On [Windows x64](docs/operations/install-windows.md), launch DeckLab from the Start menu. On [Ubuntu amd64](docs/operations/install-linux.md), use `sudo apt install ./decklab_<version>_amd64.deb` with the downloaded filename.
-2. Open **DeckLab** on that computer (or run `decklab-open` on Ubuntu). Set the administrator password in the [local workbench](http://127.0.0.1:8898/). Connect the board’s UART or Debug port and power the board. Choose **Open serial** in **View serial logs**. You can read output before identifying the board. [First-use checklist and troubleshooting](docs/operations/first-run.en.md)
+1. Set up the computer connected to the board.
+   - [Windows x64](docs/operations/install-windows.md) · Run the full installer and open **DeckLab** from Start.
+   - [Ubuntu amd64](docs/operations/install-linux.md) · Run `sudo apt install ./decklab_<version>_amd64.deb` with the downloaded filename, then `decklab-open`.
+   - [Mac with Apple silicon](docs/operations/install-macos.md) · Extract the local build named `decklab-<version>-macos-arm64-complete.zip`. Open `Install-DeckLab.command` and confirm with `y` and Return.
+2. On that computer, set the administrator password in the [local workbench](http://127.0.0.1:8898/). Connect the board’s UART or Debug port and power the board. Choose **Open serial** in **View serial logs**. You can read output before identifying the board. [First-use checklist and troubleshooting](docs/operations/first-run.en.md)
 3. Verify the board's identity and give it a memorable name. After the next reboot, open [History logs](docs/operations/log-operations.md#boot-records) to read the output or select **Compare boots** to see what changed.
 
 **Only have a flashing cable?** Put the board in download mode, connect the USB data cable and choose **Flash via USB only** in setup or the device list. Select the physical USB port and verify the board serial before [flashing the board or creating boot or installation media](docs/modules/flashing.md).

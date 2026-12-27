@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import platform
 import subprocess
 import sys
 import tempfile
@@ -12,9 +13,10 @@ from unittest.mock import patch
 from tools import prepare_ramboot
 
 
-@unittest.skipUnless(sys.platform.startswith('linux'), 'RAM preparation runs on Linux')
 class PrepareRAMBootTests(unittest.TestCase):
-    def test_use_candidate_and_preserve_receipt(self):
+    @patch.object(sys, 'platform', 'darwin')
+    @patch.object(platform, 'machine', return_value='arm64')
+    def test_use_candidate_and_preserve_receipt(self, _machine):
         with tempfile.TemporaryDirectory() as directory:
             gateway = Path(directory) / 'candidate'
             gateway.touch()
@@ -33,6 +35,7 @@ class PrepareRAMBootTests(unittest.TestCase):
                                        '--', args[1]])
             self.assertEqual(json.loads(output.getvalue()), receipt)
 
+    @patch.object(sys, 'platform', 'linux')
     def test_native_rejection_is_a_task_failure(self):
         args = ['prepare_ramboot.py', 'archive', '--gateway', sys.executable, '--board-model', 'unknown',
                 '--ram-bytes', '32000000000', '--output', 'result', '--task-result']
@@ -41,3 +44,13 @@ class PrepareRAMBootTests(unittest.TestCase):
                 subprocess, 'run', return_value=subprocess.CompletedProcess([], 1, '', 'unsupported board')):
             self.assertEqual(prepare_ramboot.main(), 1)
         self.assertEqual(json.loads(output.getvalue()), {'error': 'unsupported board'})
+
+    def test_unsupported_platform(self):
+        args = ['prepare_ramboot.py', 'archive', '--gateway', sys.executable, '--board-model', 'unknown',
+                '--ram-bytes', '32000000000', '--output', 'result']
+        for system, machine in [('darwin', 'x86_64'), ('win32', 'ARM64')]:
+            with self.subTest(system=system), patch.object(sys, 'argv', args), patch.object(
+                    sys, 'platform', system), patch.object(platform, 'machine', return_value=machine), patch.object(
+                    subprocess, 'run') as run, contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                prepare_ramboot.main()
+            run.assert_not_called()

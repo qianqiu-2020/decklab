@@ -5798,7 +5798,7 @@
     },
     {
       "name": "get_usb_diagnostics",
-      "description": "Owner only. Read the collector's USB tree and wiring. On macOS, topology reports hubs, serial adapters and live serial bindings without opening ports. Linux and Windows may verify ADB bindings and support one-second throughput samples. Join rates by path and enumeration instance.",
+      "description": "Owner only. Read the collector's USB tree and wiring. Linux, Windows and macOS can verify ADB bindings and sample throughput for one second. Join rates by path and enumeration instance. On macOS only measured payload is reported. Missing rates are unknown.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -10077,7 +10077,7 @@
     },
     {
       "name": "reconnect_serial",
-      "description": "Owner only. After the operator confirms the interruption, request USB serial reconnect on the current Linux attachment. Read the task with get_task using the original request ID. If the submission is unconfirmed, read it before any further action.",
+      "description": "Owner only. After the operator confirms the interruption, request reconnect on the current USB serial attachment. Linux can rebind the adapter. macOS reopens only the collector reader on the same verified adapter. Read the task with get_task using the original request ID. If the submission is unconfirmed, read it before any further action.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,

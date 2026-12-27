@@ -290,7 +290,7 @@ func (c *teamCase) check(ctx context.Context, j *job, result object) error {
 			return err
 		}
 	}
-	if j.s.config.ADB == nil {
+	if !j.s.config.ADB.Ready() {
 		return problem(503, "控制机缺少 adb")
 	}
 	if e := j.s.checkADBBoard(ctx, j.target); e != nil {

@@ -56,6 +56,9 @@ func (c *Capture) write(ctx context.Context, req CaptureRequest, data []byte, gu
 			remaining = remaining[:1]
 		}
 		n, err := unix.Write(fd, remaining)
+		if n > 0 && req.Written != nil {
+			req.Written.Add(int64(n))
+		}
 		if n < 0 && err != nil {
 			// The Unix syscall returns -1 on failure.
 			n = 0

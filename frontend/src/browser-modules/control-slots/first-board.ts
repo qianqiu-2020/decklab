@@ -1,5 +1,5 @@
 import type {Board, SerialWarning} from '../device-directory/model';
-import {serialWarning} from '../device-directory/serial-conflict';
+import {captureWarning} from '../device-directory/serial-conflict';
 import type {WiringActions, WiringState} from './model';
 
 const {h} = window.preact;
@@ -38,15 +38,12 @@ export function firstPorts(boards:Board[]):FirstPort[] {
     (board.alive || board.serial_conflict || board.capture_paused || (board.fail_count ?? 0) > 0)).map(board => {
     const pending = board.state === 'pending';
     const managed = board.management_mode === 'port';
-    const failed = !board.alive && (board.fail_count ?? 0) > 0;
     const name = managed ? board.port_alias || board.label : board.attachment_label || (!pending ? board.label : undefined);
     return {
       key:board.key, connection:board.alive ? board.connection_id : undefined, device:board.dev!,
       name:name === board.dev ? undefined : name, serial:pending || managed ? undefined : board.serial, pending, managed,
       receiving:!!board.capture_started && (board.last_rx ?? 0) >= board.capture_started,
-      paused:!!board.capture_paused, warning:serialWarning(board, text => text) ?? (failed ? {
-        label:'串口打开失败', description:'请在工位电脑上检查转接器驱动和串口设置。工位会自动重试。'
-      } : undefined)
+      paused:!!board.capture_paused, warning:captureWarning(board, text => text)
     };
   });
 }

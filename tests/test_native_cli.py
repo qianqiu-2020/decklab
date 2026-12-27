@@ -174,7 +174,7 @@ class ClientParity(unittest.TestCase):
         help_text = subprocess.check_output([GATEWAY, 'station-cli', '--help'], text=True, env=env)
         # Cover additions separately without rewriting the standalone snapshot.
         additions = {'input-owner', 'flash-targets', 'flash-probe', 'flash-identify', 'flash-disks', 'flash-download'}
-        if sys.platform == 'linux':
+        if sys.platform in ('linux', 'darwin'):
             additions.add('pty')
         self.assertEqual(set(command_set) | additions, set(re.findall(r'^  ([a-z][a-z-]*) +', help_text, re.M)))
         for command in command_set:
@@ -264,8 +264,14 @@ class ClientParity(unittest.TestCase):
                 if '--request-id' in args:
                     self.assertEqual((data['task']['id'], data['task']['request_id']), (TASK, REQUEST))
 
-    @unittest.skipUnless(sys.platform == 'linux', 'Linux pseudo-terminal')
+    @unittest.skipUnless(sys.platform in ('linux', 'darwin'), 'Unix pseudo-terminal')
     def test_pty_stream_keeps_the_selected_connection(self):
+        for receipt, message in [('ok', 'disconnected'), ('partial', 'not fully confirmed'),
+                                 ('lost', 'inspect the original session')]:
+            with self.subTest(receipt=receipt):
+                self.check_pty_stream(receipt, message)
+
+    def check_pty_stream(self, receipt, message):
         class TerminalHandler(Handler):
             def do_GET(self):
                 url = urlsplit(self.path)
@@ -279,6 +285,11 @@ class ClientParity(unittest.TestCase):
                 # following the first tail read should reach the new port.
                 offset = int(args['off'])
                 data = b'x' if args['window'] == 'tail' else b'\xff\x00hi' if offset == 1 else b''
+                if received and receipt != 'ok':
+                    # The failed sender cancels any outstanding long poll.
+                    stopped.wait(2)
+                    self.close_connection = True
+                    return
                 if not data:
                     stopped.wait(0.05)
                 self.reply(dict(key=BOARDS[0]['key'], sid='serial', off=offset + len(data),
@@ -291,6 +302,11 @@ class ClientParity(unittest.TestCase):
                 requests.append(data)
                 chunk = base64.b64decode(data['data_b64'], validate=True) if 'data_b64' in data else data['data'].encode()
                 received.extend(chunk)
+                if receipt == 'lost':
+                    self.close_connection = True
+                    return
+                if receipt == 'partial':
+                    return self.reply(dict(written=len(chunk) - 1))
                 self.reply(dict(written=len(chunk)))
                 if len(received) >= 3:
                     stopped.set()
@@ -321,17 +337,22 @@ class ClientParity(unittest.TestCase):
                         event = json.loads(line)
                         self.assertTrue(event['forward_input'])
                         path = event['path']
-                        self.assertRegex(path, r'^/dev/pts/[0-9]+$')
+                        self.assertRegex(path, r'^/dev/ttys[0-9]+$' if sys.platform == 'darwin' else r'^/dev/pts/[0-9]+$')
                         fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
                         try:
                             self.assertTrue(select.select([fd], [], [], 5)[0])
                             self.assertEqual(os.read(fd, 64), b'\xff\x00hi')
+                        finally:
+                            os.close(fd)
+                        # Closing a local client must not end the stream.
+                        fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+                        try:
                             self.assertEqual(os.write(fd, b'\xff\x00\r'), 3)
                         finally:
                             os.close(fd)
                         stdout, stderr = process.communicate(timeout=5)
                         self.assertEqual((process.returncode, stdout), (1, b''))
-                        self.assertIn('disconnected', json.loads(stderr)['error'])
+                        self.assertIn(message, json.loads(stderr)['error'])
                         self.assertFalse(Path(path).exists())
                     finally:
                         if process.poll() is None:

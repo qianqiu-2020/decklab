@@ -98,10 +98,10 @@ func (s *Service) component(ctx context.Context, kind string) (packages, error) 
 	return packages{source: s.channel, main: item}, e
 }
 func (s *Service) Desktop(ctx context.Context, onlyStatus, local bool) (object, error) {
-	if s.setupErr == errOfflineMac {
-		// The complete offline package already includes its desktop worker.
-		// A portable preview cannot install optional components.
-		return object{"needed": false}, nil
+	// On Mac the worker ships in the complete ZIP. A missing worker
+	// requires replacing the bundle, never downloading a separate add-on.
+	if s.Platform == "darwin" && (s.setupErr == errOfflineMac || s.setupErr == nil) {
+		return object{"needed": !s.Installed("desktop"), "platform": s.Platform, "local_install": false}, nil
 	}
 	if s.setupErr != nil {
 		return nil, s.setupErr

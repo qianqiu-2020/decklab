@@ -4,7 +4,7 @@
 
 构建机用 Python 运行打包和验收工具，用 Node.js 22 和 npm 按 `frontend/package-lock.json` 生成浏览器资源。安装后的工位无需 Python、Node.js 或外装 MCP SDK。网页、采集、MCP 和 Agent 在同一台主机随整包更新，命令行使用随包提供的原生客户端。资源中心按[发布指南](../operations/release.md)单独构建。
 
-macOS 工位仅支持 Apple 芯片，使用单独的[预览版构建与验收流程](../operations/install-macos.md#源码构建和验收)，输出可解压运行的 ZIP。
+macOS 工位仅支持 Apple 芯片，可本地构建[完整包](#macos-完整包)或[便携预览包](../operations/install-macos.md#源码构建和验收)。
 
 Ubuntu 和 Windows 优先使用完整包，包含刷机执行器、K1/K3 临时加载器、桌面组件和第三方声明。Windows 另含 USB 驱动。Ubuntu 需要 22.04 或更高版本的系统依赖。轻装工位和独立桌面包可用于调试，外置板控驱动按需安装。
 
@@ -245,7 +245,7 @@ goflash 独立于 DeckLab 的 Apache-2.0 许可证。完整包按组件授权公
 
 ## macOS USB 预览包
 
-常规 [macOS 源码构建](../operations/install-macos.md#源码构建和验收)只需公开源码和终端解析器。使用 USB 预览版时，额外提供独立授权的执行器及其依赖。将审核过的输入放在仓库以外。构建脚本不会连接设备、执行目标程序或下载刷机组件。
+常规 [macOS 源码构建](../operations/install-macos.md#源码构建和验收)只需公开源码和终端解析器。构建 USB 预览版或完整包时，额外提供独立授权的执行器及其依赖。将审核过的输入放在仓库以外。构建脚本不会连接设备、执行目标程序或下载刷机组件。
 
 ```text
 components/
@@ -262,7 +262,8 @@ components/
 
 1. 用 `git apply --unidiff-zero` 应用本仓库的 `packaging/flash-components/macos/attachment.patch`，把连接标识传递到发现、打开及加载器重连流程。
 2. 将 `internal/transport/` 下的 `usb_darwin_dlopen.go`、`usb_darwin_dlopen_backend.go`、`usb_darwin_embed.go` 移出临时源码树。把 `packaging/flash-components/macos/usb_decklab_darwin.go` 放入 `internal/transport/`，把 `native/macusb/` 中的 `backend.go` 和 `libusb.go` 放入 `internal/macusb/`。
-3. 使用 Go 1.26.12，设 `CGO_ENABLED=0`、`GOOS=darwin` 和 `GOARCH=arm64`。执行 `go build -mod=readonly -trimpath -buildvcs=false -tags remote -ldflags="-s -w" -o decklab-flash ./cmd/decklab-flash`。核对摘要，并放到对应架构的组件目录。
+3. 使用 `git apply --unidiff-zero` 应用 `packaging/flash-components/macos/cache.patch`，将同目录的 `gzip_cache.go` 复制到 `internal/flashplan/`。运行 `gofmt -w internal/flashplan/image_preparation.go`。这个版本在复用旧缓存时重新核对 gzip 结尾。
+4. 使用 Go 1.26.12，设 `CGO_ENABLED=0`、`GOOS=darwin` 和 `GOARCH=arm64`。从执行器临时源码根目录运行 `python3 /path/to/decklab/tools/prepare_pgzip.py`，在该目录生成独立的模块文件和带严格尾部校验的 pgzip 副本。该步骤不修改 Go 全局缓存。执行 `go build -mod=readonly -trimpath -buildvcs=false -modfile=.decklab-gzip/build.mod -tags remote -ldflags="-s -w" -o decklab-flash ./cmd/decklab-flash`。核对摘要，并放到对应架构的组件目录。
 
 回到 DeckLab 仓库构建并验收。
 
@@ -273,6 +274,47 @@ python3 tools/build_macos.py --platform darwin-arm64 --xterm-go /path/to/xterm-g
 ```
 
 在目标 Mac 上按[预览版检查步骤](../operations/install-macos.md#源码构建和验收)验证解压后的副本。对外分发前需另行确认新执行器的再分发授权、签名与公证要求，以及 K1/K3 实板回归结果。
+
+## macOS 完整包
+
+仅面向 Apple 芯片。完整包使用同一份工位、前端和 MCP 目录，额外安装当前账号的登录项，并携带 ADB、Fastboot、板控驱动、远程桌面、图形用例执行器和 USB 组件。以下命令面向本地构建。没有单独授权的执行器时可以构建串口预览包，使用模拟 USB 验证工位逻辑。
+
+### 准备远程桌面和图形用例
+
+在 Apple 芯片的 Mac 上安装 Xcode 命令行工具，准备 Python 3、Go 1.26.12、CMake、pkg-config、OpenSSL 命令和 Rust 1.94.1。参考 `packaging/third-party/freerdp-sources.json` 准备 `freerdp.tar.gz`、`openssl.tar.gz` 和 `openh264.tar.gz`，将 `SOURCES` 设为这三个原始归档所在的绝对目录。桌面构建先核验归档，再从源构建 FreeRDP 及依赖，并检查生成的库只依赖系统组件。
+
+```sh
+OUT="$PWD/build/apple-components"
+mkdir -p "$OUT"
+python3 tools/build_macos_desktop.py --sources "$SOURCES" --output "$OUT/desktop-worker"
+CARGO_BUILD_JOBS=2 python3 tools/build_visual_runner.py --platform darwin-arm64 --output "$OUT/cases"
+export DECKLAB_TEST_VISUAL_RUNNER="$OUT/cases/decklab-visual-runner"
+codesign --verify --strict "$DECKLAB_TEST_VISUAL_RUNNER"
+go -C native/mcp-gateway test -p=1 -tags decklab_registry_slice -modfile=registry-slice.mod \
+  -run '^TestVisualNativeRust$' ./internal/stationweb
+```
+
+Cargo 使用 `native/visual-runner/Cargo.lock`。已有依赖缓存时可设 `CARGO_NET_OFFLINE=true`。社区版只接收执行器和对应的第三方材料。团队版需另备完整目录，内含审核过的用例清单、素材和 Apple 芯片适用的配套工具。准备完成后可在 Linux 上交叉构建其余部分，复制组件时需保留目录结构和执行权限。
+
+### 生成和验收
+
+准备上一节的 USB 组件及下节的 xterm-go 输入。完整构建会按 `tools/stage_platform_tools.py` 的固定版本和摘要检查 Android SDK Platform Tools。
+
+```sh
+python3 tools/build_macos.py --platform darwin-arm64 --complete \
+  --xterm-go /path/to/xterm-go --flash-components /path/to/components \
+  --desktop-worker "$OUT/desktop-worker" --case-components "$OUT/cases"
+python3 -m unittest discover -s tests -p 'test_macos*.py'
+```
+
+只有显式传入 `--internal` 时才会接受团队组件。为不同版本指定不同的 `--output` 目录，避免同名文件相互覆盖。完整包文件名为 `decklab-<版本>-macos-arm64-complete.zip`，从 `installation.json` 核对组件，解压后用 `./decklab service verify` 核对文件。Mac 上的运行步骤和模拟验收见[安装指南](../operations/install-macos.md)。通过本地构建检查不表示完成了 Apple 公证、线上发布或实板刷写。
+
+完整包默认离线更新。`release-edition.txt` 标明版本类型，`installation.json` 的 `offline_updates` 单独表示更新方式。使用 `--complete --internal` 构建时，可按需添加两组互相独立的参数。
+
+- 资源中心使用 `--fleet-center-url "$CENTER_URL"`。如果需要指定签发机构，同时传入 `--fleet-center-ca "$CENTER_CA"`。新工位使用预设值，已有工位保留原设置。
+- 在线更新使用 `--nexus-update-base "$UPDATE_BASE"` 指向已提供同渠道 Mac 完整包的更新目录，可配合 `--nexus-update-ca "$UPDATE_CA"`。启用后请用隔离工位核对包名、版本、摘要和回退。
+
+地址和证书由打包环境提供。证书文件只放 PEM 证书。社区版和预览包不接受上述预置参数。
 
 ## 原生 Go 终端解析器
 

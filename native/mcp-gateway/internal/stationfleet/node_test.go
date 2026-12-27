@@ -359,3 +359,65 @@ func TestFleetWorkerCancelsIdleWait(t *testing.T) {
 		}
 	}
 }
+
+func TestFleetPackagedCenterAndSavedStation(t *testing.T) {
+	for _, key := range []string{"DECKLAB_FLEET_CENTER_URL", "DECKLAB_FLEET_CENTER_CA"} {
+		t.Setenv(key, "")
+		checked(t, os.Unsetenv(key))
+	}
+	ctx, base := t.Context(), t.TempDir()
+	write := func(root, name string, data []byte) {
+		t.Helper()
+		checked(t, os.WriteFile(filepath.Join(root, name), data, 0600))
+	}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("unexpected center request") }))
+	defer server.Close()
+	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	team := func(url string) string {
+		root := t.TempDir()
+		write(root, "release-edition.txt", []byte("internal\n"))
+		write(root, "installation.json", []byte(`{"profile":"macos-complete","platform":"darwin-arm64","version":"1.0.0","titanx_worker":true,"offline_updates":true}`))
+		if url != "" {
+			raw, _ := json.Marshal(object{"url": url, "ca_pem": string(cert)})
+			write(root, "fleet-center.json", raw)
+		}
+		return root
+	}
+	first, next, empty := team("https://one.example.test/"), team("https://two.example.test"), team("")
+	snapshot := func(root string) *Node {
+		t.Helper()
+		n := testNode(t, base, nil)
+		n.defaults = deploymentCenter(root)
+		if n.defaults.problem != "" || !ValidPackagedCenter(root) {
+			t.Fatal(n.defaults.problem)
+		}
+		return n
+	}
+	n := snapshot(first)
+	state, err := n.Snapshot(ctx)
+	checked(t, err)
+	if state["center_url"] != "https://one.example.test" || state["enrolled"] != false || state["self_enrollment"] != true || n.defaults.roots == nil {
+		t.Fatal(state)
+	}
+	const saved = "https://saved.example.test"
+	checked(t, n.save(ctx, settings{Center: saved, Name: "station", Enrolled: true, ID: strings.Repeat("1", 32), Token: "fixture", Revision: 3}))
+	checked(t, n.closeDB())
+	for _, root := range []string{next, first, empty} {
+		n := snapshot(root)
+		state, err = n.Snapshot(ctx)
+		checked(t, err)
+		if state["center_url"] != saved || state["enrolled"] != true || state["revision"] != int64(3) {
+			t.Fatal(state)
+		}
+		checked(t, n.closeDB())
+	}
+	t.Setenv("DECKLAB_FLEET_CENTER_URL", "https://override.example.test")
+	write(next, "fleet-center.json", []byte(`{"url":"https://one.example.test","ca_pem":"invalid"}`))
+	if deploymentCenter(next).url != "https://override.example.test" || ValidPackagedCenter(next) {
+		t.Fatal("override masked broken package")
+	}
+	write(first, "release-edition.txt", []byte("community\n"))
+	if ValidPackagedCenter(first) {
+		t.Fatal("community center accepted")
+	}
+}

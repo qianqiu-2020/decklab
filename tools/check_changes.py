@@ -18,6 +18,18 @@ CONNECTION_TESTS = '^Test(Batch|Slot|Identify|Alias|Hardware|ResolvedBoard|Seria
 WEB_SUITES = ('frontend', 'share', 'image-store', 'desktop', 'browser-process')
 FRONTEND_SUITES = ('serial-progress', 'board-control', 'board-links', 'flashing', 'device-order',
                    'i18n', 'session-list', 'station-plan', 'station-status')
+MAC_BUILD_TESTS = {
+    'tools/macos_install.py': ('test_macos_install.py',),
+    'tools/macos_cases.py': ('test_macos_cases.py',),
+    'tools/check_macos_cases.py': ('test_macos_cases.py',),
+    'tools/build_visual_runner.py': ('test_macos_cases.py',),
+    'tools/build_macos_desktop.py': ('test_macos_desktop.py', 'test_desktop_runtime_package.py'),
+    'tools/build_desktop_worker.py': ('test_desktop_runtime_package.py', 'test_native_desktop_worker.py'),
+    'tools/package_desktop_runtime.py': ('test_desktop_runtime_package.py',),
+    'tools/build_modbus_driver.py': ('test_modbus_driver_package.py', 'test_verify_release.py',
+                                     'test_check_release_editions.py'),
+    'tools/stage_platform_tools.py': ('test_macos_platform_tools.py', 'test_verify_release.py'),
+}
 
 
 def changes(root, base):
@@ -51,6 +63,8 @@ def plan(root, paths):
                 package = path.parent.relative_to(module).as_posix()
                 packages.add('.' if package == '.' else './' + package)
             contract |= module == 'native/mcp-gateway'
+        elif name == 'native/mcp-gateway/internal/stationweb/login.html':
+            modules.setdefault(module, set()).add('./internal/stationweb')
         elif name == 'native/mcp-gateway/mcp-catalog.json' or name.startswith('tests/contracts/'):
             contract = True
         elif (name.startswith(('frontend/', 'static/', 'tests/frontend-fixtures/'))
@@ -79,9 +93,20 @@ def plan(root, paths):
             if name.startswith('packaging/flash-components/macos/'):
                 suites.add('test_macos.py')
                 modules.setdefault('native/macusb', set()).add('.')
-        elif name in ('tools/build_macos.py', 'tools/macos_flash.py', 'tools/check_macos.py',
-                      'tools/check_macos_usb.py'):
+        elif name.startswith('packaging/macos/'):
+            suites.update(('test_macos.py', 'test_macos_install.py'))
+        elif name in ('native/freerdp/macos_trust.c', 'native/freerdp/test_macos_trust.c'):
+            suites.update(MAC_BUILD_TESTS['tools/build_macos_desktop.py'])
+        elif name in MAC_BUILD_TESTS:
             suites.add('test_macos.py')
+            suites.update(MAC_BUILD_TESTS[name])
+        elif name in ('tools/build_macos.py', 'tools/macos_flash.py', 'tools/check_macos.py',
+                      'tools/check_macos_usb.py', 'tools/check_macos_cards.py', 'tools/check_macos_drivers.py',
+                      'tools/check_macos_binaries.py',
+                      'tools/prepare_pgzip.py'):
+            suites.add('test_macos.py')
+            if name == 'tools/build_macos.py':
+                suites.update(suite for tests in MAC_BUILD_TESTS.values() for suite in tests)
         elif name == 'tools/check_native_install.py':
             suites.add('test_native_install.py')
         elif name.startswith('tools/') and path.suffix == '.py':

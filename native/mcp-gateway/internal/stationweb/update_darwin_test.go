@@ -34,8 +34,11 @@ func TestMacOfflineUpdateAccess(t *testing.T) {
 			t.Fatal("offline action", k)
 		}
 	}
-	if result := output(t, call(t, s, get("components/desktop"), 200)); result["needed"] != false {
-		t.Fatal(result)
+	for _, route := range []string{"components/desktop", "components/desktop?status=1"} {
+		result := output(t, call(t, s, get(route), 200))
+		if result["needed"] != true || result["platform"] != "darwin" || result["local_install"] != false || result["package"] != nil {
+			t.Fatal(result)
+		}
 	}
 	for _, payload := range []string{`{"version":"1.2.4"}`, `{"prepare_version":"1.2.4"}`} {
 		r := bearer(request("/api/update-install", payload), s.admin())

@@ -39,6 +39,12 @@ func importProgram(directory string) string {
 	return filepath.Join(directory, "decklab-import"+suffix)
 }
 
+// SupportsRapidGzip checks the installed programs against the same platform
+// pins as an import. Free memory and a busy decoder only affect a single run.
+func SupportsRapidGzip(bundled string) bool {
+	return filepath.IsAbs(bundled) && importProgram(filepath.Dir(bundled)) != ""
+}
+
 // LocalImporter is only used for an opt-in, uncached, local preparation.
 // Never queue extra decoders or send a second request after an import began.
 func LocalImporter(bundled, base string, normal Execute) Execute {

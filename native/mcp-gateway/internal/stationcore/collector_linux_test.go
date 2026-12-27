@@ -18,30 +18,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func virtualPort(t *testing.T, directory, key string) testPort {
-	t.Helper()
-	m, e := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if e != nil {
-		t.Fatal(e)
-	}
-	t.Cleanup(func() { unix.Close(m) })
-	if e = unix.IoctlSetPointerInt(m, unix.TIOCSPTLCK, 0); e != nil {
-		t.Fatal(e)
-	}
-	index, e := unix.IoctlGetInt(m, unix.TIOCGPTN)
-	if e != nil {
-		t.Fatal(e)
-	}
-	name := fmt.Sprintf("/dev/pts/%d", index)
-	var info unix.Stat_t
-	if e = unix.Stat(name, &info); e != nil {
-		t.Fatal(e)
-	}
-	if e = os.Symlink(name, filepath.Join(directory, key)); e != nil {
-		t.Fatal(e)
-	}
-	return testPort{m, stationuart.Port{Key: key, Device: name, Identity: [3]uint64{uint64(info.Dev), info.Ino, uint64(info.Rdev)}}}
-}
 func TestExcludedSerialPortNeverCaptured(t *testing.T) {
 	base, dir := t.TempDir(), t.TempDir()
 	sensor := virtualPort(t, dir, "COM1")
@@ -261,5 +237,26 @@ func TestRegistryConnectionRecheckedBeforeCommit(t *testing.T) {
 	}
 	if s.ports["demo"].serial() != records[0].Serial {
 		t.Error("failed transaction left new owner")
+	}
+}
+
+func replacePTY(src, dst int) error {
+	return unix.Dup3(src, dst, unix.O_CLOEXEC)
+}
+
+func verifyReaderProfile(t *testing.T, fd int, serial string) {
+	t.Helper()
+	term, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// PTYs can strip PARENB. The input parity check still exposes the
+	// parity request made to the kernel.
+	expected := uint32(unix.B19200)
+	if serial != "" {
+		expected = unix.B9600 | unix.CSTOPB
+	}
+	if term.Cflag&(unix.CBAUD|unix.CSTOPB) != expected || (term.Iflag&unix.INPCK != 0) != (serial != "") {
+		t.Fatalf("wrong line at open: flags=%x input=%x", term.Cflag, term.Iflag)
 	}
 }

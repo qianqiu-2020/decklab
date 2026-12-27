@@ -23,6 +23,7 @@ type Terminal interface {
 type adbTerminal struct {
 	net.Conn
 	first []byte
+	usb   usbEndpoint
 }
 
 func OpenADBTerminal(ctx context.Context, d Device, rows, cols int) (Terminal, error) {
@@ -43,7 +44,9 @@ func dialTerminal(ctx context.Context, d Device, rows, cols int, dial Dial) (Ter
 		conn.Close()
 		return nil, ErrChanged
 	}
-	return &adbTerminal{conn, f.data}, nil
+	t := &adbTerminal{conn, f.data, usbEndpoint{d.Port, d.Generation}}
+	t.usb.count(0, len(f.data))
+	return t, nil
 }
 func (t *adbTerminal) Receive() ([]byte, error) {
 	if len(t.first) > 0 {
@@ -59,6 +62,7 @@ func (t *adbTerminal) Receive() ([]byte, error) {
 		switch f.channel {
 		case stdoutChannel, stderrChannel:
 			if len(f.data) > 0 {
+				t.usb.count(0, len(f.data))
 				return f.data, nil
 			}
 		case exitChannel:
@@ -77,7 +81,13 @@ func (t *adbTerminal) write(f frame) error {
 	}
 	return f.write(t.Conn)
 }
-func (t *adbTerminal) Send(b []byte) error { return t.write(frame{stdinChannel, b}) }
+func (t *adbTerminal) Send(b []byte) error {
+	if err := t.write(frame{stdinChannel, b}); err != nil {
+		return err
+	}
+	t.usb.count(len(b), 0)
+	return nil
+}
 func (t *adbTerminal) Resize(rows, cols int) error {
 	if !validGrid(rows, cols) {
 		return ErrDispatch

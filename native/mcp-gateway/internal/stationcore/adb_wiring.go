@@ -72,7 +72,7 @@ func (s *Station) caseHardware(r request, v view, out object) (object, error) {
 			return nil, e
 		}
 		client := s.config.ADB
-		if client == nil {
+		if !client.Ready() {
 			return nil, problem(503, "控制机缺少 adb")
 		}
 		if q.Get("adb_discovery") == "start" {
@@ -107,7 +107,7 @@ func (s *Station) caseHardware(r request, v view, out object) (object, error) {
 	if r.actor == "web" {
 		if registered := s.caseWiring(v.serial()); registered != nil {
 			out["test_cases"], out["test_cases_configured"] = registered["cases"], true
-			if s.config.ADB == nil {
+			if !s.config.ADB.Ready() {
 				out["test_cases"] = []string{}
 			}
 		}

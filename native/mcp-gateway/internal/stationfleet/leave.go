@@ -17,6 +17,19 @@ import (
 // holds the Web and collector locks before applying. Do not call Open here:
 // the station is stopped, so no bootstrap, heartbeat or work may be started.
 func LeaveCenter(ctx context.Context, base, root string, https map[string]string, apply bool) (object, error) {
+	return LeaveCenterBound(ctx, base, root, https, apply, nil)
+}
+
+// Departure binds a local uninstall choice to the registration previewed
+// before shutdown. It never holds the enrollment credential.
+type Departure struct {
+	origin, id, name string
+	revision         int64
+}
+
+// LeaveCenterBound additionally checks whether the original registration is
+// eligible for a combined uninstall when a local binding is requested.
+func LeaveCenterBound(ctx context.Context, base, root string, https map[string]string, apply bool, target *Departure) (object, error) {
 	public, err := hostnetwork.HTTPSOrigin(https["PUBLIC_ORIGIN"])
 	if err != nil {
 		return nil, err
@@ -46,6 +59,19 @@ func LeaveCenter(ctx context.Context, base, root string, https map[string]string
 	if !n.automatic() || c.Center != n.defaults.url || !stationName.MatchString(c.Name) ||
 		c.Revision < 1 || len(c.Token) < 32 || len(c.Token) > 256 || !invitation.MatchString(c.Token) {
 		return nil, errors.New("无法核对原自动登记及可信中心，请保留工位数据")
+	}
+	if target != nil {
+		current := Departure{origin: c.Center, id: c.ID, name: c.Name, revision: c.Revision}
+		if apply {
+			if *target != current {
+				return nil, changed
+			}
+		} else {
+			if err := checkDepartureIdle(ctx, db); err != nil {
+				return nil, err
+			}
+			*target = current
+		}
 	}
 	report["name"] = c.Name
 	if !apply {

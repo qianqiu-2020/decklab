@@ -17,7 +17,7 @@ var (
 	phases     = set("restarting-web restarting-backend restarting-windows validating-settings checking-web-listener checking-service-paths checking-backend-config checking-collector-idle waiting-collector-ready requesting-collector-restart waiting-collector-revision collector-revision-active revision-active")
 	modes      = set("web web-and-collector backend windows")
 	states     = set("applying applied failed unknown interrupted")
-	blockers   = set("active-api active-tasks board-holds serial-occupied file-transfer session-starting")
+	blockers   = set("active-api active-tasks board-holds serial-occupied file-transfer session-starting terminal-session desktop-session")
 )
 
 // Only known phases and status codes may enter diagnostics. Saved records
@@ -104,6 +104,10 @@ type Plan struct {
 	Collector           bool
 	Phase               func(string)
 	Wait                func() error
+}
+
+func (p *Plan) ServicePathsChanged() bool {
+	return p.Environment["BASE"] != p.Active["BASE"] || p.Environment["SOCKET"] != p.Active["SOCKET"]
 }
 
 func (s *Service) activate(ctx context.Context, next *stationconfig.Snapshot, p Policy) (Object, func(), error) {

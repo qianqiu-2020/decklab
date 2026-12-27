@@ -54,8 +54,8 @@ func TestMacOnline(t *testing.T) {
 		}
 	}()
 	channel := func(root string) { macTestChannel(t, root, server.URL+base, server.Certificate().Raw) }
-	first := macFixture(t, "1.0.0", channel)
-	second := macFixture(t, version, channel)
+	first := macTeamFixture(t, "1.0.0", channel)
+	second := macTeamFixture(t, version, channel)
 	bytes = macZip(t, second)
 	portable := New(first, h.base, "")
 	if portable.Available() {

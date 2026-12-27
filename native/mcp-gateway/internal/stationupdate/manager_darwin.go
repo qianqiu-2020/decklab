@@ -165,7 +165,9 @@ func (m *macStation) waitFor(ctx context.Context, hash string, running bool) (st
 			if state, err := m.load(); err == nil && state.Pending.Hash == "" && hash != state.Current.Hash {
 				return "", errMacRollback
 			}
-		} else if held, err := m.running(); err == nil && !held {
+		} else if held, err := m.running(); err == nil && !held && !m.loaded(ctx) && ctx.Err() == nil {
+			// The old process can release its lock just before launchd
+			// removes the job. Bootstrap must not race that removal.
 			return "", nil
 		}
 		select {

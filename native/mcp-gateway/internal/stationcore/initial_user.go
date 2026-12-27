@@ -32,7 +32,7 @@ func (d *desktopSession) initialStep(r request, v view) (int, object, error) {
 		!r.only("phase", "sid", "run_id", "boot_id", "username", "secret") || r.data["boot_id"] != op.device.BootID ||
 		!d.autoUSB || d.stage != "initial" || d.usbBoot == "" || d.systemLogin || d.transport() != "usb" || op.device.Serial != d.serial ||
 		d.usbBoot != op.device.BootID || d.config["provider"] != "rdp" || d.config["engine"] != "freerdp" ||
-		text(d.config, "certificate_sha256") == "" || !v.live() || v.a == nil || d.s.config.ADB == nil {
+		text(d.config, "certificate_sha256") == "" || !v.live() || v.a == nil || !d.s.config.ADB.Ready() {
 		return 409, nil, bad
 	}
 	_, name := r.data["username"]
@@ -67,7 +67,7 @@ func (d *desktopSession) initialStep(r request, v view) (int, object, error) {
 			default:
 			}
 		}
-		if ctx.Err() != nil || d.authorize(r, v, false) != nil || !d.s.config.ADB.Verify(adb) ||
+		if ctx.Err() != nil || d.authorize(r, v, false) != nil || !d.s.config.ADB.Ready() || !d.s.config.ADB.Verify(adb) ||
 			stationdesktop.CheckReservation(ctx, d.config) != nil {
 			return bad
 		}

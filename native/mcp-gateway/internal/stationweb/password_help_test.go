@@ -51,9 +51,9 @@ func TestPasswordSetupAndLoginAtUnicodeLimit(t *testing.T) {
 }
 
 func TestPasswordHelpIsInformationalOnAllPlatforms(t *testing.T) {
-	for _, platform := range []string{"linux", "windows", "darwin"} {
+	for _, platform := range []string{"linux", "windows", "darwin", "darwin-managed"} {
 		var page strings.Builder
-		if err := loginTemplate.Execute(&page, object{"windows": platform == "windows", "macos": platform == "darwin", "local": true, "setup": false}); err != nil {
+		if err := loginTemplate.Execute(&page, object{"windows": platform == "windows", "macos": strings.HasPrefix(platform, "darwin"), "managedMac": platform == "darwin-managed", "local": true, "setup": false}); err != nil {
 			t.Fatal(err)
 		}
 		html := strings.NewReplacer("<span>", "", "</span>", "").Replace(page.String())
@@ -62,9 +62,14 @@ func TestPasswordHelpIsInformationalOnAllPlatforms(t *testing.T) {
 			t.Fatal("invalid password help")
 		}
 		steps := []string{"sudo systemctl stop decklab.service", "sudo -u decklab decklab-admin reset-password --apply", "sudo systemctl start decklab.service"}
-		if platform == "darwin" {
+		if platform == "darwin-managed" {
+			steps = []string{"$HOME/Applications/DeckLab Station", "./decklab service stop", "./decklab admin reset-password --apply", "./decklab service start"}
+			if strings.Contains(html, "Control-C") || strings.Contains(html, "systemctl") {
+				t.Fatal("incorrect background station help")
+			}
+		} else if platform == "darwin" {
 			steps = []string{"Control-C", "./decklab admin reset-password --apply", "重新打开工位"}
-			if strings.Contains(html, "systemctl") || strings.Contains(html, "PowerShell") {
+			if strings.Contains(html, "./decklab service") || strings.Contains(html, "systemctl") || strings.Contains(html, "PowerShell") {
 				t.Fatal("incorrect macOS reset instructions")
 			}
 		} else if platform == "windows" {

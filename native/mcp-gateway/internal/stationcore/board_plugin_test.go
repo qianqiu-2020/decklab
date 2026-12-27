@@ -5,6 +5,7 @@ package stationcore
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"decklab/mcp-gateway/internal/stationboard"
@@ -27,8 +28,10 @@ func TestBoardPluginCollectorOwnership(t *testing.T) {
 		return result
 	}
 	list := check(nil, 200)
-	if !stationboard.Supported() {
-		if list["available"] != false || text(list, "unavailable_reason") == "" {
+	// A standalone test binary has no adjacent Mac driver archives or bundle manifest.
+	// The complete macOS bundle exercises both driver installs in check_macos.py.
+	if !stationboard.Supported() || runtime.GOOS == "darwin" {
+		if list["available"] != false || text(list, "unavailable_reason") == "" || len(list["plugins"].([]object)) != 0 {
 			t.Fatal("missing reason")
 		}
 		check(object{"id": "modbus-driver"}, 409)

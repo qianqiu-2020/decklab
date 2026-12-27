@@ -22,7 +22,7 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
 
 - **多个网口**。点楼层 →「有线网口」。仅一个网口接通、其余均断开或停用时，自动显示该接口名和采样到的速率。多个网口接通、全部断开或有状态未知时，请手动选择。手动选择优先，只在本次查看和当前连接中有效。出现「网口已变化」时可重新选择或切回「自动」。自动判断随实时采样更新，实际接线位置仍需按布线图核对。
 - **串口与刷机口**。例如第 3 层 Pico → Board2 → UART 06。点「坞口 06」查看另一端，点「查看接口照片」核对实物。点「待核对」切换提示。
-- **采样条件**。Linux 采集器约每分钟随资源采样读取板端有线网口。仅有 SSH 时，网线断开也可能中断采样，旧读数过期后会变灰。要在断链时继续观察，可保留已核实的 ADB 或已登录且空闲的 Linux 串口。Windows 工位和缺少新采样字段的旧版工位仍可显示已有通路活动。
+- **采样条件**。Linux 和 Mac 工位约每分钟随资源采样读取板端有线网口。Mac 需要完整包中的 `adb` 和 `fastboot` 均可执行，实际采样也可通过已核实的 SSH 或空闲串口完成。仅有 SSH 时，网线断开也可能中断采样，旧读数过期后会变灰。要在断链时继续观察，可保留已核实的 ADB 或已登录且空闲的 Linux 串口。Windows 工位和缺少新采样字段的旧版工位仍可显示已有通路活动。
 - **定位范围**。层位、坞口和交换机端口号来自布线图。板端链路不能证明接到了指定交换机口、获取了 IP 或能够访问网络。断链时先检查两端插头和交换机。图上没有电压测量数据。
 
 控制器身份和绑定要唯一匹配。换一块 PCB1 插回原口时，旧绑定会提示核对。状态页只读设备列表和槽位清单。设备列表超过 9 秒未刷新、目录异常或权限失效时，撤下旧标记。资源条显示本次连接最近 5 分钟的采样。打开或旋转视图不会触发探测、输入或板控。
@@ -126,6 +126,8 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
 
 管理员可在硬件配置的 `boards` 中，按板卡序列号和动作名指定一个外部程序。`argv` 的第一项填写可执行文件的绝对路径。其余参数可使用固定值或三个替换字段。`{serial}` 是板卡序列号，`{device}` 是当前串口设备名，`{port}` 是采集器记录的串口连接位置。后两项需要板卡当前有串口连接。如果程序需要动作名或控制器槽号，将它们作为固定参数写入对应动作的 `argv`。
 
+外部程序要独占板卡的日志串口时，在该动作中设置 `"exclusive_serial": true`。采集器先暂停读取，程序退出并确认清理后再恢复。Mac 在让出串口前、启动程序前和重新打开串口时核对 USB 实例。同名串口若已换设备或身份无法核实，工位会停止交接。结果为 `unknown` 时，先查原任务和板卡状态，避免重复复位。
+
 工位在任务记录中保存请求编号、执行者和结果。外部程序以退出码 0 表示已完成这次控制请求。需要让获授权的 Agent 调用时，在该动作上设置 `allow_agent`。配置示例见[本机控制](../../examples/hardware.json)、[BMC 控制](../../examples/hardware-bmc.json)和 [Home Assistant 适配器](../../examples/home_assistant_control.py)。
 
 控制机检查执行者权限、目标板身份和维护占用，再调用适配器。适配器可返回控制信号已接受、执行失败或结果未知。控制机用新的串口或 USB 状态独立判断实际效果。
@@ -136,14 +138,14 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
 
 ## 安装独立板控驱动
 
-1. 将可信的驱动程序安装到工位上由管理员维护的位置。程序以工位服务账户运行，仅在收到执行请求后操作硬件。可单独安装 [Go Modbus 驱动](#单独构建和安装-go-modbus-驱动)，它在 Linux 和 Windows 直接打开本地串口，并只为带硬件定时回弹的槽位提供复位。驱动的运行只需要一个可执行文件。也可用 [Python 示例](../../examples/modbus_control_driver.py)参考协议。
-2. 保存驱动清单 `manifest.json`。`argv` 的首项是可执行文件绝对路径，后续参数由管理员固定。可用 Go、Rust 或 Python 编写驱动。第三方驱动自行提供运行依赖，例如 Python 脚本驱动需要可用的解释器。清单示例适用于 Linux，在 Windows 使用实际的 `decklab-modbus-driver.exe` 绝对路径。
+1. 将可信的驱动程序安装到工位上由管理员维护的位置。程序以工位服务账户运行，仅在收到执行请求后操作硬件。可单独安装 [Go Modbus 驱动](#单独构建和安装-go-modbus-驱动)，它在 Linux、Windows 和 Apple 芯片的 Mac 上直接打开本地串口，并只为带硬件定时回弹的槽位提供复位。驱动的运行只需要一个可执行文件。也可用 [Python 示例](../../examples/modbus_control_driver.py)参考协议。
+2. 保存驱动清单 `manifest.json`。`argv` 的首项是可执行文件绝对路径，后续参数由管理员固定。可用 Go、Rust 或 Python 编写驱动。第三方驱动自行提供运行依赖，例如 Python 脚本驱动需要可用的解释器。清单中的 `platforms` 使用目标系统名称。下例适用于手动安装到 Mac 的驱动。Linux 填 `linux`，Windows 填 `windows` 并将可执行文件改成 `decklab-modbus-driver.exe` 的实际绝对路径。
 
    ```json
    {
      "protocol": 1,
      "id": "modbus-relay",
-     "platforms": ["linux", "windows"],
+     "platforms": ["darwin"],
      "actions": ["reset"],
      "argv": ["/opt/decklab-driver/decklab-modbus-driver", "--controller", "relay-a"]
    }
@@ -156,7 +158,7 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
      "provider": "external",
      "manifest": "/opt/decklab-driver/manifest.json",
      "controller": "relay-a",
-     "port": "/dev/serial/by-id/usb-example-relay",
+     "port": "/dev/cu.usbserial-example",
      "slot": 2,
      "actions": ["reset"],
      "timeout": 30,
@@ -164,13 +166,13 @@ DeckLab 可以通过控制器给指定板卡发送复位或进入下载模式的
    }
    ```
 
-`port` 可用于专用串口，例如 Windows 的 `COM12`。工位从板卡串口发现中排除该端口，同一物理口的动作依次执行。网络控制器可省略 `port`，同一驱动和控制器名称下的槽位依次执行。一个槽位归属一块板。动作在 `power-on`、`power-off`、`wake`、`reset`、`enter-download` 中选择，并且要在驱动清单中声明。
+`port` 填控制器的专用串口。Mac 选 `/dev/cu.*`，同后缀的 `/dev/tty.*` 与它共用同一串口。Linux 建议用 `/dev/serial/by-id/` 链接，Windows 用实际的 COM 口，例如 `COM12`。工位从板卡串口发现中排除该端口，同一物理口的动作依次执行。网络控制器可省略 `port`，同一驱动和控制器名称下的槽位依次执行。一个槽位归属一块板。动作在 `power-on`、`power-off`、`wake`、`reset`、`enter-download` 中选择，并且要在驱动清单中声明。
 
 ### 四槽位 ESPHome 控制器
 
 在网页「USB 串口接线」中，首次给已核实板号的开发板接线时默认勾选「允许 AI」，保存前可以取消。重新识别同一块板或调整槽位时沿用该板已保存的设置。按接口管理的接线首次绑定时默认不勾选。勾选后，AI 仍须具备相应板卡的操作权限，并通过占用和任务检查。
 
-Windows 通过 COM 口关联的 USB 描述符筛选控制器，Linux 则从串口设备追溯其 USB 设备。首次识别可通过只读的 `help` 核对固件。识别后，可从控制板页的「绑定控制槽位」保存本地编号，再选择被控板和槽位。也可从被控板的「电源与启动 → 工位接线」打开。编号随控制板的 USB 序列号保存，换 USB 口或 COM 号后仍可识别。被控板需有已核实的板卡序列号。
+Windows 通过 COM 口关联的 USB 描述符筛选控制器，Linux 从串口设备追溯其 USB 设备。Mac 在系统 USB 树中找串口直属的 USB 设备，按 `303a:1001` 筛选。缺少 USB 序列号时仍可核对固件，但无法记住本地编号。首次识别可通过只读的 `help` 核对固件。识别后，可从控制板页的「绑定控制槽位」保存本地编号，再选择被控板和槽位。也可从被控板的「电源与启动 → 工位接线」打开。编号随控制板的 USB 序列号保存，换 USB 口或 COM 号后仍可识别。被控板需有已核实的板卡序列号。
 
 槽位 0–3 支持复位和进入下载模式，只有槽位 0 支持电源按键。唤醒按 1 秒，开机按 3 秒，长按关机按 8 秒。
 
@@ -196,7 +198,7 @@ Windows 通过 COM 口关联的 USB 描述符筛选控制器，Linux 则从串�
 
 板卡同时保存了 USB 串口接线和 Home Assistant 网络接线时，DeckLab 优先用串口。串口动作尚未发送且控制器不可用时，DeckLab 使用同一板卡在 Home Assistant 上已绑定的槽位，沿用该接线的权限。「电源与启动」的按钮下方显示该动作配置的通路。执行回执确认所用通路后，弹窗状态和任务详情会显示它。动作结果未知时，弹窗保留已记录的通路和原任务入口。DeckLab 识别 `board_N_reset`、`board_N_fastboot_mode`，以及槽位 0 的 `board_0_power_on` 和 `board_0_power_off`。槽位 0 也支持同一控制器下成对注册的 `board_0_power_key` 按钮和 `board_0_power_key_duration` 时长设置。DeckLab 按请求设定并读回 1、3 或 8 秒，再按一次电源键。已开始写串口或结果未知时，先查看原任务和板卡状态再决定是否重试。
 
-在「系统配置 → 插件市场」可安装同版 ESPHome 板控或 Modbus 驱动。工位按本机版本和发行渠道下载并校验插件。安装完成后，把页面显示的清单路径填到本机外置板控配置的 `manifest` 字段，再配置实际槽位和控制串口。Linux 填控制器的 `/dev/serial/by-id/` 链接，Windows 填对应 COM 口。应用之前按接线核对控制器、槽位和板卡序列号。USB 控制串口由外置驱动独占，板卡自己的日志串口继续由采集器读取。
+在「系统配置 → 插件市场」可安装同版 ESPHome 板控或 Modbus 驱动。Linux 和 Windows 按本机版本和发行渠道下载并校验插件。Mac 工位从完整包的 `drivers/` 目录读取并校验插件，无需另行下载。串口和 USB 预览包不含插件。安装完成后，把页面显示的清单路径填到本机外置板控配置的 `manifest` 字段，再配置实际槽位和控制串口。Mac 填控制器的 `/dev/cu.*`，Linux 填 `/dev/serial/by-id/` 链接，Windows 填对应 COM 口。应用之前按接线核对控制器、槽位和板卡序列号。USB 控制串口由外置驱动独占，板卡自己的日志串口继续由采集器读取。
 
 ```json
 {
@@ -205,7 +207,7 @@ Windows 通过 COM 口关联的 USB 描述符筛选控制器，Linux 则从串�
       "control": {
         "provider": "external",
         "manifest": "/opt/decklab-driver/esphome/manifest.json",
-        "controller": "controller-a",
+        "controller": "board-controller-a",
         "port": "/dev/serial/by-id/usb-example-controller",
         "slot": 0,
         "actions": ["reset"]
@@ -215,7 +217,7 @@ Windows 通过 COM 口关联的 USB 描述符筛选控制器，Linux 则从串�
 }
 ```
 
-`controller` 要与驱动清单 `argv` 里的 `--controller` 值一致。为同一次动作选择一种连接方式。由 Home Assistant 切换到 USB 串口前，先在「工位接线」解除该槽位与板卡的绑定，再应用 USB 配置。复位动作有独立的任务与回执。串口 `status` 用于确认控制器协议，复位后的板卡状态从板卡日志确认。若回执丢失，先查原任务和板卡状态，再发下一次动作。
+`controller` 要与驱动清单 `argv` 里的 `--controller` 值一致。插件市场安装的 ESPHome 驱动使用 `board-controller-a`，Modbus 驱动使用 `relay-a`。为同一次动作选择一种连接方式。由 Home Assistant 切换到 USB 串口前，先在「工位接线」解除该槽位与板卡的绑定，再应用 USB 配置。复位动作有独立的任务与回执。串口 `status` 用于确认控制器协议，复位后的板卡状态从板卡日志确认。若回执丢失，先查原任务和板卡状态，再发下一次动作。
 
 安装步骤参见 [ESPHome 板控驱动说明](../../packaging/esphome-board-driver/README.md)。
 
@@ -235,7 +237,7 @@ Windows 通过 COM 口关联的 USB 描述符筛选控制器，Linux 则从串�
 
 ### 单独构建和安装 Go Modbus 驱动
 
-从对应版本附件下载 Linux 的 `decklab-modbus-driver-<版本>-linux-amd64.tar.gz` 或 Windows 的 `decklab-modbus-driver-<版本>-windows-amd64.zip`，按该版本的 `SHA256SUMS.txt` 核对摘要。源码构建使用 `python3 tools/build_modbus_driver.py --output dist`，在本机安装项目指定的 Go 工具链即可生成两个平台的包。
+从对应版本附件下载 Linux 的 `decklab-modbus-driver-<版本>-linux-amd64.tar.gz` 或 Windows 的 `decklab-modbus-driver-<版本>-windows-amd64.zip`，按该版本的 `SHA256SUMS.txt` 核对摘要。源码构建使用 `python3 tools/build_modbus_driver.py --output dist`，默认生成 Linux 和 Windows 两个包。只构建 Apple 芯片的 Mac 版本时，在命令末尾加 `--platform darwin-arm64`。
 
 把解压后的可执行文件复制到清单中的位置即可启用，工位无需安装 Go 或 Python，也无需重装 DeckLab。通过 `--controller` 指定与板卡绑定一致的控制器名，`--unit` 和 `--baud` 默认分别为 1 和 9600，串口使用 8N1。收到正常 Modbus 回显后，任务记录驱动回执 ID。控制器接受指令后，可查板端启动日志验证实际复位。
 
@@ -288,7 +290,7 @@ Windows 通过 COM 口关联的 USB 描述符筛选控制器，Linux 则从串�
 
 支持通过独立串口使用 Modbus RTU 功能码 05 写单个线圈的控制器。每块板配置专用控制口、设备地址 `unit`（1–247）、继电器槽位 `slot`（从 1 开始）和允许的动作。每个动作的布尔值指定线圈通电或断电，按实际接线填写。默认串口参数为 9600、8N1，可通过 `serial` 设置 `baud`、`parity` 和 `stop_bits`。示例将两块板接到同一控制器的不同槽位。[双板配置示例](../../examples/hardware-serial-relay.json) · [Modbus 单线圈协议](https://www.modbus.org/docs/Modbus_Application_Protocol_V1_1b3.pdf#page=17)
 
-Linux 建议填写控制器的 `/dev/serial/by-id/` 或 `by-path` 链接；Windows 填已核对的 COM 口，换控制器或重新分配 COM 号后复核。采集器会从板卡终端发现中排除该口。配置生效前若端口仍被串口终端占用，控制请求会拒绝发送。同一物理口的各槽位按次序收发。一个槽位只能绑定一块板。`allow_agent` 默认关闭，允许后 Agent 仍受板卡授权和占用校验。
+Mac 填控制器的 `/dev/cu.*`，Linux 建议填写 `/dev/serial/by-id/` 或 `by-path` 链接，Windows 填已核对的 COM 口。更换控制器或重新分配端口后请复核。采集器会从板卡终端发现中排除该口。配置生效前若端口仍被串口终端占用，控制请求会拒绝发送。同一物理口的各槽位按次序收发。一个槽位只能绑定一块板。`allow_agent` 默认关闭，允许后 Agent 仍受板卡授权和占用校验。
 
 原生采集器负责打开专用串口、发送线圈指令和核对完整回显。采集器持久化发出记录后才允许传送指令，并等串口关闭后再处理同一物理口的下一项任务。
 
@@ -514,7 +516,7 @@ Go 组件绑定身份后，采集器在同一个任务里保存这块板的 Home
 
 手动进入下载模式后连接 USB 数据线，打开刷机工作区即可自动检测。若当前板已绑定槽位，可确认由 DeckLab 进入下载模式并继续原操作。多块下载设备同时存在时，页面保留原目标，并要求为无法唯一确定的设备选择正确连接。
 
-Linux 会核对 ADB 的 USB 路径，以及内核确认属于同一插座的 USB 2.0 或 USB 3.0 配对路径。Windows 的 ADB 记录有时只有板卡身份，此时只接受一个新枚举的下载目标，并通过发起操作时的同一串口连接核对板卡身份。
+Linux 会核对 ADB 的 USB 路径，以及内核确认属于同一插座的 USB 2.0 或 USB 3.0 配对路径。Mac 核对原 USB 路径和连接实例。同一个 USB-C 插座出现另一条路径时，工位只用它提前发起串口核对，不能仅凭插座相同判定为原板。Windows 的 ADB 记录有时只有板卡身份，此时只接受一个新枚举的下载目标，并通过发起操作时的同一串口连接核对板卡身份。
 
 普通安装包内置刷机执行器和临时加载器。自定义硬件可显式配置 `DECKLAB_HARDWARE`、`DECKLAB_FLASH` 或相应的加载材料。设备不支持的操作会在当前页面说明。[刷机工作区](flashing.md) · [环境变量参考](../reference/environment.md)
 

@@ -9,12 +9,12 @@ import (
 	"decklab/mcp-gateway/internal/stationusb"
 )
 
-func platformCallouts(ctx context.Context, ports []stationuart.Port) map[string]string {
+func platformCallouts(ctx context.Context, ports []stationuart.Port) map[string]observedCallout {
 	for _, p := range ports {
 		if stationuart.MacCallout(p.Device) {
 			tree, err := stationusb.ReadMacUSB(ctx)
 			if err == nil {
-				return macCallouts(tree)
+				return macObservations(tree)
 			}
 			break
 		}

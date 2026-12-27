@@ -3,91 +3,18 @@
 package stationcore
 
 import (
-	"context"
-	"decklab/mcp-gateway/internal/stationadb"
-	"decklab/mcp-gateway/internal/stationapi"
-	"decklab/mcp-gateway/internal/stationtask"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationtask"
 )
 
-type fakePTY struct {
-	out    chan string
-	input  chan string
-	resize chan [2]int
-	closed chan struct{}
-	once   sync.Once
-	count  atomic.Int32
-}
-
-func (p *fakePTY) Receive() ([]byte, error) {
-	select {
-	case <-p.closed:
-		return nil, io.EOF
-	case line := <-p.out:
-		return []byte(line), nil
-	}
-}
-func (p *fakePTY) Send(data []byte) error {
-	select {
-	case <-p.closed:
-		return io.ErrClosedPipe
-	case p.input <- string(data):
-		return nil
-	}
-}
-func (p *fakePTY) Resize(rows, cols int) error {
-	p.resize <- [2]int{rows, cols}
-	return nil
-}
-func (p *fakePTY) Close() error { p.once.Do(func() { close(p.closed) }); return nil }
-func (f *apiFixture) interactive() *fakePTY {
-	p := &fakePTY{out: make(chan string, 4), input: make(chan string, 8), resize: make(chan [2]int, 2), closed: make(chan struct{})}
-	f.s.config.ADB = (&simulatedCommand{}).client()
-	f.s.config.ADBTerminal = func(_ context.Context, d stationadb.Device, rows, cols int) (stationadb.Terminal, error) {
-		if d.Serial != "BOARD-1" || d.BootID != sampleBoot || d.Transport != "8" || cols != 120 || rows != 32 {
-			return nil, stationadb.ErrChanged
-		}
-		p.count.Add(1)
-		return p, nil
-	}
-	f.s.config.SSHTerminal = func(_ context.Context, o stationadb.SSHOptions, rows, cols int, check func() error) (stationadb.Terminal, error) {
-		if o.Address != "192.0.2.12" && o.Address != "192.0.2.1" || cols != 120 || rows != 32 {
-			return nil, stationadb.ErrSSHConnect
-		}
-		if e := check(); e != nil {
-			return nil, e
-		}
-		p.count.Add(1)
-		return p, nil
-	}
-	return p
-}
-func (f *apiFixture) openArgs(kind string) object {
-	return object{"serial": f.a.serial(), "connection_id": f.a.id, "kind": kind + "-connect", "request_id": randomID(), "client_id": "first"}
-}
-func (f *apiFixture) openShell(t *testing.T, args object) string {
-	t.Helper()
-	id := text(f.call(t, "task-start", args, 202)["task"].(object), "id")
-	task := f.waitJob(t, id)
-	result, _ := task["result"].(object)
-	if task["state"] != "completed" || text(result, "sid") == "" {
-		t.Fatal("open", task["state"], task["error"], task["progress"], result["code"])
-	}
-	if f.call(t, "task-start", args, 202)["task"].(object)["id"] != id {
-		t.Fatal("session opened twice")
-	}
-	return text(result, "sid")
-}
 func TestInteractiveAccess(t *testing.T) {
 	for _, kind := range []string{"ssh", "adb"} {
 		t.Run(kind, func(t *testing.T) {
@@ -223,56 +150,6 @@ func TestInteractiveShellIdle(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("idle terminal leaked")
 	}
-}
-func TestInteractiveADBDiagnosis(t *testing.T) {
-	f := apiStation(t, false)
-	p := f.interactive()
-	f.s.config.ADB.Listing = func(context.Context) (string, error) { return "", nil }
-	f.a.write.Lock()
-	f.a.newline = "\r"
-	f.a.write.Unlock()
-	f.v.feed(t, "root@fixture:~# ")
-	for until := time.Now().Add(time.Second); time.Now().Before(until) && f.a.stream.cursor() < 8; {
-		time.Sleep(time.Millisecond)
-	}
-	args := f.openArgs("adb")
-	original := text(f.call(t, "task-start", args, 202)["task"].(object), "id")
-	reply := func(id, token, raw string) {
-		wire := f.readWire(t, id, "}\r")
-		m := regexp.MustCompile(`[0-9a-f]{24}__`).FindString(wire)
-		if m == "" || !strings.Contains(wire, token) {
-			t.Fatal("unexpected console operation")
-		}
-		f.v.feed(t, fmt.Sprintf("\r\n__SD_B_%s\r\n%s\r\n__SD_E_%s\r\nroot@fixture:~# ", m, raw, m))
-	}
-	reply(original, "journalctl", "adbd=running\r\ngadget=configured\r\nusb_event=closed\r\nboot_id="+sampleBoot)
-	task := f.waitJob(t, original)
-	if task["state"] != "failed" || task["progress"].(object)["phase"] != "adb-usb-transport-closed" {
-		t.Fatal("no evidence", task["state"], task["error"], task["progress"])
-	}
-	delete(args, "request_id")
-	args["recover_from"] = original
-	recovery := text(f.call(t, "task-start", args, 202)["task"].(object), "id")
-	reply(recovery, "systemctl --no-block restart", "recovery=not-issued")
-	task = f.waitJob(t, recovery)
-	if task["state"] != "failed" || task["result"].(object)["code"] != "adb-recovery-not-issued" {
-		t.Fatal("no refusal", task["state"], task["error"], task["progress"])
-	}
-	if f.call(t, "task-start", args, 202)["task"].(object)["id"] != recovery || p.count.Load() != 0 {
-		t.Fatal("repeated recovery")
-	}
-	f.expect(t, "")
-}
-
-func (f *apiFixture) adapter(actor string) (*stationapi.Session, stationapi.Attachment) {
-	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Set("X-DeckLab-Actor", actor)
-		if actor == "web" {
-			r.Header.Set("X-DeckLab-Owner", "1")
-		}
-		f.s.ServeHTTP(w, r)
-	})
-	return stationapi.InProcess(h).Session("Bearer fixture", actor, "fixture-tab"), stationapi.Attachment{Key: f.a.key(), Serial: f.a.serial(), Connection: f.a.id}
 }
 func TestInteractiveAgentCommandAndRelease(t *testing.T) {
 	for _, name := range []string{"web", "shared-agent/0123456789abcdef"} {

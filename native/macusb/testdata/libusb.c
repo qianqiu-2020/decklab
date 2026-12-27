@@ -251,6 +251,10 @@ static const struct response k1_responses[] = {
                                         "Part\tStart LBA\tEnd LBA\t\tName\n 1\t0x800\t0x1fff\t\"rootfs\"\n")},
 };
 
+#ifdef __APPLE__
+#include "card.h"
+#endif
+
 static int loader_command(const char *cmd) {
     if (!strcmp(cmd, "oem speed:super-speed")) {
         strcpy(reply, mode("speed-reject") ? "FAILunsupported" : "OKAY");
@@ -258,6 +262,9 @@ static int loader_command(const char *cmd) {
     }
     if (!strncmp(cmd, "UCmd:", 5)) {
         strcpy(reply, "OKAY");
+#ifdef __APPLE__
+        if (card_command(cmd)) return 1;
+#endif
         // Both loaders can return the physical EEPROM via the I2C console.
         if (!strcmp(cmd, CONSOLE("i2c dev 1 && i2c md 50 0.1 100"))) {
             static char dump[1024];
@@ -406,6 +413,12 @@ int libusb_bulk_transfer(struct device *handle, uint8_t endpoint, void *data, in
         if (use_k1 && remaining==sizeof(nonce) && length==(int)sizeof(nonce)) {
             // The K1 executor verifies its RAM download buffer before selecting a disk.
             memcpy(nonce, data, sizeof(nonce));
+#ifdef __APPLE__
+        } else if (card_active) {
+            assert(!new_layout && card_used+remaining<=sizeof(card_data));
+            memcpy(card_data+card_used,data,length);
+            card_used+=length;
+#endif
         } else if (new_layout) {
             assert(!written && staged+remaining==sizeof(rootfs));
             memcpy(rootfs+staged, data, length);

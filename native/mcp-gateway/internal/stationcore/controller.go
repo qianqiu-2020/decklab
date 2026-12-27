@@ -91,10 +91,12 @@ type controllerProbe struct {
 }
 
 func (s *Station) setControllerCandidate(a *attachment, serial string) {
-	p := &controllerProbe{}
-	if serial != "" {
-		p.identity = fingerprint("303a:1001:" + strings.ToLower(serial))
-		p.seen.Store(s.controllerNumber(p.identity) > 0)
+	s.setControllerIdentity(a, stationuart.ControllerIdentity(serial))
+}
+func (s *Station) setControllerIdentity(a *attachment, id string) {
+	p := &controllerProbe{identity: id}
+	if id != "" {
+		p.seen.Store(s.controllerNumber(id) > 0)
 	}
 	a.controller = p
 }
@@ -176,7 +178,9 @@ func (s *Station) askController(a *attachment) bool {
 		}
 		return nil
 	}
-	if guard(ctx) != nil {
+	// Recheck the physical client before an automatic help request. If a
+	// Mac driver did not report one, only unsolicited help can identify it.
+	if guard(ctx) != nil || !s.currentCallout(ctx, a) {
 		return false
 	}
 	n, e := a.device.Write(ctx, []byte("help\n"), stationuart.WriteGuards{BeforeOpen: guard, BeforeWrite: func(c context.Context, _ int) error { return guard(c) }})

@@ -48,6 +48,7 @@ type UsbPlatform = 'linux' | 'windows' | 'darwin';
 interface UsbSnapshot {
   available: true;
   platform?: UsbPlatform;
+  throughput_scope?: 'payload';
   buses: UsbBus[];
   physical?: UsbGroup[];
   recorded?: RecordedBinding[];
@@ -57,16 +58,17 @@ type UsbReply = UsbSnapshot | {available: false; platform?: UsbPlatform; reason?
 interface UsbRate {
   instance: string;
   supported?: boolean;
-  tx_bytes_per_second: number;
-  rx_bytes_per_second: number;
+  sources?: string[];
+  tx_bytes_per_second?: number;
+  rx_bytes_per_second?: number;
 }
-interface RateReply {available: boolean; pending?: boolean; dropped?: number; devices?: Record<string, UsbRate>; reason?: string}
+interface RateReply {available: boolean; throughput_scope?: 'payload'; pending?: boolean; dropped?: number; devices?: Record<string, UsbRate>; reason?: string}
 interface NodeOptions {detail?: boolean; port?: number; hidePath?: boolean; recordedPaths?: string[]}
 interface PhysicalLinks {cards: Child[]; unpaired: Child[]; revealUnpaired: boolean}
 interface TopologyLayout {session: number; physical?: PhysicalLinks; bus?: Child}
 interface TopologyControls {
   ready: boolean; reading: boolean; platform?: UsbPlatform; showBus: boolean; managed: boolean; measuring: boolean;
-  status: string; throughputStatus: string;
+  status: string; throughputStatus: string; payloadOnly: boolean;
 }
 interface TopologyActions {
   showBus(value: boolean): void; filter(value: boolean): void;
@@ -96,8 +98,8 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
       h('header', {class:'board-tests-head'},
         h('h2', {id:'usb-topology-title'}, 'USB 拓扑'),
         h('div', {class:'usb-topology-actions'},
-          h('button', {id:'usb-throughput-toggle', type:'button', hidden:!state.platform || state.platform === 'darwin',
-            disabled:!state.ready || state.platform === 'darwin',
+          h('button', {id:'usb-throughput-toggle', type:'button', hidden:!state.platform || state.platform === 'darwin' && !state.payloadOnly,
+            disabled:!state.ready || state.platform === 'darwin' && !state.payloadOnly,
             'aria-pressed':String(state.measuring), onClick:actions.measure}, '实时测速'),
           h('button', {id:'usb-topology-refresh', type:'button', disabled:state.reading, onClick:actions.load}, '刷新'),
           h('button', {id:'usb-topology-close', type:'button', onClick:actions.close}, '关闭'))),
@@ -113,6 +115,8 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
           onChange:(event) => actions.filter(event.currentTarget.checked)}), '只看 DeckLab 相关分支')),
         h('p', {id:'usb-topology-status', role:'status'}, state.status,
           state.platform === 'darwin' && !state.ready && !state.reading && h('span', null, ' ', '请点「刷新」重试。')),
+        state.measuring && state.payloadOnly && h('p', {id:'usb-throughput-scope'},
+          '仅统计 DeckLab 串口、原生 ADB 通道和系统可计量的 USB 存储读写。'),
         h('p', {id:'usb-throughput-status', role:'status', hidden:!state.throughputStatus}, state.throughputStatus),
         h('details', {class:'usb-topology-path-help'},
           h('summary', null, '怎么看 USB 路径'),
@@ -140,6 +144,7 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
       h(HighlightedBoard.Provider, {value:hoveredBoard || focusedBoard},
         h(TopologyShell, {state:{ready:!!data?.available, reading:!!topologyRequest,
           platform:data ? data.platform || 'linux' : undefined,
+          payloadOnly:data?.available && data.throughput_scope === 'payload' || false,
           showBus, managed:onlyManaged, measuring, status, throughputStatus}, actions:controls, layout}))), dialog);
   }
   function bytesPerSecond(bytes: number) {
@@ -148,14 +153,27 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     while (value >= 1000 && index < units.length - 1) { value /= 1000; index++; }
     return value.toLocaleString(undefined, {maximumFractionDigits:1}) + ' ' + units[index];
   }
+  function rateLabel(rate: UsbRate) {
+    const tx = rate.tx_bytes_per_second, rx = rate.rx_bytes_per_second;
+    if (rate.supported === false || typeof tx !== 'number' || typeof rx !== 'number' ||
+        !Number.isFinite(tx) || !Number.isFinite(rx) || tx < 0 || rx < 0) return '实时速率不可用';
+    const prefix: string[] = [];
+    if (data?.platform === 'darwin') {
+      if (rate.sources?.includes('serial')) prefix.push(translate('串口'));
+      if (rate.sources?.includes('adb')) prefix.push('ADB');
+      if (rate.sources?.includes('storage')) prefix.push(translate('USB 存储'));
+      if (!prefix.length) return '实时速率不可用';
+    }
+    return (prefix.length ? prefix.join(' + ') + ' · ' : '') + translate('发送') + ' ' + bytesPerSecond(tx)
+      + ' · ' + translate('接收') + ' ' + bytesPerSecond(rx);
+  }
   function Throughput({path, instance}: {path: string; instance: string}) {
     // Only these badges subscribe to samples. The keyed port tree keeps its focus and expanded rows.
     return h(LiveRates.Consumer, {children:samples => {
       const rate = samples ? samples[path] : undefined;
       const text = samples === false ? '' : samples === null ? '采样中…'
         : rate?.instance !== instance ? '连接已变化，请刷新拓扑'
-        : rate.supported === false ? '实时速率不可用' : translate('发送') + ' ' + bytesPerSecond(rate.tx_bytes_per_second)
-          + ' · ' + translate('接收') + ' ' + bytesPerSecond(rate.rx_bytes_per_second);
+        : rateLabel(rate);
       return h('small', {class:'usb-topology-throughput', hidden:samples === false}, text);
     }});
   }
@@ -180,6 +198,7 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
       if (current !== measurement || !dialog.open) return;
       if (!response.ok || !result.available) throw new Error(result.reason || '当前控制机无法读取 USB 实时速率。');
       if (!result.pending) {
+        if (data?.platform === 'darwin' && result.throughput_scope !== 'payload') throw new Error('当前控制机无法读取 USB 实时速率。');
         rates = result.devices || {};
         throughputStatus = result.dropped ? '本轮有采样丢失，显示的速率可能偏低。' : '';
         draw();
@@ -497,7 +516,7 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
       if (!response.ok) throw new Error(('error' in result && result.error) || '读取 USB 拓扑失败。');
       data = result;
       status = result.available ? macStatus(result) : result.reason || '';
-      if (!result.available || result.platform === 'darwin') stopThroughput();
+      if (!result.available || result.platform === 'darwin' && result.throughput_scope !== 'payload') stopThroughput();
       paint();
     } catch (error) {
       if (reading.signal.aborted || !dialog.open) return;
@@ -522,7 +541,7 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
   }
   function measure() {
     if (measuring) { stopThroughput(); draw(); return; }
-    if (!data?.available || data.platform === 'darwin' || !dialog.open) return;
+    if (!data?.available || data.platform === 'darwin' && data.throughput_scope !== 'payload' || !dialog.open) return;
     measuring = true;
     throughputStatus = '';
     draw();

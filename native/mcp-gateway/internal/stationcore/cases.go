@@ -363,7 +363,7 @@ func (s *Station) caseLink(ctx context.Context, v view) (caseLink, error) {
 	if !v.live() || v.serial() == "" {
 		return link, problem(409, "请先连接并识别当前板卡的串口")
 	}
-	if s.config.ADB == nil {
+	if !s.config.ADB.Ready() {
 		return link, problem(409, "控制机缺少 adb")
 	}
 	registered := s.caseWiring(v.serial())

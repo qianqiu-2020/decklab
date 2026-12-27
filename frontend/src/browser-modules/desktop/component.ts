@@ -13,7 +13,7 @@ interface Options {
 interface RequestError extends Error {status?: number; result?: object}
 interface InstallFailure {version: string; component?: string; error?: string}
 interface ComponentStatus {
-  needed?: boolean; package?: {url: string; name: string; sha256: string}; version?: string; local_install?: boolean;
+  needed?: boolean; platform?: string; package?: {url: string; name: string; sha256: string}; version?: string; local_install?: boolean;
 }
 interface ComponentView {version?: string; local?: boolean}
 
@@ -65,6 +65,10 @@ export function createComponent(options: Options) {
       const state = await options.request<ComponentStatus>('/api/components/desktop');
       if (componentView !== view) return;
       if (state.needed === false) { componentReady(); return; }
+      if (state.platform === 'darwin') {
+        componentMessage('Mac 工位缺少桌面组件。工位空闲时请退出前台运行的 DeckLab，解压 Apple 芯片完整包，再打开 Install-DeckLab.command。');
+        return;
+      }
       const pkg = state.package;
       if (!pkg || !/^https:\/\//i.test(pkg.url) || !/^[a-z0-9_.+-]+$/i.test(pkg.name) ||
           !/^[a-f0-9]{64}$/i.test(pkg.sha256) || !state.version) {

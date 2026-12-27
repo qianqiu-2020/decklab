@@ -10,13 +10,15 @@
 | --- | --- |
 | [Windows x64](install-windows.md) | 用日常账户运行完整安装器。只看日志时可跳过 USB 刷机驱动和容器组件。从开始菜单打开 **DeckLab**。 |
 | [Ubuntu amd64](install-linux.md) | 安装完整的 `.deb` 包。若浏览器没有打开，在应用菜单搜索 **DeckLab**，或用普通用户运行 `decklab-open`。 |
-| [macOS 预览版](install-macos.md) | 仅支持 Apple 芯片。完整解压 ARM64 版 ZIP。在 `DeckLab` 目录运行 `./decklab start --open`，采集期间保持终端开启。USB 刷机需选用 `-usb-preview.zip`，远程桌面暂不可用。 |
+| [macOS（Apple 芯片）](install-macos.md) | 解压本地构建的完整包 `decklab-<版本>-macos-arm64-complete.zip`。在 `DeckLab` 目录双击 `Install-DeckLab.command`，输入 `y` 并回车。安装后可关闭终端，以后登录这个 Mac 账号时工位会自动启动。 |
+
+**Mac 上只想临时试用？** 在解压目录双击 `Start-DeckLab.command`，采集期间保持终端开启。要转为后台安装，先等任务结束，再回到终端按 Control-C 退出前台工位。两种预览包都只能前台运行。刷机可用 USB 预览包或完整包，远程桌面需要完整包。
 
 初次使用时在本机浏览器打开[设置页](http://127.0.0.1:8898/setup)。输入两次相同的管理员密码（12–256 个字符），点「设置密码并登录」。这是管理网页的密码，开发板、SSH 和远程桌面各用自己的账号。已有密码的工位直接登录。
 
 如果保留了「在已验证的工位域名自动填入一次（5 分钟内）」，向导切到 HTTPS 域名后，核对地址，点「登录并继续」。浏览器提示时，给这个域名也保存一次。密码管理器可能分别记录本机地址和域名。想跳过这一步可点「暂不保存，继续使用」。
 
-**在 Windows、Ubuntu 或 macOS USB 预览版上只接了刷机线？** 板卡进入下载模式后，把 USB 数据线接到板上的刷机口。Windows 需先安装刷机驱动。在向导或设备列表点 **仅接 USB 刷机**，[选择 USB 位置并核对板号](../modules/flashing.md)就能刷机或制卡。制卡时把 SD 卡或受支持的 U 盘接在开发板上。
+**只接了刷机线？** 板卡进入下载模式后，把 USB 数据线接到板上的刷机口。Windows 需先安装刷机驱动。在向导或设备列表点 **仅接 USB 刷机**，[选择 USB 位置并核对板号](../modules/flashing.md)就能刷机或制卡。制卡时把 SD 卡或受支持的 U 盘接在开发板上。
 
 ## 看到第一行输出
 
@@ -26,12 +28,12 @@
 
 | 页面上看到的情况 | 下一步 |
 | --- | --- |
-| 没有端口 | 在「未检测到日志串口」旁点「USB 拓扑」，查看集线器和串口转换器。关掉拓扑后点「快速开始」可回到向导。也可在 [Mac 上检查串口](install-macos.md#插上线后找不到串口)，在 Windows 设备管理器中查看「端口」，在 Linux 上查看 `/dev/ttyUSB*`、`/dev/ttyACM*`。 |
+| 没有端口 | 点「USB 拓扑」，取消「只看 DeckLab 相关分支」，查看集线器和串口转换器。点「快速开始」回到向导。也可在 [Mac 上检查串口](install-macos.md#插上线后找不到串口)，在 Windows 设备管理器中查看「端口」，在 Linux 上查看 `/dev/ttyUSB*`、`/dev/ttyACM*`。 |
 | 串口被占用或拒绝访问 | 确认端口归属，结束自己在其他程序里的串口连接。工位会自动复查。仍失败时检查[端口访问权限](../modules/serial-and-ssh.md#其他程序占用串口)。 |
 | 等待输出或出现乱码 | 已开机的板卡可能暂时没有新消息。先查「历史日志」，对照板卡说明核实波特率，或留到下次正常开机查看。 |
 | 想把端口对应到具体板卡 | 确认终端空闲、可以执行探测命令后，按[第一次连接](../modules/serial-and-ssh.md#第一次连接)操作。 |
 | 本机可用，其他电脑打不开 | 在其他电脑使用工位的实际地址。检查 [HTTPS 与域名](station-https.md) 和 [Windows 防火墙](install-windows.md#局域网访问)。 |
-| 忘记网页密码 | 保留工位数据，按 [Windows 重置步骤](install-windows.md#忘记管理员密码)、[Ubuntu 重置步骤](install-linux.md#忘记管理员密码) 或 [macOS 重置步骤](install-macos.md#选择并启动)操作。 |
+| 忘记网页密码 | 保留工位数据，按 [Windows 重置步骤](install-windows.md#忘记管理员密码)、[Ubuntu 重置步骤](install-linux.md#忘记管理员密码) 或 [macOS 重置步骤](install-macos.md)操作。 |
 
 ## 还没接板，想先熟悉操作
 

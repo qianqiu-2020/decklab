@@ -13,6 +13,7 @@ import (
 
 func macSnapshot(tree *stationusb.MacTree) *usbSnapshot {
 	return &usbSnapshot{
+		mac:   tree,
 		nodes: tree.Nodes, serial: tree.SerialPorts, callouts: macCallouts(tree),
 		warnings: macSerialWarnings(tree),
 		adb:      tree.ADB, sessions: tree.Sessions,
@@ -89,5 +90,5 @@ func (s *Station) macTopology(ctx context.Context, read func(context.Context) (*
 		}
 	}
 	s.hideSerialUSB(tree.Buses, tree.SerialPorts)
-	return object{"available": true, "platform": "darwin", "buses": tree.Buses, "physical": stationusb.Physical(tree.Buses, false, nil), "recorded": recorded, "port_protocols": tree.Protocols}
+	return object{"available": true, "platform": "darwin", "throughput_scope": "payload", "buses": tree.Buses, "physical": stationusb.Physical(tree.Buses, false, nil), "recorded": recorded, "port_protocols": tree.Protocols}
 }

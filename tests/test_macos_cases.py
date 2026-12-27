@@ -3,13 +3,16 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import struct
 import tempfile
 import unittest
+from urllib.error import HTTPError
 import zipfile
 
 from test_selftest_inputs import inputs
 from tools import build_visual_runner as runner, macos_cases as cases
+from tools.check_macos_cases import check_cases
 from tools.release_inputs import selftest, visual_fixtures
 
 
@@ -160,6 +163,87 @@ class MacCasesTests(unittest.TestCase):
                 self.stage(internal=True)
             path.write_bytes(data)
             self.output = self.output.with_name('other')
+
+
+@unittest.skipUnless(os.name == 'posix', 'Agent socket required')
+class MacFixtureTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir='/tmp')
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.base = self.root / 'Station Data'
+        self.ports = self.root / 'ports'
+        self.base.mkdir()
+        self.ports.mkdir()
+        self.metadata = self.root / 'installation.json'
+        self.metadata.write_text(json.dumps(dict(platform='darwin-arm64', profile='macos-complete',
+                                                 visual_cases=0, titanx_worker=False)))
+        agent = socket.socket(socket.AF_UNIX)
+        self.addCleanup(agent.close)
+        agent.bind(str(self.base / 'agent.sock'))
+        self.snapshot = dict(by_path=str(self.ports), devices=[dict(by_path='fixture', alive=True)])
+        self.revoked = False
+        self.saved = None
+        self.requests = []
+        self.calls = []
+        self.catalog = dict(cases=[], debian_release_template=False, initial_user_supported=True,
+                            local_login_sequence_supported=True, pinyin_input_supported=True,
+                            desktop_usb_supported=True, session_handoff_supported=True)
+
+    def api(self, path, data=None, auth=None):
+        self.calls.append(path)
+        if path == '/api/devices':
+            return self.snapshot
+        if path == '/api/visual-case-catalog':
+            return self.catalog
+        if path == '/api/device-agent':
+            return self.saved or dict(case_tools=True, model_url_guard=True, configured=False, config_revision='1' * 32)
+        if path == '/api/device-agent/config':
+            self.requests.append(data['request_id'])
+            if self.saved and data['expected_revision'] != self.saved['config_revision']:
+                raise HTTPError(path, 409, 'stale', None, None)
+            target = self.base / 'device-agent.json'
+            target.touch(mode=0o600)
+            self.saved = dict(url=data['url'], config_revision=data['request_id'], model_url_guard=True,
+                              configured=True, available=True, runtime='ready', case_tools=True)
+            return self.saved
+        if path == '/api/agent-share':
+            return dict(token='test', grant=dict(id='one'))
+        if path == '/mcp':
+            self.assertEqual(auth, 'test')
+            self.assertEqual(data['params']['name'], 'list_visual_cases')
+            if self.revoked:
+                raise HTTPError(path, 401, 'revoked', None, None)
+            return dict(result=dict(structuredContent=dict(cases=[])))
+        if path == '/api/agent-revoke':
+            self.assertEqual(data, dict(id='one'))
+            self.revoked = True
+            return dict(ok=True)
+        self.fail('Unexpected request ' + path)
+
+    def test_reopen_keeps_the_first_model_revision(self):
+        revision = check_cases(self.api, self.root, self.base)
+        self.assertEqual(self.requests[0], revision)
+        self.assertEqual(len(set(self.requests)), 2)
+        self.assertTrue(self.revoked)
+        self.assertEqual(check_cases(self.api, self.root, self.base, revision=revision), revision)
+        self.assertEqual(len(self.requests), 2)
+        with self.assertRaises(RuntimeError):
+            check_cases(self.api, self.root, self.base, revision='rev-changed')
+
+    def test_reject_real_or_foreign_station_before_writes(self):
+        for snapshot in [dict(by_path='/dev', devices=[]),
+                         dict(by_path=str(self.ports), devices=[dict(alive=True, by_path='other')])]:
+            self.snapshot = snapshot
+            with self.subTest(snapshot=snapshot), self.assertRaises(RuntimeError):
+                check_cases(self.api, self.root, self.base)
+        self.assertEqual(self.calls, ['/api/devices', '/api/devices'])
+
+    def test_legacy_preview_does_not_access_the_station(self):
+        for profile in ('macos-preview', 'macos-usb-preview'):
+            self.metadata.write_text(json.dumps(dict(profile=profile, platform='darwin-arm64')))
+            self.assertIsNone(check_cases(self.api, self.root, self.base))
+        self.assertFalse(self.calls)
 
 
 if __name__ == '__main__':

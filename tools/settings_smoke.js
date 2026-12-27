@@ -64,11 +64,17 @@ let station, chrome, ws;
   assert.equal(await evaluate('document.querySelector("#settings-panel-advanced").hidden'), true);
   assert.equal(await evaluate('Array.from(document.querySelectorAll(".settings-footer button")).find(b=>b.textContent==="重启并应用").hidden'), true);
   await click('#settings-tab-flash');
-  assert.equal(await evaluate('document.querySelector("#setting-image-rapidgzip").value'), '0');
-  assert.match(await evaluate('document.querySelector("[data-field=IMAGE_RAPIDGZIP]").textContent'), /3 GiB.*pgzip/);
-  await enter('#setting-image-rapidgzip', '1');
-  await wait('document.querySelector("#setting-image-rapidgzip").value === "1"');
-  await enter('#setting-image-rapidgzip', '0');
+  assert.equal(settingsSchema.image_rapidgzip_supported, false);
+  assert.equal(await evaluate('!!document.querySelector("#setting-image-rapidgzip")'), false);
+  const importNote = 'document.querySelector("[data-field=IMAGE_RAPIDGZIP]").textContent';
+  assert.match(await evaluate(importNote), /本地 .*镜像仍可正常导入.*pgzip/);
+  const output = process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'build','settings-ui'); fs.mkdirSync(output,{recursive:true});
+  const flashShot = await rpc('Page.captureScreenshot',{format:'png'});
+  fs.writeFileSync(path.join(output,'flash-pgzip.png'),Buffer.from(flashShot.data,'base64'));
+  await evaluate('DeckLabI18n.setLocale("en")');
+  await wait(importNote + '.includes("You can still import local .tar.gz images using pgzip")');
+  await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  await wait(importNote + '.includes("本地")');
   await clickAction('管理接线');
   await wait('!!document.querySelector(".wiring-dialog[open]")');
   assert.equal(await evaluate('document.querySelectorAll(".wiring-dialog[open]").length'), 1);
@@ -139,8 +145,18 @@ let station, chrome, ws;
   const share = await (await fetch(address + '/api/settings', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'export',include_secrets:false})})).json();
   assert.deepEqual(share.configuration.environment.SSH_PASSWORD,{$redacted:true});
   await click('#settings-tab-transfer');
-  await evaluate(`(() => {const pack={format:'decklab-settings',version:1,configuration:{version:1,environment:{BAUD:'19200',TRANSFER_MAX_TOTAL_BYTES:'9007199254740993'}},browser:{language:'zh-CN',deviceOrder:{version:1,ids:['board:fixture-a','board:fixture-b']}},preferences:{version:1,boards:{'FIXTURE-A':{label:'fixture-imported'}},ports:{'fixture-port':{label:'fixture-imported-left'}}}};const file=new File([JSON.stringify(pack)],'preferences.json',{type:'application/json'});const transfer=new DataTransfer();transfer.items.add(file);const input=document.querySelector('.settings-dialog input[type=file]');input.files=transfer.files;input.dispatchEvent(new Event('change'));})()`);
-  await wait('document.querySelector(".settings-dialog .settings-status").textContent.includes("已载入配置，尚未保存")');
+  const importPack = async pack => {
+    await evaluate(`(() => {
+      const file = new File([JSON.stringify(${JSON.stringify(pack)})], 'preferences.json', {type:'application/json'});
+      const transfer = new DataTransfer();
+      transfer.items.add(file);
+      const input = document.querySelector('.settings-dialog input[type=file]');
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change'));
+    })()`);
+    await wait('document.querySelector(".settings-dialog .settings-status").textContent.includes("已载入配置，尚未保存")');
+  };
+  await importPack({format:'decklab-settings',version:1,configuration:{version:1,environment:{BAUD:'19200',IMAGE_RAPIDGZIP:'1',TRANSFER_MAX_TOTAL_BYTES:'9007199254740993'}},browser:{language:'zh-CN',deviceOrder:{version:1,ids:['board:fixture-a','board:fixture-b']}},preferences:{version:1,boards:{'FIXTURE-A':{label:'fixture-imported'}},ports:{'fixture-port':{label:'fixture-imported-left'}}}});
   assert.equal(readSaved().environment.BAUD,'9600','import must not save automatically');
   assert.equal((await (await fetch(address+'/api/device-preferences')).json()).configuration.boards['FIXTURE-A'].label,'fixture-a','import must not apply registry preferences automatically');
   assert.equal(await sizeValue('#setting-transfer-max-total-bytes'), '9007199254740993 B');
@@ -152,6 +168,7 @@ let station, chrome, ws;
   assert.equal(await evaluate('JSON.parse(localStorage.getItem("decklab.device-order.v1")).ids[0]'),'board:fixture-a');
   assert.equal(readSaved().environment.BAUD,'19200');
   const savedSizes = readSaved().environment;
+  assert.equal(savedSizes.IMAGE_RAPIDGZIP, undefined, 'import must not change the hidden preference');
   assert.equal(savedSizes.TRANSFER_MAX_FILE_BYTES, '1610612736');
   assert.equal(savedSizes.TRANSFER_MAX_TOTAL_BYTES, '9007199254740993');
   assert.equal(await sizeValue(sizeInput), '1.5 GiB');
@@ -186,7 +203,6 @@ let station, chrome, ws;
   await enter(excludedPorts, 'COM1,COM8');
   await clickAction('查看改动');
   await wait('document.querySelector(".settings-dialog .settings-status").textContent.includes("排除串口")');
-  const output = process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'build','settings-ui'); fs.mkdirSync(output,{recursive:true});
   const serialShot = await rpc('Page.captureScreenshot',{format:'png'});
   fs.writeFileSync(path.join(output, 'settings-serial-exclusions.png'), Buffer.from(serialShot.data, 'base64'));
   assert.ok(await evaluate(`!!document.querySelector('.settings-os-login-heading').getClientRects().length`));
@@ -281,6 +297,47 @@ let station, chrome, ws;
   await click('.settings-header button');
   await wait('!document.querySelector(".settings-dialog")');
   assert.equal((await (await fetch(address + '/api/settings')).json()).configuration.environment.BAUD, '19200');
+  // Reopen against a station with verified helpers and against a legacy station.
+  for (const supported of [true, undefined]) {
+    await evaluate(`(() => {
+      const original = window.fetch;
+      window.fetch = async (...args) => {
+        const response = await original(...args);
+        if (response.url !== location.origin + '/api/settings') return response;
+        window.fetch = original;
+        const snapshot = await response.json();
+        snapshot.image_rapidgzip_supported = ${supported};
+        if (${supported}) {
+          snapshot.fields.find(f => f.name === 'BASE').read_only = true;
+          snapshot.fields.find(f => f.name === 'SOCKET').max_bytes = 103;
+        }
+        return Response.json(snapshot);
+      };
+    })()`);
+    await click('#b-settings');
+    await wait('!!document.querySelector(".settings-dialog[open]")');
+    assert.equal(await evaluate('document.querySelector("#setting-base").readOnly'), supported === true);
+    assert.equal(await evaluate('document.querySelector("[data-field=SOCKET]").textContent.includes("103")'), supported === true);
+    if (supported) {
+      const base = await sizeValue('#setting-base');
+      await click('#settings-tab-transfer');
+      settingsRequests.length = 0;
+      await rpc('Network.enable', {maxPostDataSize:65536});
+      await importPack({format:'decklab-settings',version:1,configuration:{version:1,environment:{BASE:'/example/imported'}}});
+      assert.equal(await sizeValue('#setting-base'), base, 'import must preserve the managed directory');
+      await rpc('Network.disable');
+      assert.deepEqual(settingsRequests.map(r => r.body.action), ['preview']);
+      assert.equal(settingsRequests[0].body.configuration.environment.BASE, undefined);
+    }
+    await click('#settings-tab-flash');
+    assert.equal(await evaluate('document.querySelector("#setting-image-rapidgzip").value'), '0');
+    assert.match(await evaluate('document.querySelector("[data-field=IMAGE_RAPIDGZIP]").textContent'), /3 GiB.*pgzip/);
+    await enter('#setting-image-rapidgzip', '1');
+    await wait('document.querySelector("#setting-image-rapidgzip").value === "1"');
+    await enter('#setting-image-rapidgzip', '0');
+    await click('.settings-header button');
+    await wait('!document.querySelector(".settings-dialog")');
+  }
   assert.deepEqual(errors,[]);
   console.log('Settings browser checks passed: HTTPS validation, local preview/save/restart, per-OS login masking, import, personal order, desktop/mobile. Only an offline registry fixture was used.');
 })().finally(async () => {

@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -173,6 +174,9 @@ func ServeAgent(ctx context.Context, o AgentOptions, cfg Config, ready func()) e
 		return e
 	}
 	defer server.CloseAgent()
+	if cfg.LocalAgent != nil {
+		cfg.LocalAgent.server = server
+	}
 	ln, e := agentListen(o)
 	if e != nil {
 		return e
@@ -262,11 +266,38 @@ func (s *Server) agentCurrent(ctx context.Context, r *http.Request, p principal)
 	}
 	return p.owner
 }
+
+// LocalAgent links an in-process Agent to the Web configuration lifecycle.
+// Its server is published once, before the supervisor starts Web. The hold
+// spans the collector restart and prevents a new turn entering in the gap.
+type LocalAgent struct {
+	server *Server
+	held   atomic.Bool
+}
+
+func (a *LocalAgent) Restarting() bool { return a != nil && a.held.Load() }
+func (a *LocalAgent) hold(web *Server) bool {
+	// Case authoring turns run on Web even with a private Agent.
+	if !web.agentRequests.TryLock() {
+		return false
+	}
+	defer web.agentRequests.Unlock()
+	s := a.server
+	if s == nil || !s.agentRequests.TryLock() {
+		return false
+	}
+	defer s.agentRequests.Unlock()
+	return web.agentIdleLocked() && s.agentIdleLocked() && a.held.CompareAndSwap(false, true)
+}
+
 func (s *Server) agentIdle() bool {
 	if !s.agentRequests.TryLock() {
 		return false
 	}
 	defer s.agentRequests.Unlock()
+	return !s.cfg.LocalAgent.Restarting() && s.agentIdleLocked()
+}
+func (s *Server) agentIdleLocked() bool {
 	return s.cfg.Agent.turns != nil && s.cfg.Agent.turns.Idle() && s.visualService().Idle()
 }
 
@@ -297,6 +328,10 @@ func (s *Server) agentPrivate(w http.ResponseWriter, r *http.Request) {
 	}
 	s.agentRequests.RLock()
 	defer s.agentRequests.RUnlock()
+	if s.cfg.LocalAgent.Restarting() {
+		failure(w, 423, "正在应用工位配置，请稍后重试", "")
+		return
+	}
 	if r.Method == http.MethodPost && r.URL.Path == setupVisualRun {
 		var link stationcases.SetupBinding
 		if len(r.Header.Values(setupHeader)) != 1 || len(r.Header.Values(sequenceHeader)) != 0 ||
@@ -390,6 +425,14 @@ func (s *Server) agentRoute(w http.ResponseWriter, r *http.Request, p principal)
 		}
 		if !o.worker && p.member != nil && (r.Header.Get("Sec-Fetch-Site") == "cross-site" || len(r.Header.Values("Origin")) > 0 && !s.sameOrigin(r)) {
 			failure(w, 403, "请从同一工位页面提交操作", "")
+			return true
+		}
+	}
+	if !o.worker && s.cfg.LocalAgent != nil {
+		s.agentRequests.RLock()
+		defer s.agentRequests.RUnlock()
+		if s.cfg.LocalAgent.Restarting() {
+			failure(w, 423, "正在应用工位配置，请稍后重试", "")
 			return true
 		}
 	}

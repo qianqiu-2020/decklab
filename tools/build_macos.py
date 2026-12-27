@@ -19,8 +19,9 @@ from tools import build_native_gateway, build_terminal_worker, bundle_manifest, 
 from tools import build_desktop_worker, build_modbus_driver, macos_install, stage_platform_tools
 from tools import native_catalog, native_station_assets
 from tools.frontend_assets import prepare_frontend
-from tools.release_inputs import __version__
+from tools.release_inputs import __version__, fleet_defaults, updates
 from tools.release_inputs.hermes_component import image_inputs
+from tools.release_inputs.request_json import load_object
 
 
 PLATFORMS = ('darwin-arm64',)
@@ -32,6 +33,8 @@ FLASH_FILES = {macos_flash.PROGRAM, macos_flash.LIBRARY, 'flash-loaders/manifest
                'flash-third-party/PRIVATE-COMPONENT.txt', 'flash-third-party/libusb-COPYING.txt'}
 DESKTOP = 'desktop-worker/decklab-mcp-worker'
 PLATFORM_PROGRAMS = tuple('platform-tools/' + name for name in stage_platform_tools.INPUTS['darwin'][1])
+PRIVATE_DEFAULTS = {fleet_defaults.CONFIG_FILE, updates.UPDATE_CHANNEL, updates.NEXUS_CA_FILE}
+RELEASE_FILES = PRIVATE_DEFAULTS | {updates.EDITION_FILE}
 
 
 def driver_files():
@@ -48,6 +51,11 @@ def executables(inventory):
     from tools import macos_cases
     installer = macos_install.executables(inventory)
     runners = macos_cases.executables(inventory)
+    for name in inventory:
+        folded = name.rsplit('/', 1)[-1].casefold()
+        if folded in RELEASE_FILES and (name != folded or not runners or
+                                        name in PRIVATE_DEFAULTS and not macos_cases.WORKER <= inventory.keys()):
+            raise ValueError('Unexpected macOS release settings')
     if installer or runners or any(name.startswith(('platform-tools/', 'desktop-worker/', 'drivers/'))
                                    for name in inventory):
         required = {*FLASH_FILES, *PLATFORM_PROGRAMS, 'platform-tools/NOTICE.txt', 'platform-tools/source.properties',
@@ -71,6 +79,41 @@ def stage_complete(root, platform, desktop_worker, case_components, internal):
     shutil.copytree(desktop_worker, desktop, symlinks=True)
     build_desktop_worker.verify(desktop, platform)
     return macos_cases.stage(case_components, root, internal=internal)
+
+
+def stage_release(root, *, complete, internal, nexus_update_base, nexus_update_ca, fleet_center_url, fleet_center_ca):
+    options = (fleet_center_url, fleet_center_ca, nexus_update_base, nexus_update_ca)
+    if not (complete and internal) and any(x is not None for x in options):
+        raise ValueError('Resource center and update defaults require --complete --internal')
+    if not complete:
+        return
+    # A team workstation may be distributed entirely offline. Declare that
+    # explicitly so a missing channel on an online installation is still fatal.
+    if nexus_update_base or nexus_update_ca:
+        updates.write_packaged_update_channel(root, nexus_update_base, nexus_update_ca)
+    else:
+        (root / updates.EDITION_FILE).write_text('internal\n' if internal else 'community\n', encoding='ascii')
+    fleet_defaults.write_packaged_center(root, fleet_center_url, fleet_center_ca)
+
+
+def check_release(root, inventory):
+    from tools import macos_cases
+    metadata = load_object((root / 'installation.json').read_bytes())
+    internal = macos_cases.WORKER <= inventory.keys()
+    edition = 'internal' if internal else 'community'
+    if (metadata.get('profile') != 'macos-complete' or metadata.get('platform') not in PLATFORMS or
+            metadata.get('titanx_worker') is not internal or updates.EDITION_FILE not in inventory or
+            (root / updates.EDITION_FILE).read_text(encoding='ascii').strip() != edition):
+        raise ValueError('macOS edition and installed components differ')
+    if metadata.get('offline_updates') is True:
+        if {updates.UPDATE_CHANNEL, updates.NEXUS_CA_FILE} & inventory.keys():
+            raise ValueError('Unexpected update channel in offline package')
+    else:
+        channel = updates.packaged_update_channel(root)
+        if (metadata.get('offline_updates') is not False or not channel or
+                channel['nexus_ca'] != (root / updates.NEXUS_CA_FILE).is_file()):
+            raise ValueError('Invalid macOS update channel')
+    fleet_defaults.deployment_center(root, environ={})
 
 
 def verify_archive(path, manifest):
@@ -107,6 +150,8 @@ def verify_archive(path, manifest):
 def package(root, output):
     manifest = bundle_manifest.create(root)
     programs = executables(manifest['files'])
+    if DESKTOP in programs:
+        check_release(root, manifest['files'])
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as directory:
         staged = Path(directory) / output.name
@@ -128,7 +173,8 @@ def package(root, output):
 
 
 def build(platform, output, *, xterm_go=None, terminal_worker=None, flash_components=None,
-          complete=False, desktop_worker=None, case_components=None, internal=False):
+          complete=False, desktop_worker=None, case_components=None, internal=False,
+          fleet_center_url=None, fleet_center_ca=None, nexus_update_base=None, nexus_update_ca=None):
     if platform not in PLATFORMS or (xterm_go is None) == (terminal_worker is None):
         raise ValueError('Select a macOS target and exactly one terminal worker input')
     if complete:
@@ -136,13 +182,15 @@ def build(platform, output, *, xterm_go=None, terminal_worker=None, flash_compon
             raise ValueError('A complete workstation requires flash, desktop and graphical case inputs')
     elif desktop_worker is not None or case_components is not None or internal:
         raise ValueError('Desktop, graphical cases and team tools require --complete')
-    prepare_frontend()
     arch = platform.removeprefix('darwin-')
     profile = 'complete' if complete else 'usb-preview' if flash_components is not None else 'preview'
     archive = Path(output) / f'decklab-{__version__}-macos-{arch}-{profile}.zip'
     with tempfile.TemporaryDirectory(prefix='decklab-macos-') as directory:
         root = Path(directory) / 'DeckLab'
         root.mkdir()
+        stage_release(root, complete=complete, internal=internal, nexus_update_base=nexus_update_base,
+                      nexus_update_ca=nexus_update_ca, fleet_center_url=fleet_center_url, fleet_center_ca=fleet_center_ca)
+        prepare_frontend()
         if flash_components is not None:
             macos_flash.publish(flash_components, root, platform, internal=internal)
         worker = root / 'terminal-worker'
@@ -167,6 +215,7 @@ def build(platform, output, *, xterm_go=None, terminal_worker=None, flash_compon
         shutil.copyfile(ROOT / 'docs/operations/install-macos.md', root / 'README.md')
         metadata = {'version': __version__, 'profile': 'macos-' + profile, 'platform': platform}
         if complete:
+            metadata['offline_updates'] = not nexus_update_base
             metadata['hermes_image'] = image_inputs(ROOT)[0]
             metadata.update(stage_complete(root, platform, desktop_worker, case_components, internal))
         (root / 'installation.json').write_text(json.dumps(metadata, indent=2) + '\n', encoding='utf-8')
@@ -184,6 +233,10 @@ def main():
     parser.add_argument('--desktop-worker', type=Path, help='verified Apple silicon desktop worker directory')
     parser.add_argument('--case-components', type=Path, help='verified graphical case inputs')
     parser.add_argument('--internal', action='store_true', help='require the matching private executor and team case tools')
+    parser.add_argument('--fleet-center-url', help='default resource center origin for an internal station')
+    parser.add_argument('--fleet-center-ca', type=Path, help='additional PEM CA for that HTTPS center only')
+    parser.add_argument('--nexus-update-base', help='raw repository directory for private installer updates')
+    parser.add_argument('--nexus-update-ca', type=Path, help='PEM CA for the packaged private Nexus update directory')
     parser.add_argument('--output', type=Path, default=ROOT / 'dist')
     args = parser.parse_args()
     path = build(**vars(args))

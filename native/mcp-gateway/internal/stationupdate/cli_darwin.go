@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strings"
 
+	"decklab/mcp-gateway/internal/stationadmin"
 	"decklab/mcp-gateway/internal/stationrelease"
 )
 
@@ -20,10 +21,11 @@ decklab service start [--open] | stop | status | verify
 decklab update [VERSION | --prepare VERSION | --archive FILE --sha256 DIGEST]
 decklab update --hermes-image FILE --sha256 DIGEST
 decklab rollback --confirm | --to PREVIOUS_MANIFEST_SHA256
-decklab uninstall --confirm | --yes
+decklab uninstall --confirm | --yes [--leave-center]
 
 安装到当前账号并在登录时启动。停止后可手动启动，下次登录时也会启动。
-卸载保留工位数据。离线更新请先从原渠道取得 ZIP 和 SHA-256。
+卸载保留工位数据和原登记。仅在需要退出自动登记时选择 --leave-center。
+离线更新请先从原渠道取得 ZIP 和 SHA-256。
 回退只替换工位程序，不回滚设置、数据库或日志。`
 
 // MacCommand handles only installation commands. Running a portable ZIP
@@ -105,14 +107,40 @@ func (m *macStation) status(out io.Writer) error {
 	return json.NewEncoder(out).Encode(result)
 }
 
-func confirmMac(input io.Reader, out io.Writer, text string) bool {
+func confirmMac(ctx context.Context, input io.Reader, out io.Writer, text string) bool {
 	fmt.Fprintln(out, text)
 	fmt.Fprint(out, "继续？[y/N] ")
-	line, err := bufio.NewReader(io.LimitReader(input, 256)).ReadString('\n')
-	return err == nil && strings.EqualFold(strings.TrimSpace(line), "y")
+	return macAnswer(ctx, input) == "y"
+}
+
+func macAnswer(ctx context.Context, input io.Reader) string {
+	// Ctrl+C cancels the CLI context. A terminal waiting for a line can
+	// otherwise leave the operation lock held until the next keystroke.
+	answer := make(chan string, 1)
+	go func() {
+		line, err := bufio.NewReader(io.LimitReader(input, 256)).ReadString('\n')
+		if err != nil {
+			line = ""
+		}
+		answer <- strings.ToLower(strings.TrimSpace(line))
+	}()
+	select {
+	case <-ctx.Done():
+		return ""
+	case choice := <-answer:
+		if ctx.Err() != nil {
+			return ""
+		}
+		return choice
+	}
 }
 
 func (m *macStation) command(ctx context.Context, root string, args []string, input io.Reader, out io.Writer) (addr string, open bool, err error) {
+	command := strings.Join(args, " ")
+	if (command == "install --open --confirm" || command == "install --confirm") &&
+		!confirmMac(ctx, input, out, "安装或更新 ~/Applications/DeckLab Station。工位将在当前账号登录时自动启动，保留已有数据。") {
+		return "", false, ctx.Err()
+	}
 	if err = m.prepare(); err != nil {
 		return
 	}
@@ -138,11 +166,8 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 			return keep, err
 		})
 	}
-	switch strings.Join(args, " ") {
+	switch command {
 	case "install", "install --open", "install --confirm", "install --open --confirm":
-		if args[len(args)-1] == "--confirm" && !confirmMac(input, out, "安装或更新 ~/Applications/DeckLab Station。工位将在当前账号登录时自动启动，保留已有数据。") {
-			return "", false, nil
-		}
 		err = stage(root, "")
 		open = len(args) > 1 && args[1] == "--open"
 	case "service start", "service start --open":
@@ -157,14 +182,11 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 		if err == nil {
 			fmt.Fprintln(out, "DeckLab 已停止。下次登录或手动启动时恢复。")
 		}
-	case "uninstall --yes", "uninstall --confirm":
-		if args[1] == "--confirm" && !confirmMac(input, out, "移除 DeckLab 后台工位、登录项和程序回退副本。保留账号、配置、镜像与日志。") {
-			return "", false, nil
+	case "uninstall --yes", "uninstall --confirm", "uninstall --yes --leave-center":
+		if len(args) != strings.Count(command, " ")+1 {
+			return "", false, errors.New(macHelp)
 		}
-		err = m.uninstall(ctx, state)
-		if err == nil {
-			fmt.Fprintln(out, "已卸载。数据仍在 ~/Library/Application Support/DeckLab。")
-		}
+		err = m.uninstall(ctx, state, args[1] == "--confirm", len(args) == 3, input, out)
 	case "update":
 		check, err := New(m.root, m.base, "").Check(ctx, false)
 		if err != nil {
@@ -180,8 +202,8 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 			if args[1] == "--to" && args[2] != state.Previous.Hash {
 				return "", false, errMacConflict
 			}
-			if args[1] == "--confirm" && !confirmMac(input, out, fmt.Sprintf("将工位程序由 %s 回退至 %s。配置、数据库和日志保持现状。", state.Current.Version, state.Previous.Version)) {
-				return "", false, nil
+			if args[1] == "--confirm" && !confirmMac(ctx, input, out, fmt.Sprintf("将工位程序由 %s 回退至 %s。配置、数据库和日志保持现状。", state.Current.Version, state.Previous.Version)) {
+				return "", false, ctx.Err()
 			}
 			prev, err := m.inspect(state.Previous)
 			if err == nil {
@@ -222,7 +244,7 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 	return
 }
 
-func (m *macStation) uninstall(ctx context.Context, state macState) error {
+func (m *macStation) uninstall(ctx context.Context, state macState, confirm, release bool, input io.Reader, out io.Writer) error {
 	if m.checkAgent() != nil {
 		return errMacConflict
 	}
@@ -233,7 +255,47 @@ func (m *macStation) uninstall(ctx context.Context, state macState) error {
 			}
 		}
 	}
-	return m.cutover(ctx, state, nil, func() error {
+	var leave func() (bool, error)
+	if confirm || release {
+		name, apply := stationadmin.MacDeparture(ctx, m.base, m.root)
+		if confirm {
+			fmt.Fprintln(out, "移除 DeckLab 后台工位、登录项和程序回退副本。保留账号、配置、镜像与日志。")
+			if apply != nil {
+				fmt.Fprintf(out, "输入 y 卸载并保留登记，输入 leave 退出中心工位「%s」并卸载，回车取消。 ", name)
+			} else {
+				fmt.Fprint(out, "继续？[y/N] ")
+			}
+			choice := macAnswer(ctx, input)
+			release = choice == "leave"
+			if !release && choice != "y" {
+				return ctx.Err()
+			}
+		}
+		if release {
+			if apply == nil {
+				return errors.New("未核实本机自动登记，未卸载")
+			}
+			leave = apply
+		}
+	}
+	err := m.cutover(ctx, state, nil, func() error {
+		if leave != nil {
+			if m.checkAgent() != nil {
+				return errMacConflict
+			}
+			if _, err := m.inspect(state.Current); err != nil {
+				return err
+			}
+			released, err := leave()
+			if err != nil {
+				return fmt.Errorf("未确认退出中心，已保留程序和数据。请核对原登记。%w", err)
+			}
+			if released {
+				fmt.Fprintln(out, "已退出中心并释放域名。")
+			} else {
+				fmt.Fprintln(out, "已退出中心，域名尚未确认即时释放。无需重复退出。")
+			}
+		}
 		if state.Previous.Hash != "" {
 			if err := m.discard(state.Previous); err != nil {
 				return err
@@ -257,4 +319,8 @@ func (m *macStation) uninstall(ctx context.Context, state macState) error {
 		_ = os.Remove(svc.statusPath)
 		return os.Remove(m.statePath())
 	})
+	if err == nil {
+		fmt.Fprintln(out, "已卸载。数据仍在 ~/Library/Application Support/DeckLab。")
+	}
+	return err
 }

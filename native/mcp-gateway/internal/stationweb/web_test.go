@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -55,6 +56,18 @@ func TestIdentifyLoginProfilePermissions(t *testing.T) {
 type backendFn func(*http.Request) (*http.Response, error)
 
 func (b backendFn) RoundTrip(r *http.Request) (*http.Response, error) { return b(r) }
+
+// The Mac access response reads the installed components from the collector.
+// Only allow its unprivileged feature query in fixtures without a collector.
+func serveAccessFeatures(w http.ResponseWriter, r *http.Request) bool {
+	if runtime.GOOS != "darwin" || r.Method != "GET" || r.URL.RequestURI() != "/api/capabilities" ||
+		r.Header.Get("X-DeckLab-Owner") != "" || r.Header.Get("Authorization") != "" || r.Header.Get("X-DeckLab-Fleet") != "" {
+		return false
+	}
+	reply(w, 200, object{"features": object{"flashing": true, "adb": true, "desktop": true, "usb_topology": true}})
+	return true
+}
+
 func fixture(t *testing.T, backend http.HandlerFunc, configure func(*Config)) *Server {
 	t.Helper()
 	d := t.TempDir()
@@ -65,11 +78,11 @@ func fixture(t *testing.T, backend http.HandlerFunc, configure func(*Config)) *S
 	t.Cleanup(func() { store.Close() })
 	l := &Link{origin: "http://localhost", transport: backendFn(func(r *http.Request) (*http.Response, error) {
 		w := httptest.NewRecorder()
-		if backend == nil {
+		if backend != nil {
+			backend(w, r)
+		} else if !serveAccessFeatures(w, r) {
 			t.Error("unexpected collector call")
 			w.WriteHeader(500)
-		} else {
-			backend(w, r)
 		}
 		return w.Result(), nil
 	})}

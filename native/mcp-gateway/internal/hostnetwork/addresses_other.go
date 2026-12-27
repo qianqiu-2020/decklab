@@ -1,9 +1,9 @@
-//go:build !linux && !windows
+//go:build !linux && !windows && !darwin
 
 package hostnetwork
 
 import "errors"
 
 func Addresses() ([]string, error) {
-	return nil, errors.New("interface-addresses is available on Linux")
+	return nil, errors.New("interface-addresses is unavailable on this platform")
 }

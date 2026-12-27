@@ -15,6 +15,7 @@ import (
 type Service struct {
 	Restart          func()
 	Combined         bool
+	MacPaths         *MacServicePaths
 	ValidateProfiles func(map[string]string, Object) error
 
 	demo       bool

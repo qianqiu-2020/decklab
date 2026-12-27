@@ -187,6 +187,13 @@ async function importFile(view: View, file: File) {
   if (view !== session) return;
   const config = pack.configuration;
   const snapshot = view.snapshot;
+  if (view.fields.get('BASE')?.read_only && config?.environment) {
+    delete config.environment.BASE;
+  }
+  if (snapshot.image_rapidgzip_supported === false && config?.environment) {
+    // Importing another station's settings must not overwrite a hidden preference.
+    delete config.environment.IMAGE_RAPIDGZIP;
+  }
   if (snapshot.k3_usb_speed_supported !== true) {
     const env = config?.environment || {}, saved = snapshot.configuration.environment;
     if ((env.FLASH_K3_USB_SPEED === 'usb2' && saved.FLASH_K3_USB_SPEED !== 'usb2')

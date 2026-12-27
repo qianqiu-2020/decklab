@@ -39,7 +39,13 @@ type priorConnection struct {
 
 // Darwin can recycle the entire stat tuple. Take the additional registration
 // from the time the reader was opened, never from a successor at shutdown.
-type calloutObserver func(context.Context, []stationuart.Port) map[string]string
+type calloutObserver func(context.Context, []stationuart.Port) map[string]observedCallout
+
+type observedCallout struct {
+	instance     string
+	controllerID string
+	controller   bool
+}
 
 func (a *attachment) priorObservation() priorConnection {
 	return priorConnection{Key: a.port.Key, Device: a.port.Device, Serial: a.serial(), Identity: a.port.Identity[:], Callout: a.callout}

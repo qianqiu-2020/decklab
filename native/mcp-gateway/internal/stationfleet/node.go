@@ -459,18 +459,25 @@ func (n *Node) configure(ctx context.Context, c settings, m object) error {
 	return n.save(ctx, c)
 }
 
+func checkDepartureIdle(ctx context.Context, db *sql.DB) error {
+	var busy bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM allocations WHERE state!='released')
+ OR EXISTS(SELECT 1 FROM commands WHERE pending=1 AND receipt IS NULL)`).Scan(&busy); err != nil {
+		return err
+	}
+	if busy {
+		return issue(409, "请先完成或查清原中心分配，再退出工位登记")
+	}
+	return nil
+}
+
 func (n *Node) unenroll(ctx context.Context, c settings) (bool, error) {
 	db, err := n.database(ctx, false)
 	if err != nil {
 		return false, err
 	}
-	var busy bool
-	if err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM allocations WHERE state!='released')
- OR EXISTS(SELECT 1 FROM commands WHERE pending=1 AND receipt IS NULL)`).Scan(&busy); err != nil {
+	if err = checkDepartureIdle(ctx, db); err != nil {
 		return false, err
-	}
-	if busy {
-		return false, issue(409, "请先完成或查清原中心分配，再退出工位登记")
 	}
 	defer n.notify(true)
 	answer, err := n.releaseRequest(ctx, c, "unenroll", object{"node_id": c.ID})

@@ -222,6 +222,11 @@ func (s *Service) validate(snapshot *stationconfig.Snapshot) error {
 			return invalid("服务路径和监听地址不能为空")
 		}
 	}
+	if s.MacPaths != nil {
+		if e := s.MacPaths.Validate(env); e != nil {
+			return e
+		}
+	}
 	if e := checkListeners(env); e != nil {
 		return e
 	}

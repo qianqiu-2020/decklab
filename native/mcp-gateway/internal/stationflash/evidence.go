@@ -294,8 +294,8 @@ type usbMonitor struct {
 }
 
 // A loader may be silent while its USB endpoint changes. Publish the
-// kernel notifications during that wait and serialize access to the task
-// sink. The poller cannot outlive the executor or its observation socket.
+// host observations during that wait and serialize access to the task
+// sink. The poller cannot outlive the executor or its event source.
 func (m usbMonitor) watch(record EventSink) (EventSink, func() error) {
 	if m.drain == nil {
 		return record, func() error { return nil }
@@ -393,7 +393,7 @@ func recorded(ctx context.Context, program, operation string, q Document, report
 	switch operation {
 	case "prepare", "stream-flash", "execute", "ram-boot", "fastboot-sequence":
 		if port := str(start, "usb_port"); port != "" {
-			monitor = observeUSB(port, start)
+			monitor = observeUSB(ctx, port, str(sub(q, "device"), "usb_instance"), start)
 			if monitor.close != nil {
 				defer monitor.close()
 			}

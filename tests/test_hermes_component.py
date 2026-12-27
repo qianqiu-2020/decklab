@@ -152,6 +152,19 @@ class HermesComponentTests(unittest.TestCase):
                 which.return_value = str(Path(directory) / 'from-path/docker.exe')
                 self.assertEqual(hermes_component.docker_command(), which.return_value)
 
+    def test_mac_docker_app_without_path(self):
+        with TemporaryDirectory() as directory, patch.object(hermes_component.sys, 'platform', 'darwin'), \
+                patch.object(hermes_component.shutil, 'which', return_value=None) as which, \
+                patch.dict(hermes_component.os.environ, {'HOME': directory}, clear=True):
+            app = Path(directory) / 'Applications/Docker.app/Contents/Resources/bin/docker'
+            app.parent.mkdir(parents=True)
+            app.touch(mode=0o700)
+            self.assertEqual(hermes_component.docker_command(), str(app))
+            with patch.object(hermes_component.os, 'access', return_value=False):
+                self.assertIsNone(hermes_component.docker_command())
+            which.return_value = str(Path(directory) / 'custom/docker')
+            self.assertEqual(hermes_component.docker_command(), which.return_value)
+
     def test_docker_desktop_does_not_consult_relative_fallback_directories(self):
         with patch.object(hermes_component.sys, 'platform', 'win32'), \
                 patch.object(hermes_component.shutil, 'which', return_value=None), \

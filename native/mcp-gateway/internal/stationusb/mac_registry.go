@@ -9,14 +9,57 @@ import (
 	"io"
 	"strconv"
 	"strings"
+
+	"decklab/mcp-gateway/internal/stationuart"
 )
 
 // IOService (unlike the IOUSB plane) contains the serial clients below their
 // USB interfaces. Decode only the properties needed for this view. Never pass
 // the registry, descriptor serials or user-client properties to the caller.
 type macEntry struct {
-	values   map[string]string
-	children []macEntry
+	values       map[string]string
+	children     []macEntry
+	storage      *MacByteCounts
+	controllerID string
+}
+
+// IOBlockStorageDriver reports completed bytes per logical unit. The
+// controller's IO count and link speed cannot substitute for these counters.
+func macStatistics(d *xml.Decoder) (*MacByteCounts, error) {
+	counters := map[string]uint64{}
+	for {
+		t, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		switch k := t.(type) {
+		case xml.EndElement:
+			if len(counters) != 2 {
+				return nil, nil
+			}
+			return &MacByteCounts{Read: counters["Bytes (Read)"], Written: counters["Bytes (Write)"]}, nil
+		case xml.StartElement:
+			if k.Name.Local != "key" {
+				return nil, errMacInventory
+			}
+			var key string
+			if err := d.DecodeElement(&key, &k); err != nil {
+				return nil, err
+			}
+			var v struct {
+				XMLName xml.Name
+				Value   string `xml:",chardata"`
+			}
+			if err := d.Decode(&v); err != nil {
+				return nil, err
+			}
+			if (key == "Bytes (Read)" || key == "Bytes (Write)") && v.XMLName.Local == "integer" {
+				if n, err := strconv.ParseUint(v.Value, 10, 64); err == nil {
+					counters[key] = n
+				}
+			}
+		}
+	}
 }
 
 var errMacInventory = errors.New("invalid USB inventory")
@@ -72,6 +115,18 @@ func (e *macEntry) decode(d *xml.Decoder, depth int) error {
 				continue
 			}
 			switch key {
+			case "USB Serial Number":
+				// IORegistry property order is arbitrary. Discard the descriptor
+				// here and only keep its digest for a matching controller below.
+				if kind != "string" {
+					err = d.Skip()
+					break
+				}
+				var serial string
+				err = d.DecodeElement(&serial, &start)
+				if len(serial) <= 256 {
+					e.controllerID = stationuart.ControllerIdentity(serial)
+				}
 			case "IORegistryEntryChildren":
 				if kind != "array" {
 					return errMacInventory
@@ -82,7 +137,13 @@ func (e *macEntry) decode(d *xml.Decoder, depth int) error {
 					e.values[key] = "1"
 				}
 				err = d.Skip()
-			case "IOCalloutDevice", "IORegistryEntryID", "USB Product Name", "locationID", "sessionID", "PortNum", "bNbrPorts", "bcdDevice",
+			case "Statistics":
+				if kind == "dict" {
+					e.storage, err = macStatistics(d)
+				} else {
+					err = d.Skip()
+				}
+			case "IOObjectClass", "IOCalloutDevice", "IORegistryEntryID", "USB Product Name", "locationID", "sessionID", "PortNum", "bNbrPorts", "bcdDevice",
 				"port", "usb-port-number", "UsbCPortNumber", "usb-c-port-number",
 				"USB Address", "idVendor", "idProduct", "bDeviceClass", "bInterfaceClass",
 				"bInterfaceSubClass", "bInterfaceProtocol", "USBSpeed":

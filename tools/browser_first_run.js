@@ -58,13 +58,13 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
   `});
   await size(1280, 816);
   await rpc('Page.navigate', {url:address + '/'});
-  await loaded('document.documentElement.lang === "zh-CN" && !!document.querySelector("#rules") && !!window.demoPorts');
+  await loaded('document.documentElement?.lang === "zh-CN" && !!document.querySelector("#rules") && !!window.demoPorts');
   await screenshot('first-setup-zh');
   await language('en-US');
   await size(390, 844);
   await rpc('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:'dark'}]});
   await rpc('Page.navigate', {url:address + '/setup'});
-  await loaded('document.documentElement.lang === "en" && !!document.querySelector("#confirm")');
+  await loaded('document.documentElement?.lang === "en" && !!document.querySelector("#confirm")');
   await screenshot('first-setup-en-390');
   // Only synthetic strings. Do not send invalid candidates to the server or
   // expose any filled field in a screenshot, trace or assertion message.

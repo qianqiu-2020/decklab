@@ -222,6 +222,9 @@ func TestMacLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.expect("", false)
+	if entries, err := os.ReadDir(filepath.Dir(h.apps)); err != nil || len(entries) != 0 {
+		t.Fatal("cancelled installation changed home", entries, err)
+	}
 	h.noDomain = true
 	if _, err := h.call(first, "", "install"); !errors.Is(err, errMacSession) {
 		t.Fatal(err)
@@ -391,4 +394,125 @@ func TestMacFailureRecovery(t *testing.T) {
 	}
 	h.commandOK(true, h.root, "service", "start")
 	h.commandOK(false, h.root, "uninstall", "--yes")
+}
+
+// Optional packaged test. Run only a reviewed archive and its independently
+// supplied digest. All launchd requests and station endpoints are simulated.
+// The actual packaged verifier runs in a separate temporary home.
+func TestMacReleaseArchive(t *testing.T) {
+	archive, sha := os.Getenv("DECKLAB_TEST_MAC_ARCHIVE"), os.Getenv("DECKLAB_TEST_MAC_SHA256")
+	if archive == "" && sha == "" {
+		t.Skip("set DECKLAB_TEST_MAC_ARCHIVE and DECKLAB_TEST_MAC_SHA256 for a complete Apple silicon package")
+	}
+	if !filepath.IsAbs(archive) || !digestPattern.MatchString(sha) {
+		t.Fatal("supply an absolute archive path and its SHA-256")
+	}
+	h := newMacHarness(t)
+	h.verify = macPaths("", "").verify
+	root := t.TempDir()
+	b, err := stageMacArchive(archive, sha, root)
+	if err != nil {
+		t.Fatal("verify package", err)
+	}
+	t.Logf("version=%s manifest=%s", b.version, b.hash)
+	if err = h.verify(t.Context(), b); err != nil {
+		t.Fatal("packaged CLI refused its own bundle", err)
+	}
+	// An earlier foreground ZIP is a separate program sharing the same
+	// user data directory. No serial port is opened for this test.
+	preview := filepath.Join(h.apps, "DeckLab")
+	macFile(t, preview, "installation.json", []byte(`{"profile":"macos-usb-preview","platform":"darwin-arm64"}`), 0600)
+	saved := []string{"registry.sqlite3", "terminal-logs/old.log", "images/cache", "settings/saved.json"}
+	for _, name := range saved {
+		macFile(t, h.base, name, []byte("preview"), 0600)
+	}
+	check := func() {
+		t.Helper()
+		for _, name := range saved {
+			if raw, e := os.ReadFile(filepath.Join(h.base, name)); e != nil || string(raw) != "preview" {
+				t.Fatal(name, e)
+			}
+		}
+		if get(installationRecord(preview), "profile") != "macos-usb-preview" {
+			t.Fatal("old foreground ZIP replaced")
+		}
+	}
+	foreground, err := stationowner.Acquire(h.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.call(root, "y\n", "install", "--confirm")
+	foreground.Close()
+	if !errors.Is(err, errMacRunning) {
+		t.Fatal("active preview should prevent install", err)
+	}
+	check()
+	h.commandOK(true, root, "install", "--open", "--confirm")
+	status := h.expect(b.version, true)
+	if status["manifest_sha256"] != b.hash {
+		t.Fatal("wrong package:", status)
+	}
+	installed, err := macDirectory(h.root, "")
+	if err != nil || installed.hash != b.hash || h.verify(t.Context(), installed) != nil {
+		t.Fatal("installed verification", err)
+	}
+	check()
+	h.commandOK(true, h.root, "update", "--archive", archive, "--sha256", sha)
+	if h.starts != 1 || h.leases.Load() != 0 {
+		t.Fatal("same package triggered another launch or update lease")
+	}
+	h.commandOK(false, h.root, "service", "stop")
+	h.commandOK(true, h.root, "service", "start")
+	h.commandOK(false, h.root, "uninstall", "--confirm")
+	h.expect("", false)
+	check()
+}
+
+func TestMacBootoutWaitsForJobRemoval(t *testing.T) {
+	h := newMacHarness(t)
+	h.commandOK(true, macFixture(t, "1.0.0", nil), "install")
+	remaining := 0
+	h.launch = func(ctx context.Context, args ...string) error {
+		if remaining > 0 && strings.Join(args, " ") == "print "+h.domain+"/"+macLabel {
+			remaining--
+			return nil
+		}
+		err := h.launchFake(ctx, args...)
+		if err == nil && args[0] == "bootout" {
+			remaining = 2
+		}
+		return err
+	}
+	h.commandOK(false, h.root, "service", "stop")
+	if remaining != 0 {
+		t.Fatal("returned before launchd removed the job")
+	}
+	h.expect("1.0.0", false)
+}
+
+func TestMacCancelledPrompt(t *testing.T) {
+	h := newMacHarness(t)
+	reader, writer := io.Pipe()
+	defer writer.Close()
+	defer reader.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := h.command(ctx, "", []string{"install", "--confirm"}, reader, io.Discard)
+		done <- err
+	}()
+	if _, err := writer.Write([]byte("y")); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal("cancelled command", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("prompt did not respond to cancellation")
+	}
+	h.expect("", false)
 }

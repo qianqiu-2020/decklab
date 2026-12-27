@@ -5,16 +5,51 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
 from tools import build_macos, build_native_gateway, build_terminal_worker, bundle_manifest
-from tools import macos_cases, macos_flash, macos_install
+from tools.check_macos_binaries import check_commands
+from tools import macos_cases, macos_flash, macos_install, prepare_pgzip
+from tools.release_inputs import fleet_defaults, updates
 
 
 class MacPackageTests(unittest.TestCase):
+    def test_reviewed_gzip_reader_handles_only_member_trailers(self):
+        marker = prepare_pgzip.TRAILER
+        snippet = f'\n\t{marker}\n\t\treturn err\n\t}}\n\t\t{marker}\n\t\t\treturn err\n\t\t}}\n'.encode()
+        with self.assertRaises(ValueError):
+            prepare_pgzip.strict_reader(snippet)
+        with patch.object(prepare_pgzip, 'READER_SHA256', hashlib.sha256(snippet).hexdigest()):
+            self.assertEqual(prepare_pgzip.strict_reader(snippet).count('io.ErrUnexpectedEOF'), 2)
+        unexpected = snippet + snippet
+        with patch.object(prepare_pgzip, 'READER_SHA256', hashlib.sha256(unexpected).hexdigest()):
+            with self.assertRaises(ValueError):
+                prepare_pgzip.strict_reader(unexpected)
+
+    def test_gzip_build_rejects_replaced_module(self):
+        for bad in ({'Replace': {}}, {'Version': 'v1.2.5'}, {'Path': 'elsewhere'}):
+            info = dict({'Path': prepare_pgzip.MODULE, 'Version': 'v1.2.6'}, **bad)
+            with patch.object(prepare_pgzip.subprocess, 'check_output', return_value=json.dumps(info)):
+                with self.assertRaises(ValueError):
+                    prepare_pgzip.prepare()
+
+    def test_native_apple_deployment_and_linked_libraries(self):
+        version = "Load command 1\n cmd LC_BUILD_VERSION\n platform 1\n minos 14.0\n"
+        identity = "Load command 2\n cmd LC_ID_DYLIB\n name @loader_path/private.dylib (offset 24)\n"
+        dependency = "Load command 3\n cmd LC_LOAD_DYLIB\n name /usr/lib/libSystem.B.dylib (offset 24)\n"
+        check_commands(version + identity + dependency, 14)
+        for invalid in (version.replace('14.0', '14.1'), version.replace('platform 1', 'platform 2'),
+                        dependency, version * 2, version + dependency.replace('/usr/lib', '/opt'),
+                        version + dependency.replace('LOAD_', 'LOAD_WEAK_').replace('/usr/lib', '@rpath')):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                check_commands(invalid, 14)
+        with self.assertRaises(ValueError):
+            check_commands(version, 12)
+
     def test_macho_cpu_and_filetype(self):
         with tempfile.TemporaryDirectory() as directory:
             exe = Path(directory) / 'decklab'
@@ -56,17 +91,33 @@ class MacPackageTests(unittest.TestCase):
         self.assertNotEqual(pins['internal_executors']['darwin-arm64'],
                             pins['targets']['darwin-arm64']['decklab-flash'])
 
+    def test_center_and_update_source_require_explicit_internal_package(self):
+        options = dict(platform='darwin-arm64', output='unused', terminal_worker='terminal')
+        complete = dict(complete=True, flash_components='flash', desktop_worker='desktop', case_components='runner')
+        for profile in ({}, dict(flash_components='flash'), complete):
+            for field in ('fleet_center_url', 'fleet_center_ca', 'nexus_update_base', 'nexus_update_ca'):
+                with self.subTest(profile=profile, field=field), self.assertRaisesRegex(ValueError, '--internal'):
+                    build_macos.build(**options, **profile, **{field: 'unused'})
+        for bad in (dict(fleet_center_url='https://center.example.test/path'), dict(fleet_center_ca='missing'),
+                    dict(nexus_update_base='https://mirror.example.test'), dict(nexus_update_ca='missing')):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                build_macos.build(**options, **complete, internal=True, **bad)
+
+    @staticmethod
+    def complete_files():
+        return {*macos_install.LAUNCHERS, 'CHANGELOG.md', 'installation.json',
+                *macos_cases.PUBLIC, *build_macos.driver_files(), build_macos.DESKTOP,
+                'desktop-worker/runtime-manifest.json', *build_macos.PLATFORM_PROGRAMS,
+                'platform-tools/NOTICE.txt', 'platform-tools/source.properties',
+                'desktop-worker/_internal/desktop-runtime/freerdp/libdecklab-freerdp.dylib',
+                'desktop-worker/_internal/desktop-runtime/freerdp/runtime-manifest.json'}
+
     def test_complete_bundle_rejects_missing_components_and_partial_team_tools(self):
         # All three profiles have deterministic executable bits. In particular
         # no desktop dylib, package data or driver archive is an entry point.
         entrypoints = {*build_macos.EXECUTABLES, macos_flash.PROGRAM, *macos_install.LAUNCHERS,
                        *build_macos.PLATFORM_PROGRAMS, build_macos.DESKTOP, macos_cases.RUNNER}
-        components = {*macos_install.LAUNCHERS, 'CHANGELOG.md', 'installation.json',
-                      *macos_cases.PUBLIC, *build_macos.driver_files(), build_macos.DESKTOP,
-                      'desktop-worker/runtime-manifest.json', *build_macos.PLATFORM_PROGRAMS,
-                      'platform-tools/NOTICE.txt', 'platform-tools/source.properties',
-                      'desktop-worker/_internal/desktop-runtime/freerdp/libdecklab-freerdp.dylib',
-                      'desktop-worker/_internal/desktop-runtime/freerdp/runtime-manifest.json'}
+        components = self.complete_files()
         public = {*build_macos.EXECUTABLES, *build_macos.FLASH_FILES, *components}
         self.assertEqual(set(build_macos.executables(dict.fromkeys(public))), entrypoints)
         extra = macos_cases.WORKER | macos_cases.TEAM
@@ -79,6 +130,55 @@ class MacPackageTests(unittest.TestCase):
         for item in extra:
             with self.subTest(orphan=item), self.assertRaises(ValueError):
                 build_macos.executables(dict.fromkeys({*build_macos.EXECUTABLES, item}))
+        for item in (*build_macos.PRIVATE_DEFAULTS, fleet_defaults.CONFIG_FILE.upper(), 'static/fleet-center.json'):
+            for files in (set(build_macos.EXECUTABLES), public):
+                with self.subTest(unexpected=item), self.assertRaisesRegex(ValueError, 'release settings'):
+                    build_macos.executables(dict.fromkeys(files | {item}))
+
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('openssl'), 'Unix modes and a temporary CA required')
+    def test_mac_packaged_defaults_and_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            ca, key = tmp / 'ca.pem', tmp / 'key.pem'
+            subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                            '-keyout', str(key), '-out', str(ca), '-subj', '/CN=example.test'],
+                           check=True, capture_output=True)
+            center = 'https://center.example.test'
+            mirror = 'https://mirror.example.test/repository/releases/workstation'
+            for internal, url, nexus in [(False, None, None), (True, None, None), (True, center, None),
+                                         (True, None, mirror), (True, center, mirror)]:
+                with self.subTest(internal=internal, url=url, nexus=nexus), tempfile.TemporaryDirectory() as stage:
+                    root = Path(stage)
+                    names = self.complete_files() | set(build_macos.EXECUTABLES) | build_macos.FLASH_FILES
+                    if internal:
+                        names |= macos_cases.WORKER | macos_cases.TEAM
+                    for name in names:
+                        file = root / name
+                        file.parent.mkdir(parents=True, exist_ok=True)
+                        file.write_bytes(b'fixture')
+                        file.chmod(0o755)
+                    metadata = dict(profile='macos-complete', platform='darwin-arm64',
+                                    titanx_worker=internal, offline_updates=not nexus)
+                    (root / 'installation.json').write_text(json.dumps(metadata))
+                    build_macos.stage_release(root, complete=True, internal=internal, fleet_center_url=url,
+                                              fleet_center_ca=ca if url else None, nexus_update_base=nexus,
+                                              nexus_update_ca=ca if nexus else None)
+                    archive = build_macos.package(root, tmp / 'out.zip')
+                    with ZipFile(archive) as z:
+                        files = json.loads(z.read('DeckLab/' + bundle_manifest.NAME))['files']
+                        self.assertIn(updates.EDITION_FILE, files)
+                        self.assertEqual(fleet_defaults.CONFIG_FILE in files, bool(url))
+                        self.assertEqual(updates.UPDATE_CHANNEL in files, bool(nexus))
+                        self.assertEqual(updates.NEXUS_CA_FILE in files, bool(nexus))
+                        self.assertNotIn('key.pem', files)
+                    self.assertEqual(fleet_defaults.deployment_center(root, {}),
+                                     (url, ca.read_text()) if url else ('', None))
+                    if nexus:
+                        self.assertEqual(updates.packaged_update_channel(root), {'nexus_base': nexus, 'nexus_ca': True})
+                    metadata['titanx_worker'] = not internal
+                    (root / 'installation.json').write_text(json.dumps(metadata))
+                    with self.assertRaisesRegex(ValueError, 'edition'):
+                        build_macos.package(root, archive)
 
     @unittest.skipUnless(os.name == "posix", "Unix permission bits required")
     def test_archive_integrity_permissions_and_failed_rebuild(self):

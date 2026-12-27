@@ -14,19 +14,6 @@ import (
 	"decklab/mcp-gateway/internal/stationflash"
 )
 
-func (f *apiFixture) checkWriteProtected(t *testing.T, id string) {
-	t.Helper()
-	for range 2 {
-		if reply := f.call(t, "task-cancel", object{"id": id}, 409); reply["code"] != "unsafe-task-cancel" {
-			t.Fatalf("unexpected refusal: %v", reply)
-		}
-		task := child(f.call(t, "task?id="+id, nil, 200), "task")
-		if task["state"] != "running" || task["cancel_requested"] != false || task["cancel_effective"] != false {
-			t.Fatalf("rejected cancellation changed the receipt: %v", task)
-		}
-	}
-}
-
 func TestHardwareFlashHelperCannotBeStoppedThroughTerminal(t *testing.T) {
 	f := apiStation(t, false)
 	marker := filepath.Join(t.TempDir(), "writing")

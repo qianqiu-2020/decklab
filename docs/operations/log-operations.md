@@ -11,6 +11,8 @@ Closing a browser tab leaves capture running. On Linux, restarting only
 `decklab.service` leaves the serial reader in `decklab-collector.service`
 running. A collector restart interrupts capture. Allow for this when
 [upgrading Linux](install-linux.md) or [restarting a Windows station](install-windows.md).
+On a [Mac](install-macos.md), the installed workstation runs while the user
+is signed in. For a foreground session, keep its terminal open.
 Check the daily archive after reconnecting. Keep a single reader on each port.
 
 The serial continuity timeline shows capture start, interruption, pause,
@@ -90,7 +92,8 @@ are never accepted as capture identifiers.
 
 DeckLab preserves all archives by default. Set the number of days and choose
 **Keep marked logs** in **System settings → Logs & files → Log retention**.
-The equivalent collector or Windows host settings are:
+On macOS, use these Web settings for the installed service. The Linux
+collector and Windows host also accept the following environment variables.
 
 ```sh
 DECKLAB_LOG_RETENTION_DAYS=30
@@ -143,6 +146,8 @@ existing DeckLab access to open the exact line in the archive.
 Use the installed Go client on an authorized workstation. Set `DECKLAB_URL`
 to the station address and supply an authorized `DECKLAB_TOKEN` through the
 environment. On Windows, run `.\decklabctl.cmd` from the installation directory.
+On macOS, use `./decklabctl` from the extracted `DeckLab` folder or from
+`~/Applications/DeckLab Station` after installation.
 
 ```sh
 decklabctl diagnostics > decklab-diagnostics.json

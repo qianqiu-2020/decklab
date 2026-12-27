@@ -505,6 +505,9 @@ func TestFleetMaintenanceSignedExchangeAndLease(t *testing.T) {
 			return
 		}
 		if r.URL.Path != "/api/session-send" {
+			if serveAccessFeatures(w, r) {
+				return
+			}
 			t.Error("unexpected station route")
 			w.WriteHeader(500)
 			return

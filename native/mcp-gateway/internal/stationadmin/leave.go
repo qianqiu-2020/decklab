@@ -86,18 +86,7 @@ func (c command) leaveCenter(ctx context.Context) (object, error) {
 			root = filepath.Join(root, "_internal")
 		}
 	}
-	// The center needs to know if this name may still be in use by an
-	// external TLS endpoint. Do not pass unrelated service settings.
-	https := map[string]string{}
-	for _, key := range []string{"PUBLIC_ORIGIN", "HTTPS_CERT_MODE", "HTTPS_CERT"} {
-		if v, ok := env[key].(string); ok {
-			https[key] = v
-		} else if v, ok := defaults[key]; ok {
-			https[key] = v
-		} else {
-			https[key] = os.Getenv("DECKLAB_" + key)
-		}
-	}
+	https := departureHTTPS(env, defaults)
 	if !c.apply {
 		return stationfleet.LeaveCenter(ctx, base, root, https, false)
 	}
@@ -115,6 +104,28 @@ func (c command) leaveCenter(ctx context.Context) (object, error) {
 	if err != nil || stationconfig.Digest(current) != stationconfig.Digest(saved) {
 		return nil, errDepartureSettings
 	}
+	return leaveIfIdle(ctx, base, root, https, true, nil)
+}
+
+// The center needs to know if this name may still be in use by an
+// external TLS endpoint. Do not pass unrelated service settings.
+func departureHTTPS(env object, defaults map[string]string) map[string]string {
+	https := map[string]string{}
+	for _, key := range []string{"PUBLIC_ORIGIN", "HTTPS_CERT_MODE", "HTTPS_CERT"} {
+		if v, ok := env[key].(string); ok {
+			https[key] = v
+		} else if v, ok := defaults[key]; ok {
+			https[key] = v
+		} else {
+			https[key] = os.Getenv("DECKLAB_" + key)
+		}
+	}
+	return https
+}
+
+// A preview is advisory. Recheck everything with both the collector and
+// Web ownership locks held before applying.
+func leaveIfIdle(ctx context.Context, base, root string, https map[string]string, apply bool, target *stationfleet.Departure) (object, error) {
 	db, err := stationdb.ExistingRegistry(filepath.Join(base, "registry.sqlite3"), true)
 	if err != nil {
 		return nil, errDepartureBusy
@@ -128,5 +139,5 @@ func (c command) leaveCenter(ctx context.Context) (object, error) {
 	if idle, e := stationtask.IdleForRemoval(ctx, conn); e != nil || !idle {
 		return nil, errDepartureBusy
 	}
-	return stationfleet.LeaveCenter(ctx, base, root, https, true)
+	return stationfleet.LeaveCenterBound(ctx, base, root, https, apply, target)
 }

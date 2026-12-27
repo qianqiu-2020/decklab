@@ -65,7 +65,7 @@ func (a *attachment) readManaged(buf []byte) (int, bool, error) {
 			permit := <-req.resume
 			var err error
 			if permit && !a.stopping.Load() && req.attached(a.port) {
-				a.device, err = stationuart.OpenLine(a.port, a.settings.request())
+				a.device, err = a.openLine()
 				if err == nil && !req.attached(a.port) {
 					a.device.Close()
 					a.device = nil

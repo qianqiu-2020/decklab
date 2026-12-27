@@ -386,6 +386,11 @@ func (t *terminalJob) adb(j *job, result object) (*shell, error) {
 	defer v.a.shells.release()
 	registered := s.adbPort(v.serial())
 	d, e := s.findADB(j.ctx, v, false, j.terminalStage)
+	// A disconnected transport may return before the owner requests recovery.
+	// Match the boot from that diagnosis even when adbd needs no restart.
+	if e == nil && t.boot != "" && d.BootID != t.boot {
+		return nil, stationadb.ErrChanged
+	}
 	if errors.Is(e, stationadb.ErrOffline) && j.r.owner {
 		if t.boot == "" {
 			return nil, j.diagnoseADB()

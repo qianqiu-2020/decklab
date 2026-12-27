@@ -1,8 +1,10 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package stationflash
 
-func observeUSB(_ string, start Document) usbMonitor {
+import "context"
+
+func observeUSB(_ context.Context, _, _ string, start Document) usbMonitor {
 	start["usb_observation"], start["watched_usb_ports"] = "unavailable-on-host", []string{}
 	return usbMonitor{}
 }

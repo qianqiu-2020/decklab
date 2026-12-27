@@ -31,7 +31,7 @@ from tools.build_terminal_worker import (check_windows_worker_source, check_work
 from tools.package_desktop_runtime import MANIFEST as DESKTOP_MANIFEST, RESOURCE_PATH
 from tools.build_go_fleet_center import archive_name as center_archive_name, build as build_center
 from tools.frontend_assets import prepare_frontend
-from tools.build_modbus_driver import ESPHOME, MODBUS, PLATFORMS as DRIVER_PLATFORMS, archive_name as driver_archive
+from tools.build_modbus_driver import ESPHOME, MODBUS, RELEASE_PLATFORMS as DRIVER_PLATFORMS, archive_name as driver_archive
 from tools.build_modbus_driver import verify_archive as verify_driver_archive
 from tools.release_inputs.version import __version__
 

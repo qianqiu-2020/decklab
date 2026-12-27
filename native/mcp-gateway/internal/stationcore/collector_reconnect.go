@@ -60,12 +60,13 @@ func (s *Station) finishLeaseHandoff(ctx context.Context) error {
 // A retry crosses a failed open only while every scan still observes the
 // original instance. It never transfers a descriptor, writer or client lease.
 type readerRetry struct {
-	port   stationuart.Port
-	board  *board
-	until  time.Time
-	banner *banner
-	screen json.RawMessage
-	grid   json.RawMessage
+	port    stationuart.Port
+	callout string
+	board   *board
+	until   time.Time
+	banner  *banner
+	screen  json.RawMessage
+	grid    json.RawMessage
 }
 
 func (r readerRetry) matches(p stationuart.Port, now time.Time) bool {
@@ -248,8 +249,8 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port, missi
 		lost = missingSince
 		a.notifyLoss(watchedReader{port: a.port, until: lost.Add(briefInterruption), missing: true})
 	}
-	// Darwin may return with an identical node. Treat that read failure as
-	// a brief interruption only, never as a long-lived same-instance retry.
+	// Darwin may recycle a device node. Keep the brief recovery candidate
+	// separate until we can compare the new IORegistry entry with the old one.
 	darwinLoss := runtime.GOOS == "darwin" && !lost.IsZero()
 	if a.port.Identity != [3]uint64{} && (a.port != observed || darwinLoss) && a.portID == "" && a.controller == nil &&
 		a.port.Key != "" && !(runtime.GOOS == "windows" && transientCOM.MatchString(a.port.Key)) {
@@ -273,7 +274,8 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port, missi
 		}
 		s.detached[a.port.Key] = d
 	}
-	if darwinLoss || a.readFailedAt.IsZero() || a.port != observed || a.board == nil ||
+	if darwinLoss && (a.callout == "" || a.conflict.Load() != nil || a.portID != "" || a.controller != nil) ||
+		a.readFailedAt.IsZero() || a.port != observed || a.board == nil ||
 		text(a.board.info, "identity_status") != "confirmed" || a.lastIdentity.Load() != nil ||
 		time.Now().Before(a.armedUntil) || s.boards[a.serial()] != a.board || s.degrading() {
 		return
@@ -282,7 +284,7 @@ func (s *Station) rememberReader(a *attachment, observed stationuart.Port, missi
 		s.retries = make(map[string]readerRetry)
 	}
 	s.retries[a.port.Key] = readerRetry{
-		port: a.port, board: a.board, until: a.readFailedAt.Add(adoptionSeconds * time.Second),
+		port: a.port, callout: a.callout, board: a.board, until: a.readFailedAt.Add(adoptionSeconds * time.Second),
 		banner: a.banners.last.Load(), screen: a.snapshot, grid: a.snapshotGeometry(),
 	}
 }
@@ -319,7 +321,7 @@ func (s *Station) readerBoard(ctx context.Context, a *attachment, old detachedPo
 		}
 	} else if r, retry := s.retries[p.Key]; retry {
 		eligible = func() bool { return r.matches(p, time.Now()) }
-		v.Serial, v.Banner, v.Screen, v.Geometry = r.board.record.Serial, r.banner, r.screen, r.grid
+		v = priorConnection{Serial: r.board.record.Serial, Callout: r.callout, Banner: r.banner, Screen: r.screen, Geometry: r.grid}
 		ok = eligible() && s.boards[v.Serial] == r.board
 	}
 	b := s.boards[v.Serial]
@@ -365,6 +367,23 @@ func (s *Station) readerBoard(ctx context.Context, a *attachment, old detachedPo
 	return b, &v, valid, nil
 }
 
+// macOS may reuse a BSD name while the line is opening. Verify the instance
+// just observed, not the one that preceded a legitimate brief reconnect.
+func (s *Station) currentCallout(ctx context.Context, a *attachment) bool {
+	if s.callouts == nil {
+		return true
+	}
+	if a.callout == "" {
+		return false
+	}
+	want := observedCallout{instance: a.callout}
+	if a.controller != nil {
+		want.controller = true
+		want.controllerID = a.controller.identity
+	}
+	return s.callouts(ctx, []stationuart.Port{a.port})[a.port.Device] == want
+}
+
 func (s *Station) openReader(ctx context.Context, a *attachment, pending bool, old detachedPort) (*stationuart.Line, *priorConnection, error) {
 	p := a.port
 	if !pending {
@@ -377,10 +396,9 @@ func (s *Station) openReader(ctx context.Context, a *attachment, pending bool, o
 			if err != nil {
 				return nil, nil, err
 			}
-			// Only a restart candidate needs the second registration check.
-			// Verify the opened device before entering the registry transaction.
-			if s.callouts != nil && screen.Key != "" && s.callouts(ctx, []stationuart.Port{p})[p.Device] != a.callout {
+			if a.callout != "" && !s.currentCallout(ctx, a) {
 				line.Close()
+				delete(s.retries, p.Key)
 				s.mu.Lock()
 				delete(s.prior.byPath, p.Key)
 				s.mu.Unlock()
@@ -415,9 +433,15 @@ func (s *Station) openReader(ctx context.Context, a *attachment, pending bool, o
 	return line, nil, err
 }
 
+func (a *attachment) openLine() (*stationuart.Line, error) {
+	req := a.settings.request()
+	req.Written = a.written
+	return stationuart.OpenLine(a.port, req)
+}
+
 func (s *Station) openProfile(a *attachment, serial string) (*stationuart.Line, error) {
 	a.settings = s.localProfile(serial, a.port.Key).line
-	line, err := stationuart.OpenLine(a.port, a.settings.request())
+	line, err := a.openLine()
 	if err != nil {
 		a.conflict.Store(stationuart.OpenConflict(err))
 		s.noteOpenFailure(a)

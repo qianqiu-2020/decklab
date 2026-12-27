@@ -63,6 +63,9 @@ func TestSettingsFirstRunAndOwnerBoundary(t *testing.T) {
 	call(t, s, bad, 400)
 	w := call(t, s, post(""), 200)
 	current := output(t, w)
+	if _, ok := current["image_rapidgzip_supported"]; ok {
+		t.Fatal("legacy collector did not advertise importer support")
+	}
 	if current["active_revision"] != current["revision"] || current["k3_usb_speed_supported"] != true || bytes.Contains(w.Body.Bytes(), []byte(password)) {
 		t.Fatal("incorrect initial snapshot")
 	}
@@ -83,6 +86,27 @@ func TestSettingsFirstRunAndOwnerBoundary(t *testing.T) {
 		t.Fatal("explicit private export")
 	}
 	call(t, s, post(`{"action":"save","revision":"`+current["revision"].(string)+`","configuration":{"version":1,"environment":{"AUTH_TOKEN":""}}}`), 409)
+}
+
+func TestSettingsRapidGzipCapability(t *testing.T) {
+	for _, supported := range []bool{false, true} {
+		svc := stationcore.NewSettings(t.TempDir(), "web")
+		s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+			reply(w, 200, object{"image_rapidgzip_supported": supported})
+		}, func(c *Config) { c.Settings = svc })
+		get := func() object {
+			return output(t, call(t, s, bearer(request("/api/settings", ""), s.admin()), 200))
+		}
+		current := get()
+		if current["image_rapidgzip_supported"] != supported {
+			t.Fatal("incorrect local image capability")
+		}
+		body := `{"action":"save","revision":"` + current["revision"].(string) + `","configuration":{"version":1,"environment":{"image_rapidgzip_supported":"1"}}}`
+		call(t, s, bearer(request("/api/settings", body), s.admin()), 400)
+		if get()["revision"] != current["revision"] {
+			t.Fatal("capability must be read only")
+		}
+	}
 }
 
 func TestSettingsRejectExplicitTarget(t *testing.T) {
@@ -202,6 +226,9 @@ func TestSettingsCombinedCollectorRoundTrip(t *testing.T) {
 		t.Fatal("missing native health")
 	}
 	state := action("get_station_settings", nil)
+	if state["image_rapidgzip_supported"] != false {
+		t.Fatal("collector without a packaged importer advertised acceleration")
+	}
 	saved := action("save_station_settings", object{"revision": state["revision"], "configuration": object{"version": 1, "environment": object{"BAUD": "9600"}}})
 	action("activate_station_settings", object{"revision": saved["revision"]})
 	if !restarted || !o.Settings.Applying() {

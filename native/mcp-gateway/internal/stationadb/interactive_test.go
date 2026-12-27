@@ -63,10 +63,14 @@ func TestNativeADBInteractive(t *testing.T) {
 					return (frame{exitChannel, []byte{0}}).write(server)
 				}()
 			}()
-			ch, e := dialTerminal(t.Context(), Device{Serial: "BOARD-1", Transport: "8", BootID: testBoot}, 32, 120, func(ctx context.Context) (net.Conn, error) { return client, nil })
+			d, window := testUSBTraffic(t, "8")
+			ch, e := dialTerminal(t.Context(), d, 32, 120, func(ctx context.Context) (net.Conn, error) { return client, nil })
 			if reject {
 				if !errors.Is(e, ErrChanged) {
 					t.Fatal("missing confirmation allowed")
+				}
+				if tx, rx, _ := window.Bytes(d.Port, d.Generation); tx != 0 || rx != 0 {
+					t.Fatal("rejected connection counted")
 				}
 			} else {
 				if e != nil {
@@ -84,6 +88,9 @@ func TestNativeADBInteractive(t *testing.T) {
 				}
 				if _, e := ch.Receive(); e != io.EOF {
 					t.Fatal(e)
+				}
+				if tx, rx, ok := window.Bytes(d.Port, d.Generation); !ok || tx != 5 || rx != 7 {
+					t.Fatal("expected only terminal payloads", tx, rx, ok)
 				}
 			}
 			if e := <-done; e != nil {

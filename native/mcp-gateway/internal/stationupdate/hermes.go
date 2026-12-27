@@ -138,6 +138,18 @@ func dockerBinary() string {
 	if file, e := exec.LookPath("docker"); e == nil && filepath.IsAbs(file) {
 		return file
 	}
+	// A Terminal launched from Finder can have a minimal PATH. Prefer the
+	// operator's configured command, then the standard Mac app locations.
+	if runtime.GOOS == "darwin" {
+		home, _ := os.UserHomeDir()
+		for _, root := range []string{home, "/"} {
+			if filepath.IsAbs(root) {
+				if file, e := exec.LookPath(filepath.Join(root, "Applications/Docker.app/Contents/Resources/bin/docker")); e == nil {
+					return file
+				}
+			}
+		}
+	}
 	if runtime.GOOS == "windows" {
 		for _, item := range [][2]string{{"ProgramFiles", "Rancher Desktop/resources/resources/win32/bin/docker.exe"}, {"LOCALAPPDATA", "Programs/Rancher Desktop/resources/resources/win32/bin/docker.exe"}, {"ProgramFiles", "Docker/Docker/resources/bin/docker.exe"}, {"LOCALAPPDATA", "Programs/DockerDesktop/resources/bin/docker.exe"}} {
 			p := filepath.Join(os.Getenv(item[0]), item[1])

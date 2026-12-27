@@ -8,6 +8,8 @@ import select
 import subprocess
 import time
 
+from tools.check_macos_binaries import check_binary
+
 DRIVERS = ('modbus-driver', 'esphome-board-driver')
 COIL = bytes.fromhex('01050000ff008c3a')
 HELP = b'reset <n> | fastboot <n> | power <n> [sec] | status\r\n'
@@ -89,5 +91,6 @@ def check_market(api, root, base, retry):
         entry = json.loads(manifest.read_bytes())
         if entry['platforms'] != ['darwin'] or Path(entry['argv'][0]).resolve() != (expected / ('decklab-' + item)).resolve():
             raise RuntimeError('Installed driver is not bound to the current platform')
+        check_binary(Path(entry['argv'][0]))
         check_driver(entry['argv'])
     print('OK: board plugins, duplicate submission, receipts, Modbus echo and rejection, ESPHome reset / four-slot PTY')

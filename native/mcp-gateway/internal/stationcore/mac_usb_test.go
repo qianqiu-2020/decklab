@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"syscall"
 	"testing"
 
@@ -29,7 +30,7 @@ func TestMacUSBSerialSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	port := stationuart.Port{Key: "test-port", Device: dev, Identity: [3]uint64{uint64(st.Dev), st.Ino, uint64(st.Rdev)}}
-	a := &attachment{port: port, temporary: "example", callout: "10:11:12"}
+	a := &attachment{port: port, temporary: "example", callout: "10:11:12", written: new(atomic.Int64)}
 	s := &Station{config: Options{Directory: dir}, ports: map[string]*attachment{port.Key: a}}
 	var node object
 	var during func()
@@ -66,7 +67,16 @@ func TestMacUSBSerialSnapshot(t *testing.T) {
 	check("unidentified")
 	a.board = &board{record: stationtask.BoardRecord{Label: "Test board", Serial: "BOARD-A"}}
 	check("identified")
+	tree, _ := read(t.Context())
+	a.bytes.Add(321)
+	a.written.Add(45)
+	if got := s.macSample(tree).serial["1-1"][a]; got.Read != 321 || got.Written != 45 {
+		t.Fatal("lost live counts", got)
+	}
 	a.callout = "9:11:12"
+	if got := s.macSample(tree).serial; len(got) != 0 {
+		t.Fatal("stale callout counted", got)
+	}
 	check("")
 	a.callout = "10:11:12"
 	during = func() { s.ports[port.Key] = &attachment{port: port} }

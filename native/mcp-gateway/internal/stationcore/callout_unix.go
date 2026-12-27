@@ -24,6 +24,16 @@ func macCallouts(tree *stationusb.MacTree) map[string]string {
 	return out
 }
 
+func macObservations(tree *stationusb.MacTree) map[string]observedCallout {
+	instances := macCallouts(tree)
+	out := make(map[string]observedCallout, len(tree.SerialPorts))
+	for dev := range tree.SerialPorts {
+		key, controller := tree.ControllerCandidate(dev)
+		out[dev] = observedCallout{instance: instances[dev], controllerID: key, controller: controller}
+	}
+	return out
+}
+
 func macRescueAttachment(tree *stationusb.MacTree, p stationuart.Port) *stationtask.RescueAttachment {
 	id := p.Identity
 	instance := macCallouts(tree)[p.Device]

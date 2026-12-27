@@ -77,7 +77,8 @@ func (s *Server) firstLoginPage(w http.ResponseWriter, r *http.Request, sealed, 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Referrer-Policy", "same-origin")
 	w.Header().Set("Content-Security-Policy", loginPolicy+"; connect-src 'self'; script-src 'nonce-"+nonce+"'")
-	loginTemplate.Execute(w, object{"english": s.loginEnglish(r), "title": s.loginText(r, "在工位域名登录", "Sign in on the workstation domain"), "local": true, "first": true, "action": "/login?setup=wiring",
+	managedMac := s.cfg.Settings != nil && s.cfg.Settings.MacPaths != nil && s.cfg.Settings.MacPaths.Managed
+	loginTemplate.Execute(w, object{"managedMac": managedMac, "english": s.loginEnglish(r), "title": s.loginText(r, "在工位域名登录", "Sign in on the workstation domain"), "local": true, "first": true, "action": "/login?setup=wiring",
 		"nonce": nonce, "sealed": sealed, "challenge": challenge})
 }
 
@@ -112,7 +113,8 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, setup bool, s
 	if r.URL.RequestURI() == action {
 		action = ""
 	}
-	loginTemplate.Execute(w, object{"english": s.loginEnglish(r), "title": title, "action": action, "hint": hint, "message": message, "local": local, "setup": setup, "nonce": nonce, "windows": runtime.GOOS == "windows", "macos": runtime.GOOS == "darwin"})
+	managedMac := s.cfg.Settings != nil && s.cfg.Settings.MacPaths != nil && s.cfg.Settings.MacPaths.Managed
+	loginTemplate.Execute(w, object{"managedMac": managedMac, "english": s.loginEnglish(r), "title": title, "action": action, "hint": hint, "message": message, "local": local, "setup": setup, "nonce": nonce, "windows": runtime.GOOS == "windows", "macos": runtime.GOOS == "darwin"})
 }
 func redirect(w http.ResponseWriter, path string) {
 	w.Header().Set("Location", path)

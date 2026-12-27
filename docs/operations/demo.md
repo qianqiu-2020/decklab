@@ -20,7 +20,7 @@ The station and simulated boards run in Go.
 
 ## Check an installed package
 
-In the unpacked macOS preview folder, run `./decklab demo`.
+On a Mac with Apple silicon, run `./decklab demo` in the extracted `DeckLab` folder. The demo works before installation.
 On Ubuntu, run `decklab-demo`. On Windows, open PowerShell in the
 installation directory and run `.\decklab.exe demo`. These commands use
 the packaged program and browser resources. The default URL is

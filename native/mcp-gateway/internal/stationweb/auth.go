@@ -28,6 +28,7 @@ import (
 )
 
 type Config struct {
+	LocalAgent                          *LocalAgent
 	Updates                             *stationupdate.Service
 	Agent                               AgentOptions
 	TitanXWorker                        *TitanXWorker

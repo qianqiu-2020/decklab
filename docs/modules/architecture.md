@@ -28,13 +28,17 @@ flowchart LR
 | --- | --- |
 | Ubuntu 单机 | `/usr/bin` 下的命令调用 `/usr/lib/decklab/decklab-mcp-gateway`。默认由 `decklab.service` 运行 Web，`decklab-collector.service` 采集和执行任务，`decklab-agent-runner.service` 执行助手步骤和图形用例。服务之间使用本机套接字。 |
 | Windows 单机 | `Start-decklab.cmd` 启动安装目录中的 `decklab.exe`。默认由主程序管理 Web、硬件后端和 Agent 子进程，通过受认证的回环连接通信。 |
-| macOS 预览版 | `decklab start` 在当前用户的同一前台进程中运行采集、Agent 和 Web 服务。服务仍用私有 Unix 套接字通信，Web 和采集可以单独重启。 |
+| macOS（Apple 芯片） | 解压目录中的 `./decklab start` 在前台运行。安装完整包后，当前用户的 LaunchAgent 在登录时启动后台工位。两种方式都在同一个 Go 进程中运行采集、Agent 和 Web 服务，服务间用私有 Unix 套接字通信。 |
+
+Mac 上单独重启 Web 不会中断采集和设备助手。应用新的运行数据目录或采集器通信路径时，先结束设备助手和图形用例。采集器确认新配置后，设备助手和用例服务再切换。后台安装固定使用 `~/Library/Application Support/DeckLab`。前台工位可用 `--base` 指定初始数据目录，切换运行目录后，设置和 `agent.sock` 仍留在初始目录。采集器和助手各用一个套接字，绝对路径分别不得超过 103 字节。[Mac 安装与运行](../operations/install-macos.md)
 
 硬件后端先取得工位锁，再打开 `registry.sqlite3`，在进程内核对板卡身份、管理占用和恢复任务。升级沿用现有数据目录。1.19.185 的 Python 服务与独立注册库进程属于旧版路径。回退要停用当前服务并安装对应版本，不能靠切换 `DECKLAB_REGISTRY_OWNER` 更换原生服务。[数据库升级和备份](../operations/storage-upgrades.md)
 
 终端解析器、远程桌面进程和刷机执行器按各自协议工作。模型驱动的图形用例由 Agent 执行服务调度，随包的 PraisonAI Rust 执行器使用本次用例的临时授权访问模型和桌面工具。聊天、步骤和回放截图保存在数据目录的 `device-agent-chats.sqlite3`，图形运行记录与产物保存在 `visual-runs/<run_id>/`。Web 按授权读取历史，正在执行的状态由执行服务确认。
 
-工位直接使用随包网页和 MCP 工具目录，安装后无需另装 Python、Node.js 或 MCP SDK。Ubuntu 使用 `decklabctl`，Windows 使用 `decklabctl.cmd`。构建和源码验证需要 Python 与 Node.js。部分桌面配置脚本通过 ADB 在目标板上运行，需要板端提供 Python 3。
+Mac 同一版本的包可能包含不同组件，可查看 `installation.json` 的 `profile` 字段。完整包（`macos-complete`）带独立的远程桌面进程、FreeRDP 运行库和图形用例执行器。串口预览包（`macos-preview`）和 USB 预览包（`macos-usb-preview`）没有这些组件。连接或重连桌面时，工位检查当前安装目录中的桌面组件。启用 TitanX 个人执行节点还需要随包的 TitanX 组件通过校验，且 Web 服务可通过本机回环地址访问。
+
+工位直接使用随包网页和 MCP 工具目录，安装后无需另装 Python、Node.js 或 MCP SDK。Ubuntu 使用 `decklabctl`，Mac 可在工位目录执行 `./decklabctl`，Windows 使用 `decklabctl.cmd`。构建和源码验证需要 Python 与 Node.js。部分桌面配置脚本通过 ADB 在目标板上运行，需要板端提供 Python 3。
 
 图形登录用例的专用账号由网页或主访问 MCP 存入工位。保存时核对原板连接及账号配置版本。工具和网页只返回账号名、口令保存状态与运行权限。用例执行时，工位按原流程把口令交给板端登录输入通路。 [图形登录工具](mcp.md#主访问工具)
 
@@ -142,7 +146,7 @@ sequenceDiagram
 
 工作台入口直接导入终端视图、串口控制及 ADB 和 SSH 会话控制器。切换板卡或会话时，工作台把当前选择交给各控制器。终端视图负责挂载和释放 xterm，终端会话模块负责会话目录、占用和输入交还。 [终端协调](console-transactions.md)
 
-设备目录负责工位设备快照、筛选和选板。板卡详情负责呈现已核实的接线和身份。工位 USB 拓扑负责按需读取整机数据和采样吞吐量，两处用同一模块解释端口路径和速率。 [设备身份](device-identity.md)
+设备目录负责工位设备快照、筛选和选板。板卡详情负责呈现已核实的接线和身份。工位 USB 拓扑负责按需读取整机数据和采样吞吐量，两处用同一模块解释端口路径和速率。Mac 按 USB 路径和本次枚举实例匹配一秒内测得的有效数据量，缺少读数时速率未知。 [设备身份](device-identity.md)
 
 文件传输位于 `frontend/src/browser-modules/file-transfer/`。工作台将传输表单和记录面板交给同一个控制器，工具栏和任务列表都使用它。网页与 MCP 共用采集器公布的通路参数、任务请求编号和传输回执。网页提交失去响应时按原请求读取任务，并核对原传输两端的连接。网页和 MCP 都可以按原串口连接筛选未识别设备的传输记录。 [文件传输](file-transfer.md)
 
@@ -164,7 +168,7 @@ sequenceDiagram
 
 网页和远程 MCP 通过同一个控制任务进入下载模式并核对 USB。Go 工位保存原板卡连接、接线动作及新出现的 USB 连接代次，网页刷机工作区和 MCP 各自按原任务编号读取结果。网页收到提交超时时会保留原请求，供用户回查。 [MCP 下载模式流程](mcp.md#镜像与写入计划)
 
-以串口为例。Linux 安装包的 Go 工位进程核对已选设备的身份，再取得独占锁、设置串口参数并采集输出。Linux 写入使用独立的只写描述符，每次仍核对设备身份。Windows 的 Go 工位进程先通过 SetupAPI 发现 COM 口，再取得一个独占 COM 句柄，由采集服务复核 USB 连接后才配置。原有授权链路通过同一 COM 句柄写入。采集服务沿用原有连接编号、屏幕和归档，确认关闭句柄后才把端口交给独占工具。[终端协调](console-transactions.md)
+以串口为例。Linux 安装包的 Go 工位进程核对已选设备的身份，再取得独占锁、设置串口参数并采集输出。Linux 写入使用独立的只写描述符，每次仍核对设备身份。Mac 采集器为 `/dev/cu.*` 持有一个读端和一个只写描述符，交给独占板控程序时一起关闭。恢复采集时，在打开串口前后核对原 USB 设备和串口实例，防止同名设备接收旧连接的输入。Windows 的 Go 工位进程先通过 SetupAPI 发现 COM 口，再取得一个独占 COM 句柄，由采集服务复核 USB 连接后才配置。原有授权链路通过同一 COM 句柄写入。采集服务沿用原有连接编号、屏幕和归档，确认关闭句柄后才把端口交给独占工具。[终端协调](console-transactions.md)
 
 交互式 SSH 连接由 Go 工位进程完成认证、建立板端伪终端并传输输入输出。认证通过后，采集服务复核板卡连接，再在这条 SSH 连接上启动 shell。采集服务管理共享会话、输入占用、终端归档和已保存的账号。SSH 后台命令和文件传输由 Go 使用已核实板卡的主机公钥认证端点。采集服务在下发前记录任务，并根据绑定板号和启动编号的板端回执确认结果。文件传输在同一条经验证的连接上执行各步骤。[串口和 SSH](serial-and-ssh.md)
 
@@ -278,7 +282,7 @@ TitanX 工位设置位于 `frontend/src/browser-modules/titanx-setup/`。工作�
 
 镜像工作区位于 `frontend/src/browser-modules/image-workspaces/`。目录浏览、文件编辑和任务提交通过 TypeScript 导入连接。控制器保留编辑器草稿和所选目录版本。网页与主访问 MCP 使用同一接口导入镜像、读取文件、保存编辑、替换文件和创建副本。应答丢失时，采集器按原请求编号核对导入路径和方式，或核对原镜像编号与编辑内容。 [主访问工具](mcp.md#主访问工具)
 
-设备改名、换板准备和串口重连经过与网页相同的采集接口。主动重连会中断连接，支持该后台任务的 Linux 工位会返回原任务编号。MCP 客户端可以从 `get_capabilities` 查询工位是否支持 `serial_reconnect_task`，并用 `get_task` 读取结果。 [主访问工具](mcp.md#主访问工具)
+设备改名、换板准备和串口重连经过与网页相同的采集接口。用户确认可以中断串口后，Linux 工位通过辅助程序重新绑定 USB 设备。Mac 的主动重连只关闭并重新打开原设备的串口，不复位 USB 集线器。Mac 回执中的 `rebound` 表示串口已重开，板卡是否恢复输出仍需观察。MCP 客户端先从 `get_capabilities` 查询 `serial_reconnect_task`，提交后用原请求编号调用 `get_task` 查询结果。即使提交响应丢失，也先查原任务。 [主访问工具](mcp.md#主访问工具)
 
 ## 接入现有平台
 

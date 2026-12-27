@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationsettings"
 	"decklab/mcp-gateway/internal/stationweb"
 )
 
@@ -29,7 +30,7 @@ func macWebOrigins(bind string, port int) (browser, personal string) {
 	return origin + "/", personal
 }
 
-func serveMacStationWeb(parent context.Context, root, base string, cfg stationweb.Config, args []string, ready func(string)) error {
+func serveMacStationWeb(parent context.Context, root, base string, cfg stationweb.Config, args []string, paths stationsettings.MacServicePaths, restartWorkers func(), ready func(string)) error {
 	ctx, cancel := context.WithCancel(parent)
 	worker := stationweb.NewMacTitanXWorker(root, base, cfg.Version, cfg.Backend)
 	origins := make(chan string)
@@ -66,9 +67,18 @@ func serveMacStationWeb(parent context.Context, root, base string, cfg stationwe
 	return serveConfigured(func(restart func()) error {
 		configure := func(c *stationweb.Config) error {
 			c.TitanXWorker = worker
+			c.LocalAgent = cfg.LocalAgent
+			c.Settings.MacPaths = &paths
 			return nil
 		}
-		return serveStationWebWith(ctx, args, restart, configure, func(web stationweb.Config, bind string) error {
+		onRestart := func() {
+			if cfg.LocalAgent.Restarting() {
+				restartWorkers()
+			} else {
+				restart()
+			}
+		}
+		return serveStationWebWith(ctx, args, onRestart, configure, func(web stationweb.Config, bind string) error {
 			browser, personal := macWebOrigins(bind, web.LocalPort)
 			if worker != nil {
 				select {

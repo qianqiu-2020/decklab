@@ -171,8 +171,9 @@ func TestMacBundle(t *testing.T) {
 	}
 }
 
-func TestMacProgramIdentity(t *testing.T) {
-	team := macFixture(t, "1.0.0", func(path string) {
+func macTeamFixture(t *testing.T, version string, customize func(string)) string {
+	t.Helper()
+	return macFixture(t, version, func(path string) {
 		data, err := os.ReadFile(filepath.Join(path, "decklab"))
 		if err != nil {
 			t.Fatal(err)
@@ -186,9 +187,16 @@ func TestMacProgramIdentity(t *testing.T) {
 		doc, _ := json.Marshal(object{"schema": 1, "component": "titanx", "edition": "internal", "platform": "darwin-arm64", "files": files})
 		macFile(t, path, "titanx/manifest.json", doc, 0600)
 		macFile(t, path, "visual-cases.json", []byte("{}"), 0600)
-		meta, _ := json.Marshal(object{"profile": "macos-complete", "version": "1.0.0", "platform": "darwin-arm64", "titanx_worker": true, "titanx_files": files})
+		meta, _ := json.Marshal(object{"profile": "macos-complete", "version": version, "platform": "darwin-arm64", "titanx_worker": true, "titanx_files": files})
 		macFile(t, path, "installation.json", meta, 0600)
+		if customize != nil {
+			customize(path)
+		}
 	})
+}
+
+func TestMacProgramIdentity(t *testing.T) {
+	team := macTeamFixture(t, "1.0.0", nil)
 	b, err := macDirectory(team, "")
 	if err != nil {
 		t.Fatal(err)

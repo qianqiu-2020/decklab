@@ -5,9 +5,20 @@ package stationweb
 import (
 	"context"
 	"net"
+	"runtime"
+	"slices"
 	"testing"
 	"time"
 )
+
+// macOS assigns only 127.0.0.1 on lo0 by default. Exercise two actual
+// listeners there without provisioning additional addresses on the host.
+func secondaryLoopback() string {
+	if runtime.GOOS == "darwin" {
+		return "::1"
+	}
+	return "127.0.0.2"
+}
 
 func TestManagedHTTPSBindFailureDoesNotStopRenewal(t *testing.T) {
 	for _, partial := range []bool{false, true} {
@@ -26,7 +37,7 @@ func TestManagedHTTPSBindFailureDoesNotStopRenewal(t *testing.T) {
 			_, port, _ := net.SplitHostPort(busy.Addr().String())
 			list := "127.0.0.1"
 			if partial {
-				list = "127.0.0.2," + list
+				list = secondaryLoopback() + "," + list
 			}
 			env := map[string]string{"HTTPS_PORT": port, "HTTPS_BIND": "", "HTTPS_LISTEN_ADDRESSES": list, "HTTPS_CERT_MODE": "center-issued"}
 			stop := s.StartHTTPS(t.Context(), dir, "0.0.0.0", env)
@@ -42,7 +53,7 @@ func TestManagedHTTPSBindFailureDoesNotStopRenewal(t *testing.T) {
 				t.Fatal("unreachable destination advertised")
 			}
 			if partial {
-				verifyListener(t, "127.0.0.2:"+port)
+				verifyListener(t, net.JoinHostPort(secondaryLoopback(), port))
 			}
 		})
 	}
@@ -68,13 +79,14 @@ func TestManagedHTTPSRecoversOnlyConfiguredListeners(t *testing.T) {
 	}
 	defer busy.Close()
 	_, port, _ := net.SplitHostPort(busy.Addr().String())
-	env := map[string]string{"HTTPS_PORT": port, "HTTPS_BIND": "", "HTTPS_LISTEN_ADDRESSES": "127.0.0.1,127.0.0.2", "HTTPS_CERT_MODE": "center-issued"}
+	env := map[string]string{"HTTPS_PORT": port, "HTTPS_BIND": "", "HTTPS_LISTEN_ADDRESSES": "127.0.0.1," + secondaryLoopback(), "HTTPS_CERT_MODE": "center-issued"}
 	stop := s.startHTTPS(t.Context(), dir, "0.0.0.0", env, 10*time.Millisecond)
 	defer stop()
 	check := func(count int) {
 		t.Helper()
 		policy, _ := s.tlsState()
-		if policy == nil || !policy.localOnly || len(policy.loopback) != count {
+		if policy == nil || !policy.localOnly || len(policy.loopback) != count ||
+			!slices.Contains(policy.loopback, "https://"+net.JoinHostPort(secondaryLoopback(), port)) {
 			t.Fatalf("wrong loopback listeners: %+v", policy)
 		}
 		if origins := s.navigationOrigins(); len(origins) != 0 {
@@ -83,11 +95,14 @@ func TestManagedHTTPSRecoversOnlyConfiguredListeners(t *testing.T) {
 	}
 	check(1)
 	old := s.httpsStatus()
-	unused, err := net.Listen("tcp4", "127.0.0.3:"+port)
-	if err != nil {
-		t.Fatal("unexpected wildcard listener", err)
+	// The third address is available only on hosts with a loopback range.
+	if runtime.GOOS != "darwin" {
+		unused, err := net.Listen("tcp4", "127.0.0.3:"+port)
+		if err != nil {
+			t.Fatal("unexpected wildcard listener", err)
+		}
+		defer unused.Close()
 	}
-	defer unused.Close()
 	busy.Close()
 	deadline := time.Now().Add(5 * time.Second)
 	for s.httpsStatus()["pending_listeners"] != nil && time.Now().Before(deadline) {
@@ -98,7 +113,7 @@ func TestManagedHTTPSRecoversOnlyConfiguredListeners(t *testing.T) {
 		t.Fatal("stale or mutated listener snapshot")
 	}
 	verifyListener(t, "127.0.0.1:"+port)
-	verifyListener(t, "127.0.0.2:"+port)
+	verifyListener(t, net.JoinHostPort(secondaryLoopback(), port))
 }
 
 func TestHTTPSRetryStopsWithServer(t *testing.T) {

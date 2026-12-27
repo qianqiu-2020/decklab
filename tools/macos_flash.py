@@ -73,6 +73,7 @@ def publish(source, root, platform, *, internal=False):
         f'SHA-256: {pins["libusb-1.0.dylib"]}\n', encoding='utf-8')
     (notes / 'BUILD-INFO.txt').write_text(
         f'DeckLab flash executor, {platform}, Go 1.26.12, CGO_ENABLED=0\n'
-        'go build -mod=readonly -trimpath -buildvcs=false -tags remote -ldflags="-s -w"\n'
+        'pgzip v1.2.6 with strict trailer checks in Read and WriteTo.\n'
+        'go build -modfile=.decklab-gzip/build.mod -mod=readonly -trimpath -buildvcs=false -tags remote -ldflags="-s -w"\n'
         f'SHA-256: {pins["decklab-flash"]}\n'
         'See PRIVATE-COMPONENT.txt and the accompanying dependency licenses.\n', encoding='utf-8')

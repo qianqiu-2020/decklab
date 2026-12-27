@@ -15,6 +15,7 @@ import (
 // outside any registry transaction, and use the same view for every row.
 // A failed read has no active attachments. Never trust a saved path instead.
 type usbSnapshot struct {
+	mac       *stationusb.MacTree
 	nodes     map[string]object
 	serial    map[string]string
 	callouts  map[string]string
@@ -36,8 +37,11 @@ func (s *Station) directoryUSB(ctx context.Context) *usbSnapshot {
 	if s.config.simulated || runtime.GOOS != "darwin" {
 		return nil
 	}
-	snap, err := platformUSB(ctx)
-	if err != nil {
+	if s.readUSB == nil {
+		return &usbSnapshot{}
+	}
+	snap, err := s.readUSB(ctx)
+	if err != nil || snap == nil {
 		return &usbSnapshot{}
 	}
 	return snap

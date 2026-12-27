@@ -37,7 +37,7 @@ export interface SerialConflict {
   pid?: number;
 }
 
-export function serialWarning(board: {serial_conflict?: SerialConflict; alive?: boolean}, translate: Translate) {
+export function serialWarning(board: Pick<Board, 'serial_conflict' | 'alive' | 'dev'>, translate: Translate) {
   const warning = board.serial_conflict;
   if (!warning) return;
   const holder = warning.pid ? [warning.process, 'PID ' + warning.pid].filter(Boolean).join(' · ') : '';
@@ -45,7 +45,9 @@ export function serialWarning(board: {serial_conflict?: SerialConflict; alive?: 
   switch (warning.kind) {
     case 'access_denied':
       label = '串口访问被拒绝';
-      message = '端口可能被占用，也可能缺少权限。请检查串口程序和访问权限，工位会自动重试。';
+      message = board.dev?.startsWith('/dev/cu.')
+        ? '请在 Mac 上关闭其他串口程序，检查当前账号对该串口的访问权限。工位会自动重试。'
+        : '端口可能被占用，也可能缺少权限。请检查串口程序和访问权限，工位会自动重试。';
       break;
     case 'lock':
       label = '串口可能被占用';
@@ -62,4 +64,14 @@ export function serialWarning(board: {serial_conflict?: SerialConflict; alive?: 
   }
   const description = translate(message);
   return {label:translate(label), holder, description, detail:[holder, description].filter(Boolean).join(' · ')};
+}
+
+export function captureWarning(board: Board, translate: Translate) {
+  const conflict = serialWarning(board, translate);
+  if (conflict) return conflict;
+  // An archive only has last_dev. Do not flag its old failures.
+  if (!board.alive && board.dev && (board.fail_count ?? 0) > 0) {
+    const description = translate('请在工位电脑上检查转接器驱动和串口设置。工位会自动重试。');
+    return {label:translate('串口打开失败'), holder:'', description, detail:description};
+  }
 }

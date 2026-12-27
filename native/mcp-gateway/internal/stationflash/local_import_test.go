@@ -64,6 +64,9 @@ func TestImporterOnlyInterceptsLocalTar(t *testing.T) {
 }
 
 func TestLocalImporterRejectsReplacedComponent(t *testing.T) {
+	if SupportsRapidGzip("") || SupportsRapidGzip(filepath.Join(t.TempDir(), "decklab-flash")) {
+		t.Fatal("offered acceleration without the installed components")
+	}
 	if runtime.GOARCH != "amd64" || (runtime.GOOS != "linux" && runtime.GOOS != "windows") {
 		t.Skip("x64 package")
 	}
@@ -74,7 +77,7 @@ func TestLocalImporterRejectsReplacedComponent(t *testing.T) {
 	if _, err := os.Stat(dir); os.IsNotExist(err) {
 		t.Skip("standalone module")
 	}
-	if importProgram(dir) == "" {
+	if !SupportsRapidGzip(filepath.Join(dir, "decklab-flash")) {
 		t.Fatal("bundled import programs do not match their digests")
 	}
 	work := t.TempDir()
@@ -91,7 +94,7 @@ func TestLocalImporterRejectsReplacedComponent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if importProgram(work) != "" {
+	if SupportsRapidGzip(filepath.Join(work, "decklab-flash")) {
 		t.Fatal("unexpected importer digest accepted")
 	}
 }

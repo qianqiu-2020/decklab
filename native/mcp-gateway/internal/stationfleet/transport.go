@@ -22,11 +22,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/hostnetwork"
+	"decklab/mcp-gateway/internal/stationrelease"
 	"decklab/mcp-gateway/internal/strictjson"
 )
 
@@ -120,15 +122,37 @@ func limitedFile(path string, max int64) ([]byte, error) {
 	return b, err
 }
 func deploymentCenter(root string) deployment {
+	raw, explicit := os.LookupEnv("DECKLAB_FLEET_CENTER_URL")
+	return readDeployment(root, raw, os.Getenv("DECKLAB_FLEET_CENTER_CA"), explicit)
+}
+
+// ValidPackagedCenter checks the staged package before a macOS installation
+// swap. Host environment overrides must not mask a broken address or CA.
+func ValidPackagedCenter(root string) bool {
+	info, err := os.Lstat(filepath.Join(root, "fleet-center.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	d := readDeployment(root, "", "", false)
+	return d.internal && d.url != "" && d.problem == ""
+}
+
+func readDeployment(root, raw, path string, explicit bool) deployment {
 	marker, _ := limitedFile(filepath.Join(root, "release-edition.txt"), 128)
 	d := deployment{internal: strings.TrimSpace(string(marker)) == "internal"}
-	raw, explicit := os.LookupEnv("DECKLAB_FLEET_CENTER_URL")
-	path := os.Getenv("DECKLAB_FLEET_CENTER_CA")
 	var ca []byte
 	var err error
 	if path != "" {
 		ca, err = limitedFile(path, 128<<10)
 	} else if !explicit && d.internal {
+		if runtime.GOOS == "darwin" {
+			if _, team, e := stationrelease.MacChannel(root, ""); e != nil || !team {
+				return deployment{problem: "无法核实随包安装的中心配置"}
+			}
+		}
 		data, e := limitedFile(filepath.Join(root, "fleet-center.json"), 256<<10)
 		if errors.Is(e, os.ErrNotExist) {
 			return d

@@ -2537,6 +2537,37 @@ test('external serial conflicts follow the selected attachment, including Window
   assert.doesNotMatch(await refresh({...next, alive:true, connection_id:'three'}), /占用|访问被拒绝/);
 });
 
+test('serial open failures follow the current port and clear on recovery', async () => {
+  const h = harness();
+  const port = {key:'port', dev:'/dev/cu.usbserial-A', state:'pending', alive:false, connection_id:'failed'};
+  h.take('/api/devices').resolve({devices:[port]});
+  await drain();
+  const refresh = async device => {
+    h.intervals.find(interval => interval.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices:[device]});
+    await drain();
+    return h.get('grid').children[0].textContent;
+  };
+  for (const dev of [port.dev, '/dev/ttyUSB2', 'COM3']) {
+    const failed = {...port, dev, fail_count:1};
+    const error = await refresh(failed);
+    assert.match(error, /串口打开失败.*驱动.*自动重试/);
+    assert.doesNotMatch(error, /USB 临时身份|串口占用冲突/);
+    assert.doesNotMatch(await refresh({...failed, fail_count:0}), /串口打开失败/);
+    const busy = await refresh({...failed, serial_conflict:{kind:'reader', process:'test-terminal', pid:123}});
+    assert.match(busy, /串口占用冲突.*test-terminal.*自动重试/);
+    assert.doesNotMatch(busy, /串口打开失败|驱动/);
+    const denied = await refresh({...failed, serial_conflict:{kind:'access_denied'}});
+    assert.match(denied, /串口访问被拒绝.*权限.*自动重试/);
+    assert.doesNotMatch(denied, /串口打开失败|驱动/);
+    assert.equal(denied.includes('Mac'), dev === port.dev);
+    const fresh = await refresh({...failed, alive:true, connection_id:'ready'});
+    assert.match(fresh, /USB 临时身份/);
+    assert.doesNotMatch(fresh, /被拒绝|自动重试/);
+    assert.doesNotMatch(await refresh({...failed, state:'offline', dev:'', last_dev:dev}), /串口打开失败/);
+  }
+});
+
 test('a reconnected serial port offers identification for the new attachment only', async () => {
   const h = harness();
   const prior = {serial:'OLD', label:'Earlier board', observed_at:100, others:[]};
@@ -11031,6 +11062,17 @@ test('quick start watches actual UARTs without waiting for a rack or issuing boa
   await poll([{...uart,alive:false,serial_conflict:{kind:'access_denied'}},{...board,capture_paused:true}]);
   assert.match(dialog.textContent, /串口访问被拒绝.*采集已暂停/);
   assert.equal(consoles().length, 0);
+  const failed = {...uart,dev:'/dev/cu.usbserial-A',alive:false,fail_count:1};
+  await poll([failed]);
+  assert.match(dialog.textContent, /串口打开失败.*驱动.*自动重试/);
+  assert.equal(consoles().length, 0);
+  await poll([{...failed,serial_conflict:{kind:'access_denied'}}]);
+  assert.match(dialog.textContent, /串口访问被拒绝.*Mac.*权限.*自动重试/);
+  assert.doesNotMatch(dialog.textContent, /串口打开失败/);
+  assert.equal(consoles().length, 0);
+  await poll([{...failed,alive:true,fail_count:0,connection_id:'recovered'}]);
+  assert.equal(consoles().length, 1);
+  assert.doesNotMatch(dialog.textContent, /串口访问被拒绝|串口打开失败/);
   await poll([board]);
   const expired = consoles()[0];
   const timeout = [...h.timers].find(([,t]) => t.delay > 8000 && t.delay <= 9000);

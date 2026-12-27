@@ -114,6 +114,7 @@ type Station struct {
 	logs           *os.Root
 	prior          handoff
 	callouts       calloutObserver
+	readUSB        func(context.Context) (*usbSnapshot, error)
 	lastCheckpoint checkpointState
 	scanStarted    bool // guarded by scan
 	leaseHandoff   bool // checked only on the first scan, even if discovery fails
@@ -218,6 +219,7 @@ type attachment struct {
 	stream               *window
 	started              float64
 	bytes                atomic.Int64
+	written              *atomic.Int64 // same lifetime as the physical USB callout, including explicit board switches
 	lastRX               atomic.Int64
 	health               atomic.Int64
 	stopping             atomic.Bool
@@ -421,7 +423,7 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	if opts.ADB == nil {
 		opts.ADB = stationadb.Local()
 	}
-	s = &Station{config: opts, owner: lock, ports: map[string]*attachment{}, boards: map[string]*board{}, callouts: platformCallouts}
+	s = &Station{config: opts, owner: lock, ports: map[string]*attachment{}, boards: map[string]*board{}, callouts: platformCallouts, readUSB: platformUSB}
 	s.readerLost = make(chan watchedReader, 32)
 	s.filterSerialPorts(nil)
 	s.streams = make(chan struct{}, 128)
@@ -689,7 +691,7 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 	}
 	// Snapshot all opening ports together. Idle scans and checkpoints never
 	// launch a hardware inventory process.
-	var instances map[string]string
+	var instances map[string]observedCallout
 	if s.callouts != nil {
 		var opening []stationuart.Port
 		for _, v := range plan {
@@ -734,15 +736,33 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 	return first
 }
 
-func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stationuart.Conflict, instance string) error {
+func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stationuart.Conflict, observed observedCallout) error {
 	// Never follow a conflicting reader or a failed first open with an
 	// automatic board assignment. Retain only the owner's display hint.
 	old := s.detached[p.Key]
+	instance := observed.instance
+	// A known USB controller cannot be the returning board's UART. This
+	// also protects a recycled device node and a stale restart record.
+	if observed.controller {
+		delete(s.retries, p.Key)
+		delete(s.detached, p.Key)
+		old = detachedPort{}
+	}
 	if old.confirmed != nil {
 		hint := old
 		hint.confirmed = nil
 		s.detached[p.Key] = hint
 		if external != nil {
+			old.confirmed = nil
+		}
+	}
+	// devfs can reuse every field in a port fingerprint. Only the original
+	// USB device and client can inherit the reader after an I/O error. A
+	// different registration can only use the normal brief reconnect rule.
+	if r, retry := s.retries[p.Key]; retry && s.callouts != nil {
+		if external != nil || instance == "" || instance != r.callout {
+			delete(s.retries, p.Key)
+		} else {
 			old.confirmed = nil
 		}
 	}
@@ -757,6 +777,9 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 	hash := sha256.Sum256([]byte(p.Key))
 	a := &attachment{echo: &s.echo, port: p, id: randomID(), temporary: hex.EncodeToString(hash[:8]), label: *alias.Label, started: epoch()}
 	a.callout = instance
+	if instance != "" {
+		a.written = new(atomic.Int64)
+	}
 	if a.portID, e = s.registry.OpenPort(ctx, p.Key, a.id); e != nil {
 		return e
 	}
@@ -768,7 +791,7 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 		s.noteOpenFailure(a)
 		return nil
 	}
-	line, screen, e := s.openReader(ctx, a, pending.SwitchPending != nil || a.portID != "", old)
+	line, screen, e := s.openReader(ctx, a, pending.SwitchPending != nil || a.portID != "" || observed.controller, old)
 	if e != nil {
 		return e
 	}
@@ -812,7 +835,9 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 	}
 	s.armProbe(a)
 	if a.portID == "" && a.board == nil && pending.SwitchPending == nil {
-		if id, ok := stationuart.ControllerCandidate(a.port.Device); ok {
+		if observed.controller {
+			s.setControllerIdentity(a, observed.controllerID)
+		} else if id, ok := stationuart.ControllerCandidate(a.port.Device); ok {
 			s.setControllerCandidate(a, id)
 		}
 	}

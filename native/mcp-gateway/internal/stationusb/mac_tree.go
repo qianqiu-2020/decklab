@@ -13,27 +13,17 @@ import (
 	"decklab/mcp-gateway/internal/stationuart"
 )
 
-// SerialPorts links a callout to its nearest USB device, not to a sibling
-// interface or the hub. It is private to the collector.
-type MacTree struct {
-	Buses       []node
-	Nodes       map[string]node
-	SerialPorts map[string]string
-	// CalloutIDs describe the serial clients. Instances describe their
-	// physical USB parents. Neither identifier survives re-enumeration.
-	CalloutIDs map[string]uint64
-	Instances  map[string]Instance
-	ADB        map[string]Instance
-	// libusb uses the device sessionID, not the IORegistryEntryID.
-	Sessions   map[string]uint64
-	adbPaths   map[string]string
-	Protocols  map[string]int
-	companions map[string]string
-}
-
 func (tree *MacTree) Device(path string) (Instance, float64) {
 	speed, _ := tree.Nodes[path]["speed_mbps"].(float64)
 	return tree.Instances[path], speed
+}
+
+// ControllerCandidate follows the serial client's nearest device, never a
+// sibling interface, hub serial or product label. Missing serials still allow
+// the existing controller help check, without remembering a controller number.
+func (tree *MacTree) ControllerCandidate(dev string) (string, bool) {
+	id, ok := tree.controllerIDs[tree.SerialPorts[dev]]
+	return id, ok
 }
 
 // ADBPath accepts only a location or bus path from the host USB backend.
@@ -100,15 +90,25 @@ func (tree *MacTree) CompanionHint(path string) string {
 	return hubCompanion(tree.Buses, tree.Nodes, nil, path)
 }
 
-// Common bridges can be recognised even before a BSD serial client appears.
+// MacSerialChip labels known USB-to-serial adapters before a BSD callout
+// appears. Match the full ID: e.g. the CH341 also has non-serial modes.
 // This hint must never select a reader, driver or board.
-func serialBridge(id string) bool {
+func MacSerialChip(id string) string {
 	switch id {
-	case "1a86:7523", "1a86:55d4", "10c4:ea60", "10c4:ea70", "067b:2303",
-		"0403:6001", "0403:6010", "0403:6011", "0403:6014", "0403:6015":
-		return true
+	case "1a86:7522", "1a86:7523":
+		return "CH340"
+	case "1a86:5523":
+		return "CH341"
+	case "1a86:55d4":
+		return "WCH"
+	case "10c4:ea60", "10c4:ea61", "10c4:ea63", "10c4:ea70", "10c4:ea71":
+		return "CP210x"
+	case "067b:2303":
+		return "PL2303"
+	case "0403:6001", "0403:6010", "0403:6011", "0403:6014", "0403:6015":
+		return "FTDI"
 	}
-	return false
+	return ""
 }
 
 func MacTopology(r io.Reader) (*MacTree, error) {
@@ -121,6 +121,8 @@ func MacTopology(r io.Reader) (*MacTree, error) {
 		CalloutIDs: map[string]uint64{}, Instances: map[string]Instance{}, ADB: map[string]Instance{},
 		Sessions: map[string]uint64{}, adbPaths: map[string]string{},
 		Protocols: map[string]int{}, companions: map[string]string{},
+		Storage:       map[string]map[uint64]MacByteCounts{},
+		controllerIDs: map[string]string{},
 	}
 	seen := map[int]bool{}
 	for _, root := range roots {
@@ -162,6 +164,9 @@ func (tree *MacTree) walk(parent macEntry, owner node, bus int) error {
 				return errMacInventory
 			}
 			id := fmt.Sprintf("%04x:%04x", vendor, product)
+			if id == "303a:1001" {
+				tree.controllerIDs[p] = entry.controllerID
+			}
 			branch = node{"path": p, "usb_id": id, "hub_ports": 0, "children": []node{}, "bindings": []node{}}
 			// The macOS ADB backend prints the location as decimal followed
 			// by literal 'X'. Its optional libusb backend uses zero-based buses.
@@ -202,11 +207,23 @@ func (tree *MacTree) walk(parent macEntry, owner node, bus int) error {
 					branch["revision"] = fmt.Sprintf("%04x", revision)
 				}
 			}
-			if serialBridge(id) {
+			if MacSerialChip(id) != "" {
 				branch["serial_state"] = "no_callout"
 			}
 			owner["children"] = append(children(owner), branch)
 			tree.Nodes[p] = branch
+		} else if path != "" && entry.values["IOObjectClass"] == "IOBlockStorageDriver" {
+			units, seen := tree.Storage[path]
+			if !seen {
+				units = map[uint64]MacByteCounts{}
+			}
+			id := entry.registryID()
+			if _, duplicate := units[id]; id == 0 || entry.storage == nil || duplicate {
+				units = nil // do not present a subset of a multi-LUN device
+			} else if units != nil {
+				units[id] = *entry.storage
+			}
+			tree.Storage[path] = units
 		} else if path != "" && entry.number("bInterfaceClass") == 2 && entry.number("bInterfaceSubClass") == 2 && owner["serial_state"] == nil {
 			owner["serial_state"] = "no_callout"
 		} else if path != "" && entry.number("bInterfaceClass") == 0xff &&

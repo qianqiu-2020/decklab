@@ -43,6 +43,7 @@ type desktopPool struct {
 	boards    map[string]*desktopSession
 	discovery stationdesktop.Discovery
 	active    atomic.Pointer[object]
+	adbPath   func() string // isolated desktop tests supply their own ADB peer
 }
 type desktopSession struct {
 	s                                     *Station
@@ -439,10 +440,24 @@ func (s *Station) missingMacDesktop() bool {
 		s.config.DesktopWorkerResolver == nil && stationdesktop.MacExecutable(s.config.BundleRoot) == ""
 }
 
+// The client has to match the currently available tools. A tool that appeared
+// after startup cannot revive a client created without ADB. Keep the owner's
+// separate serial fallback available even when USB is not ready.
+func (s *Station) desktopADB() string {
+	if !s.config.ADB.Ready() {
+		return ""
+	}
+	if path := s.desktops.adbPath; path != nil {
+		return path()
+	}
+	return stationadb.Executable()
+}
+
 func (s *Station) desktopSetup(r request, v view, c object, rev string) (object, error) {
 	hosts := stationdesktop.Hosts(v.b.info)
-	m := object{"revision": rev, "connection": stationdesktop.Fields(c), "hosts": hosts, "os_family": "", "suggested_user": "", "protocols": []string{"vnc", "rdp"}, "quick_connect": v.live() && stationadb.Executable() != "" && stationdesktop.Eligible(c, hosts)}
-	m["usb_recovery"] = s.desktopUSBRecovery(r, v, c)
+	usb := s.desktopUSBAvailable(v, c)
+	m := object{"revision": rev, "connection": stationdesktop.Fields(c), "hosts": hosts, "os_family": "", "suggested_user": "", "protocols": []string{"vnc", "rdp"}, "quick_connect": usb && stationdesktop.Eligible(c, hosts)}
+	m["usb_recovery"] = r.owner && usb
 	m["auto_detect"] = rev != "" && desktopAutoAvailable(r, v, c)
 	if m["auto_detect"] == true && (c == nil || c["transport"] == "auto") {
 		m["quick_connect"] = true
@@ -489,6 +504,7 @@ func (s *Station) desktopList(r request, v view, c object, rev string) (object, 
 		d.mu.Unlock()
 	}
 	if s.missingMacDesktop() && len(data["sessions"].([]object)) == 0 {
+		data["code"] = "desktop-component-missing"
 		data["reason"] = "此工位尚未安装桌面组件"
 		if setup, ok := data["setup"].(object); ok {
 			setup["quick_connect"], setup["auto_detect"], setup["usb_recovery"] = false, false, false
@@ -519,7 +535,7 @@ func (s *Station) desktopList(r request, v view, c object, rev string) (object, 
 		data[k] = display[k]
 	}
 	if r.actor != "web" && r.boardMaintainer() {
-		data["quick_connect"] = v.live() && stationadb.Executable() != "" && stationdesktop.Eligible(c, stationdesktop.Hosts(v.b.info))
+		data["quick_connect"] = s.desktopUSBAvailable(v, c) && stationdesktop.Eligible(c, stationdesktop.Hosts(v.b.info))
 	}
 	return data, nil
 }
@@ -600,11 +616,7 @@ func (s *Station) configureDesktop(r request, v view) (object, error) {
 }
 
 func (s *Station) desktopUSBAvailable(v view, saved object) bool {
-	return v.live() && saved["provider"] != "helper" && s.config.ADB != nil && stationadb.Executable() != ""
-}
-
-func (s *Station) desktopUSBRecovery(r request, v view, saved object) bool {
-	return r.owner && s.desktopUSBAvailable(v, saved)
+	return v.live() && saved["provider"] != "helper" && s.desktopADB() != ""
 }
 
 // A stage poll may wait for ADB or SSH while the user is still typing
@@ -661,7 +673,8 @@ func (d *desktopSession) quickConfig(r request, v view, saved object, stageOnly,
 	} else if !system && !initial && !stationdesktop.Eligible(saved, hosts) {
 		return nil, "", nil
 	}
-	if !v.live() || d.s.config.ADB == nil || d.autoDetect && stationadb.Executable() == "" {
+	path := d.s.desktopADB()
+	if !v.live() || path == "" {
 		return nil, "usb-unavailable", nil
 	}
 	ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
@@ -683,7 +696,7 @@ func (d *desktopSession) quickConfig(r request, v view, saved object, stageOnly,
 		return nil, "usb-unavailable", nil
 	}
 	defer channel.Close()
-	if !d.s.current(v) || !d.s.config.ADB.Verify(adb) {
+	if !d.s.current(v) || !d.s.config.ADB.Ready() || !d.s.config.ADB.Verify(adb) {
 		return nil, "", problem(409, "板卡接线已变化")
 	}
 	requiredStage := ""
@@ -695,11 +708,11 @@ func (d *desktopSession) quickConfig(r request, v view, saved object, stageOnly,
 	var c object
 	var stage string
 	if automatic {
-		c, stage, e = stationdesktop.LoginAutomatic(ctx, channel, adb, stationadb.Executable())
+		c, stage, e = stationdesktop.LoginAutomatic(ctx, channel, adb, path)
 	} else {
-		c, stage, e = stationdesktop.Login(ctx, channel, adb, stationadb.Executable(), hosts, binding, stageOnly, requiredStage)
+		c, stage, e = stationdesktop.Login(ctx, channel, adb, path, hosts, binding, stageOnly, requiredStage)
 	}
-	if !d.s.current(v) || !d.s.config.ADB.Verify(adb) {
+	if !d.s.current(v) || !d.s.config.ADB.Ready() || !d.s.config.ADB.Verify(adb) {
 		return nil, "", problem(409, "板卡接线已变化，结果已丢弃")
 	}
 	if e != nil {

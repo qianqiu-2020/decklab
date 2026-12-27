@@ -22,90 +22,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Cross two PTYs. The station still has its normal single reader and
-// write-only descriptors. The other end is a real interactive shell.
-type turnWire struct {
-	tx, rx                  testPort
-	toBoard, fromBoard      func([]byte) []byte
-	packet                  func([]byte) []byte
-	line                    []byte
-	packets, commits, lines int
-	lastRX                  time.Time
-}
-
-func (w *turnWire) pump(t *testing.T, limit time.Duration, done func() bool) {
-	t.Helper()
-	p := []unix.PollFd{{Fd: int32(w.tx.fd), Events: unix.POLLIN}, {Fd: int32(w.rx.fd), Events: unix.POLLIN}}
-	stop := time.Now().Add(limit)
-	var buf [4096]byte
-	for time.Now().Before(stop) {
-		if done() {
-			return
-		}
-		if _, err := unix.Poll(p, 10); err == unix.EINTR {
-			continue
-		} else if err != nil {
-			t.Fatal(err)
-		}
-		if p[0].Revents != 0 && p[1].Revents != 0 {
-			t.Fatal("directions overlapped")
-		}
-		for i, want := range p {
-			if want.Revents == 0 {
-				continue
-			}
-			n, err := unix.Read(int(want.Fd), buf[:])
-			if err != nil || n <= 0 {
-				t.Fatal("disconnected", err)
-			}
-			b := buf[:n]
-			if i == 1 {
-				if w.fromBoard != nil {
-					b = w.fromBoard(b)
-				}
-				w.tx.feed(t, string(b))
-				w.lastRX = time.Now()
-				continue
-			}
-			if w.toBoard != nil {
-				b = w.toBoard(b)
-			}
-			if len(b) == 0 {
-				continue
-			}
-			if len(w.line) > 0 || b[0] == '#' && w.lines > w.commits {
-				if len(w.line) == 0 && time.Since(w.lastRX) < 30*time.Millisecond {
-					t.Fatal("insufficient turnaround")
-				}
-				w.line = append(w.line, b...)
-				if len(w.line) < stationshell.TurnData+2 {
-					continue
-				}
-				if len(w.line) != stationshell.TurnData+2 {
-					t.Fatal("multiple packets without an acknowledgement")
-				}
-				b, w.line = w.line, nil
-				w.packets++
-				if bytes.HasPrefix(b, []byte("#=")) {
-					w.commits++
-				}
-				if w.packet != nil {
-					b = w.packet(b)
-				}
-			} else {
-				if len(b) != 1 {
-					t.Fatal("overlapping bootstrap", len(b))
-				}
-				if b[0] == '\r' || b[0] == '\n' {
-					w.lines++
-				}
-			}
-			w.rx.feed(t, string(b))
-		}
-	}
-	t.Fatalf("stalled after %d lines, %d packets, %d commits", w.lines, w.packets, w.commits)
-}
-
 func turnJob(t *testing.T) (*apiFixture, *turnWire, string) {
 	t.Helper()
 	return turnJobWithPath(t, false)
@@ -306,22 +222,6 @@ func turnEndpoint(t *testing.T, peer testPort) (console, *turnWire) {
 	awaitBytes(t, f.a, "test@fixture# ")
 	c := console{ctx: t.Context(), a: f.a, turns: true, guard: func(ctx context.Context) error { return ctx.Err() }}
 	return c, &turnWire{tx: f.v, rx: peer}
-}
-
-func (w *turnWire) exchange(t *testing.T, fn func() error) error {
-	t.Helper()
-	out := make(chan error, 1)
-	go func() { out <- fn() }()
-	var err error
-	w.pump(t, 20*time.Second, func() bool {
-		select {
-		case err = <-out:
-			return true
-		default:
-			return false
-		}
-	})
-	return err
 }
 
 func turnShell(t *testing.T, sh string) (testPort, string) {

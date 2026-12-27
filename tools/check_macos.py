@@ -21,6 +21,11 @@ from urllib.parse import urlencode
 from urllib.request import build_opener, HTTPCookieProcessor, HTTPSHandler, ProxyHandler, Request
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.check_macos_binaries import check_bundle
+from tools.check_macos_cases import check_cases
+
+
 @contextmanager
 def station(argv, env):
     with subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as proc:
@@ -157,8 +162,13 @@ def check_usb_topology(api, operator):
             if node.get('bindings') or 'IORegistryEntryChildren' in node or 'USB Serial Number' in node:
                 raise RuntimeError('Private PTY joined physical USB or raw registry data escaped')
             pending.extend(node['children'])
-    if api('/api/usb-throughput').get('available') is not False:
-        raise RuntimeError('Unexpected support for macOS throughput')
+    sample = api('/api/usb-throughput')
+    if web.get('throughput_scope') == 'payload':
+        if (mcp.get('throughput_scope') != 'payload' or sample.get('available') is not True
+                or sample.get('throughput_scope') != 'payload' or not isinstance(sample.get('devices'), dict)):
+            raise RuntimeError('Missing macOS USB payload counters or scope')
+    elif sample.get('available') is not False:
+        raise RuntimeError('Unexpected USB throughput for a station without counters')
     try:
         api('/api/usb-topology', auth=operator)
     except HTTPError as error:
@@ -266,6 +276,12 @@ def check(root, directory, *, usb_fixture=None, check_plugins=False):
                     ('desktop' in capabilities) != desktop or
                     any(access.get(k) is not desktop for k in ('desktop_preview_enabled', 'desktop_quick_connect_enabled'))):
                 raise RuntimeError('Web actions and collector capabilities differ from installed components')
+            if sys.platform == 'darwin':
+                for suffix in ('', '?status=1'):
+                    component = api('/api/components/desktop' + suffix)
+                    if (component.get('needed') is not (not desktop) or component.get('platform') != 'darwin' or
+                            component.get('local_install') is not False or component.get('package') is not None):
+                        raise RuntimeError('Desktop readiness must follow the actual Mac bundle')
             if access.get('usb_topology_enabled') is not True or features.get('usb_topology') is not True:
                 raise RuntimeError('USB topology unavailable')
             if features.get('serial') is not True or any(features.get(k) is not flash for k in (
@@ -282,6 +298,7 @@ def check(root, directory, *, usb_fixture=None, check_plugins=False):
                 from tools.check_macos_drivers import check_market
                 check_market(api, root, base, retry)
         original = current()
+        revision = check_cases(api, root, base) if check_plugins else None
         check_owner(ports / 'fixture', pid)
         exchange(master, original, b'first-pty')
         duplicate = subprocess.run(argv, env=env, timeout=10, capture_output=True)
@@ -348,6 +365,8 @@ def check(root, directory, *, usb_fixture=None, check_plugins=False):
     with station(argv, env) as (url, _):
         if api('/api/devices')['by_path'] != str(ports):
             raise RuntimeError('Restart lost the private serial directory')
+        if revision:
+            check_cases(api, root, base, revision=revision)
 
 
 if __name__ == '__main__':
@@ -356,6 +375,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if (args.bundle / 'flash').exists():
         parser.error('For a USB build, run tools/check_macos_usb.py to isolate the physical USB bus')
+    check_bundle(args.bundle.resolve())
     # Keep Darwin Unix socket paths short even when the bundle lives in a deep directory.
     with tempfile.TemporaryDirectory(prefix='dl-mac-', dir='/tmp') as temp:
         check(args.bundle.resolve(), Path(temp).resolve())

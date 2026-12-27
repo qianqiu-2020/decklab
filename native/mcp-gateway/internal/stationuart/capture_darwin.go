@@ -32,13 +32,13 @@ func (c *Capture) ownPort(req CaptureRequest) error {
 	// independent write-only descriptor for exactly this reader's lifetime.
 	writer, err := openWriter(req)
 	if err != nil {
-		return openError(err, unix.EACCES, unix.EBUSY)
+		return err
 	}
 	c.writer = writer
 	if c.fd >= unix.FD_SETSIZE || writer >= unix.FD_SETSIZE {
 		return unix.EMFILE
 	}
-	return openError(unix.IoctlSetInt(c.fd, unix.TIOCEXCL, 0), unix.EACCES, unix.EBUSY)
+	return unix.IoctlSetInt(c.fd, unix.TIOCEXCL, 0)
 }
 
 func setBaud(settings *unix.Termios, speed uint64) {

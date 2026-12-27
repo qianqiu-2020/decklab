@@ -68,13 +68,17 @@ func TestChannelSingleDispatch(t *testing.T) {
 				}(count == 1)
 				return c, nil
 			}
-			ch, e := prepareADB(ctx, Device{Transport: "7"}, "", dial)
+			d, window := testUSBTraffic(t, "7")
+			ch, e := prepareADB(ctx, d, "", dial)
 			if e != nil {
 				t.Fatal(e)
 			}
 			defer ch.Close()
 			var out, errOut bytes.Buffer
 			code, e := ch.Run(ctx, "echo 1", strings.NewReader("payload"), &out, &errOut)
+			if tx, rx, ok := window.Bytes(d.Port, d.Generation); !ok || tx != 7 || rx != 15 {
+				t.Fatal("expected only command payloads", tx, rx, ok)
+			}
 			for range 2 {
 				if e := <-done; e != nil {
 					t.Fatal(e)

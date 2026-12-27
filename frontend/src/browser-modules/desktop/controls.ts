@@ -27,7 +27,7 @@ interface EditorState {
   credentialsMessage: string;
 }
 interface Entry {available: boolean; identified: boolean; previewAllowed: boolean; active: boolean; observing: boolean; resumeAuto?: boolean}
-interface SessionControls {settings: boolean; actions: boolean; replace: boolean; fullscreen: boolean; scale: Scale}
+interface SessionControls {settings: boolean; actions: boolean | 'refresh'; replace: boolean; fullscreen: boolean; scale: Scale}
 interface ComponentState {
   visible: boolean;
   message: string;
@@ -87,15 +87,16 @@ function DesktopControls({state, actions, onScale}: {state: SessionControls; act
   return h(Fragment, null,
     h('button', {id:'desktop-settings', type:'button', hidden:!state.settings, onClick:actions.settings}, '连接设置'),
     h('span', {id:'desktop-session-actions', className:'desktop-actions', hidden:!state.actions},
-      h('label', {className:'desktop-scale-label'}, '缩放 ',
+      h('label', {className:'desktop-scale-label', hidden:state.actions === 'refresh'}, '缩放 ',
         h('select', {id:'desktop-scale', 'aria-label':'桌面缩放', value:state.scale, onChange:(event: SelectChange) => {
           const entry = scales.find(([value]) => value === event.currentTarget.value);
           if (entry) onScale(entry[0]);
         }}, scales.map(option))),
-      h('button', {id:'desktop-fullscreen', type:'button', onClick:actions.fullscreen}, state.fullscreen ? '退出全屏' : '全屏'),
-      h('button', {id:'desktop-refresh', type:'button', onClick:actions.reconnect}, '重新连接画面'),
+      h('button', {id:'desktop-fullscreen', type:'button', hidden:state.actions === 'refresh', onClick:actions.fullscreen}, state.fullscreen ? '退出全屏' : '全屏'),
+      h('button', {id:'desktop-refresh', type:'button', onClick:actions.reconnect},
+        state.actions === 'refresh' ? translate('安装后重连') : '重新连接画面'),
       h('button', {id:'desktop-replace', type:'button', hidden:!state.replace, onClick:actions.replace}, '断开原连接并连接'),
-      h('button', {id:'desktop-disconnect', type:'button', onClick:actions.disconnect}, '断开连接')));
+      h('button', {id:'desktop-disconnect', type:'button', hidden:state.actions === 'refresh', onClick:actions.disconnect}, '断开连接')));
 }
 
 function LoginGuide({text, allowMove, onMove}: {text: string; allowMove: boolean; onMove: () => void}) {

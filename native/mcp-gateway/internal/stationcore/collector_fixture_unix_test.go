@@ -7,17 +7,39 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationcases"
+	"decklab/mcp-gateway/internal/stationpty"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationuart"
 	"decklab/mcp-gateway/internal/stationusb"
 	"golang.org/x/sys/unix"
 )
+
+// Discovery is restricted to the slave of this private pseudo-terminal.
+// Never enumerate /dev or open a hardware UART in workstation fixtures.
+func virtualPort(t *testing.T, directory, key string) testPort {
+	t.Helper()
+	m, name, err := stationpty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Close(m) })
+	var info unix.Stat_t
+	if err = unix.Stat(name, &info); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink(name, filepath.Join(directory, key)); err != nil {
+		t.Fatal(err)
+	}
+	return testPort{m, stationuart.Port{Key: key, Device: name, Identity: [3]uint64{uint64(info.Dev), info.Ino, uint64(info.Rdev)}}}
+}
 
 type testPort struct {
 	fd   int
@@ -48,6 +70,16 @@ func (p testPort) feed(t *testing.T, data string) {
 		}
 	}
 }
+
+// Independent synthetic IORegistry entries for every PTY. Reopening the
+// same slave preserves its identity, while a replacement gets a new one.
+func fixturePTYCallout(p stationuart.Port) string {
+	if runtime.GOOS != "darwin" || p.Identity == [3]uint64{} {
+		return ""
+	}
+	return fmt.Sprintf("%d:%d:1", p.Identity[1], p.Identity[2])
+}
+
 func newTestStation(t *testing.T, opts Options) *Station {
 	t.Helper()
 	opts.workbench = stationcases.LocalPaths(opts.Base)
@@ -71,6 +103,17 @@ func newTestStation(t *testing.T, opts Options) *Station {
 	if e != nil {
 		t.Fatal(e)
 	}
+	// Even read-only board inventory must not inspect the host USB tree.
+	s.readUSB = func(context.Context) (*usbSnapshot, error) { return &usbSnapshot{}, nil }
+	if runtime.GOOS == "darwin" {
+		s.callouts = func(_ context.Context, ports []stationuart.Port) map[string]observedCallout {
+			out := make(map[string]observedCallout, len(ports))
+			for _, p := range ports {
+				out[p.Device] = observedCallout{instance: fixturePTYCallout(p)}
+			}
+			return out
+		}
+	}
 	t.Cleanup(func() {
 		if e := s.Close(); e != nil {
 			t.Error(e)
@@ -91,7 +134,7 @@ func prepareStation(t *testing.T, opts Options, ports ...testPort) []priorConnec
 		if err != nil {
 			t.Fatal(err)
 		}
-		records = append(records, priorConnection{Key: v.port.Key, Device: v.port.Device, Serial: serial, Identity: v.port.Identity[:]})
+		records = append(records, priorConnection{Key: v.port.Key, Device: v.port.Device, Serial: serial, Identity: v.port.Identity[:], Callout: fixturePTYCallout(v.port)})
 	}
 	if e := previous.Close(); e != nil {
 		t.Fatal(e)

@@ -13,7 +13,7 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 
 若 `list_devices` 或 `read_terminal` 返回 `serial_conflict`，串口可能无法打开或丢失输出。先协调关闭其他串口程序，检查权限并核对新连接。不能仅凭缺少回显重发命令、复位或重刷。
 
-串口重连后，即使 `port_candidate.reconnect_ms` 在 2 秒以内，也要重新核对板号和当前连接。原板名称只帮助查历史。
+换板前先点「换板」，只换板端的线也一样。同一位置的串口在 2 秒内重连可能直接恢复原板号，但连接编号会变。重连或采集器重启后重新读 `list_devices`。仅有原板名称或 `port_candidate.reconnect_ms` 时不能认定板号。刷机仍须独立核对下载 USB 的板号、目标和代次。
 
 ## 只需复位或进入下载模式
 

@@ -48,12 +48,12 @@ func (t *Tree) Fork(ctx context.Context, target string, report func(int64) error
 				return e
 			}
 			defer src.Close()
-			dst, e := dest.OpenFile(name, os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0660)
+			dst, cloned, e := forkFile(src, dest, name)
 			if e != nil {
 				return e
 			}
 			defer dst.Close()
-			if !cloneFile(src, dst) {
+			if !cloned {
 				for n := int64(0); n < m.Size; {
 					if e = ctx.Err(); e != nil {
 						return e
@@ -99,6 +99,11 @@ func (t *Tree) Fork(ctx context.Context, target string, report func(int64) error
 		}
 	}
 	return t.Match(ctx)
+}
+
+func createFork(dest *os.Root, name string) (*os.File, bool, error) {
+	file, err := dest.OpenFile(name, os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0660)
+	return file, false, err
 }
 
 func checksumList(data []byte, name, sum string) []byte {

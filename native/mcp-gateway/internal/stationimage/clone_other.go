@@ -1,7 +1,9 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package stationimage
 
 import "os"
 
-func cloneFile(src, dst *os.File) bool { return false }
+func forkFile(_ *os.File, dest *os.Root, name string) (*os.File, bool, error) {
+	return createFork(dest, name)
+}

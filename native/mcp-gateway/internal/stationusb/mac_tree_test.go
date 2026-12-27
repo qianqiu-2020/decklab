@@ -4,9 +4,12 @@ package stationusb
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+
+	"decklab/mcp-gateway/internal/stationuart"
 )
 
 const controller = "<key>locationID</key><integer>0</integer>"
@@ -28,6 +31,40 @@ func macRow(keys string, children ...string) string {
 }
 func macDoc(rows ...string) *strings.Reader {
 	return strings.NewReader(`<?xml version="1.0"?><plist version="1.0"><array>` + strings.Join(rows, "") + "</array></plist>")
+}
+
+func TestMacControllerCandidates(t *testing.T) {
+	const serial = "Fixture-Controller"
+	const esp = controller + `<key>USB Address</key><integer>12</integer>
+		<key>idVendor</key><integer>12346</integer><key>idProduct</key><integer>4097</integer>`
+	const descriptor = `<key>USB Serial Number</key><string> ` + serial + ` </string>`
+	callout := func(suffix string) string {
+		return macRow(`<key>IOCalloutDevice</key><string>/dev/cu.usbmodem-` + suffix + `</string>`)
+	}
+	row := func(port, props string) string {
+		return macRow(`<key>PortNum</key><integer>`+port+`</integer>`+props, callout(port))
+	}
+	tree, err := MacTopology(macDoc(macRow(controller+descriptor,
+		row("1", descriptor+esp),
+		row("2", esp),
+		row("3", strings.Replace(esp, "4097", "4098", 1)+descriptor),
+		row("4", strings.Replace(esp, "12346", "12347", 1)+descriptor),
+	)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := stationuart.ControllerIdentity("fixture-controller")
+	for _, port := range []string{"1", "2", "3", "4", "5"} {
+		id, isController := tree.ControllerCandidate("/dev/cu.usbmodem-" + port)
+		if isController != (port == "1" || port == "2") ||
+			port == "1" && (id == "" || id != want) || port != "1" && id != "" {
+			t.Fatalf("wrong ESP controller or number on port %s", port)
+		}
+	}
+	if encoded, err := json.Marshal(tree); err != nil ||
+		strings.Contains(string(encoded), serial) || strings.Contains(string(encoded), want) {
+		t.Fatal("controller descriptor leaked into the USB inventory")
+	}
 }
 
 func TestMacHubAndCallouts(t *testing.T) {
@@ -82,6 +119,77 @@ func TestMacUSBStates(t *testing.T) {
 	if err != nil || tree.Nodes["1-1"]["serial_state"] != nil || tree.Nodes["1-2"]["serial_state"] != "no_callout" ||
 		tree.Nodes["256-4"]["serial_state"] != "no_callout" || tree.Buses[0]["bus"] != 1 || len(Physical(tree.Buses, false, nil)) != 2 {
 		t.Fatal("CDC, unrelated device or one-based bus mismatch", tree, err)
+	}
+}
+
+func TestMacSerialBridgeHints(t *testing.T) {
+	const hub = controller + `<key>PortNum</key><integer>1</integer><key>bDeviceClass</key><integer>9</integer>
+		<key>idVendor</key><integer>100</integer><key>idProduct</key><integer>101</integer>`
+	const dev = "/dev/cu.usbserial-example"
+	for _, tc := range []struct {
+		vendor, product uint16
+		serial          bool
+	}{
+		{0x1a86, 0x7522, true}, {0x1a86, 0x7523, true}, {0x1a86, 0x5523, true},
+		{0x10c4, 0xea60, true}, {0x10c4, 0xea61, true}, {0x10c4, 0xea63, true},
+		{0x10c4, 0xea70, true}, {0x10c4, 0xea71, true}, {0x0403, 0x6001, true},
+		// CH341 in I²C and printer modes, MIDI, unrelated vendor and product.
+		{0x1a86, 0x5512, false}, {0x1a86, 0x5584, false}, {0x1a86, 0x752d, false},
+		{0x10c4, 0x7522, false}, {0x1a86, 0xea71, false},
+	} {
+		t.Run(fmt.Sprintf("%04x:%04x", tc.vendor, tc.product), func(t *testing.T) {
+			props := controller + fmt.Sprintf(`<key>idVendor</key><integer>%d</integer>
+				<key>idProduct</key><integer>%d</integer><key>PortNum</key><integer>2</integer>
+				<key>bDeviceClass</key><integer>255</integer><key>USB Product Name</key><string>USB UART</string>`,
+				tc.vendor, tc.product)
+			read := func(children ...string) *MacTree {
+				t.Helper()
+				tree, err := MacTopology(macDoc(macRow(controller, macRow(hub, macRow(props, children...)))))
+				if err != nil || len(tree.Nodes) != 2 || len(tree.Nodes["1-1.2"]["bindings"].([]node)) != 0 {
+					t.Fatal("unexpected USB inventory", tree, err)
+				}
+				return tree
+			}
+			tree := read()
+			if (tree.Nodes["1-1.2"]["serial_state"] == "no_callout") != tc.serial || len(tree.SerialPorts) != 0 {
+				t.Fatal("wrong serial hint or invented port", tree)
+			}
+			tree = read(macRow("<key>IOCalloutDevice</key><string>" + dev + "</string>"))
+			if tree.Nodes["1-1.2"]["serial_state"] != "unbound" || tree.SerialPorts[dev] != "1-1.2" {
+				t.Fatal("missing or stale callout", tree)
+			}
+		})
+	}
+}
+
+func TestMacStorageCounters(t *testing.T) {
+	disk := bridge + "<key>PortNum</key><integer>4</integer><key>IORegistryEntryID</key><integer>1</integer>"
+	unit := func(class, id, stats string) string {
+		return macRow("<key>IOObjectClass</key><string>" + class + "</string><key>IORegistryEntryID</key><integer>" + id +
+			"</integer><key>Statistics</key><dict><key>Ignored</key><array><string>example</string></array>" + stats + "</dict>")
+	}
+	const counts = "<key>Bytes (Read)</key><integer>0</integer><key>Bytes (Write)</key><integer>4294967310</integer>"
+	const driver = "IOBlockStorageDriver"
+	dev := unit(driver, "3", counts)
+	read := func(units ...string) map[uint64]MacByteCounts {
+		t.Helper()
+		tree, err := MacTopology(macDoc(macRow(controller, macRow(disk, macRow("", units...)))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := json.Marshal(tree.Buses)
+		if strings.Contains(string(b), "4294967310") {
+			t.Fatal("private statistics leaked into topology")
+		}
+		return tree.Storage["1-4"]
+	}
+	if got := read(dev, unit(driver, "4", counts), unit("another", "5", counts)); len(got) != 2 || got[3] != (MacByteCounts{Written: 4294967310}) {
+		t.Fatal(got)
+	}
+	for _, bad := range []string{dev, unit(driver, "0", counts), unit(driver, "5", ""), unit(driver, "6", strings.Replace(counts, "4294967310", "-1", 1))} {
+		if got := read(dev, bad); len(got) != 0 {
+			t.Fatal("invalid LUN accepted", got)
+		}
 	}
 }
 

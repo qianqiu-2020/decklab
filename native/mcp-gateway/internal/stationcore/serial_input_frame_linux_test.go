@@ -7,75 +7,14 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/stationtask"
-	"golang.org/x/sys/unix"
 )
-
-// An interactive terminal is different from sh -c. Readline wraps, emits
-// bracketed-paste escapes and can leave an unfinished quote at PS2.
-func inputShell(t *testing.T, width uint16, portable bool) (testPort, string) {
-	t.Helper()
-	return interactiveShell(t, width, portable, "xterm-256color", "/bin/bash", "--noprofile", "--norc")
-}
-
-func interactiveShell(t *testing.T, width uint16, portable bool, term, shell string, args ...string) (testPort, string) {
-	t.Helper()
-	dir := t.TempDir()
-	peer := virtualPort(t, dir, "shell")
-	tty, e := os.OpenFile(peer.port.Device, os.O_RDWR|unix.O_NOCTTY, 0)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer tty.Close()
-	if err := unix.IoctlSetWinsize(int(tty.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 24, Col: width}); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), shell, append(args, "-i")...)
-	cmd.Dir = dir
-	path := "/usr/bin:/bin"
-	if portable {
-		path = dir
-	}
-	cmd.Env = []string{"HOME=" + dir, "TERM=" + term, "PS1=test@fixture# ", "PS2=cont> ", "HISTFILE=/dev/null", "LANG=C.UTF-8", "PATH=" + path}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	readInputPrompt(t, peer)
-	return peer, dir
-}
-
-func readInputPrompt(t *testing.T, p testPort) string {
-	t.Helper()
-	var b strings.Builder
-	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); {
-		var buf [4096]byte
-		n, e := unix.Read(p.fd, buf[:])
-		if e == unix.EAGAIN || e == unix.EINTR {
-			time.Sleep(time.Millisecond)
-			continue
-		}
-		if e != nil || n <= 0 {
-			t.Fatal("shell disconnected", e)
-		}
-		b.Write(buf[:n])
-		if strings.HasSuffix(strings.TrimSuffix(b.String(), "\x1b[6n"), "fixture# ") || strings.HasSuffix(b.String(), "cont> ") {
-			return b.String()
-		}
-	}
-	t.Fatal("no interactive shell prompt", b.Len())
-	return ""
-}
 
 func TestSerialInputInteractiveDelivery(t *testing.T) {
 	for _, scenario := range []string{"sha", "portable", "altered", "continuation", "ack-lost", "wrong-prefix", "cancel", "portable-damage"} {

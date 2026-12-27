@@ -1,0 +1,314 @@
+//go:build decklab_registry_slice && (linux || darwin)
+
+package stationcore
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationuart"
+	"github.com/gorilla/websocket"
+)
+
+const help = "reset <n> | fastboot <n> | power <n> [sec] | status\r\n"
+
+func (f *apiFixture) consolePort(t *testing.T, key, serial string) (testPort, *attachment) {
+	t.Helper()
+	p := virtualPort(t, f.s.config.Directory, key)
+	if e := f.s.Scan(t.Context()); e != nil {
+		t.Fatal(e)
+	}
+	a := f.s.ports[key]
+	if a == nil {
+		t.Fatal("port missing")
+	}
+	a.dispatch.Lock()
+	f.s.setControllerCandidate(a, serial)
+	a.dispatch.Unlock()
+	return p, a
+}
+
+func TestControllerRecognitionAndSave(t *testing.T) {
+	f := apiStation(t, false)
+	p, a := f.consolePort(t, "unit", "UsbTest")
+	p.feed(t, help[:9])
+	awaitBytes(t, a, help[:9])
+	if a.controllerReady() {
+		t.Fatal("partial help")
+	}
+	p.feed(t, help[9:])
+	awaitBytes(t, a, help)
+	if !a.controllerReady() || a.controller.identity != fingerprint("303a:1001:usbtest") {
+		t.Fatal("controller not recognized")
+	}
+	list := func() object { return f.call(t, "control-slots", object{"action": "list"}, 200) }
+	items := list()
+	if len(items["pending_uarts"].([]any)) != 0 || len(items["serial_controllers"].([]any)) != 1 {
+		t.Fatal("wrong classification")
+	}
+	id := view{a: a}.key()
+	body := object{"action": "number-serial", "controller_key": id, "connection_id": a.id, "revision": items["revision"], "number": 4}
+	f.call(t, "control-slots", body, 200)
+	if f.s.controllerLabel(a) != "ESPHome #4" {
+		t.Fatal("missing label")
+	}
+	if numbers, e := f.s.loadNumbers(); e != nil || numbers[a.controller.identity] != 4 {
+		t.Fatal(numbers, e)
+	}
+	delete(body, "number")
+	body["action"] = "save-serial"
+	body["slot"] = 2
+	body["allow_agent"] = false
+	body["serial"] = "BOARD-1"
+	body["connection_id"] = "old"
+	f.call(t, "control-slots", body, 409)
+	body["connection_id"] = a.id
+	saved := f.call(t, "control-slots", body, 200)
+	f.call(t, "control-slots", body, 409)
+	next := list()
+	if saved["revision"] != next["revision"] || saved["revision"] == items["revision"] {
+		t.Fatal("revision")
+	}
+	b := next["serial_bindings"].([]any)[0].(object)
+	if b["serial"] != "BOARD-1" || b["allow_agent"] != false || b["controller_key"] != id || b["controller_current"] != true || b["slot"] != float64(2) {
+		t.Fatal(b)
+	}
+	q, c := f.consolePort(t, "duplicate", "USBtest")
+	if !c.controllerReady() {
+		t.Fatal("saved number did not restore")
+	}
+	duplicate := list()
+	if len(duplicate["serial_controllers"].([]any)) != 0 || duplicate["serial_bindings"].([]any)[0].(object)["controller_current"] != false {
+		t.Fatal("duplicate identity resolved")
+	}
+	body["revision"] = next["revision"]
+	f.call(t, "control-slots", body, 409)
+	if e := os.Remove(filepath.Join(f.s.config.Directory, q.port.Key)); e != nil {
+		t.Fatal(e)
+	}
+	if e := f.s.Scan(t.Context()); e != nil {
+		t.Fatal(e)
+	}
+	f.call(t, "control-slots", object{"action": "remove-serial", "revision": next["revision"], "serial": "BOARD-1"}, 200)
+	if len(list()["serial_bindings"].([]any)) != 0 {
+		t.Fatal("binding survived removal")
+	}
+	f.expect(t, "")
+}
+
+func TestWiringControllerMovesAndReplacement(t *testing.T) {
+	f := apiStation(t, false)
+	list := func() object { return f.call(t, "control-slots", object{"action": "list"}, 200) }
+	connect := func(key, identity string) *attachment {
+		p, a := f.consolePort(t, key, identity)
+		p.feed(t, help)
+		awaitBytes(t, a, help)
+		if !a.controllerReady() {
+			t.Fatal("controller missing")
+		}
+		return a
+	}
+	original := connect("first", "rack-one")
+	first := view{a: original}.key()
+	f.call(t, "control-slots", object{
+		"action": "save-serial", "controller_key": first, "connection_id": original.id,
+		"revision": list()["revision"], "slot": 0, "serial": "BOARD-1", "allow_agent": false,
+	}, 200)
+	check := func(key string, current bool) {
+		t.Helper()
+		reading := list()["serial_bindings"].([]any)[0].(object)
+		if reading["controller_key"] != key || reading["controller_current"] != current {
+			t.Fatalf("unexpected binding after reconnect: %v", reading)
+		}
+	}
+	check(first, true)
+	if err := os.Remove(filepath.Join(f.s.config.Directory, original.port.Key)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Scan(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check(first, false)
+	replacement := connect("first", "rack-two")
+	if first != (view{a: replacement}).key() || original.id == replacement.id {
+		t.Fatal("expected a new attachment in the same physical port")
+	}
+	check(first, false)
+	moved := connect("second", "rack-one")
+	check(view{a: moved}.key(), true)
+	f.expect(t, "")
+}
+
+func TestControllerHelpGuard(t *testing.T) {
+	for _, name := range []string{"manual", "interactive", "prompt", "custom-baud", "ready", "silence", "changed-type", "changed-client", "missing-id"} {
+		t.Run(name, func(t *testing.T) {
+			f := apiStation(t, false)
+			p, a := f.consolePort(t, "port-"+name, name)
+			if a.callout == "" {
+				a.callout = fixtureCallout
+			}
+			evidence := observedCallout{instance: a.callout, controller: true, controllerID: a.controller.identity}
+			f.s.callouts = func(context.Context, []stationuart.Port) map[string]observedCallout {
+				return map[string]observedCallout{p.port.Device: evidence}
+			}
+			switch name {
+			case "changed-type":
+				evidence.controller = false
+			case "changed-client":
+				evidence.instance = "181:171:7"
+			case "missing-id":
+				evidence.instance = ""
+			case "manual":
+				copy := *a.profile.Load()
+				copy.probe = "manual"
+				a.profile.Store(&copy)
+			case "interactive":
+				a.preventProbe()
+			case "prompt":
+				p.feed(t, "Linux login: ")
+				awaitBytes(t, a, "Linux login: ")
+			case "custom-baud":
+				a.settings.Baud = 9600
+			case "ready":
+				p.feed(t, help)
+				awaitBytes(t, a, help)
+			}
+			data := ""
+			if name == "silence" {
+				data = "help\n"
+			}
+			if f.s.askController(a) != (data != "") {
+				t.Fatal("wrong decision")
+			}
+			(&apiFixture{v: p}).expect(t, data)
+		})
+	}
+}
+func simulatedHA(t *testing.T) string {
+	t.Helper()
+	u := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, e := u.Upgrade(w, r, nil)
+		if e != nil {
+			return
+		}
+		defer c.Close()
+		c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		c.WriteJSON(object{"type": "auth_required"})
+		var auth object
+		if c.ReadJSON(&auth) != nil || auth["access_token"] != "demo-secret" {
+			return
+		}
+		c.WriteJSON(object{"type": "auth_ok"})
+		for _, rows := range [][]object{
+			{{"area_id": "lab", "name": "台架"}}, {{"id": "boardctl", "name": "board", "area_id": "lab"}},
+			{{"device_id": "boardctl", "platform": "esphome", "entity_id": "button.demo_board_0_reset"}, {"device_id": "boardctl", "platform": "esphome", "entity_id": "button.demo_board_0_fastboot_mode"}, {"device_id": "boardctl", "platform": "esphome", "entity_id": "button.demo_board_0_power_key"}, {"device_id": "boardctl", "platform": "esphome", "entity_id": "number.demo_board_0_power_key_duration"}},
+		} {
+			var list object
+			if c.ReadJSON(&list) != nil {
+				return
+			}
+			if e = c.WriteJSON(object{"type": "result", "id": list["id"], "success": true, "result": rows}); e != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func TestControllerNetworkInventory(t *testing.T) {
+	f := apiStation(t, false)
+	origin := simulatedHA(t)
+	scan := object{"action": "discover", "origin": origin + "/", "revision": "", "token": "demo-secret"}
+	preview := f.call(t, "control-slots", scan, 200)
+	if preview["scan"] != "" || len(preview["slots"].([]any)) != 0 {
+		t.Fatal("preview permitted editing")
+	}
+	scan["controller"] = "boardctl"
+	result := f.call(t, "control-slots", scan, 200)
+	row := result["slots"].([]any)[0].(object)
+	key := "boardctl/0"
+	if row["area"] != "台架" || row["timed_power"] != true || row["slot_digest"] != slotDigest(origin, key) {
+		t.Fatal(row)
+	}
+	m := object{"action": "save", "scan": result["scan"], "changes": object{key: object{"serial": "BOARD-1", "allow_agent": false}}}
+	f.call(t, "control-slots", m, 400)
+	m["revision"] = result["revision"]
+	held := object{"serial": "BOARD-1", "scope": "board", "client_id": "fixture", "owner": "fixture"}
+	claim := f.call(t, "input-claim", held, 200)
+	f.call(t, "control-slots", m, 423)
+	held["execution_lease"] = claim["execution_lease"]
+	f.call(t, "input-release", held, 200)
+	saved := f.call(t, "control-slots", m, 200)
+	f.call(t, "control-slots", m, 409)
+	cfg, e := stationconfig.Load(stationconfig.Path(f.s.config.Base))
+	if e != nil || cfg.Revision != saved["revision"] || haToken(child(wiringDocument(cfg), "home_assistant", origin), "boardctl") != "demo-secret" {
+		t.Fatal("readback", e)
+	}
+	recovered := f.call(t, "control-slots", object{"action": "saved", "origin": origin, "controller": "boardctl"}, 200)
+	row = recovered["slots"].([]any)[0].(object)
+	if row["present"] != false || row["allow_agent"] != false || row["occupied_online"] != true || row["serial"] != "BOARD-1" {
+		t.Fatal(row)
+	}
+	list := f.call(t, "control-slots", object{}, 200)
+	for _, v := range []object{preview, result, list, recovered} {
+		b, _ := json.Marshal(v)
+		if bytes.Contains(b, []byte("demo-secret")) {
+			t.Fatal("credential leaked")
+		}
+	}
+	m["revision"] = saved["revision"]
+	m["scan"] = recovered["scan"]
+	m["changes"] = object{key: object{"serial": "BOARD-1", "allow_agent": true}}
+	f.call(t, "control-slots", m, 200)
+	if _, _, b := activeSlot(child(*f.s.wiring.Load(), "home_assistant"), "BOARD-1"); b["allow_agent"] != true {
+		t.Fatal("unchanged permission")
+	}
+	if _, e := haInventory(nil, []object{{"id": "a"}}, []object{{"device_id": "a", "platform": "esphome", "entity_id": "button.board_0_reset"}, {"device_id": "a", "platform": "esphome", "entity_id": "button.same_board_0_reset"}}); e == nil || !strings.Contains(e.Error(), "重复") {
+		t.Fatal(e)
+	}
+}
+
+func TestSlotSavePermission(t *testing.T) {
+	f := apiStation(t, false)
+	origin := simulatedHA(t)
+	key := "boardctl/0"
+	scan := f.call(t, "control-slots", object{"action": "discover", "origin": origin, "controller": "boardctl", "token": "demo-secret"}, 200)
+	slot := object{"action": "retry-slot-save", "origin": origin, "key": key, "serial": "BOARD-1", "expected_serial": ""}
+	f.call(t, "control-slots", slot, 400)
+	slot["allow_agent"] = false
+	if m := f.call(t, "control-slots", slot, 200); m["reason"] != "token-not-saved" {
+		t.Fatal(m)
+	}
+	edit := object{"action": "save", "revision": scan["revision"], "scan": scan["scan"], "changes": object{key: object{"serial": "BOARD-1", "allow_agent": false}}}
+	saved := f.call(t, "control-slots", edit, 200)
+	slot["allow_agent"] = true
+	if m := f.call(t, "control-slots", slot, 200); m["reason"] != "wiring-changed" {
+		t.Fatal(m)
+	}
+	slot["expected_serial"] = "BOARD-1"
+	if m := f.call(t, "control-slots", slot, 200); m["state"] != "saved" || m["revision"] != saved["revision"] {
+		t.Fatal(m)
+	}
+	if _, _, v := activeSlot(child(*f.s.wiring.Load(), "home_assistant"), "BOARD-1"); v["allow_agent"] != false {
+		t.Fatal(v)
+	}
+	ref := slotRef{origin, key}
+	r := request{ctx: t.Context()}
+	if m := f.s.saveIdentified(r, slotSave{slotRef: ref, revision: text(scan, "revision"), serial: "BOARD-1"}); m["reason"] != "wiring-changed" {
+		t.Fatal(m)
+	}
+	if m := f.s.savePairing(r, object{"origin": origin, "key": key, "slot_digest": "older"}, "BOARD-1", ""); m["reason"] != "wiring-changed" {
+		t.Fatal(m)
+	}
+}

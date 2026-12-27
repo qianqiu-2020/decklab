@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"decklab/mcp-gateway/internal/stationartifact"
-	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,29 +13,6 @@ import (
 	"testing"
 )
 
-func (f *apiFixture) stageFile(t *testing.T, content []byte) object {
-	return f.stageNamed(t, "test.dat", content)
-}
-func (f *apiFixture) stageNamed(t *testing.T, name string, content []byte) object {
-	t.Helper()
-	init := object{"serial": f.a.serial(), "connection_id": f.a.id, "name": name, "size": len(content)}
-	info := f.call(t, "artifact-create", init, 200)["artifact"].(object)
-	id := text(info, "id")
-	if id == "" || info["state"] != "receiving" {
-		t.Fatal("upload not reserved")
-	}
-	for i := 0; i < len(content); {
-		end := min(len(content), i+1<<20)
-		payload := object{"id": id, "serial": f.a.serial(), "offset": i, "data_b64": base64.StdEncoding.EncodeToString(content[i:end])}
-		for range 2 {
-			if f.call(t, "artifact-append", payload, 200)["artifact"].(object)["received"] != float64(end) {
-				t.Fatal("wrong upload offset")
-			}
-		}
-		i = end
-	}
-	return f.call(t, "artifact-seal", object{"id": id, "serial": f.a.serial()}, 200)["artifact"].(object)
-}
 func TestArtifactRequests(t *testing.T) {
 	f := apiStation(t, false)
 	f.call(t, "artifact-create", object{"serial": "BOARD-1", "name": "../test", "size": 7}, 400)

@@ -3,62 +3,11 @@
 package stationcore
 
 import (
-	"golang.org/x/sys/unix"
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 )
 
-func (f *apiFixture) readWire(t *testing.T, id, end string) string {
-	t.Helper()
-	return f.readWireTimeout(t, id, end, 2*time.Second)
-}
-func (f *apiFixture) readWireTimeout(t *testing.T, id, end string, timeout time.Duration) string {
-	t.Helper()
-	var b [4096]byte
-	wire := ""
-	for until := time.Now().Add(timeout); time.Now().Before(until); {
-		n, e := unix.Read(f.v.fd, b[:])
-		if e == unix.EAGAIN {
-			time.Sleep(time.Millisecond * 5)
-			continue
-		}
-		if e != nil {
-			t.Fatal(e)
-		}
-		wire += string(b[:n])
-		if strings.HasSuffix(wire, end) {
-			return wire
-		}
-	}
-	if id == "" {
-		t.Fatalf("no complete private serial frame after %s (%d bytes)", timeout, len(wire))
-	}
-	receipt := f.call(t, "task?id="+id, nil, 200)["task"].(object)
-	t.Fatalf("no frame after %d bytes; task %v %v", len(wire), receipt["state"], receipt["error"])
-	return ""
-}
-func (f *apiFixture) waitJob(t *testing.T, id string) object {
-	t.Helper()
-	for until := time.Now().Add(4 * time.Second); time.Now().Before(until); {
-		row := f.call(t, "task?id="+id, nil, 200)["task"].(object)
-		switch row["state"] {
-		case "completed", "failed", "cancelled", "interrupted":
-			return row
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("job did not stop")
-	return nil
-}
-func (f *apiFixture) serialArgs(t *testing.T) object {
-	args := object{"scope": "board", "serial": "BOARD-1", "connection_id": f.a.id, "client_id": "first"}
-	proof := f.call(t, "input-claim", args, 200)["execution_lease"]
-	delete(args, "scope")
-	args["kind"], args["request_id"], args["command"], args["timeout"], args["execution_lease"] = "serial-command", randomID(), "printf '中文' > /dev/null", 1, proof
-	return args
-}
 func TestJobSerialReceipt(t *testing.T) {
 	for _, outcome := range []string{"observed", "timeout", "partial", "cancel", "interrupt"} {
 		t.Run(outcome, func(t *testing.T) {

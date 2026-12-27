@@ -4,12 +4,9 @@ package stationcore
 
 import (
 	"bufio"
-	"bytes"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,95 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
-type apiFixture struct {
-	s      *Station
-	v      testPort
-	a      *attachment
-	server *httptest.Server
-	client *http.Client
-}
-
-// These fixtures need an attachment ID or a flash target from a running
-// collector. Wait for its journal writer at transaction start, just as the
-// registry does. Never create a new registry if the path is wrong.
-func openFixtureRegistry(s *Station) (*sql.DB, error) {
-	opts := url.Values{"mode": {"rw"}, "_pragma": {"busy_timeout(10000)"}, "_txlock": {"immediate"}}
-	path := filepath.Join(s.config.Base, "registry.sqlite3")
-	dsn := url.URL{Scheme: "file", Path: path, OmitHost: true, RawQuery: opts.Encode()}
-	return sql.Open("sqlite", dsn.String())
-}
-
-func apiStation(t *testing.T, perBoard bool) *apiFixture {
-	t.Helper()
-	return apiStationWithHistory(t, perBoard, 0)
-}
-func apiStationWithHistory(t *testing.T, perBoard bool, scrollback int) *apiFixture {
-	t.Helper()
-	opts, v := prepareAPIStation(t, perBoard, scrollback)
-	return openAPIStation(t, opts, v)
-}
-func prepareAPIStation(t *testing.T, perBoard bool, scrollback int) (Options, testPort) {
-	t.Helper()
-	opts := Options{Scrollback: scrollback, Base: t.TempDir(), Directory: t.TempDir(), TerminalWorker: os.Getenv("DECKLAB_TEST_TERMINAL_WORKER")}
-	opts.AuditPolicy.FreshDefault = perBoard
-	v := virtualPort(t, opts.Directory, "demo")
-	prepareStation(t, opts, v)
-	return opts, v
-}
-func openAPIStation(t *testing.T, opts Options, v testPort) *apiFixture {
-	t.Helper()
-	s := newTestStation(t, opts)
-	if err := s.Scan(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	a := s.ports["demo"]
-	if a == nil || a.board == nil {
-		t.Fatal("missing attachment")
-	}
-	server := httptest.NewServer(s)
-	t.Cleanup(server.Close)
-	return &apiFixture{s, v, a, server, &http.Client{Timeout: 5 * time.Second}}
-}
-func (f *apiFixture) call(t *testing.T, endpoint string, data object, want int) object {
-	t.Helper()
-	var body io.Reader
-	method := "GET"
-	if data != nil {
-		raw, _ := json.Marshal(data)
-		body = bytes.NewReader(raw)
-		method = "POST"
-	}
-	req, e := http.NewRequest(method, f.server.URL+"/api/"+endpoint, body)
-	if e != nil {
-		t.Fatal(e)
-	}
-	req.Header.Set("X-DeckLab-Owner", "1")
-	resp, e := f.client.Do(req)
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer resp.Body.Close()
-	var result object
-	if e = json.NewDecoder(resp.Body).Decode(&result); e != nil || resp.StatusCode != want {
-		t.Fatalf("%s HTTP %d, want %d: %s (%v)", endpoint, resp.StatusCode, want, text(result, "error"), e)
-	}
-	return result
-}
-func (f *apiFixture) expect(t *testing.T, data string) {
-	t.Helper()
-	var b [4096]byte
-	n, e := unix.Read(f.v.fd, b[:])
-	if data == "" && e == unix.EAGAIN {
-		return
-	}
-	if e != nil || string(b[:n]) != data {
-		t.Errorf("physical write mismatch: %d, %v", n, e)
-	}
-}
 func TestTerminalFrameInput(t *testing.T) {
 	f := apiStation(t, false)
 	raw := "\x00\xff\xc3"

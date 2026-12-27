@@ -1,4 +1,4 @@
-import {previousBoard, reconnection, serialWarning} from './serial-conflict';
+import {captureWarning, previousBoard, reconnection} from './serial-conflict';
 import type {Board, Translate} from './model';
 import {usageMetrics, usageValue, type DeviceUsage, type DeviceUsageKey, type DeviceUsagePoint} from './usage-model';
 
@@ -80,7 +80,7 @@ export function cardContent(d: Board, props: CardOptions): CardProps {
     : '未确认 BMC 可达');
   var status: string, tone: CardProps['tone'];
   const silent = d.alive && d.serial_health?.no_rx_since;
-  const conflict = serialWarning(d, translate);
+  const conflict = captureWarning(d, translate);
   const prior = previousBoard(d);
   if (conflict) { status = conflict.label; tone = 'pending'; }
   else if (silent) { status = '串口无回传'; tone = 'pending'; }

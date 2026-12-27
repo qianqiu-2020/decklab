@@ -26,7 +26,7 @@ MCP 也提供 USB 发现、EEPROM 身份、NOR 备份和系统盘信息、镜像
 
 ## 使用命令行
 
-Linux 使用 `decklabctl`，Windows 在安装目录运行 `.\decklabctl.cmd`，两者都是原生 Go 客户端。
+Linux 使用 `decklabctl`，Apple 芯片的 Mac 在解压目录运行 `./decklabctl`，Windows 在安装目录运行 `.\decklabctl.cmd`。下文统一写作 `decklabctl`。
 命令通过工位的 [HTTP API](../reference/http-api.md) 访问正在运行的服务。旧单文件客户端和
 `/decklabctl.py`、`/serialctl.py` 两个下载地址均已退役。旧脚本请改用随包命令或直接调用 HTTP API。[工位设置工具](mcp.md#工位设置工具)
 
@@ -222,11 +222,13 @@ decklabctl --device musepi2 boot-compare --baseline-device riscv-118 \
 
 ## 交互式会话
 
-### 在 Linux 上供第三方串口软件使用
+<a id="在-linux-上供第三方串口软件使用"></a>
 
-先运行 `decklabctl devices` 核对板卡。要让串口助手查看新输出，在一个终端中运行
-`decklabctl --device riscv-118 pty`，把返回的 `path`（形如 `/dev/pts/7`）
-填入串口软件的设备路径。命令运行期间路径有效，仅供当前系统用户打开。
+### 在 Linux 和 Mac 上使用虚拟串口
+
+在运行串口助手的电脑上，用 `decklabctl devices` 核对板卡，再运行 `decklabctl --device riscv-118 pty`。
+把返回的 `path` 填入串口助手，例如 Linux 的 `/dev/pts/7` 或 Mac 的 `/dev/ttys003`。不要另开工位的物理串口。
+命令运行期间，当前系统用户可以关闭串口助手再重新打开此路径。旧客户端的 `--help` 未列出 `pty` 时，改用网页终端。
 每个虚拟设备接一个读者，多份独立输出可以分别启动映射。
 
 默认只看输出。确需输入时，先与其他操作者协调，再加 `--write`。
@@ -240,7 +242,7 @@ decklabctl --device riscv-118 pty --sid 已有的会话ID --write
 
 第二条命令连接已打开的 SSH 或 ADB 会话，提供该终端的字节流。选用该会话的原授权。
 本机不监听新网络端口，不转交登录凭据，不自动接管输入。
-会话结束、连接变化或字节缺失时映射停止，避免把输入发给换上的板。
+会话结束、连接变化或字节缺失时映射停止。即使 2 秒内恢复了原板号，也要核对新连接后重新建立映射。
 Ctrl+C 撤销映射并保留原会话。输入未确认时先检查原会话，避免重复发送。
 
 ### 打开和关闭会话
@@ -256,7 +258,7 @@ decklabctl --device riscv-118 ssh-close --sid 返回的sid
 没有 `--sid` 时 `send` 使用共享串口，需协调唯一操作者；先确认是 shell、登录提示符还是 U-Boot。
 `send` 成功只证明输入已写入；`--enter` 追加 CR；`--file 文件` 或 `--file -` 传入其他换行与控制字符。
 
-不要绕过服务运行 `cat /dev/ttyUSB*`、`stty`、`screen` 或 `minicom`，不要启动第二个采集器。
+不要用 `cat`、`stty`、`screen` 或 `minicom` 直连工位采集的物理串口，也不要启动第二个采集器。
 多个 SSH 会话共享板子的文件和系统状态，修改同一资源仍需协调。
 
 
