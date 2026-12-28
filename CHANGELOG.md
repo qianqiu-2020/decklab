@@ -6,6 +6,19 @@
 
 ## [Unreleased]
 
+## [1.19.218] - 2026-12-28
+
+### Changed
+
+- 在[仅接 USB 刷机](docs/modules/flashing.md)时，全设备维护者可以通过 MCP 或命令行直接读取未绑定开发板的板号，无需工位所有人另行点击。写盘前仍需核对板号和目标盘。网页显示读取进度，可以取消读取或在断线后查询原任务。
+- [内网工位安装器](docs/operations/station-https.md#内网包的根证书)安装和升级时检查组织根证书。Ubuntu 缺少时自动安装。Mac 和 Windows 交互安装时按系统提示确认，已有相同证书时跳过。社区版不安装组织根证书。
+- [通用托盘](docs/modules/hardware-control.md)的 Pico-ITX 电源开口加宽至 18.95 mm，已更新打印文件和接线预览。
+
+### Fixed
+
+- 修复 Apple 芯片 Mac 在下载设备重新连接时可能卡在「正在读取板载身份」的问题。Mac 仍只提供 DMG，内网版 1.19.215 和 1.19.216 用户需[手动覆盖升级一次](docs/operations/macos-private-update.md)。
+- 修复部分代理使工位上报虚拟地址而登记失败的问题。新装的 Mac 后台工位首次设密后会启用局域网 HTTPS，向导核实工位和证书后自动跳转。升级保留已有监听设置。
+
 ## [1.19.217] - 2026-12-28
 
 ### Changed
@@ -1508,7 +1521,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.217...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.218...HEAD
+[1.19.218]: https://github.com/qianqiu-2020/decklab/compare/v1.19.217...v1.19.218
 [1.19.217]: https://github.com/qianqiu-2020/decklab/compare/v1.19.216...v1.19.217
 [1.19.216]: https://github.com/qianqiu-2020/decklab/compare/v1.19.215...v1.19.216
 [1.19.215]: https://github.com/qianqiu-2020/decklab/compare/v1.19.214...v1.19.215
