@@ -1,5 +1,5 @@
 /* Preact views for the board control dialog and its workbench buttons. */
-import {actions as supportedActions, type Action, type Capability, type FormActions, type Management, type Selection} from './model';
+import {actions as supportedActions, canOperate, customActions, type Action, type Capability, type FormActions, type Management, type Selection} from './model';
 
 const labels: Record<Action, {label: string; icon: string}> = {
   'reset': {label:'复位板子', icon:'refresh'},
@@ -40,14 +40,23 @@ function ControlForm({selection, actions, showDetails, routeLabel}: {
       supportedActions.map(action => {
         const {label, icon} = labels[action];
         const id = 'board-control-' + action;
-        const route = routeLabel(capability.routes?.[action]);
+        const driver = capability.drivers?.find(d => d.actions.some(item => item.id === action));
+        const route = driver?.name || routeLabel(capability.routes?.[action]);
         return h('button', {key:action, id, type:'button', 'aria-labelledby':id + '-label',
           'aria-describedby':route ? id + '-route' : undefined,
           hidden:!capability.actions.includes(action), disabled:phase !== 'ready', onClick:() => actions.submit(selection, action)},
           glyph(icon),
           h('span', {id:id + '-label'}, label),
-          route ? h('small', {id:id + '-route', class:'board-control-route'}, route) : null);
+          route ? h('small', {id:id + '-route', class:'board-control-route', 'data-i18n-ignore':driver ? '' : undefined}, route) : null);
       })),
+    capability.drivers?.map(driver => {
+      const custom = customActions(driver);
+      return custom.length ? h('fieldset', {key:driver.id, class:'board-driver-actions'},
+        h('legend', {'data-i18n-ignore':''}, driver.name),
+        custom.map(item => h('button', {key:item.id, type:'button', disabled:phase !== 'ready',
+          'data-driver-action':item.id, 'data-i18n-ignore':'', onClick:() => actions.submit(selection, item)},
+          glyph('plug-connected'), h('span', null, item.label), item.unit ? h('small', null, item.unit) : null))) : null;
+    }),
     capability.verifyUSB ? h('label', {class:'board-control-verify'},
       h('input', {id:'board-control-verify-usb', type:'checkbox', checked:selection.verifyUSB, disabled:phase !== 'ready',
         onChange:(event: Event) => { selection.verifyUSB = (event.currentTarget as HTMLInputElement).checked; }}),
@@ -66,7 +75,7 @@ export function draw(host: HTMLDialogElement, selection: Selection | null, actio
 export function launchers(power: HTMLElement, slot: HTMLElement, capability: Capability | null, loaded: boolean,
                           open: () => void, bind: () => void) {
   const canBind = !!(capability?.scope && capability.owner);
-  const showPower = loaded && (!!capability?.actions.length || canBind);
+  const showPower = loaded && !!capability && canOperate(capability);
   render(h('button', {id:'b-board-control', type:'button', hidden:!showPower, title:'电源与启动',
     'aria-label':'电源与启动', onClick:open}, glyph('power'), '电源与启动'), power);
   render(h('button', {id:'b-board-slot-bind', type:'button', hidden:!canBind || !!capability?.wiring && !capability.handoff,

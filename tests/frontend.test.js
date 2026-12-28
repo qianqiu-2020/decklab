@@ -8113,6 +8113,67 @@ test('board control task details show controller confirmation independently from
   assert.match(h.get('diagnostics-task-technical').textContent, /Fixture controller \/ 0.*控制器回执已确认/);
 });
 
+test('serial driver tasks keep the instrument reading separate from address, slot and board evidence', async () => {
+  for (const i18n of [undefined, englishI18n()]) {
+    const h = harness({i18n});
+    h.take('/api/devices').resolve({devices:[{key:'A', serial:'SN-A', connection_id:'current', alive:true}]});
+    await drain(); h.select('A');
+    const task = {id:'driver-task', kind:'hardware-driver', actor:'web', state:'completed', outcome:'acknowledged',
+      result:{ok:true, action:'driver', control_result:'acknowledged', reading:{value:'-0.01200E+03', unit:'mA'},
+        control:{provider:'serial-driver', driver:'meter', driver_action:'read-current', slot:0, unit:0,
+          driver_action_label:'电表 B · 读取电流', acknowledged:true, observation:'not-checked'}}};
+    h.take('/api/tasks').resolve({tasks:[task]}); await drain();
+    const card = h.get('d-tasks').children[0];
+    const route = i18n ? 'Custom serial driver' : '自制串口驱动';
+    assert.ok(card.textContent.includes(route));
+    assert.doesNotMatch(card.textContent, /驱动动作|read-current/);
+    assert.match(card.textContent, /电表 B · 读取电流.*-0\.01200E\+03 mA/);
+    card.children[1].children.find(child => child.textContent === '任务详情').click();
+    h.take('/api/task').resolve({task}); await drain();
+    const overview = h.get('diagnostics-body').children[0].textContent;
+    assert.ok(overview.includes(route));
+    assert.match(overview, /电表 B · 读取电流.*仪表读数-0\.01200E\+03 mA/);
+    assert.doesNotMatch(overview, /驱动动作|read-current|板卡响应|Board response/);
+    assert.equal(h.get('diagnostics-task-name').getAttribute('data-i18n-ignore'), '');
+    const facts = h.get('diagnostics-body').children[0].children.find(el => el.className === 'task-report-facts');
+    const reading = facts.children.find(el => el.children[0].textContent === '仪表读数');
+    assert.equal(reading.children[1].getAttribute('data-i18n-ignore'), '');
+    assert.match(h.get('diagnostics-task-technical').textContent, /驱动标识meter.*动作标识read-current.*控制器槽位0.*设备地址0/);
+    assert.doesNotMatch(h.get('diagnostics-task-technical').textContent, /板卡响应|Board response/);
+    h.get('diagnostics-refresh').click();
+    h.take('/api/task').resolve({task:JSON.parse(JSON.stringify(task))}); await drain();
+    assert.match(h.get('diagnostics-body').children[0].textContent, /电表 B · 读取电流.*仪表读数-0\.01200E\+03 mA/);
+    if (i18n) assert.equal(i18n.translate('驱动动作 · 仪表读数 · 设备地址'), 'Driver action · Instrument reading · Device address');
+  }
+});
+
+test('a missing receipt, stale reading or non-driver action never displays a measurement', async () => {
+  const h = harness();
+  h.take('/api/devices').resolve({devices:[{key:'A', serial:'SN-A', connection_id:'current', alive:true}]});
+  await drain(); h.select('A');
+  const result = {ok:true, action:'driver', control_result:'acknowledged', reading:{value:'0.00', unit:'mA'},
+    control:{provider:'serial-driver', driver:'meter', driver_action:'read-current', acknowledged:true}};
+  const base = {kind:'hardware-driver', actor:'web', state:'completed', outcome:'acknowledged', result};
+  const tasks = [
+    {...base, state:'interrupted', outcome:'unknown'},
+    {...base, state:'running', outcome:'not-issued', result:{control:{...result.control, acknowledged:false}}},
+    {...base, result:{...result, control_result:''}}, {...base, result:{...result, reading:{value:'NaN', unit:'mA'}}},
+    {...base, result:{...result, reading:{value:'1e800', unit:'mA'}}},
+    {...base, result:{...result, reading:{value:'1', unit:'mA\nV'}}},
+    {...base, result:{...result, control:{...result.control, acknowledged:false}}},
+    {...base, kind:'hardware-reset', result:{...result, action:'reset', control:{...result.control, driver_action_label:'自制动作'}}},
+    {...base, result:{...result, reading:undefined, control:{...result.control, driver_action_label:'不\n显示'}}}, base,
+  ].map((task, index) => ({...task, id:'driver-' + index}));
+  h.take('/api/tasks').resolve({tasks}); await drain();
+  const rows = h.get('d-tasks').children;
+  assert.equal(rows.length, tasks.length);
+  for (const row of rows.slice(0, -1)) assert.doesNotMatch(row.textContent, /mA|NaN/);
+  assert.doesNotMatch(rows[1].textContent, /自制串口驱动/);
+  assert.doesNotMatch(rows.at(-3).textContent, /自制动作|read-current/);
+  assert.match(rows.at(-2).textContent, /read-current/);
+  assert.match(rows.at(-1).textContent, /read-current.*0\.00 mA/);
+});
+
 test('task transport uses both board transfer legs and the recorded desktop or terminal route', () => {
   const route = harness().tasks.taskTransportRoute;
   assert.equal(route({kind:'file-copy',progress:{source_channel:'adb',destination_channel:'ssh'}}), 'USB ADB → SSH');
@@ -8206,6 +8267,38 @@ async function rescueDetails(task, options = {}) {
     .find(child => child.textContent === '确认停止并释放板卡');
   return {h, row, body, recovery};
 }
+
+test('serial driver recovery follows the original board task and preserves an unknown outcome', async () => {
+  const reason = '控制器已停止，板上未通电';
+  const original = {id:'d'.repeat(24), state:'failed', updated:1700000000, outcome:'unknown',
+    result:{cleanup_confirmed:false, control:{provider:'serial-driver', driver:'bench-io'}}};
+  for (const [kind, driver_action] of [['hardware-driver','read-current'], ['hardware-reset','reset']]) {
+    const task = {...original, kind, result:{...original.result, control:{...original.result.control, driver_action}}};
+    const {h,body,recovery} = await rescueDetails(task, {confirm:true, prompt:() => reason});
+    assert.match(body.textContent, /待确认恢复/);
+    recovery().click();
+    const post = h.take('/api/task-recovery');
+    assert.deepEqual(post.body, {id:task.id, expected_updated:task.updated, process_stopped_confirmed:true, reason});
+    assert.equal(recovery().disabled, true);
+    post.resolve({task:{...task, result:{...task.result, recovery_confirmation:{
+      confirmed_stopped:true, previous_updated:task.updated, reason,
+    }}}});
+    await drain();
+    assert.equal(recovery(), undefined);
+    assert.match(body.textContent, /已人工释放，原结果不变/);
+    assert.match(body.textContent, /结果未知/);
+    assert.equal(h.requests.some(r => r.url === '/api/task-start'), false);
+  }
+  const task = {...original, kind:'hardware-reset'};
+  for (const variant of [{kind:'flash'}, {updated:undefined}, {state:'running'}, {outcome:'not-issued'},
+    {result:{...task.result, cleanup_confirmed:true}}, {result:{...task.result, control:{provider:'external'}}}]) {
+    assert.equal((await rescueDetails({...task,...variant})).recovery(), undefined);
+  }
+  assert.equal((await rescueDetails(task,{authorized:false})).recovery(), undefined);
+  const {h,recovery} = await rescueDetails(task,{confirm:false});
+  recovery().click();
+  assert.equal(h.requests.some(r => r.url === '/api/task-recovery'), false);
+});
 
 test('slot identification recovery releases only the exact reviewed hardware task', async () => {
   const task = {id:'3'.repeat(24), kind:'hardware-enter-download', state:'failed', outcome:'acknowledged',

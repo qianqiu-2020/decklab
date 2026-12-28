@@ -504,9 +504,9 @@ async function until(check, description) {
     assert.equal(await evaluate('document.querySelector("#setting-log-retention-keep-marked").value'), '1');
     if (legacy === 'true') {
       await evaluate('document.querySelector("#settings-tab-plugins").click()');
-      await until(() => evaluate('!!document.querySelector("#settings-panel-plugins section button")'), 'board plugin catalog');
-      await evaluate('document.querySelector("#settings-panel-plugins section button").click()');
-      await until(() => evaluate('document.querySelector("#settings-panel-plugins input")?.value === "/fixture/drivers/manifest.json"'),
+      await until(() => evaluate('!!document.querySelector("#settings-panel-plugins .board-plugin button")'), 'board plugin catalog');
+      await evaluate('document.querySelector("#settings-panel-plugins .board-plugin button").click()');
+      await until(() => evaluate('document.querySelector("#settings-panel-plugins .board-plugin input")?.value === "/fixture/drivers/manifest.json"'),
         'board plugin installation receipt');
       assert.equal(await evaluate('window.installedPlugin'), 'modbus-driver');
     }

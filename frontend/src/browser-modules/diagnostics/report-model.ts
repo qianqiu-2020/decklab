@@ -11,6 +11,7 @@ export interface TaskReport {
   running: boolean;
   summary: string;
   title: string;
+  literalTitle?: boolean;
   state: string;
   tone: 'active' | 'success' | 'warning' | 'error' | 'neutral';
   facts: Field[];
@@ -19,7 +20,7 @@ export interface TaskReport {
   progress?: {done: number; total: number};
   steps: TaskStep[];
   serialUrl?: string;
-  recovery?: import('../tasks/recovery').Snapshot & {submitted?: boolean};
+  recovery?: import('../tasks/recovery').Snapshot & {submitted?: boolean; driverHold?: boolean};
   termination?: {id: string; updated?: number; submitted?: boolean};
 }
 export interface Report {

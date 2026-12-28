@@ -26,6 +26,8 @@ DeckLab is a browser workbench for OS and BSP development. Use a Windows PC, an 
 
 **Only have a flashing cable?** Put the board in download mode, connect the USB data cable and choose **Flash via USB only** in setup or the device list. Select the physical USB port and verify the board serial before [flashing the board or creating boot or installation media](docs/modules/flashing.md).
 
+**Using a custom controller, relay or meter?** In **System settings → Plugins → [Custom serial driver](docs/operations/serial-drivers.md)**, adapt an example to your device's protocol. Test commands with simulated replies before connecting hardware, then export your driver to share it.
+
 One workstation is enough. The installer includes the web interface and CLI. Browsers and MCP clients can connect from other machines. For a shared lab, an optional [resource center](docs/modules/fleet.md) allocates boards across workstations for a set time.
 
 ## Ask an agent to investigate a failed boot

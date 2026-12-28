@@ -26,6 +26,7 @@ def document_map(platform):
             pairs[source.relative_to(ROOT).as_posix()] = prefix + source.relative_to(ROOT / 'docs').as_posix()
     for path in ('examples/profiles.json', 'examples/hardware.json', 'examples/hardware-bmc.json', 'examples/hardware-redfish.json',
                  'examples/hardware-serial-relay.json', 'examples/home_assistant_control.py', 'examples/flash.json',
+                 'examples/serial-drivers/board.json', 'examples/serial-drivers/relay.json', 'examples/serial-drivers/meter.json',
                  'examples/modbus_control_driver.py',
                  'examples/platform-device.json', 'examples/edge_task_lookup.go',
                  'examples/titanx-gnome-calculator.sh', 'examples/release-selftest.json'):

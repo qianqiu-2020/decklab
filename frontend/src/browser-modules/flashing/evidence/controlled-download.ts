@@ -1,3 +1,4 @@
+import {actionDriver, type Hardware} from '../../board-control/model';
 import type {FlashProbeResults} from './targets';
 
 /* Recover the original board-control task and its verified USB attachment. */
@@ -194,12 +195,16 @@ export const {createControlledDownload, createDownloadPreparation} = (function (
     async function readWiring(board: Board): Promise<Wiring | null> {
       if (!board.connection_id) return null;
       const query = Object.entries(scope(board)).map(([key, value]) => key + '=' + encodeURIComponent(String(value))).join('&');
-      const result = await options.request<{actions?: string[]; wiring?: Wiring}>('/api/hardware?' + query)
+      const result = await options.request<Hardware>('/api/hardware?' + query)
         .catch(error => {
           const message = errorText(error);
           throw new Error(tr('读取槽位绑定失败：') + tr(message === 'device connection changed' ? '设备连接已变化，请重新选择设备' : message));
         });
-      if (result.actions?.includes('enter-download')) return result.wiring || {};
+      if (result.actions?.includes('enter-download')) {
+        const driver = actionDriver(result, 'enter-download');
+        if (driver === null) throw new Error(tr('接线或配置已更新，请重新打开'));
+        return driver ? {revision:driver.revision} : result.wiring || {};
+      }
       if (result.wiring) throw new Error(tr('已绑定控制槽位，但无法进入下载模式。请检查接线和操作权限。'));
       return null;
     }

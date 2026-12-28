@@ -4,6 +4,11 @@
 !index.html
 !frontend/
 !frontend/**
+!examples/
+examples/*
+!examples/serial-drivers/
+examples/serial-drivers/*
+!examples/serial-drivers/*.json
 frontend/node_modules/
 frontend/.build-state.json
 frontend/.build.lock

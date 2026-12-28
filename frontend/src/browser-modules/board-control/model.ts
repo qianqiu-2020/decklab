@@ -10,7 +10,11 @@ export interface Management {
   availability?: 'online' | 'offline' | 'unknown';
   checked_at?: number;
 }
+export interface DriverAction {id: string; label: string; unit: string}
+export interface Driver {id: string; name: string; version: string; revision: string; actions: DriverAction[]}
 export interface Hardware {
+  serial_drivers?: Driver[];
+  providers?: Partial<Record<Action, string>>;
   supported?: boolean;
   controlled_download_supported?: boolean;
   actions?: string[];
@@ -23,6 +27,7 @@ export interface Capability {
   scope: string;
   owner: boolean;
   actions: Action[];
+  drivers?: Driver[];
   verifyUSB?: boolean;
   wiring?: Wiring;
   handoff?: boolean;
@@ -38,5 +43,22 @@ export interface FormActions {
   close(selection: Selection): void;
   bind(selection: Selection): void;
   details(selection: Selection): void;
-  submit(selection: Selection, action: Action): void;
+  submit(selection: Selection, action: Action | DriverAction): void;
+}
+
+
+export function customActions(driver: Driver) {
+  return driver.actions.filter(item => !actions.some(name => item.id === name));
+}
+
+export function canOperate(capability: Capability) {
+  return capability.owner || !!capability.actions.length || !!capability.drivers?.some(d => customActions(d).length);
+}
+
+// A board can have an unrelated slot as well as a serial instrument. Keep a
+// standard action on its advertised provider, including in the flash dialog.
+export function actionDriver(data: Hardware, action: Action): Driver | null | undefined {
+  if (data.providers?.[action] !== 'serial-driver') return undefined;
+  const matches = data.serial_drivers?.filter(d => d.actions?.some(a => a.id === action));
+  return matches?.length === 1 && /^[a-f0-9]{64}$/.test(matches[0].revision) ? matches[0] : null;
 }

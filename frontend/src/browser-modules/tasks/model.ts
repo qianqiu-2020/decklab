@@ -6,7 +6,28 @@ export interface TransferRoute {channel?: string; source_channel?: string; desti
 export interface TransferRates {effective_kib_s?: number; source_kib_s?: number; destination_kib_s?: number; total_s?: number}
 interface TransferLeg {channel?: string; started_at?: number}
 interface TransferProgress extends TransferRoute {transfer?: {source?: TransferLeg; destination?: TransferLeg}}
-export interface ControlRoute {provider?: string; transport?: string; acknowledged?: boolean; serial_written?: boolean; observation?: string}
+export interface ControlRoute {
+  provider?: string;
+  transport?: string;
+  acknowledged?: boolean;
+  serial_written?: boolean;
+  observation?: string;
+  controller?: string;
+  slot?: number;
+  unit?: number;
+  driver?: string;
+  driver_action?: string;
+  driver_action_label?: string;
+  driver_receipt_id?: string;
+}
+export interface ControlResult {
+  action?: string;
+  ok?: boolean;
+  provider?: string;
+  control?: ControlRoute;
+  control_result?: string;
+  reading?: {value: string; unit: string};
+}
 export interface SshKeyRequest {
   ssh_key_action: 'install' | 'remove' | 'preference';
   ssh_user: string;
@@ -76,7 +97,7 @@ export interface CommandReceipt {
   adb_exit_code?: number;
   serial_window?: SerialWindow;
 }
-export interface TaskResult extends TransferRoute {
+export interface TaskResult extends TransferRoute, ControlResult {
   command_count?: number;
   successful_commands?: number;
   failed_commands?: number;
@@ -88,7 +109,6 @@ export interface TaskResult extends TransferRoute {
   personal?: boolean;
   platform_task_id?: number;
   collaborator?: {id: string; name: string};
-  action?: string;
   artifact?: {name: string; size: number};
   artifact_id?: string;
   sha256?: string;
@@ -109,15 +129,11 @@ export interface TaskResult extends TransferRoute {
   written_bytes?: number;
   payload_bytes?: number;
   code?: string;
-  ok?: boolean;
   adb_receipt?: CommandReceipt;
   ssh_receipt?: CommandReceipt;
   serial_receipt?: CommandReceipt;
   ssh_enable_receipt?: SshEnableReceipt;
-  control?: ControlRoute;
-  control_result?: string;
   flash_target?: {target_id?: string; target_generation?: string; serial?: string};
-  provider?: string;
   desktop_route?: string;
   serial_artifact_id?: string;
   cleanup_confirmed?: boolean;
@@ -167,6 +183,7 @@ export interface TaskStart extends ConnectionOptions {
   connection_id?: string;
   request_id?: string;
   wiring_revision?: string;
+  driver_action?: string;
   resolve_flash_target?: boolean;
 }
 export interface RequestResponse {error?: string; ok?: boolean}

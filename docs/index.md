@@ -17,6 +17,7 @@
 | --- | --- |
 | [整体架构](modules/architecture.md) | 浏览器、Web 服务、硬件后端和后台任务之间的边界 |
 | [设备身份](modules/device-identity.md) · [硬件控制](modules/hardware-control.md) | 串口、USB、板卡序列号、复位槽位和换板 |
+| [自制串口驱动](operations/serial-drivers.md) | 用 JSON 配置板控、继电器或仪表，模拟收发再接线 |
 | [串口与 SSH](modules/serial-and-ssh.md) · [终端协调](modules/console-transactions.md) | 日志、终端尺寸、输入权、探测和命令执行 |
 | [ADB](modules/adb.md) · [远程桌面](modules/remote-desktop.md) | USB 调试和图形会话，包括身份匹配与连接诊断 |
 | [镜像商店](modules/image-store.md) · [刷机](modules/flashing.md) · [内存启动](modules/ram-boot.md) | 镜像缓存、仅接 USB 刷机、制作启动卡和量产卡、写入范围、进度和临时启动 |

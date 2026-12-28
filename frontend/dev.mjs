@@ -18,6 +18,7 @@ mkdirSync(output, {recursive:true});
 const revision = {watcher:randomUUID(), reload:0, styles:{}};
 let bundles = new Map();
 let compiledFiles = new Map();
+let publishedClient;
 let ready = false;
 
 function replace(filename, contents) {
@@ -59,6 +60,9 @@ function rebuild(builder) {
     result.diagnostics.forEach(reportDiagnostic);
     if (result.emitSkipped) return;
 
+    // Keep the incremental emit even if an imported JSON file is mid-save.
+    // Only publish a revision once esbuild can read all of its inputs.
+    compiledFiles = files;
     const next = bundleAssets(new Map([...files].map(([filename, file]) => [filename, file.contents])));
     for (const [filename, contents] of next) {
       if (contents === bundles.get(filename)) continue;
@@ -71,11 +75,11 @@ function rebuild(builder) {
       changed = true;
     }
     const client = files.get(developmentClient)?.contents;
-    if (client && client !== compiledFiles.get(developmentClient)?.contents) {
+    if (client && client !== publishedClient) {
       replace(join(target, 'reload-client.js'), client);
+      publishedClient = client;
       changed = true;
     }
-    compiledFiles = files;
     bundles = next;
     if (changed) revision.reload++;
     if (changed || !ready) {
@@ -94,6 +98,7 @@ host.afterProgramCreate = rebuild;
 const compiler = ts.createWatchProgram(host);
 
 let debounce;
+let profileDebounce;
 let refreshPage = false;
 const styles = new Set();
 
@@ -111,6 +116,12 @@ function record(path) {
 }
 
 const watchers = [
+  // The examples are read directly by esbuild, outside the TypeScript watch.
+  watch(join(root, 'examples/serial-drivers'), (_event, filename) => {
+    if (filename && !filename.endsWith('.json')) return;
+    clearTimeout(profileDebounce);
+    profileDebounce = setTimeout(() => rebuild(compiler.getProgram()), 45);
+  }),
   watch(root, (_event, filename) => {
     if (!filename || filename === 'index.html') record('/index.html');
   }),
@@ -123,6 +134,7 @@ const watchers = [
 
 function stop() {
   clearTimeout(debounce);
+  clearTimeout(profileDebounce);
   for (const watcher of watchers) watcher.close();
   compiler.close();
   process.exit(0);

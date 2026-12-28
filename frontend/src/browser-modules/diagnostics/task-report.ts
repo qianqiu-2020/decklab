@@ -1,7 +1,7 @@
 import {flashPhaseLabels} from '../flashing/evidence/phase-labels';
 import {active, errorMessage, lookup, stateLabel} from '../tasks/client';
-import {taskName, phaseLabel, serialWaitLabel, taskStageTransport, taskTransportRoute} from '../tasks/presentation';
-import type {SshEnableReceipt, SshKeyRestore, TaskContext} from '../tasks/model';
+import {taskName, driverReceipt, phaseLabel, serialWaitLabel, taskStageTransport, taskTransportRoute} from '../tasks/presentation';
+import type {ControlResult, SshEnableReceipt, SshKeyRestore, TaskContext} from '../tasks/model';
 import {sshRestoreText} from '../tasks/ssh-restore';
 import {diagnosisCode} from '../control-slots/model';
 import {batchReceiptLine, batchStatusLabel, batchSummaryText,
@@ -28,13 +28,12 @@ export interface Task {
   flash_targets?: {target_id?: string; generation?: string}[];
   flash?: {slot_control?: object; identify_attachment?: object; identify_batch?: object; ssh_key_restore?: SshKeyRestore;
     write_result?: FlashOperationOutcome; verify_result?: FlashOperationOutcome};
-  result?: {
+  result?: ControlResult & {
     code?: string;
     diagnosis?: {code?: string};
     collaborator?: {name: string};
     write_result?: FlashOperationOutcome;
     verify_result?: FlashOperationOutcome;
-    action?: string;
     operation?: string;
     controller?: string;
     allow_agent?: boolean;
@@ -57,10 +56,6 @@ export interface Task {
       declared_bytes?: number; cache_reservation_bytes?: number; checksum?: string};
     image?: {name?: string};
     duration_ms?: number;
-    control?: {provider?: string; controller?: string; driver?: string; slot?: number;
-      acknowledged?: boolean; observation?: string; driver_receipt_id?: string; transport?: string};
-    provider?: string;
-    control_result?: string;
     driver_receipt_id?: string;
     identity_task_id?: string;
     note?: string;
@@ -101,10 +96,17 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   const writeResult = outcomeStatus(result.write_result) || outcomeStatus(t.flash?.write_result);
   const verifyResult = outcomeStatus(result.verify_result) || outcomeStatus(t.flash?.verify_result);
   const restore = result.ssh_key_restore || t.flash?.ssh_key_restore;
-  const observation = known({'not-checked':'板卡响应未核对', waiting:'尚未核实刷机 USB 与串口的关联',
+  const custom = t.kind === 'hardware-driver';
+  const driverHold = t.kind.startsWith('hardware-') && result.control?.provider === 'serial-driver'
+    && !t.flash?.slot_control && result.cleanup_confirmed === false && t.outcome === 'unknown' && !running;
+  const confirmation = result.recovery_confirmation;
+  const observation = custom ? '' : known({'not-checked':'板卡响应未核对', waiting:'尚未核实刷机 USB 与串口的关联',
     'usb-identity-verified':'已确认刷机 USB 属于当前板卡'}, result.control?.observation);
   const serialWait = serialWaitLabel(result.serial_receipt?.wait_rx_bytes);
+  const driver = driverReceipt(t);
   const facts: Field[] = [
+    ['仪表读数', driver.reading],
+    ['恢复执行占用', driverHold ? confirmation?.confirmed_stopped ? '已人工释放，原结果不变' : '待确认恢复' : ''],
     ['执行结果', outcome], ['板卡序列号', boards.join(' → ')], ['任务通路', route],
     ['串口接收', serialWait, 'warning'],
     ['批量识别', batch ? translate(batchSummaryText(result)) : ''],
@@ -148,13 +150,12 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
       ['配置通道', known({adb:'USB ADB', uart:'串口', station:'本工位'}, setup.channel)], ['密钥状态', keyState],
       ['刷机后自动恢复免密登录', autoRestore]]);
   }
-  const confirmation = result.recovery_confirmation;
   const updated = t.updated;
   const slotIdentification = t.kind === 'hardware-enter-download' && !!t.flash?.slot_control;
   const uartIdentification = t.kind === 'identify' && !!t.flash?.identify_attachment;
   const serialRescue = t.kind === 'serial-rescue' && t.outcome === 'unknown';
   const keySetup = t.kind === 'ssh-enable' && (setup?.key_action === 'install' || setup?.key_action === 'remove') && t.outcome === 'unknown';
-  const canRecover = (slotIdentification || uartIdentification || serialRescue || keySetup) && result.cleanup_confirmed === false
+  const canRecover = (slotIdentification || uartIdentification || serialRescue || keySetup || driverHold) && result.cleanup_confirmed === false
     && !confirmation && ['failed', 'cancelled', 'interrupted', 'completed'].includes(t.state || '')
     && updated != null && Number.isFinite(updated) && allowRecovery();
   // A record that still reads as running although its worker has stopped can
@@ -181,9 +182,12 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
     const controller = control.controller || control.driver;
     const acknowledged = control.acknowledged || result.control_result === 'acknowledged';
     const provider = control.provider || result.provider;
-    section('控制与板卡证据', [['控制方式', known({command:'外部程序', external:'外部程序', bmc:'BMC',
-      'home-assistant':'Home Assistant', 'esphome-board':'ESPHome'}, provider)],
-      ['控制器槽位', controller && control.slot != null ? controller + ' / ' + control.slot : ''],
+    section(custom ? '自制串口驱动' : '控制与板卡证据', [['控制方式', known({command:'外部程序', external:'外部程序', bmc:'BMC',
+      'home-assistant':'Home Assistant', 'esphome-board':'ESPHome', 'serial-driver':'自制串口驱动'}, provider)],
+      ['驱动标识', custom ? control.driver : ''], ['动作标识', driver.action],
+      ['控制器槽位', custom ? control.slot : controller && control.slot != null ? controller + ' / ' + control.slot : ''],
+      ['设备地址', provider === 'serial-driver' ? control.unit : ''],
+      ['检查原因', driverHold ? confirmation?.reason : ''],
       ['控制器回执', acknowledged
         ? [translate('已确认'), control.driver_receipt_id || result.driver_receipt_id].filter(Boolean).join(' · ') : ''],
       ['核对序列号的任务', result.identity_task_id],
@@ -220,9 +224,10 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   ].filter(Boolean).join('\n');
   const serialUrl = ctx?.serial ? '/api/logs?task_window=' + encodeURIComponent(id)
     + '&key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial) : undefined;
-  return {sections, task:{id, title:kindLabel, state, running, tone, facts, phase, error, steps, summary, serialUrl,
+  return {sections, task:{id, title:driver.name || kindLabel, literalTitle:!!driver.name,
+    state, running, tone, facts, phase, error, steps, summary, serialUrl,
     // Batch counters finish at the first pass. Binding and boot checks can still be running.
     progress: !batch && running && progress && progress.total > 1 ? progress : undefined,
-    recovery:canRecover ? {id, updated, kind:t.kind, state:t.state, outcome:t.outcome} : undefined,
+    recovery:canRecover ? {id, updated, kind:t.kind, state:t.state, outcome:t.outcome, driverHold} : undefined,
     termination:canTerminate ? {id, updated} : undefined}};
 }

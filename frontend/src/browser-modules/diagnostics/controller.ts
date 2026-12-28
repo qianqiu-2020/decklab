@@ -249,7 +249,10 @@ export function create(options: DiagnosticsOptions) {
     const state = active, task = view.task, recovery = task?.recovery;
     if (!state || !task || !recovery || recovery.submitted || state.busy || !options.canRecover()
         || !current(state) || state.report !== view) return;
-    if (!window.confirm(translate('仅在已独立确认原任务和外部执行进程停止后恢复。恢复不代表操作成功，也不会回滚板卡改动。是否确认已停止？'))) return;
+    const question = recovery.driverHold
+      ? '请核对板卡和控制器，确认上一次操作已停止。释放后允许新的操作，不会重发指令或更改原结果。确认释放？'
+      : '仅在已独立确认原任务和外部执行进程停止后恢复。恢复不代表操作成功，也不会回滚板卡改动。是否确认已停止？';
+    if (!window.confirm(translate(question))) return;
     const reason = window.prompt(translate('填写已确认原执行停止的核查说明（必填）'))?.trim();
     if (!reason) return;
     const revision = state.revision;

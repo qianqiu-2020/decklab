@@ -388,6 +388,7 @@ jobs:
         run: |
           node tools/settings_smoke.js --first-run
           node tools/settings_smoke.js
+          node tools/settings_smoke.js --drivers
       - name: Workstation registration, exclusive lease and task recovery after a center restart
         run: python tools/test_fleet_station.py
       - name: Register the simulated station in Chromium

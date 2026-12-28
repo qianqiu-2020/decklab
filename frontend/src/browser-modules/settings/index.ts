@@ -3,6 +3,7 @@ import {configuration, documentChanges, documentText, fieldChanges, fill, groupP
   maskedValue, relation, type DraftState} from './draft';
 import {FleetSharing} from './fleet-sharing';
 import {HostPage} from './host-form';
+import {SerialDrivers} from './serial-drivers';
 import {DriverPlugins} from './driver-plugins';
 import {DevicePreferencesEditor} from './device-preferences';
 import {createSettingsClient, SettingsRequestError, type PreferencesSnapshot, type SettingsSnapshot} from './client';
@@ -27,6 +28,8 @@ interface View extends DraftState {
   status: string;
   error: boolean;
   busy: boolean;
+  editingDriver?: boolean;
+  savedPendingRead?: boolean;
 }
 type UIAction = () => void | Promise<void>;
 export interface SettingsActions {
@@ -48,7 +51,7 @@ function hostDraft(view: View) {
 }
 
 function hasDraft(view: View) {
-  return hostDraft(view) || (view.devicePreferences &&
+  return view.editingDriver || hostDraft(view) || (view.devicePreferences &&
     view.preferenceDraft.trim() !== documentText(view.devicePreferences.configuration)) || view.fleet.current?.hasDraft();
 }
 
@@ -134,7 +137,11 @@ async function saveSettings(view: View) {
       const fresh = await view.api.read();
       if (view !== session) return;
       view.snapshot = fresh;
-    } catch (_) { warning += ' 无法重新读取配置，请关闭后重新打开。'; }
+    } catch (_) {
+      // The new revision belongs to the saved document, not to the previous
+      // snapshot. Do not let another edit overwrite a successful save.
+      view.savedPendingRead = true;
+    }
   }
   if (view !== session) return;
   fill(view, view.snapshot.configuration);
@@ -248,6 +255,10 @@ function mayLeave(view: View) {
 }
 
 function setPage(view: View, id: string) {
+  if (view.editingDriver && id !== view.page) {
+    if (!global.confirm(global.DeckLabI18n.translate('放弃尚未加入草稿的驱动修改？'))) return;
+    view.editingDriver = false;
+  }
   view.page = id;
   if (id === 'fleet') view.fleetVisited = true;
   draw(view);
@@ -296,7 +307,7 @@ function SettingsHeader({view}: {view: View}) {
 }
 
 function SettingsLayout({view}: {view: View}) {
-  return h('div', {className:'settings-layout'},
+  return h('div', {className:'settings-layout', inert:!!view.savedPendingRead},
     h('div', {className:'settings-nav', role:'tablist', 'aria-label':'配置分类', onKeyDown:(event: KeyboardEvent) => navKey(view, event)},
       view.titles.map(([id, title]) => h('button', {key:id, type:'button', role:'tab',
         id:'settings-tab-' + id, 'aria-controls':'settings-panel-' + id,
@@ -322,10 +333,19 @@ function SettingsLayout({view}: {view: View}) {
           setIncludePreferences:value => { view.includePreferences = value; draw(view); },
           importPack:file => whileReady(view, () => importFile(view, file)),
           exportPack:includeSecrets => whileReady(view, () => download(view, includeSecrets)),
-        }) : id === 'plugins' ? view.page === id && h(DriverPlugins, {api:view.api, onSetPassword:() => {
-          setPage(view, 'access');
-          document.getElementById('setting-auth-token')?.focus();
-        }}) :
+        }) : id === 'plugins' ? view.page === id && h(Fragment, null,
+          h(SerialDrivers, {api:view.api, hardware:view.draft.documents.hardware || '',
+            externalConfig:!!view.snapshot.hardware_external,
+            edit:active => { view.editingDriver = active; message(view, ''); },
+            stage:hardware => {
+              view.editingDriver = false;
+              view.draft.documents.hardware = hardware;
+              message(view, '草稿已更新，请查看改动并保存配置。');
+            }}),
+          !view.editingDriver && h(DriverPlugins, {api:view.api, onSetPassword:() => {
+            setPage(view, 'access');
+            document.getElementById('setting-auth-token')?.focus();
+          }})) :
           view.fleetVisited && h(FleetSharing, {ref:view.fleet, active:view.page === 'fleet'});
       return h('section', {key:id, className:'settings-pane', id:'settings-panel-' + id, role:'tabpanel',
         'aria-labelledby':'settings-tab-' + id, hidden:view.page !== id}, content);
@@ -334,10 +354,24 @@ function SettingsLayout({view}: {view: View}) {
 
 function SettingsFooter({view}: {view: View}) {
   const {snapshot, busy} = view;
+  if (view.savedPendingRead) {
+    return h('footer', {className:'settings-footer'},
+      h('strong', {role:'alert'}, '配置已保存，页面内容已过期。请重新读取后继续。'),
+      view.error && h('p', {className:'settings-status', role:'status', 'data-error':'true'}, view.status),
+      h('button', {type:'button', className:'pri', id:'settings-reload', disabled:busy,
+        onClick:() => whileReady(view, async () => {
+          const fresh = await view.api.read();
+          if (view !== session) return;
+          view.snapshot = fresh;
+          fill(view, fresh.configuration);
+          view.savedPendingRead = false;
+          message(view, '');
+        })}, '重新读取配置'));
+  }
   const dirty = !!hostDraft(view), pending = snapshot.active_revision !== snapshot.revision;
   const saved = dirty ? '有未保存的配置' : pending
     ? snapshot.restart_available ? '已保存，待重启' : '已保存，请手动重启服务' : '配置已生效';
-  return h('footer', {className:'settings-footer', hidden:view.page === 'fleet' || view.page === 'plugins'},
+  return h('footer', {className:'settings-footer', hidden:view.page === 'fleet' || !!view.editingDriver},
     h('strong', {className:'settings-save-state', role:'status'}, saved),
     h('p', {className:'settings-status', role:'status', 'data-error':String(view.error)}, view.status),
     h('div', {className:'settings-actions'},
@@ -386,7 +420,7 @@ function createView(api: View['api'], snapshot: SettingsSnapshot,
       titles.push([id, title]);
     }
   }
-  titles.push(['fleet','资源共享'], ['plugins','插件市场']);
+  titles.push(['fleet','资源共享'], ['plugins','插件']);
   titles.push(['transfer','导入与导出']);
   const error = ['failed', 'unknown', 'interrupted'].includes(snapshot.activation?.state || '');
   const view: View = {dialog, actions, api, snapshot, fields:available, nextLoginId:0, titles,
@@ -410,6 +444,9 @@ function createView(api: View['api'], snapshot: SettingsSnapshot,
 
 async function openSettings(actions: SettingsActions) {
   if (opening || session?.busy) return;
+  // A dialog's close event is queued. It must not cancel a subsequent
+  // open when the user goes back to settings immediately after closing.
+  if (session && !session.dialog.open) session = null;
   const previous = session;
   const epoch = ++generation;
   opening = true;

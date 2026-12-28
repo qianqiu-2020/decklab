@@ -4579,6 +4579,29 @@ async function adoptControlledDownload(h, capabilities = verifiedDownloadCapabil
   assert.equal(h.requests.some(entry => ['/api/flash-discover','/api/flash-target'].includes(entry.url)),false);
 }
 
+test('serial controller download pins its own revision and rejects missing or conflicting drivers', async () => {
+  const driver = {id:'ascii-board', revision:'d'.repeat(64), actions:[{id:'enter-download'}]};
+  for (const serial_drivers of [[driver], [], [driver, driver], [{...driver,revision:''}]]) {
+    const h = harness(new Map());
+    await openWithoutUSB(h,'normal',controlledDownloadCapabilities);
+    h.get('fl-prepare-board').click();
+    h.take('/api/flash-discover').resolve({targets:[otherUSB]}); await drain();
+    h.take('/api/hardware').resolve({actions:['enter-download'],wiring:{revision:'unrelated-slot'},
+      providers:{'enter-download':'serial-driver'},serial_drivers}); await drain();
+    if (serial_drivers.length === 1 && serial_drivers[0] === driver) {
+      assert.equal(h.get('fl-reenter-dialog').open, true);
+      h.get('fl-reenter-submit').click(); await drain();
+      const request = h.take('/api/task-start');
+      assert.equal(request.payload.wiring_revision, driver.revision);
+      request.resolve({task:controlledDownloadTask(request.payload.request_id)}); await drain();
+      await adoptControlledDownload(h);
+    } else {
+      assert.equal(h.get('fl-reenter-dialog').open, false);
+    }
+    assert.equal(h.requests.some(entry => entry.url === '/api/task-start'),false);
+  }
+});
+
 test('native Enter Download requires explicit consent from the board page', async () => {
   const h = harness(new Map());
   await openWithoutUSB(h,'normal',controlledDownloadCapabilities);

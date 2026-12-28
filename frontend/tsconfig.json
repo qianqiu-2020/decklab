@@ -4,6 +4,7 @@
     "lib": ["ES2020", "DOM"],
     "module": "ES2020",
     "moduleResolution": "bundler",
+    "resolveJsonModule": false,
     "moduleDetection": "legacy",
     "newLine": "lf",
     "noEmitOnError": true,

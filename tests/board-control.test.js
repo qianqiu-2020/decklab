@@ -37,7 +37,7 @@ function replySubmission(request, task) {
 function harness({owner = false} = {}) {
   const nodes = new Map(), requests = [], notices = [], shown = [], receipted = [], bindings = [];
   function find(node, id) {
-    if (node?.id === id) return node;
+    if (node?.id === id || node?.['data-driver-action'] === id) return node;
     for (const child of node?.children || []) {
       const found = find(child, id);
       if (found) return found;
@@ -67,6 +67,169 @@ function harness({owner = false} = {}) {
     switchView(value) { ctx = value; }, select(value) { ctx = value; control.refresh(ctx); }, ctx};
 }
 (async () => {
+  for (const scenario of ['read', 'lost', 'no-ack', 'other-unit', 'other-driver', 'no-result', 'reconnect', 'unknown']) {
+    const meter = harness({owner:true});
+    meter.select(meter.ctx);
+    const revision = 'd'.repeat(64);
+    const hardware = {supported:true, actions:[], wiring:{revision:'slot'},
+      serial_drivers:[{id:'meter', name:'Bench', revision,
+        actions:[{id:'read-voltage', label:'测电压', unit:'V'}]}]};
+    meter.requests[0].reply(hardware);
+    await drain();
+    meter.get('b-board-control').click();
+    assert.equal(meter.requests[1].url, meter.requests[0].url);
+    meter.requests[1].reply(hardware); await drain();
+    const button = meter.get('read-voltage');
+    button.click(); button.click();
+    const submitted = meter.requests[2];
+    assert.equal(submitted.body.kind, 'hardware-driver');
+    assert.equal(submitted.body.driver_action, 'read-voltage');
+    assert.equal(submitted.body.wiring_revision, revision);
+    assert.equal(submitted.body.serial, 'SN-A');
+    assert.equal(submitted.body.connection_id, 'A1');
+    const task = {id:'measure', actor:'web', state:'completed', outcome:'acknowledged', result:{
+      ok:true, action:'driver', control_result:'acknowledged',
+      control:{provider:'serial-driver', driver:'meter', driver_action:'read-voltage', acknowledged:true},
+      reading:{value:'+3.300', unit:'V'}}};
+    if (scenario === 'other-driver') task.result.control.driver = 'other';
+    if (scenario === 'other-unit') task.result.reading.unit = 'A';
+    if (scenario === 'no-ack') task.result.control.acknowledged = false;
+    if (scenario === 'no-result') delete task.result.reading;
+    if (scenario === 'reconnect') meter.select({...meter.ctx, connectionId:'A2'});
+    if (scenario === 'lost' || scenario === 'unknown') {
+      submitted.reject(new Error('connection lost')); await drain();
+      const lookup = meter.requests[3];
+      assert.ok(lookup.url.endsWith('request_id=' + submitted.body.request_id));
+      if (scenario === 'lost') lookup.reply({task:{...task, kind:submitted.body.kind,
+        request_id:submitted.body.request_id, targets:[{serial:'SN-A', connection_id:'A1'}]}});
+      else lookup.reject(new Error('lookup unavailable'));
+    } else replySubmission(submitted, task);
+    await drain();
+    if (scenario === 'read' || scenario === 'lost') {
+      assert.match(meter.notices[0], /测电压 · \+3\.300 V/);
+      assert.deepEqual(meter.receipted, [['A', 'measure']]);
+    } else {
+      assert.deepEqual(meter.notices, [], scenario);
+      if (scenario === 'unknown') assert.match(meter.get('board-control-status').textContent, /结果未知/);
+    }
+    assert.equal(meter.requests.filter(r => r.body).length, 1, scenario);
+  }
+
+  const driverRevision = 'b'.repeat(64);
+  for (const scenario of ['reset', 'download', 'no-identity', 'wrong-result', 'empty-revision',
+    'ambiguous', 'missing-driver', 'slot', 'custom']) {
+    const rig = harness({owner:true});
+    rig.select(rig.ctx);
+    const resolve = ['download', 'no-identity'].includes(scenario);
+    const name = resolve ? 'enter-download' : 'reset';
+    const driver = {id:'bench', name:'Fixture UART', revision:scenario === 'empty-revision' ? '' : driverRevision,
+      actions:[{id:name, label:'Power', unit:''}, {id:'release', label:'松开按键', unit:''}]};
+    const hardware = {supported:true, actions:[name], controlled_download_supported:true,
+      providers:{[name]:scenario === 'slot' ? 'esphome-board' : 'serial-driver'},
+      wiring:{name:'Main slot', number:7, revision:'slot-revision'},
+      serial_drivers:scenario === 'missing-driver' ? [] : scenario === 'ambiguous' ? [driver, {...driver, id:'other'}] : [driver]};
+    rig.requests[0].reply(hardware);
+    await drain();
+    rig.get('b-board-control').click();
+    if (!['empty-revision', 'missing-driver'].includes(scenario)) {
+      assert.equal(rig.requests[1].url, rig.requests[0].url);
+      rig.requests[1].reply(hardware); await drain();
+    }
+    const standard = rig.get('board-control-' + name);
+    if (['ambiguous', 'empty-revision', 'missing-driver'].includes(scenario)) {
+      assert.equal(standard.hidden, true);
+      standard.click(); await drain();
+      assert.equal(rig.requests.filter(request => request.body).length, 0, scenario);
+      continue;
+    }
+    const custom = scenario === 'custom';
+    const action = custom ? 'driver' : name;
+    const button = custom ? rig.get('release') : standard;
+    button.click(); button.click();
+    const submitted = rig.requests[2];
+    assert.equal(submitted.body.kind, 'hardware-' + action);
+    assert.equal(submitted.body.driver_action, custom ? 'release' : undefined);
+    assert.equal(submitted.body.resolve_flash_target, resolve || undefined);
+    assert.equal(submitted.body.wiring_revision, scenario === 'slot' ? 'slot-revision' : driverRevision);
+    if (scenario === 'slot') {
+      assert.doesNotMatch(rig.get('board-control-reset-route').textContent, /Fixture UART/);
+      continue;
+    }
+    assert.equal(rig.get('board-control-' + name + '-route').textContent, driver.name);
+    const task = {id:'bench-task', actor:'web', state:'completed', outcome:resolve ? 'observed' : 'acknowledged',
+      result:{ok:true, action, control_result:'acknowledged', control:{provider:'serial-driver', driver:'bench',
+        driver_action:custom ? 'release' : name, acknowledged:true}}};
+    if (resolve) {
+      task.result.control.observation = 'usb-identity-verified';
+      task.result.flash_target = {target_id:'bootrom', target_generation:'gen', serial:'SN-A'};
+    }
+    if (scenario === 'no-identity') delete task.result.control.observation;
+    if (scenario === 'wrong-result') task.result.action = 'power-off';
+    replySubmission(submitted, task);
+    await drain();
+    assert.equal(rig.requests.filter(r => r.body).length, 1);
+    if (scenario === 'wrong-result' || scenario === 'no-identity') {
+      assert.deepEqual(rig.notices, []);
+      assert.equal(rig.get('board-control-dialog').open, true);
+    } else {
+      assert.match(rig.notices[0], custom ? /松开按键 · 已确认/ : resolve ? /已核对刷机 USB/ : /控制请求已确认/);
+      assert.deepEqual(rig.receipted, [['A', 'bench-task']]);
+    }
+  }
+
+  const fixture = (digit, label = '测电压') => ({supported:true, actions:['reset'],
+    providers:{reset:'serial-driver'}, serial_drivers:[{id:'bench', name:'Fixture', revision:digit.repeat(64),
+      actions:[{id:'reset', label:'复位', unit:''}, {id:'read-voltage', label, unit:'V'}]}]});
+  for (const action of ['board-control-reset', 'read-voltage']) {
+    const rig = harness();
+    rig.select(rig.ctx);
+    rig.requests[0].reply(fixture('a')); await drain();
+    rig.get('b-board-control').click();
+    assert.equal(rig.get(action).disabled, true);
+    rig.get(action).click();
+    rig.get('board-control-close').click();
+    rig.get('b-board-control').click();
+    rig.get(action).click();
+    assert.deepEqual(rig.requests.map(r => r.url), Array(3).fill(rig.requests[0].url));
+    rig.requests[2].reply(fixture('b', '读取直流电压')); await drain();
+    rig.requests[1].reply(fixture('a')); await drain();
+    assert.match(rig.get('read-voltage').textContent, /读取直流电压/);
+    assert.equal(rig.requests.length, 3, 'refreshing never replays a click');
+    rig.get(action).click();
+    assert.equal(rig.requests[3].body.wiring_revision, 'b'.repeat(64), 'only the controller reconnected');
+    rig.get('board-control-close').click();
+    rig.get('b-board-control').click();
+    assert.equal(rig.requests.length, 4, 'closing the dialog keeps the in-flight lock');
+    replySubmission(rig.requests[3], {id:'done', state:'failed', error:'disconnected'});
+    await drain();
+    rig.get('b-board-control').click();
+    rig.requests[4].reject(new Error('offline')); await drain();
+    assert.match(rig.get('board-control-status').textContent, /硬件信息读取失败/);
+    rig.get(action).click();
+    assert.equal(rig.requests.length, 5, 'failed rechecks must not fall back to cached actions');
+    rig.get('board-control-close').click();
+    rig.get('b-board-control').click();
+    rig.control.refresh(rig.ctx);
+    rig.requests[5].reply({supported:false}); await drain();
+    assert.equal(rig.get('board-control-reset').hidden, true);
+    assert.equal(rig.get('read-voltage').textContent, '');
+    assert.equal(rig.get('b-board-control').hidden, true, 'a disabled driver is removed on the next open');
+    assert.equal(rig.requests.filter(r => r.body).length, 1);
+  }
+  const switched = harness();
+  switched.select(switched.ctx);
+  switched.requests[0].reply(fixture('a')); await drain();
+  switched.get('b-board-control').click();
+  switched.select({...switched.ctx, connectionId:'A2'});
+  switched.requests[2].reply(fixture('b')); await drain();
+  switched.get('b-board-control').click();
+  switched.requests[1].reject(new Error('stale')); await drain();
+  assert.equal(switched.get('read-voltage').disabled, true);
+  switched.requests[3].reply(fixture('c')); await drain();
+  switched.get('read-voltage').click();
+  assert.equal(switched.requests[4].body.connection_id, 'A2');
+  assert.equal(switched.requests[4].body.wiring_revision, 'c'.repeat(64));
+
   const degraded = harness({owner:true});
   degraded.select(degraded.ctx);
   degraded.select({...degraded.ctx, registryDegraded:true});

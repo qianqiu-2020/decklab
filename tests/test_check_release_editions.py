@@ -672,6 +672,9 @@ class ReleaseEditionTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             self.public_tree(root, generated=True)
+            profile = Path('examples/serial-drivers/meter.json')
+            (root / profile).parent.mkdir(parents=True)
+            (root / profile).write_text('{"id":"meter"}')
             git = ['git', '-C', str(root)]
             subprocess.run([*git, 'init', '--quiet'], check=True)
             subprocess.run([*git, 'add', '.'], check=True)
@@ -679,8 +682,10 @@ class ReleaseEditionTests(unittest.TestCase):
                             'commit', '-qm', 'source fixture'], check=True)
             (root / 'frontend/src/app.ts').write_text('unreviewed source')
             (root / 'static/app.js').write_text('unreviewed bundle')
+            (root / profile).write_text('unreviewed example')
 
             def build_archived_frontend(archive):
+                self.assertEqual((archive / profile).read_text(), '{"id":"meter"}')
                 source = (archive / 'frontend/src/app.ts').read_bytes()
                 (archive / 'static').mkdir()
                 (archive / 'static/app.js').write_bytes(source)

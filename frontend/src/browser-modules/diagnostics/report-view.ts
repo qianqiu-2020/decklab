@@ -26,7 +26,7 @@ function TaskOverview({task}: {task: TaskReport}) {
   const progress = task.progress;
   return h('section', {className:'task-report-overview', 'data-tone':task.tone, 'aria-labelledby':'diagnostics-task-name'},
     h('div', {className:'task-report-heading'},
-      h('h2', {id:'diagnostics-task-name'}, task.title),
+      h('h2', {id:'diagnostics-task-name', 'data-i18n-ignore':task.literalTitle ? '' : undefined}, task.title),
       h('span', {className:'task-report-state'}, task.state)),
     task.error ? h('p', {className:'task-report-message'}, task.error) : null,
     task.phase ? h('p', {className:'task-report-phase'},
@@ -36,7 +36,7 @@ function TaskOverview({task}: {task: TaskReport}) {
       h('span', null, Math.min(100, Math.floor(progress.done / progress.total * 100)) + '%')) : null,
     h('div', {className:'task-report-facts'}, task.facts.filter(([, value]) => value != null && value !== '')
       .map(([label, value, tone]) => h('div', {key:label, 'data-tone':tone},
-        h('span', null, label), h('strong', null, value)))));
+        h('span', null, label), h('strong', label === '仪表读数' ? {'data-i18n-ignore':''} : null, value)))));
 }
 
 function TaskTimeline({steps}: {steps: TaskReport['steps']}) {
@@ -67,7 +67,7 @@ function TaskReportActions({task, report, copyText, loadSerial, recoverTask, ter
   return h(Fragment, null,
     h('div', {className:'ft-actions task-report-actions'},
       task.recovery ? h('button', {type:'button', disabled:task.recovery.submitted,
-        onClick: () => recoverTask(report)}, task.recovery.kind === 'serial-rescue' || task.recovery.kind === 'ssh-enable'
+        onClick: () => recoverTask(report)}, task.recovery.driverHold || task.recovery.kind === 'serial-rescue' || task.recovery.kind === 'ssh-enable'
         ? '确认停止并释放板卡' : task.recovery.kind === 'identify'
           ? '确认停止并释放串口' : '确认停止并释放控制槽位') : null,
       task.termination ? h('button', {type:'button', disabled:task.termination.submitted,

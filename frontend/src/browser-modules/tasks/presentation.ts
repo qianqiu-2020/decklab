@@ -1,6 +1,6 @@
 import {lookup} from './client';
 import {sshRestorePhases} from './ssh-restore';
-import type {ControlRoute, Task, TransferRoute, TransportTask} from './model';
+import type {ControlResult, ControlRoute, Task, TransferRoute, TransportTask} from './model';
 
 export function commandLeaseLabel(task: Task) {
   if (!task.lease_channel) return '';
@@ -94,8 +94,27 @@ export function fileTransferRoute(record: TransferRoute) {
 export function controlTransportLabel(control?: ControlRoute) {
   if (control?.transport === 'serial') return 'USB 串口';
   if (control?.transport === 'home-assistant' || control?.provider === 'home-assistant') return 'Home Assistant（网络）';
-  return lookup({'serial-relay':'串口（Modbus）', bmc:'BMC（网络）', redfish:'Redfish（网络）',
+  return lookup({'serial-relay':'串口（Modbus）', 'serial-driver':'自制串口驱动', bmc:'BMC（网络）', redfish:'Redfish（网络）',
     external:'外置板控驱动', command:'控制机程序'}, control?.provider);
+}
+
+// Keep the instrument's sign, precision and exponent. The numeric unit in
+// control is a bus address and must never be used as a measurement unit.
+export function driverReceipt(task: {kind: string; state?: string; outcome?: string; result?: ControlResult}) {
+  const result = task.result, control = result?.control;
+  if (task.kind !== 'hardware-driver' || control?.provider !== 'serial-driver' || !control.driver_action) return {};
+  // Use this dispatch's label even if the driver was renamed or removed.
+  const action = control.driver_action, label = control.driver_action_label;
+  const name = typeof label === 'string' && label.trim() === label && !label.includes('\uFFFD') &&
+    /^[\p{L}\p{M}\p{N}\p{P}\p{S} ]{1,64}$/u.test(label) ? label : action;
+  const reading = result?.reading;
+  if (task.state !== 'completed' || task.outcome !== 'acknowledged' || result?.action !== 'driver' ||
+      result.ok !== true || control.acknowledged !== true || result.control_result !== 'acknowledged' ||
+      typeof reading?.value !== 'string' || reading.value.length > 48 || typeof reading.unit !== 'string' ||
+      reading.unit.trim() !== reading.unit || !/^[\p{L}\p{M}\p{N}\p{P}\p{S} ]{1,16}$/u.test(reading.unit) ||
+      !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(reading.value) ||
+      !Number.isFinite(Number(reading.value))) return {action, name};
+  return {action, name, reading:reading.value + ' ' + reading.unit};
 }
 export function configuredControlRoute(providers?: string[]) {
   if (!Array.isArray(providers)) return '';
@@ -166,7 +185,7 @@ const taskNames = {
   'board-test':'板卡用例', 'team-plan':'TitanX 用例', 'adb-command':'ADB 命令', 'adb-connect':'建立 ADB 终端',
   'image-download':'下载刷机镜像', 'image-prepare':'准备刷机镜像',
   'hardware-power-on':'硬件上电', 'hardware-power-off':'硬件断电', 'hardware-wake':'硬件唤醒',
-  'hardware-reset':'硬件复位', 'hardware-enter-download':'进入下载模式', 'hardware-flash':'外部刷机',
+  'hardware-reset':'硬件复位', 'hardware-enter-download':'进入下载模式', 'hardware-flash':'外部刷机', 'hardware-driver':'驱动动作',
   flash:'刷机', 'flash-inspect':'刷机预检', 'flash-preview':'预览刷写范围', 'ram-boot':'内存启动',
 };
 export function taskName(task: {kind: string; result?: {action?: string; operation?: string; ssh_enable_receipt?: {key_action?: string}}}) {

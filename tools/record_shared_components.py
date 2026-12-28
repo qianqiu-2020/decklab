@@ -39,6 +39,8 @@ def build_record(repo, commit, tree, artifacts):
         return sorted(known)
 
     frontend = git('ls-tree', '-r', '--name-only', commit, '--', 'frontend').decode().splitlines()
+    profiles = git('ls-tree', '-r', '--name-only', commit, '--', 'examples/serial-drivers').decode().splitlines()
+    frontend.extend(name for name in profiles if name.endswith('.json'))
     if 'frontend/package-lock.json' not in frontend:
         raise ValueError('The reviewed fleet build has no locked frontend inputs')
     inputs = {

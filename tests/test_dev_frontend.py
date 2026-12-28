@@ -30,7 +30,8 @@ class DevelopmentFrontendTests(unittest.TestCase):
                 shutil.copytree(ROOT / name, checkout / name, ignore=shutil.ignore_patterns(*patterns))
             (checkout / 'frontend/node_modules').symlink_to(ROOT / 'frontend/node_modules', target_is_directory=True)
             shutil.copy2(ROOT / 'index.html', checkout / 'index.html')
-            for path in ('native/mcp-gateway', 'tests/contracts', '.claude/skills/decklab-flash'):
+            for path in ('native/mcp-gateway', 'tests/contracts', '.claude/skills/decklab-flash',
+                         'examples/serial-drivers'):
                 shutil.copytree(ROOT / path, checkout / path)
 
             source = checkout / 'frontend/src/browser-modules/workbench/index.ts'
@@ -83,12 +84,23 @@ class DevelopmentFrontendTests(unittest.TestCase):
                     after = revision()
                     self.assertGreater(after['reload'], before['reload'])
                     self.assertEqual(after['backend'], before['backend'])
+                    profile = checkout / 'examples/serial-drivers/meter.json'
+                    original = json.loads(profile.read_text(encoding='utf-8'))
+                    profile.write_text('{', encoding='utf-8')
+                    wait_for(lambda: 'meter.json' in log.read_text(encoding='utf-8'))
+                    self.assertEqual(revision()['reload'], after['reload'])
+                    original['name'] = 'changed-meter-example'
+                    profile.write_text(json.dumps(original), encoding='utf-8')
+                    wait_for(lambda: revision()['reload'] > after['reload'])
+                    wait_for(lambda: b'changed-meter-example' in read('/static/app.js'))
+                    changed = revision()
+                    self.assertEqual(changed['backend'], after['backend'])
                     stylesheet = checkout / 'static/app.css'
                     with stylesheet.open('a', encoding='utf-8') as css:
                         css.write('\n/* decklab-dev-test-style */\n')
                     wait_for(lambda: revision()['styles'].get('/static/app.css'))
                     styled = revision()
-                    self.assertEqual(styled['reload'], after['reload'])
+                    self.assertEqual(styled['reload'], changed['reload'])
                     self.assertIn(b'decklab-dev-test-style', read('/static/app.css'))
                 finally:
                     process.terminate()

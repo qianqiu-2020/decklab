@@ -90,6 +90,16 @@ class PackageDocsTests(unittest.TestCase):
                 example = Path('examples/release-selftest.json')
                 self.assertEqual((root / example).read_bytes(),
                                  (Path(__file__).resolve().parents[1] / example).read_bytes())
+                docs = root if platform == 'linux' else root / 'docs'
+                guide = docs / 'operations/serial-drivers.md'
+                links = {(guide.parent / unquote(urlsplit(m[2]).path)).resolve()
+                         for m in LINK.finditer(guide.read_text(encoding='utf-8'))}
+                for name in ('board.json', 'relay.json', 'meter.json'):
+                    example = Path('examples/serial-drivers') / name
+                    target = root / example
+                    self.assertIn(target.resolve(), links)
+                    self.assertEqual(target.read_bytes(), (Path(__file__).resolve().parents[1] / example).read_bytes())
+                    self.assertEqual(json.loads(target.read_bytes())['schema'], 1)
                 count = 0
                 for path in outputs:
                     if path.suffix != '.md':

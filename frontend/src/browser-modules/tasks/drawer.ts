@@ -2,7 +2,7 @@ import {active, createClient, errorMessage, opensTerminal, stateLabel, taskError
 import {adbRecoverable} from './recovery';
 import {createCommandHistory, sessionSummary} from './command-history';
 import type {ConnectionOptions, Task, TaskContext, TaskStart} from './model';
-import {phaseLabel, fileTransferName, fileTransferRoute, taskTransportRoute, taskName} from './presentation';
+import {phaseLabel, driverReceipt, fileTransferName, fileTransferRoute, taskTransportRoute, taskName} from './presentation';
 
 interface TaskUIOptions {
   byId: (id: string) => HTMLElement;
@@ -157,13 +157,16 @@ export function createTaskDrawer(options: TaskUIOptions) {
     const transferName = fileTransferName(task);
     const session = task.kind === 'command-session';
     const state = session && task.progress?.phase === 'waiting' ? '等待下一条命令' : stateLabel(task.state) || task.state;
-    const title = (task.result?.serial_receipt?.local_case?.name || taskName(task)) + ' · ' + state;
     const reported = task.progress || {};
     const result = task.result || {};
     const route = taskTransportRoute(task);
-    const detail = (result.collaborator?.name || task.actor) + ' · ' + options.age(task.created)
-      + (route ? ' · ' + route : '') + (task.cancel_requested ? ' · 已请求取消' : '');
-    const output = session ? sessionSummary(task) : errorMessage(task.error) || (result.artifact ? result.artifact.name + ' · ' + result.artifact.size + ' B'
+    const driver = driverReceipt(task);
+    const title = driver.name
+      ? h(Fragment, null, h('span', {'data-i18n-ignore':''}, driver.name), ' · ', state)
+      : (result.serial_receipt?.local_case?.name || taskName(task)) + ' · ' + state;
+    const detail = [result.collaborator?.name || task.actor, options.age(task.created), route,
+      task.cancel_requested ? '已请求取消' : ''].filter(Boolean).join(' · ');
+    const output = session ? sessionSummary(task) : errorMessage(task.error) || driver.reading || (result.artifact ? result.artifact.name + ' · ' + result.artifact.size + ' B'
       : result.sid ? '会话 ' + result.sid : result.serial ? 'SN ' + result.serial
       : result.path ? result.path + ' · ' + result.size + ' B' : '') || phaseLabel(reported.phase, task.kind) || reported.phase || '';
     const running = active(task);

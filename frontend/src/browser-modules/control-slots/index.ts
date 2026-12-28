@@ -963,7 +963,8 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         const query = new URLSearchParams(target);
         const hardware = await client.request<Hardware>('/api/hardware?' + query);
         if (!ready()) return;
-        if (!hardware.supported || !hardware.actions?.includes('reset') || !hardware.wiring?.revision || hardware.slot_handoff) {
+        if (!hardware.supported || !hardware.actions?.includes('reset') || !hardware.wiring?.revision || hardware.slot_handoff
+            || hardware.providers?.reset === 'serial-driver') {
           throw new Error('当前接线无法复位，请检查板卡的复位控制和槽位绑定。');
         }
         const latest = await api<Inventory>({action:'list'});

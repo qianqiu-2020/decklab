@@ -58,6 +58,10 @@ let station, chrome, ws;
   const click = selector => evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
   const enter = (selector, value) => evaluate(`(() => {const input=document.querySelector(${JSON.stringify(selector)}); input.value=${JSON.stringify(value)}; input.dispatchEvent(new Event('input'));})()`);
   const clickAction = name => evaluate(`Array.from(document.querySelectorAll('.settings-dialog button')).find(b=>b.textContent===${JSON.stringify(name)}).click()`);
+  if (process.argv.includes('--drivers')) {
+    await require('./browser_serial_drivers')({rpc, evaluate, click, enter, wait, clickAction, readSaved, errors, root});
+    return;
+  }
   const selectedSettingsTab = 'document.querySelector(".settings-dialog[open] .settings-nav [role=tab][aria-selected=true]").id';
   assert.equal(await evaluate(selectedSettingsTab), 'settings-tab-access');
   assert.equal(await evaluate('document.activeElement.id'), 'settings-tab-access');
@@ -361,7 +365,7 @@ let station, chrome, ws;
   const alerts = '[...document.querySelectorAll(".board-plugin [role=alert]")].filter(n=>n.offsetWidth).map(n=>n.textContent)';
   assert.deepEqual(await evaluate(alerts), [missingDriver, missingDriver]);
   await evaluate('DeckLabI18n.setLocale("en")');
-  await wait('document.querySelector("#settings-tab-plugins").textContent === "Plugin market"');
+  await wait('document.querySelector("#settings-tab-plugins").textContent === "Plugins"');
   const hint = 'The plugin executable is missing or unavailable. Try reinstalling the same version.';
   const pluginNames = '[...document.querySelectorAll(".board-plugin h4")].map(n=>n.textContent)';
   assert.deepEqual(await evaluate(alerts), [hint, hint]);
@@ -376,7 +380,7 @@ let station, chrome, ws;
   await importPack({format:'decklab-settings',version:1,configuration:{version:1,documents:{hardware:{boards:{fixture:{control}}}}}}, 'Contents/MacOS');
   assert.match(await evaluate(statusText), /^In the external board control driver manifest, argv\[0\] points to a folder\..*inside Contents\/MacOS\.$/);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
-  await wait('document.querySelector("#settings-tab-plugins").textContent === "插件市场"');
+  await wait('document.querySelector("#settings-tab-plugins").textContent === "插件"');
   assert.equal(await evaluate(statusText), badPath);
   await click('.settings-header button');
   await wait('!document.querySelector(".settings-dialog")');

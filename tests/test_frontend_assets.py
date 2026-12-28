@@ -81,9 +81,18 @@ class PrepareFrontendTests(unittest.TestCase):
 
             with patch.object(frontend_assets.subprocess, 'run', side_effect=run), \
                     patch.object(frontend_assets.shutil, 'which', side_effect=lambda name: '/usr/bin/' + name):
+                example = root / 'examples/serial-drivers/board.json'
+                example.parent.mkdir(parents=True)
+                example.write_text('{"id":"board"}')
                 frontend_assets.prepare_frontend(root)
-            self.assertEqual(commands, [('npm', 'ci', frontend), ('node', 'frontend/build.mjs', root)])
-            self.assertTrue((frontend / '.build-state.json').is_file())
+                self.assertEqual(commands, [('npm', 'ci', frontend), ('node', 'frontend/build.mjs', root)])
+                self.assertTrue((frontend / '.build-state.json').is_file())
+                commands.clear()
+                frontend_assets.prepare_frontend(root)
+                self.assertEqual(commands, [])
+                example.write_text('{"id":"changed-board"}')
+                frontend_assets.prepare_frontend(root)
+                self.assertEqual(commands, [('node', 'frontend/build.mjs', root)])
 
 
 if __name__ == '__main__':
