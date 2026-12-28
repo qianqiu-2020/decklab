@@ -108,7 +108,11 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
   await size(320, 640);
   await evaluate(trial + '.querySelector("summary").click()');
   const demoCommands = 'Array.from(document.querySelectorAll(".first-demo code"), n => n.textContent)';
-  const expectedCommands = ['decklab-demo --port 0', './decklab demo --port 0', '.\\decklab.exe demo --port 0'];
+  const expectedCommands = [
+    'decklab-demo --port 0',
+    '"$HOME/Applications/DeckLab Station/decklab" demo --port 0',
+    '.\\decklab.exe demo --port 0'
+  ];
   assert.deepEqual(await evaluate(demoCommands), expectedCommands);
   await screenshot('first-demo-zh-320', '.first-demo');
   await evaluate('DeckLabI18n.setLocale("en")');

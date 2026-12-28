@@ -37,7 +37,15 @@
 
 ## 还没接板，想先熟悉操作
 
-可以打开[独立演示工位](demo.md#check-an-installed-package)。在 macOS 解压目录运行 `./decklab demo --port 0`，在 Ubuntu 终端运行 `decklab-demo --port 0`，或在 Windows 安装目录打开 PowerShell，运行 `.\decklab.exe demo --port 0`。打开终端显示的地址，选 `demo-k1` 或 `demo-k3` 看模拟日志。演示使用临时数据，按 Ctrl+C 退出。
+安装后，按系统选择一条命令打开[独立演示工位](demo.md#check-an-installed-package)。
+
+| 系统 | 命令 |
+| --- | --- |
+| macOS 终端 | `"$HOME/Applications/DeckLab Station/decklab" demo --port 0` |
+| Ubuntu 终端 | `decklab-demo --port 0` |
+| Windows 安装目录下的 PowerShell | `.\decklab.exe demo --port 0` |
+
+打开终端显示的地址，选 `demo-k1` 或 `demo-k3` 看模拟日志。演示使用临时数据，按 Ctrl+C 退出。
 
 ## 接下来按需要配置
 

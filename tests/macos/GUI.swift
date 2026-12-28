@@ -161,7 +161,10 @@ struct CheckGUI {
         // unrelated applications, even if the installed file has changed.
         let installed = try station.menuBuild(at: station.menu)
         let old = MenuBuild(version: "0.0.1", sha256: String(repeating: "0", count: 64))
+        // Status requires both digests. The installer tests cover the full
+        // file-set digest. This fixture only exercises the live executable.
         let committed: [String: Any] = ["current": ref, "pending": [String: String](),
+                                        "menu_sha256": String(repeating: "1", count: 64),
                                         "menu_executable_sha256": installed.sha256]
         func replaceRecord(_ patch: [String: Any]) throws {
             let record = committed.merging(patch) { _, new in new }
@@ -169,10 +172,19 @@ struct CheckGUI {
         }
         try check(try station.committedMenu(replacing: old) == nil, "legacy journal does not offer replacement")
         for patch: [String: Any] in [["starting": true], ["pending": pending], ["pending_operation": "install"],
-                                      ["menu_executable_sha256": old.sha256], ["current": prior],
+                                      ["menu_executable_sha256": old.sha256],
                                       ["current": ["version": old.version, "sha256": community.manifestHash]]] {
             try replaceRecord(patch)
             try check(try station.committedMenu(replacing: old) == nil, "rejected premature or mismatched menu")
+        }
+        // A matching menu cannot authorize a station whose on-disk manifest
+        // conflicts with the journal. installedTool rejects it before launch.
+        try replaceRecord(["current": prior])
+        do {
+            _ = try station.committedMenu(replacing: old)
+            throw Notice("accepted conflicting station manifest")
+        } catch let error as Notice where error.errorDescription == Notice.conflict.errorDescription {
+            print("ok refused conflicting station manifest")
         }
         try replaceRecord([:])
         try check(try station.committedMenu(replacing: old) == installed, "committed matching menu")

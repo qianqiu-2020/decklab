@@ -20,7 +20,8 @@ The station and simulated boards run in Go.
 
 ## Check an installed package
 
-On a Mac with Apple silicon, run `./decklab demo` in the extracted `DeckLab` folder. The demo works before installation.
+On a Mac with Apple silicon, install DeckLab from the DMG, then run
+`"$HOME/Applications/DeckLab Station/decklab" demo` in Terminal.
 On Ubuntu, run `decklab-demo`. On Windows, open PowerShell in the
 installation directory and run `.\decklab.exe demo`. These commands use
 the packaged program and browser resources. The default URL is
@@ -34,7 +35,7 @@ the packaged program and browser resources. The default URL is
   with its token at the printed address followed by `/mcp`. Confirm only
   that board appears. Revoke the grant and check that access ends.
 - To check the installed CLI on the default port, run
-  `./decklabctl --url http://127.0.0.1:8899 devices` on macOS,
+  `"$HOME/Applications/DeckLab Station/decklabctl" --url http://127.0.0.1:8899 devices` on macOS,
   `decklabctl --url http://127.0.0.1:8899 devices` on Ubuntu or
   `.\decklabctl.cmd --url http://127.0.0.1:8899 devices` on Windows.
 
