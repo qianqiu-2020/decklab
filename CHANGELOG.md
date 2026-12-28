@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+## [1.19.219] - 2026-12-28
+
+### Added
+
+- [Ubuntu 桌面托盘](docs/operations/install-linux.md#从桌面顶栏进入工位)随桌面登录启动。点顶栏的 D 图标可继续首次设置、打开工作台或复制当前本机地址。退出托盘后，串口采集和网页服务继续运行。升级后也可以右键点击应用列表中的 DeckLab，选择「显示托盘图标」。
+
+### Fixed
+
+- 修复部分 [Windows 工位](docs/operations/install-windows.md)托盘图标可见但右键没有菜单的问题。也可选中图标后按 Shift+F10 打开菜单。
+- [Mac 内网版](docs/operations/install-macos.md)会检查组织根证书的 SSL 信任是否生效。错过或取消系统确认后，可在安装完成页点「重试证书」，或从菜单栏重试，无需重装。社区版不安装组织根证书。内网版 1.19.215 和 1.19.216 用户仍需[手动覆盖升级一次](docs/operations/macos-private-update.md)。
+
 ## [1.19.218] - 2026-12-28
 
 ### Changed
@@ -1521,7 +1532,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.218...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.219...HEAD
+[1.19.219]: https://github.com/qianqiu-2020/decklab/compare/v1.19.218...v1.19.219
 [1.19.218]: https://github.com/qianqiu-2020/decklab/compare/v1.19.217...v1.19.218
 [1.19.217]: https://github.com/qianqiu-2020/decklab/compare/v1.19.216...v1.19.217
 [1.19.216]: https://github.com/qianqiu-2020/decklab/compare/v1.19.215...v1.19.216
