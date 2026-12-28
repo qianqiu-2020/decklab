@@ -113,7 +113,9 @@ class PackageDocsTests(unittest.TestCase):
                     self.assertIn('(README-project.md)', (root / 'README.zh-CN.md').read_text(encoding='utf-8'))
                 if platform == 'darwin':
                     guide = (root / 'README.md').read_text(encoding='utf-8')
-                    self.assertIn('Install-DeckLab.command', guide)
+                    for token in ('-macos-arm64-complete.dmg', '-macos-arm64-complete.zip',
+                                  'Install DeckLab.app', 'Install-DeckLab.command'):
+                        self.assertIn(token, guide)
                     for token in ('release-edition.txt', 'community', 'internal'):
                         self.assertIn(token, guide.split('Install-DeckLab.command', 1)[0])
                     self.assertIn('(docs/operations/station-https.md)', guide)

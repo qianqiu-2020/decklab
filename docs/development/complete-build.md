@@ -4,7 +4,7 @@
 
 构建机用 Python 运行打包和验收工具，用 Node.js 22 和 npm 按 `frontend/package-lock.json` 生成浏览器资源。安装后的工位无需 Python、Node.js 或外装 MCP SDK。网页、采集、MCP 和 Agent 在同一台主机随整包更新，命令行使用随包提供的原生客户端。资源中心按[发布指南](../operations/release.md)单独构建。
 
-macOS 工位仅支持 Apple 芯片，可本地构建[完整包](#macos-完整包)或[便携预览包](../operations/install-macos.md#源码构建和验收)。
+macOS 工位仅支持 Apple 芯片，可本地构建[完整包 ZIP](#macos-完整包)、[图形安装器 DMG](#构建-mac-图形安装器)或[便携预览包](../operations/install-macos.md#源码构建和验收)。
 
 Ubuntu 和 Windows 优先使用完整包，包含刷机执行器、K1/K3 临时加载器、桌面组件和第三方声明。Windows 另含 USB 驱动。Ubuntu 需要 22.04 或更高版本的系统依赖。轻装工位和独立桌面包可用于调试，外置板控驱动按需安装。
 
@@ -321,6 +321,52 @@ python3 -m unittest discover -s tests -p 'test_macos*.py'
 - 在线更新使用 `--nexus-update-base "$UPDATE_BASE"` 指向已提供同渠道 Mac 完整包的更新目录，可配合 `--nexus-update-ca "$UPDATE_CA"`。发布前可[离线生成并核对 Mac 内部更新清单](../operations/macos-private-update.md)。启用后请用隔离工位核对包名、版本、摘要和回退。
 
 地址和证书由打包环境提供。证书文件只放 PEM 证书。社区版和预览包不接受上述预置参数。
+
+### 构建 Mac 图形安装器
+
+DMG 将已验收的同渠道完整包 ZIP 原样封装进 `Install DeckLab.app`，另附独立的菜单栏程序 `DeckLab.app`。工位在线更新、命令行更新和便携试用继续使用 ZIP。1.19.215 的正式完整包提供 ZIP，使用该版本试制的磁盘映像只用于验收。正式增加 DMG 时使用新版本。
+
+在 Apple 芯片的 Mac 上原生构建，需 macOS 14 及以上、Xcode 命令行工具和 Python 3.9 及以上。构建脚本只使用 Python 标准库。先在与两份 ZIP 相同的源码提交中核对 `tools/build_macos_dmg.py`、`packaging/macos/gui/`、`static/decklab.png` 和 `packaging/flash-components/macos/manifest.json`。用 `xcrun --find swiftc` 和 `xcrun --find SetFile` 检查工具。
+
+将两份 ZIP 分别放入 `$PACKAGES/community` 和 `$PACKAGES/internal`，使用原文件名。设置 `VERSION` 为不带 `v` 的版本号，并从此前的 ZIP 验收记录取得两个小写 SHA-256。要单独试制社区版，在 `--output "$COMMUNITY"` 处结束命令，去掉行尾反斜杠。正式双渠道在同一条命令中构建，复用同一份已签名的菜单栏程序。
+
+```sh
+ZIP="decklab-${VERSION:?请指定版本}-macos-arm64-complete.zip"
+COMMUNITY="${PACKAGES:?请指定完整包目录}/community"
+INTERNAL="$PACKAGES/internal"
+python3 tools/build_macos_dmg.py \
+  --archive "$COMMUNITY/$ZIP" --sha256 "${COMMUNITY_SHA256:?请提供社区版 ZIP 摘要}" \
+  --edition community --output "$COMMUNITY" \
+  --archive "$INTERNAL/$ZIP" --sha256 "${INTERNAL_SHA256:?请提供内网版 ZIP 摘要}" \
+  --edition internal --output "$INTERNAL"
+```
+
+两套目录中各新增 `decklab-<版本>-macos-arm64-complete.dmg`，若已存在则停止。内网版需要含团队组件、在线更新配置和对应的刷机执行器。脚本先查渠道、文件清单、版本与摘要，再把本地化的安装器制成只读压缩 HFS+ 映像。它使用 `codesign --sign -` 临时签名，生成后以只读方式重新挂载，核对嵌入的两个 ZIP 和两个应用的签名。保留每个渠道输出的一行 JSON，记录 DMG 的大小、SHA-256 和输入摘要。临时签名检查不提供 Developer ID 身份验证或 Apple 公证。
+
+### 复核磁盘映像和菜单栏
+
+在同一提交的 Linux 构建机上，准备支持 DMG 和 HFS+ 的 `7zz` 或 `7z`。用上一步相同的目录变量、文件名和 ZIP 摘要执行以下只读检查，无需挂载或运行安装包。
+
+```sh
+DMG="${ZIP%.zip}.dmg"
+python3 tools/check_macos_dmg.py --edition community --image "$COMMUNITY/$DMG" \
+  --archive "$COMMUNITY/$ZIP" --sha256 "$COMMUNITY_SHA256"
+python3 tools/check_macos_dmg.py --edition internal --image "$INTERNAL/$DMG" \
+  --archive "$INTERNAL/$ZIP" --sha256 "$INTERNAL_SHA256"
+python3 -m unittest discover -s tests -p 'test_macos_dmg.py'
+```
+
+分别核对各自的 DMG 摘要，两者的 `menu_sha256` 应相同。Linux 侧检查目录内容、架构、渠道、嵌入的完整包、资源清单和源码摘要。原生签名核验在 Mac 上完成。正式发布还需按[发布流程](../operations/release.md)检查双渠道配对。
+
+在 Apple 芯片的 Mac 桌面分别挂载两个已核对的映像，无需启动安装器。两个卷都叫 DeckLab，请把 `COMMUNITY_MOUNT` 和 `INTERNAL_MOUNT` 分别设成**实际挂载目录**，按渠道核对。然后在源码根目录运行以下命令。
+
+```sh
+bash tests/macos/check-gui.sh "$COMMUNITY_MOUNT" "$INTERNAL_MOUNT" "$PWD/build/mac-gui-check"
+```
+
+脚本编译实际 Swift 界面，在临时用户目录中读取安装包、模拟安装记录和服务状态，检查同版补装菜单栏、跨渠道拒绝、重复提交、损坏文件、无效地址、启动回执丢失和忙碌时停止。检查中英文输出与渲染图，完成后推出两个卷。该脚本不向当前账号注册登录项，不启停真实工位。
+
+要验证系统登录项，另用空闲的测试账号按[图形安装说明](../operations/install-macos.md#用-dmg-图形化安装)操作。确认关闭安装器并推出 DMG 后菜单仍可启动工位，退出菜单栏后网页仍可访问，停止工位后可再启动。分别核对关闭图标自启和重新登录桌面的结果。用同渠道两版确认升级、回退、卸载和数据保留，记录实际执行范围。
 
 ### 在 Mac 上复测完整包
 

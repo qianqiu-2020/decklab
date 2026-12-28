@@ -10,7 +10,7 @@ Install DeckLab on the computer connected to the board. This computer is the **w
 | --- | --- |
 | [Windows x64](install-windows.md) | Run the full installer under your usual account. For serial logs you can skip the flashing driver and container software. Open **DeckLab** from Start or use its system tray icon if available. |
 | Ubuntu amd64 | In the download directory, type `sudo apt install ./decklab_`, press Tab to complete the file name and check the version before installing. If the browser stays closed, open **DeckLab** from the application menu or run `decklab-open` as your usual user. |
-| [Mac with Apple silicon](install-macos.md) | Extract the local build named `decklab-<version>-macos-arm64-complete.zip`. In the `DeckLab` folder, open `Install-DeckLab.command`, type `y` and press Return. You can close Terminal after installation. DeckLab starts when you sign in to this Mac account. |
+| [Mac with Apple silicon](install-macos.md) | If a DMG is available, open it and double-click **Install DeckLab**. You can manage the station from the menu bar. For ZIP-only releases, extract `decklab-<version>-macos-arm64-complete.zip`, open `Install-DeckLab.command`, type `y` and press Return. You can close Terminal after installation. Both methods start the station when you sign in to this Mac account. |
 
 **Trying DeckLab without installing it on your Mac?** Open `Start-DeckLab.command` in the extracted folder and leave Terminal open while collecting. Before installing the background service, wait for tasks to finish and press Control-C in that terminal. Both previews run in the foreground only. For flashing, use the USB preview or the complete package. Remote desktop requires the complete package.
 
