@@ -8,9 +8,15 @@ $oldGroup = Join-Path $programs 'seriald'
 $group = Join-Path $programs 'DeckLab'
 $tray = Join-Path $InstallDir 'decklab-tray.exe'
 $shell = New-Object -ComObject WScript.Shell
-if ((Split-Path -Parent $InstallDir) -ne $env:TEMP -or
+# WScript can return a long path when the CI worker uses an 8.3 TEMP.
+# Use the same existing-file check as the caller, including for the test root.
+function Same-ShortcutDirectory([string]$Actual, [string]$Expected) {
+    if (-not $files.FolderExists($Actual) -or -not $files.FolderExists($Expected)) { return $false }
+    return $files.GetFolder($Actual).ShortPath -eq $files.GetFolder($Expected).ShortPath
+}
+if (!(Same-ShortcutDirectory (Split-Path -Parent $InstallDir) $env:TEMP) -or
     (Split-Path -Leaf $InstallDir) -notmatch '^decklab installer test [0-9a-f]{32}$' -or
-    $shell.CreateShortcut($desktop).TargetPath -ne $tray -or (Test-Path -LiteralPath $oldGroup)) {
+    !(Same-FilePath ($shell.CreateShortcut($desktop).TargetPath) $tray) -or (Test-Path -LiteralPath $oldGroup)) {
     throw 'Run the shortcut regression only with the clean installer fixture.'
 }
 
@@ -56,7 +62,8 @@ try {
     Add-TestLink $desktop (Join-Path $InstallDir 'Start-decklab-LAN.cmd')
     & $Reinstall '!usbdriver'
     $link = $shell.CreateShortcut($desktop)
-    if ($link.TargetPath -ne $tray -or $link.Arguments -or $link.WorkingDirectory -ne $InstallDir) {
+    if (!(Same-FilePath $link.TargetPath $tray) -or $link.Arguments -or
+        !(Same-ShortcutDirectory $link.WorkingDirectory $InstallDir)) {
         throw 'Upgrade did not migrate an existing, unselected desktop shortcut.'
     }
     $link.TargetPath = Join-Path $InstallDir 'Start-decklab-LAN.cmd'

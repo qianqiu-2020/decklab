@@ -7,6 +7,30 @@ type
 function LauncherAttributes(Path: String): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
 
+function LauncherLongPath(Path, Buffer: String; Capacity: LongWord): LongWord;
+  external 'GetLongPathNameW@kernel32.dll stdcall';
+
+{ Setup can retain an 8.3 parent directory while the shell expands it.
+  Only expand the known install directory, never a path supplied by a link. }
+function ExpandedLauncherRoot(Root: String): String;
+var
+  Buffer: String;
+  Count: LongWord;
+begin
+  Result := Root;
+  if Pos('~', Root) = 0 then Exit;
+  SetLength(Buffer, 32768);
+  Count := LauncherLongPath(Root, Buffer, Length(Buffer));
+  if (Count > 0) and (Count < Length(Buffer)) then
+    Result := Copy(Buffer, 1, Count);
+end;
+
+function SameLauncherPath(Value, Root, Expanded, Suffix: String): Boolean;
+begin
+  Result := (CompareText(Value, Root + Suffix) = 0) or
+    (CompareText(Value, Expanded + Suffix) = 0);
+end;
+
 function SafeLauncherPath(Path: String): Boolean;
 var
   Parent: String;
@@ -31,7 +55,7 @@ end;
 function InspectLauncher(Path, Target: String): TLauncher;
 var
   Shell, Link: Variant;
-  Scratch, Root: String;
+  Scratch, Root, Expanded: String;
   Bytes: AnsiString;
   Size: Integer;
   Attr: LongWord;
@@ -57,12 +81,13 @@ begin
         administrator flag and expands environment-based targets. }
       if not LoadStringFromFile(Scratch, Bytes) or (Length(Bytes) < 76) or
          ((Ord(Bytes[22]) and $22) <> 0) then Exit;
-      Root := ExpandConstant('{app}');
+      Root := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+      Expanded := ExpandedLauncherRoot(Root);
       Shell := CreateOleObject('WScript.Shell');
       Link := Shell.CreateShortcut(Scratch);
-      if (CompareText(Link.TargetPath, AddBackslash(Root) + Target) = 0) and
-         (CompareText(Link.WorkingDirectory, Root) = 0) and
-         (CompareText(Link.IconLocation, AddBackslash(Root) + '{#AppIcon},0') = 0) and
+      if SameLauncherPath(Link.TargetPath, AddBackslash(Root), AddBackslash(Expanded), Target) and
+         SameLauncherPath(Link.WorkingDirectory, Root, Expanded, '') and
+         SameLauncherPath(Link.IconLocation, AddBackslash(Root), AddBackslash(Expanded), '{#AppIcon},0') and
          (Link.Arguments = '') and (Link.Description = '') and (Link.Hotkey = '') and
          (Link.WindowStyle = 1) then Result := lkOriginal;
     except
