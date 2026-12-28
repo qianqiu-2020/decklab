@@ -715,6 +715,7 @@
   .fl-board-maintenance>.fl-details>summary{min-height:28px}
   #fl-connect:has(#fl-identity[data-required="true"]:not([hidden])) .fl-board-storage{display:none}
   #fl-identity[data-required="true"]>summary{color:var(--ink);font-weight:600}
+  #fl-identity-cancel{margin-inline-start:8px}
   #fl-identity-status:empty{display:none}
   #fl-fastboot-sequence{border-top:1px solid var(--line);padding-top:8px}
   #fl-fastboot-sequence:not([open]){margin-top:12px}

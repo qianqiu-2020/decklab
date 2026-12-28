@@ -21,29 +21,35 @@ func directUSBFixture(t *testing.T) *apiFixture {
 	return &apiFixture{s: s, server: server, client: &http.Client{Timeout: 5 * time.Second}}
 }
 
+func configureDirectUSB(t *testing.T, f *apiFixture, family, feature string) *usbReaderFixture {
+	t.Helper()
+	sim := &usbReaderFixture{family: family, scenario: "direct"}
+	if family == "k3" {
+		sim.scenario = "ss-ok"
+		sim.preferUSB3 = true
+	}
+	f.s.config.FlashFlags = func(context.Context) map[string]bool {
+		return map[string]bool{feature: true, "k3_usb_speed": true, "k1_disk_inventory": true, "k1_disk_write": true, "custom_fastboot_sequence": true}
+	}
+	underlying := sim.executor(t)
+	f.s.config.Flash = func(ctx context.Context, op string, q object, ev stationflash.EventSink) (object, error) {
+		d, e := underlying(ctx, op, q, ev)
+		if e == nil && op == "discover" && sim.prepared.Load() && family == "k1" && q["probe"] == true {
+			b := d["devices"].([]any)[0].(object)
+			child(b, "profile")["chip_family"] = "k1"
+			child(b, "profile")["identity"] = object{"version-IC": "K1", "version-bootloader": "U-Boot 2025-decklab-k1-nor", "eeprom-serial": "BOARD-1", "serialno": "BOARD-1"}
+		}
+		return d, e
+	}
+	return sim
+}
+
 func TestDirectUSBWithoutUART(t *testing.T) {
 	for _, family := range []string{"k1", "k3"} {
 		for _, feature := range []string{"legacy", "eeprom_identity_read", "eeprom_identity"} {
 			t.Run(family+"-"+feature, func(t *testing.T) {
 				f := directUSBFixture(t)
-				sim := &usbReaderFixture{family: family, scenario: "direct"}
-				if family == "k3" {
-					sim.scenario = "ss-ok"
-					sim.preferUSB3 = true
-				}
-				f.s.config.FlashFlags = func(context.Context) map[string]bool {
-					return map[string]bool{feature: true, "k3_usb_speed": true, "k1_disk_inventory": true, "k1_disk_write": true}
-				}
-				underlying := sim.executor(t)
-				f.s.config.Flash = func(ctx context.Context, op string, q object, ev stationflash.EventSink) (object, error) {
-					d, e := underlying(ctx, op, q, ev)
-					if e == nil && op == "discover" && sim.prepared.Load() && family == "k1" && q["probe"] == true {
-						b := d["devices"].([]any)[0].(object)
-						child(b, "profile")["chip_family"] = "k1"
-						child(b, "profile")["identity"] = object{"version-IC": "K1", "version-bootloader": "U-Boot 2025-decklab-k1-nor", "eeprom-serial": "BOARD-1", "serialno": "BOARD-1"}
-					}
-					return d, e
-				}
+				sim := configureDirectUSB(t, f, family, feature)
 				target := f.discoverOne(t)
 				initial := f.call(t, "flash-target", usbParams(target), 200)
 				caps := child(initial, "capabilities")

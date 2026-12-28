@@ -25,7 +25,7 @@ type eepromAttempt struct {
 }
 
 func (r request) canReadEEPROM(serial string, evidence, link object) bool {
-	if r.owner {
+	if r.owner || serial == "" && r.allDeviceUSBReader() {
 		return true
 	}
 	if !r.canFlash() || serial == "" {
@@ -135,7 +135,11 @@ func (s *Station) startEEPROM(r request) (int, object, error) {
 			return 0, nil, e
 		}
 	}
-	if given || !r.owner {
+	q.UnboundRead = !save && serialOf(row) == "" && r.unboundUSBRead()
+	if !given && r.allDeviceUSBReader() && !q.UnboundRead {
+		return 403, nil, problem(403, "已识别的 USB 设备需要提供当前板号")
+	}
+	if given || !r.owner && !q.UnboundRead {
 		q.Serial = text(m, scope)
 		if member {
 			q.Serial = serialOf(row)

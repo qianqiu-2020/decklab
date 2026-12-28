@@ -26,6 +26,19 @@ func (s *Station) checkBoardInput(r request, sn string) error {
 	return nil
 }
 
+// Flash-All is also set for Web collaborators. Only an all-device maintenance
+// grant may identify an unbound attachment on behalf of an agent.
+func (r request) allDeviceUSBReader() bool {
+	return r.allFlash && r.maintainerScope == "all" && r.canFlash()
+}
+
+func (r request) unboundUSBRead() bool {
+	_, serial := r.data["serial"]
+	_, lease := r.data["execution_lease"]
+	return r.path == "flash-target" && r.allDeviceUSBReader() && !serial && !lease &&
+		(r.data["action"] == nil || r.data["action"] == "eeprom-read")
+}
+
 func (s *Station) submittedFlash(r request) (flashRow, error) {
 	if r.connection != "" {
 		return flashRow{}, problem(403, "USB inspection requires board access")
@@ -42,8 +55,8 @@ func (s *Station) submittedFlash(r request) (flashRow, error) {
 	if v, ok := r.data["serial"]; ok && v != nil && v != serial {
 		return flashRow{}, problem(409, "USB flash target board identity changed")
 	}
-	if !r.owner && (serial == "" || !r.allFlash && r.data["serial"] != serial) {
-		return flashRow{}, problem(403, "unidentified USB targets require the web owner")
+	if !r.owner && (serial == "" && !r.unboundUSBRead() || !r.allFlash && r.data["serial"] != serial) {
+		return flashRow{}, problem(403, "USB target requires a verified board or permission to read its identity")
 	}
 	return row, nil
 }
@@ -70,6 +83,7 @@ func (s *Station) handleFlashTarget(r request) (int, object, error) {
 		return 0, nil, problem(503, "bundled flashing executor is unavailable")
 	}
 	q := stationtask.FlashProbe{Action: "accept", TaskID: randomID(), TargetID: row.ID, Generation: row.Generation, Actor: r.actor, ClientID: r.client, Serial: serialOf(row)}
+	q.UnboundRead = q.Serial == "" && r.unboundUSBRead()
 	if q.Proof, e = r.proof(); e != nil {
 		return 0, nil, e
 	}

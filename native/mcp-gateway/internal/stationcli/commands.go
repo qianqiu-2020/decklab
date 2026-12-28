@@ -27,7 +27,7 @@ var usbRequest = option{"--request-id", "text", true, "", "", "stable request ID
 var commands = map[string]command{
 	"flash-targets":  {"list USB download targets without a UART; the owner must identify unknown boards in the Web UI or use owner credentials and --actor web", []option{}},
 	"flash-probe":    {"inspect one selected USB download target", usbOptions()},
-	"flash-identify": {"read board identity via a temporary loader without a UART (unknown boards require the Web owner)", usbOptions(usbRequest)},
+	"flash-identify": {"read board identity via a temporary loader without a UART (unknown boards require the owner or an all-device maintainer)", usbOptions(usbRequest)},
 	"flash-download": {"download and seal an image URL for this USB target", usbOptions(usbRequest, option{"--image-url", "text", true, "", "", "source URL"}, option{"--sha256", "text", false, "", "", "trusted archive SHA-256"})},
 	"flash-disks": {"inspect system disks or separately find removable card targets", usbOptions(usbRequest,
 		option{"--binding-revision", "nonnegative", true, "", "", "current revision from flash-capabilities"},

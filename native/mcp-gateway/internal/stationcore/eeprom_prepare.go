@@ -3,6 +3,8 @@
 package stationcore
 
 import (
+	"context"
+	"errors"
 	"maps"
 	"time"
 
@@ -75,7 +77,12 @@ func (a *eepromAttempt) prepareReader(j *job, candidate object) error {
 	if family == "k1" {
 		base["mode"] = "partitions"
 	}
-	prepared, e := j.flashCall("prepare", base, time.Hour, check, func(d object) error { return a.event(j, d) })
+	// Identity preparation only transfers the small RAM loaders and waits for
+	// re-enumeration. Do not hold the USB port for an image-write timeout.
+	prepared, e := j.flashCall("prepare", base, 2*time.Minute, check, func(d object) error { return a.event(j, d) })
+	if errors.Is(e, context.DeadlineExceeded) && confirmedCleanup(e) {
+		return problem(504, "准备临时加载器超时，未读取板载身份。")
+	}
 	if e != nil {
 		return e
 	}

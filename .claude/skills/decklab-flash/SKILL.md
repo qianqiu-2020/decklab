@@ -28,7 +28,7 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 没有串口也可以操作。不要求先建立设备档案或再次复位。用 `list_devices` 核对已有设备和占用。仅有独立下载连接时，改用下列步骤取得物理目标，不从相邻串口推断。
 
 1. 用 `list_flash_targets` 查找用户指定的物理 USB 连接。从同一条记录取 `id`、`generation` 组成 `target={"target_id":"…","target_generation":"…"}`，调用 `probe_flash_target`。多个候选或接线不明时先让操作者指明。只显示一条也不能代替核对板号。
-2. 未登记且没有可信板号时，需要工位所有人和本次读取授权。仅在 `eeprom_identity_supported=true` 时用 `read_board_eeprom(target, request_id)`。这可能运行临时加载器。只读身份不包含修改权限。普通维护授权只能处理授权范围内已经核实的板。没有所有人入口时，请所有人在网页完成本次识别，普通智能体不得改用所有人身份。
+2. 板号仍未知且 `eeprom_identity_supported=true` 时，工位所有人或持全设备维护授权的 Agent 可直接用上述 USB 目标调用 `read_board_eeprom(target, request_id)`，无需网页确认。不要猜填板号或借用其他板的预约。单板授权需要已核实的目标。读取可能运行临时加载器，不授予修改权限。准备身份读取用的临时加载器限时两分钟。取消、超时或丢失响应时，先查询原任务。确认已停止且 USB 占用已释放后，再重新探测。
 3. 读完重新探测本次回执的 `target_id` 和 `target_generation`，比较板号并核对 USB 路径交接。后续 target 加上 `serial`。调用 `flash_capabilities(target)` 读取当前 `binding_revision`。板号空白、不符或有占用疑问就停。板内刷机从下节查盘步骤继续。入口和故障提示见网页「仅接 USB 刷机」。
 
 ## 临时内存启动

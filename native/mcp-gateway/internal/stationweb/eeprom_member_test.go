@@ -98,8 +98,8 @@ func TestEEPROMMemberPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	call(t, s, asMember(read), 401)
-	for _, scope := range []string{"connection", "all"} {
-		call(t, s, bearer(request(route, read), issue(t, s, scope, "maintainer")), 403)
+	for _, denied := range []string{issue(t, s, "connection", "maintainer"), issue(t, s, "all", "operator")} {
+		call(t, s, bearer(request(route, read), denied), 403)
 	}
 	if calls != 1 {
 		t.Fatal("forbidden request reached the collector")
@@ -115,5 +115,17 @@ func TestEEPROMMemberPolicy(t *testing.T) {
 	if calls != 3 || payload["serial"] != "ok" || sent.Get("X-DeckLab-Maintainer-Scope") != "all" || sent.Get("X-DeckLab-Device-Maintainer") != "" {
 		t.Fatal("station-wide read lost the explicit serial constraint")
 	}
-	call(t, s, bearer(request(route, `{"action":"eeprom-save","serial":"ok"}`), all), 403)
+	call(t, s, bearer(request(route, read), all), 202)
+	if calls != 4 || payload["serial"] != nil || payload["actor"] != sent.Get("X-DeckLab-Actor") ||
+		sent.Get("X-DeckLab-Actor") == "web" || sent.Get("X-DeckLab-Maintainer-Scope") != "all" ||
+		sent.Get("X-DeckLab-Flash-All") != "1" || sent.Get("X-DeckLab-Owner") == "1" {
+		t.Fatal("unbound read must retain the all-device maintainer identity")
+	}
+	for _, bad := range []string{
+		`{"action":"eeprom-save","serial":"ok"}`, `{"action":"eeprom-save"}`,
+		`{"action":"eeprom-read","expected_serial":"ok"}`, `{"action":"eeprom-read","serial":""}`,
+		`{"action":"eeprom-read","target_id":"usb"}`, `{"action":"eeprom-read","target_id":"usb","target_generation":"generation","execution_lease":{}}`,
+	} {
+		call(t, s, bearer(request(route, bad), all), 403)
+	}
 }

@@ -27,6 +27,7 @@ var flashEEPROMMAC = regexp.MustCompile(`^(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$`
 type flashEEPROMBinding struct {
 	Parent           string              `json:"parent_task_id,omitempty"`
 	ExpectedSerial   string              `json:"expected_serial,omitempty"`
+	UnboundRead      bool                `json:"unbound_identity_read,omitempty"`
 	Marker           string              `json:"native_eeprom"`
 	Operation        string              `json:"operation"`
 	Target           string              `json:"target_id"`
@@ -69,6 +70,7 @@ func (d flashEEPROMBinding) valid(id string) bool {
 	if d.Marker != flashEEPROMMarker || d.Attempt != id || !taskReceiptID.MatchString(d.Target) ||
 		!taskReceiptID.MatchString(d.Generation) || !validFlashPrepareEndpoint(d.Endpoint) ||
 		!desktopDigest.MatchString(d.Fingerprint) || d.AcceptedAt <= 0 ||
+		d.UnboundRead && (d.Operation != flashEEPROMRead || d.Parent != "" || d.ExpectedSerial != "") ||
 		d.Parent != "" && (d.saving() || !taskReceiptID.MatchString(d.Parent)) ||
 		d.ExpectedSerial != "" && (d.saving() || d.Parent != "" || !validRegistrySerial(d.ExpectedSerial)) {
 		return false
@@ -205,7 +207,13 @@ func acceptFlashEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	if !row.Present || row.Generation != req.Generation || digest != selection {
 		return flashPrepareReply{}, flashEEPROMStale
 	}
-	if (req.Actor != "web" || req.Maintainer) && (req.Serial == "" || row.Serial == nil || *row.Serial != req.Serial) {
+	if req.UnboundRead {
+		// The same generation may have been identified since admission began.
+		// Requiring a new bound request preserves the board's lease checks.
+		if row.Serial != nil && *row.Serial != "" {
+			return flashPrepareReply{}, flashEEPROMStale
+		}
+	} else if (req.Actor != "web" || req.Maintainer) && (req.Serial == "" || row.Serial == nil || *row.Serial != req.Serial) {
 		return flashPrepareReply{}, flashEEPROMStale
 	}
 	if req.Serial != "" {
@@ -260,7 +268,7 @@ func acceptFlashEEPROM(ctx context.Context, tx *sql.Tx, req flashPrepareRequest,
 	}
 	d := flashEEPROMBinding{Marker: flashEEPROMMarker, Operation: req.EEPROMOperation, Target: req.TargetID,
 		Generation: req.Generation, Endpoint: endpoint, Fingerprint: digest, Attempt: req.TaskID, AcceptedAt: now,
-		Cleanup: true, Parent: req.ParentTaskID, ExpectedSerial: req.Serial}
+		Cleanup: true, Parent: req.ParentTaskID, ExpectedSerial: req.Serial, UnboundRead: req.UnboundRead}
 	if d.saving() {
 		d.FlashEEPROMChange, err = selectFlashEEPROMChange(ctx, tx, d, req)
 		if err != nil {
@@ -520,7 +528,8 @@ func readFlashEEPROM(ctx context.Context, tx *sql.Tx, id, expectedActor string) 
 		return d, "", false, err
 	}
 	if !matches || json.Unmarshal([]byte(document), &d) != nil || !d.valid(id) ||
-		actor != "web" && (!boardGrantActor.MatchString(actor) || d.saving() || d.ExpectedSerial == "") {
+		actor == "web" && d.UnboundRead ||
+		actor != "web" && (!boardGrantActor.MatchString(actor) || d.saving() || d.ExpectedSerial == "" && !d.UnboundRead) {
 		return d, "", false, flashEEPROMStale
 	}
 	return d, state, cancel, nil
@@ -792,9 +801,13 @@ func restartFlashEEPROM(ctx context.Context, tx *sql.Tx, id string, now float64)
 
 func flashEEPROMJournal(ctx context.Context, db *sql.Conn, req flashPrepareRequest) (flashPrepareReply, error) {
 	scoped := req.Actor != "web"
+	if req.UnboundRead && (!scoped || req.Action != "accept" || req.EEPROMOperation != flashEEPROMRead ||
+		req.Serial != "" || req.ParentTaskID != "" || req.Proof != nil) {
+		return flashPrepareReply{}, flashEEPROMInvalid
+	}
 	if scoped && (!boardGrantActor.MatchString(req.Actor) || req.EEPROMOperation == flashEEPROMSave ||
-		(req.Action == "accept" || req.Action == "recover") && (!req.Maintainer || req.Serial == "")) {
-		return flashPrepareReply{}, &QueueFailure{403, "EEPROM read requires a board maintainer grant and a verified board"}
+		(req.Action == "accept" || req.Action == "recover") && (!req.Maintainer || req.Serial == "" && !req.UnboundRead)) {
+		return flashPrepareReply{}, &QueueFailure{403, "EEPROM read requires maintenance access to this board or an all-device maintenance grant for initial identification"}
 	}
 	if req.EEPROMOperation != "" && req.EEPROMOperation != flashEEPROMRead && req.EEPROMOperation != flashEEPROMSave {
 		return flashPrepareReply{}, flashEEPROMInvalid

@@ -297,7 +297,9 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
   function HistoryRow({entry, actions}: {entry: HistoryEntry; actions: HistoryActions}) {
     const record = entry.record;
     const restore = record.result?.ssh_key_restore || record.flash?.ssh_key_restore;
-    const title = [finiteTime(record.created), translate(record.flash?.operation === 'fastboot-sequence' ? '自定义 Fastboot' : historyKinds[record.kind] || ''),
+    const operation = record.flash?.operation;
+    const title = [finiteTime(record.created), translate(operation === 'fastboot-sequence' ? '自定义 Fastboot'
+      : operation === 'eeprom-read' ? '读取板载身份' : historyKinds[record.kind] || ''),
       translate(entry.awaitingLayout ? '等待确认分区表' : historyStates[record.state] || record.state),
       boardSerials(record)].filter(Boolean).join(' · ');
     return h('details', {onToggle:(event: import('preact').TargetedEvent<HTMLDetailsElement>) => {

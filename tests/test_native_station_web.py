@@ -2285,10 +2285,31 @@ print(json.dumps(dict(event='result', result=result)))
             grant = request('/api/agent-share', dict(scope='all', role='maintainer'))
             try:
                 query = '/api/flash-capabilities?' + urlencode(target)
+                agent = grant['token']
+                before = request(query, token=agent)
+                self.assertTrue(before['eeprom_identity_supported'])
+                self.assertFalse(before['eeprom_identity_write_supported'])
+                self.assertFalse(before['can_upload'])
                 with self.assertRaises(HTTPError) as error:
-                    request(query, token=grant['token'])
+                    request('/api/flash-capabilities?target_id=' + row['id'], token=agent)
                 self.assertEqual(error.exception.code, 403)
-                self.assertEqual(rpc('probe_flash_target', target=target)['target']['serial'], 'SAMPLE-01')
+                read_id = secrets.token_hex(12)
+                read = rpc('read_board_eeprom', target=target, request_id=read_id, _bearer=agent)['task']
+                for _ in range(50):
+                    current = rpc('get_task', request_id=read_id, _bearer=agent)['task']
+                    if current['state'] not in ('queued', 'running'):
+                        break
+                    time.sleep(.05)
+                self.assertEqual(current['id'], read['id'])
+                self.assertEqual(current['state'], 'completed', current.get('error'))
+                self.assertEqual(current['result']['serial'], 'SAMPLE-01')
+                self.assertTrue(current['flash']['unbound_identity_read'])
+                self.assertNotEqual(current['actor'], 'web')
+                self.assertEqual(rpc('probe_flash_target', target=target, _bearer=agent)['target']['serial'], 'SAMPLE-01')
+                with self.assertRaises(HTTPError) as error:
+                    request('/api/flash-target', dict(target, action='eeprom-read',
+                                                      request_id=secrets.token_hex(12)), token=agent)
+                self.assertEqual(error.exception.code, 403)
                 caps = request(query, token=grant['token'])
                 self.assertEqual(caps['board_serial'], 'SAMPLE-01')
                 self.assertFalse(caps['eeprom_identity_write_supported'])

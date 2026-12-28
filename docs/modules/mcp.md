@@ -922,7 +922,7 @@ SSH 会话仍可能被其他客户端使用，操作前应协调操作者，避�
 `.claude/skills/decklab-flash/SKILL.md`。本地副本需自行更新，不能替代 MCP 授权。
 
 USB 下载设备可独立于串口使用。首页“Agent 接入”生成的**全部设备授权**可以调用
-`list_flash_targets` 发现尚未识别的设备，再用 `probe_flash_target` 读取能力。
+`list_flash_targets` 发现尚未识别的设备。要读取未知板号，需选择「全部设备」和「维护者」。
 单设备授权只能操作已核实为该序列号的 USB 目标，不能扫描所有 USB 或探测未知目标；
 当前串口连接授权不允许刷机、EEPROM 或镜像管理。手工配置的刷机执行器仍须启用 `allow_agent`。
 Agent 只能查询或取消自己的任务、访问自己的镜像及备份；网页操作者仍可查看管理这些任务。
@@ -973,7 +973,9 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 
 ### 板载序列号与以太网 MAC
 
-工位主访问客户端使用 `list_flash_targets` 选定支持板载身份维护的物理 USB 设备，再用 `read_board_eeprom` 发起读取。维护者也可以读取已经核实的 USB 目标。全设备维护者必须在 `target` 中同时提供 `serial`、`target_id` 和 `target_generation`。通过 `get_task` 取得完成的读取回执，记录任务编号、USB 位置、序列号和基础 MAC。在 BootROM 模式读取时，工位可能加载临时 RAM 环境。K3 默认优先尝试 USB 3.0，可能改变 USB 路径。若位置变化，用 `previous_usb_endpoint` 和 `previous_target_generation` 核对原连接。确认板号和目标匹配后，使用读取结果中的 `usb` 和 `target_generation`。
+工位所有人或全设备维护者可用 `list_flash_targets` 选定物理 USB 设备，用同一行的 `target_id` 和 `target_generation` 调用 `probe_flash_target`。板号仍未知且 `eeprom_identity_supported=true` 时，直接用这对参数调用 `read_board_eeprom`，无需另开网页。已有全设备维护授权也适用。板号已核实后，全设备维护者再次读取须在 `target` 中带上对应的 `serial`。单板授权只能读取已核实的目标。通过 `get_task` 取得完成的读取回执，记录任务编号、USB 位置、序列号和基础 MAC。在 BootROM 模式读取时，工位可能加载临时 RAM 环境。K3 默认优先尝试 USB 3.0，可能改变 USB 路径。若位置变化，用 `previous_usb_endpoint` 和 `previous_target_generation` 核对原连接。确认板号和目标匹配后，使用读取结果中的 `usb` 和 `target_generation`。
+
+仅在读取身份时，临时加载器的准备限时两分钟。此时限不包括排队、准备前的检查和后续读取，也不影响写入镜像。若取消、超时或连接中断，先用原请求号或任务号查询结果。确认原任务结束且已释放 USB 后，重新检测设备。
 
 核对 USB 位置和新旧值后，用 `save_board_eeprom` 提交读取任务的 `read_id`、`field`（`serial` 或 `mac`）及新值。网页和 MCP 的读取回执可以互用。用原 `request_id` 跟踪任务，`outcome` 为 `verified` 才表示板上回读验证通过。如果保存结果不明，先查询原任务。再次修改前重新读取当前板载身份。 [实板操作与回读](flashing.md#修改-eeprom-中的序列号或以太网基础-mac)
 
@@ -1013,7 +1015,7 @@ get_task(device=serial, request_id=request_id, until="terminal", wait_seconds=15
 `get_board_stage`、`reboot_to_bootrom` 等设备工具的 `device` 是字符串。刷机工具的 `target` 是对象。
 ## 仅接 USB 刷机和制卡
 
-板已手动进入下载模式时，跳过控制器复位。没有已知板号时，先由工位所有人在网页点「读取板载身份」。所有人亲自用命令行操作时，须用自己的主访问凭据，并在子命令前显式加 `--actor web`。默认命令行和普通 MCP 授权无法认领未知板号，不能代替所有人。维护者仅操作授权范围内已核实的板卡。没有可核实的板号时不要借用其他设备的身份。每个提交步骤使用独立的 `request_id`，等待自己的任务完成。途中断线在同一身份下用 `get_task(request_id=…)` 或 `decklabctl task-request REQUEST_ID` 查原号，不重复写入。
+板已手动进入下载模式时，跳过控制器复位。全设备维护者可直接用 MCP 或命令行读取未知板号。工位所有人可在网页点「读取板载身份」，或使用自己的主访问凭据在子命令前加 `--actor web`。后续查盘、预览和刷写仍须核对板号。没有可核实的板号时不要借用其他设备的身份。每个提交步骤使用独立的 `request_id`，等待自己的任务完成。途中断线在同一身份下用 `get_task(request_id=…)` 或 `decklabctl task-request REQUEST_ID` 查原号，不重复写入。
 
 | 步骤 | MCP | decklabctl 子命令 |
 | --- | --- | --- |

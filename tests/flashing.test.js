@@ -2975,6 +2975,125 @@ test('read-only EEPROM keeps the original USB request after a lost acknowledgeme
   assert.equal(h.get('fl-identity-save').disabled,true);
 });
 
+test('identity loading shows the current step and cancels only the displayed read, even when the cancellation reply is lost', async () => {
+  const h = harness();
+  const target = {target_id:'usb-unresolved', target_generation:'original-generation', serial:'',
+    mode:'bootrom', chip:'k3', present:true, usb:{port_path:[1,5]}, eeprom_identity_supported:true,
+    eeprom_identity_write_supported:false};
+  h.api.open(target);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target, capabilities:{...target, supported:false,
+    reason:'board-identity-read-required'}}); await drain();
+  h.get('fl-identity-read').click();
+  const read = h.take('/api/flash-target');
+  assert.doesNotMatch(h.get('fl-identity-location').textContent + h.get('fl-status').textContent, /请点击/);
+  assert.equal(h.get('fl-identity-read').textContent, '读取中…');
+  const task = {id:'current-read',kind:'flash-inspect',state:'running',request_id:read.payload.request_id,
+    progress:{phase:'preparing-loader',done:3,total:4},flash:{operation:'eeprom-read',
+      target_id:target.target_id,target_generation:target.target_generation}};
+  read.resolve({task}); await drain();
+  const poll = h.take('/api/task?id=current-read');
+  assert.match(poll.url, /target_id=usb-unresolved/);
+  assert.match(h.get('fl-identity-status').textContent, /临时加载器.*3\s*\/\s*4/);
+  assert.match(h.get('fl-status').textContent, /临时加载器/);
+  h.get('fl-identity-cancel').click();
+  h.get('fl-identity-cancel').click();
+  const cancel = h.take('/api/task-cancel');
+  assert.equal(cancel.payload.id,task.id);
+  assert.equal(cancel.payload.target_id,target.target_id);
+  cancel.reject(new Error('offline')); await drain();
+  assert.match(h.get('fl-identity-status').textContent, /取消结果未确认/);
+  poll.resolve({task:{...task,state:'cancelled'}}); await drain();
+  assert.equal(h.get('fl-identity-read').disabled,false);
+  assert.equal(h.get('fl-identity-read').textContent,'读取板载身份');
+  assert.match(h.get('fl-identity-status').textContent,/已取消/);
+  assert.doesNotMatch(h.get('fl-status').textContent,/临时加载器/);
+  assert.equal(h.requests.length,0);
+});
+
+test('reopening an interrupted identity read checks its request before offering cancellation', async () => {
+  const h = harness();
+  const target = {target_id:'usb-example',target_generation:'first',serial:'',chip:'k1',present:true,usb:{port_path:[1,5]},
+    eeprom_identity_supported:true,eeprom_identity_write_supported:true};
+  h.api.open(target);
+  h.take('/api/tasks').resolve({tasks:[]}); await drain();
+  h.take('/api/flash-target').resolve({target,capabilities:{...target,supported:false,reason:'board-identity-read-required'}}); await drain();
+  h.get('fl-identity-read').click();
+  const read = h.take('/api/flash-target');
+  read.reject(new Error('offline')); await drain();
+  assert.equal(h.get('fl-identity-read').textContent,'查询原读取任务');
+  assert.doesNotMatch(h.get('fl-identity-location').textContent + h.get('fl-status').textContent, /请点击/);
+  h.get('fl-identity-read').click();
+  const lookup = h.take('/api/task?request_id=' + read.payload.request_id);
+  const task = {id:'original-read',state:'running',kind:'flash-inspect',request_id:read.payload.request_id,
+    flash:{operation:'eeprom-read',target_id:target.target_id,target_generation:target.target_generation}};
+  lookup.resolve({task});await drain();
+  const poll = h.take('/api/task?id=original-read');
+  h.get('fl-identity-cancel').click();
+  const cancel = h.take('/api/task-cancel');
+  poll.resolve({task:{...task,state:'failed',error:'准备临时加载器超时，未读取板载身份。'}});await drain();
+  assert.match(h.get('fl-identity-status').textContent,/临时加载器超时/);
+  const terminal = h.get('fl-status').textContent;
+  cancel.reject(new Error('offline'));await drain();
+  assert.equal(h.get('fl-status').textContent,terminal);
+  assert.doesNotMatch(h.get('fl-identity-status').textContent,/取消结果未确认/);
+  assert.equal(h.requests.length,0);
+});
+
+test('an incomplete read receipt stays queryable and does not claim to be still running', async () => {
+  const h = harness(null,{isOwner:()=>true});
+  const target = await selectDuplicateSerialPort(h,{eeprom_identity_write_supported:false});
+  h.get('fl-identity-read').click();
+  const read = h.take('/api/flash-target');
+  read.resolve({task:{id:'incomplete',kind:'flash-inspect',state:'completed',request_id:read.payload.request_id}});
+  await drain();
+  assert.match(h.get('fl-identity-status').textContent,/任务响应与请求不匹配/);
+  assert.doesNotMatch(h.get('fl-status').textContent,/正在读取/);
+  h.get('fl-identity-read').click();
+  const retry = h.take('/api/task?request_id=' + read.payload.request_id);
+  retry.resolve({task:{id:'incomplete',state:'completed',result:{operation:'eeprom-read',
+    target_id:target.target_id,target_generation:target.target_generation,usb:target.usb,
+    serial:'DUPLICATE',mac:'02:01:02:03:04:05'}}});
+  await drain();
+  assert.match(h.get('fl-identity-current').textContent,/DUPLICATE/);
+  assert.equal(h.requests.some(r => r.payload?.action === 'eeprom-read'),false);
+});
+
+test('identity cancellation needs an exact live request, operation and USB attachment', async () => {
+  for (const change of [{request_id:undefined},{request_id:'other'},{kind:'flash'},
+    {flash:{operation:'eeprom-save'}},{flash:{target_id:'neighbor'}},{flash:{target_generation:'next'}}]) {
+    const h = harness(null,{isOwner:()=>true});
+    const target = await selectDuplicateSerialPort(h,{eeprom_identity_write_supported:false});
+    h.get('fl-identity-read').click();
+    const read = h.take('/api/flash-target');
+    const task = {id:'unmatched-read',state:'running',kind:'flash-inspect',request_id:read.payload.request_id,...change,
+      flash:{operation:'eeprom-read',target_id:target.target_id,target_generation:target.target_generation,...change.flash}};
+    read.resolve({task}); await drain();
+    assert.ok(!h.get('fl-identity').children.some(node => node.id === 'fl-identity-cancel'));
+    const poll = h.take('/api/task?id=unmatched-read');
+    poll.resolve({task:{...task,state:'cancelled'}}); await drain();
+    assert.equal(h.requests.some(r => r.url === '/api/task-cancel'),false);
+  }
+});
+
+test('refresh and history keep a running board identity read distinct from a flash', async () => {
+  const h = harness();
+  const target = {target_id:'usb-read-only',target_generation:'same-connection',usb:{port_path:[5,3]},
+    eeprom_identity_supported:true,chip:'k3',mode:'bootrom',present:true};
+  const task = {id:'running-read',state:'running',kind:'flash-inspect',request_id:'read-origin',
+    progress:{phase:'preparing-loader',done:3,total:4},flash:{operation:'eeprom-read',
+      target_id:target.target_id,target_generation:target.target_generation,write_result:'not-started'}};
+  h.api.open(target);
+  h.take('/api/tasks').resolve({tasks:[task]}); await drain();
+  assert.equal(h.get('fl-cancel').textContent,'取消读取');
+  assert.equal(h.get('fl-cancel').disabled,false);
+  assert.equal(h.get('fl-execution-title').textContent,'读取板载身份');
+  h.get('fl-history').click();
+  h.take('/api/tasks?category=flashing').resolve({tasks:[task]}); await drain();
+  assert.match(h.get('fl-history-list').textContent,/读取板载身份.*执行中.*running-read/);
+  assert.equal(h.requests.some(r => r.url === '/api/flash-target'),false);
+});
+
 test('a shared browser can identify an unresolved USB target but cannot edit EEPROM', async () => {
   let copied;
   const h = harness(null, {copyText(value) { copied = JSON.parse(value); return true; }});

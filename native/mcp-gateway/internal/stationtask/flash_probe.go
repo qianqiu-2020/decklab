@@ -17,6 +17,8 @@ const flashProbeKind = "flash-inspect"
 const flashProbeMarker = "native-usb-capability-v1"
 
 type flashProbeRequest struct {
+	// Local collector decision only. It never authorizes a sequence or recovery.
+	UnboundRead    bool            `json:"-"`
 	WorkerCapacity *workerCapacity `json:"worker_capacity,omitempty"`
 	VerifiedSerial string          `json:"verified_serial,omitempty"`
 	// The collector's present consoles for the verified serial, used before an
@@ -708,8 +710,9 @@ func flashProbeJournal(ctx context.Context, db *sql.Conn, req flashProbeRequest)
 		req.LiveConsoleIDs != nil && !validLiveConsoleIDs(*req.LiveConsoleIDs) || !validPortAlias(req.PortAlias) {
 		return flashProbeReply{}, &QueueFailure{400, "invalid USB capability probe request"}
 	}
-	if req.Serial == "" && req.Actor != "web" {
-		return flashProbeReply{}, &QueueFailure{403, "unidentified USB targets require the web owner"}
+	if req.Serial == "" && req.Actor != "web" && (!req.UnboundRead || !boardGrantActor.MatchString(req.Actor) ||
+		req.Sequence != nil || req.Proof != nil || req.Action != "accept" && req.Action != "issue" && req.Action != "finish") {
+		return flashProbeReply{}, &QueueFailure{403, "unidentified USB targets require identity read access"}
 	}
 	return boardTransaction(ctx, db, func(tx *sql.Tx) (flashProbeReply, error) {
 		now := desktopJournalTime()
@@ -741,7 +744,7 @@ func flashProbeJournal(ctx context.Context, db *sql.Conn, req flashProbeRequest)
 			}
 			return reply, recoverFlashProbe(ctx, tx, req, d, state, now)
 		}
-		if state != "running" || actor != req.Actor || !d.matches(req) {
+		if state != "running" || actor != req.Actor || !d.matches(req) || req.UnboundRead && d.Sequence != nil {
 			return flashProbeReply{}, flashProbeStale
 		}
 		if err := validateProbeHolds(ctx, tx, req.TaskID, d, "active"); err != nil {

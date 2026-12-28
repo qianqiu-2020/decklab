@@ -7,6 +7,7 @@ export type IdentityAction = 'eeprom-read' | 'eeprom-save';
 
 interface IdentityProps {
   location: string; required: boolean; disabled: boolean; writeSupported: boolean; pending?: IdentityAction;
+  reading: boolean; cancelRead?: () => void; stopping?: boolean;
   current?: {serial: string; mac: string};
   field: IdentityField; value: string; hint: string; note: string;
   input(value: string): void; change(field: IdentityField): void; read(): void; save(): void;
@@ -16,8 +17,9 @@ export function IdentityEditor(p: IdentityProps) {
   return h(Fragment,null,
     h('summary',null,p.required ? '核对板载身份' : p.writeSupported ? '修改板载序列号或 MAC' : '板载序列号与 MAC'),
     h('p',{id:'fl-identity-location',class:'fl-hint'},p.location),
-    h('button',{type:'button',id:'fl-identity-read',class:p.required ? 'pri' : undefined,disabled:p.disabled,onClick:p.read},p.pending === 'eeprom-save' ? '查询原修改任务'
+    h('button',{type:'button',id:'fl-identity-read',class:p.required ? 'pri' : undefined,disabled:p.disabled,onClick:p.read},p.reading ? '读取中…' : p.pending === 'eeprom-save' ? '查询原修改任务'
       : p.pending === 'eeprom-read' ? '查询原读取任务' : '读取板载身份'),
+    p.cancelRead && h('button',{type:'button',id:'fl-identity-cancel',disabled:p.stopping,onClick:p.cancelRead},'取消读取'),
     h('div',{id:'fl-identity-editor',hidden:!p.current},
       h('p',{id:'fl-identity-current',class:'log-note','data-i18n-ignore':''},p.current ? 'SN '+(p.current.serial||'—')+' · MAC '+(p.current.mac||'—') : ''),
       p.copyTarget && h('button',{type:'button',id:'fl-identity-copy-target',onClick:p.copyTarget},'复制 USB 目标信息'),

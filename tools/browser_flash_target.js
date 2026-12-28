@@ -10,11 +10,13 @@ function fixture() {
   const fast = {target_id:'usb-fast', target_generation:'generation-b', label:'Fixture B',
     chip:'k3', serial:'FIXTURE-B', mode:'loader', usb:{port_path:[2,4]}, usb_link_speed:4, present:true};
   const targets = [slow, fast], enumerations = [], probes = [], capabilityReads = [];
-  let pending = null, nextTarget = null;
+  let pending = null, nextTarget = null, readTask = null;
+  const identity = {starts:[], cancels:[], polls:[]};
   function capabilities(target) {
     return {supported:target.supported !== false, can_upload:target.supported !== false, chip:target.chip,
       board_serial:target.serial, serial:target.serial, target_id:target.target_id, target_generation:target.target_generation,
       modes:['full','partitions'], reason:target.reason, binding_revision:1, storages:[], artifacts:[],
+      eeprom_identity_supported:target.eeprom_identity_supported, eeprom_identity_write_supported:false,
       stream_flash_supported:target === fast, stream_flash_extended:true};
   }
   function serve(req, res, url, json) {
@@ -34,11 +36,30 @@ function fixture() {
       json({tasks:[]});
       return true;
     }
-    if (req.method !== 'POST' || url.pathname !== '/api/flash-target') return false;
+    if (req.method === 'GET' && url.pathname === '/api/task' && readTask && url.searchParams.get('id') === readTask.id) {
+      identity.polls.push(url.searchParams.get('target_id'));
+      json({task:readTask});
+      return true;
+    }
+    if (req.method !== 'POST' || !['/api/flash-target','/api/task-cancel'].includes(url.pathname)) return false;
     let raw = '';
     req.on('data', data => {raw += data;});
     req.on('end', () => {
       const body = JSON.parse(raw);
+      if (url.pathname === '/api/task-cancel') {
+        identity.cancels.push(body);
+        readTask = {...readTask, state:'cancelled', cancel_requested:true};
+        json({task:readTask});
+        return;
+      }
+      if (body.action === 'eeprom-read') {
+        identity.starts.push(body);
+        readTask = {id:'fixture-read',request_id:body.request_id,kind:'flash-inspect',state:'running',
+          progress:{phase:'preparing-loader',done:3,total:4},
+          flash:{operation:body.action,target_id:body.target_id,target_generation:body.target_generation}};
+        json({task:readTask});
+        return;
+      }
       probes.push(body);
       const target = targets.find(row => row.target_id === body.target_id && row.target_generation === body.target_generation);
       if (!target) {
@@ -55,7 +76,7 @@ function fixture() {
     });
     return true;
   }
-  return {targets, slow, fast, enumerations, probes, capabilityReads, serve,
+  return {targets, slow, fast, enumerations, probes, capabilityReads, serve, identity,
     unexpectedTarget(fields) {nextTarget = fields;},
     hold(id) {pending = {id}; return pending;}
   };
@@ -237,7 +258,38 @@ async function run({evaluate, rpc, out, mock, posts}) {
     [[newer.target_id,newer.target_generation,undefined]], 'another present board must not be probed or paired');
   await click('fl-close');
 
-  persist({passed:true, unexpectedProbeReplyRejected:true, closedBootromDiscoveryStopsProbing:true});
+  const bare = {...fast, mode:'bootrom', target_generation:'unverified', serial:'', usb_link_speed:3,
+    eeprom_identity_supported:true, supported:false, reason:'board-identity-read-required'};
+  mock.targets.splice(0, mock.targets.length, slow, bare);
+  await open('normal');
+  await choose(bare);
+  await until(() => evaluate("!!document.querySelector('#fl-identity[open] #fl-identity-read:enabled')"), 'identity read available');
+  await click('fl-identity-read');
+  await until(async () => mock.identity.polls.length && (await read()).status.includes('3/4'), 'RAM loader progress');
+  assert.equal(await evaluate("document.querySelector('#fl-identity-read').textContent"),'读取中…');
+  assert.doesNotMatch(await evaluate("document.querySelector('#fl-identity-location').textContent"), /请点击/);
+  await frame('identity-reading');
+  await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:800,deviceScaleFactor:1,mobile:true});
+  await waitPaint();
+  assert.ok(await evaluate(`(() => {
+    const button = document.querySelector('#fl-identity-cancel:enabled');
+    if (!button) return false;
+    button.scrollIntoView({block:'center'});
+    const rect = button.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth;
+  })()`));
+  await frame('identity-reading-narrow');
+  await click('fl-identity-cancel');
+  await until(async () => (await read()).status.includes('已取消'), 'cancellation confirmed by the original task');
+  await frame('identity-cancelled');
+  assert.equal(mock.identity.starts.length,1);
+  assert.equal(mock.identity.cancels.length,1);
+  assert.equal(mock.identity.cancels[0].target_id,bare.target_id);
+  assert.equal(mock.identity.cancels[0].id,'fixture-read');
+  assert.ok(mock.identity.polls.length >= 2 && mock.identity.polls.every(id => id === bare.target_id));
+  await click('fl-close');
+  await rpc('Emulation.clearDeviceMetricsOverride');
+  persist({passed:true, unexpectedProbeReplyRejected:true, closedBootromDiscoveryStopsProbing:true, identity:mock.identity});
   console.log('USB target selection, live link details, reordering and stale capabilities passed.');
 }
 

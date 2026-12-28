@@ -480,3 +480,67 @@ func TestK3EEPROMRelocationKeepsBothEndpointsUntilTerminal(t *testing.T) {
 		})
 	}
 }
+
+func TestUnboundUSBReadIsLocalAndRechecksAttachment(t *testing.T) {
+	ctx := t.Context()
+	db, r := flashEEPROMFixture(t)
+	r.Actor, r.Action, r.EEPROMOperation = "shared-agent/0123456789abcdef", "accept", flashEEPROMRead
+	r.Maintainer = true
+	if err := json.Unmarshal([]byte(`{"UnboundRead":true,"unbound_read":true}`), &r); err != nil || r.UnboundRead {
+		t.Fatalf("read permission on wire: %v", err)
+	}
+	_, err := flashEEPROMJournal(ctx, db, r)
+	checkDesktopFailure(t, err, 403)
+	r.UnboundRead = true
+	// An identification committed against this generation before reservation.
+	_, err = flashEEPROMJournal(ctx, db, r)
+	checkDesktopFailure(t, err, 409)
+	if _, err = db.ExecContext(ctx, "UPDATE flash_targets SET serial=NULL WHERE id=?", r.TargetID); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		change func(*flashPrepareRequest)
+		status int
+	}{
+		{func(q *flashPrepareRequest) { q.Maintainer = false }, 403},
+		{func(q *flashPrepareRequest) { q.EEPROMOperation = flashEEPROMSave }, 400},
+		{func(q *flashPrepareRequest) { q.Actor = "web" }, 400},
+		{func(q *flashPrepareRequest) { q.Serial = "BOARD-1" }, 400},
+		{func(q *flashPrepareRequest) { q.ParentTaskID = strings.Repeat("a", 24) }, 400},
+		{func(q *flashPrepareRequest) { q.Action = "recover" }, 400},
+	} {
+		bad := r
+		tc.change(&bad)
+		_, err = flashEEPROMJournal(ctx, db, bad)
+		checkDesktopFailure(t, err, tc.status)
+	}
+	flashEEPROMCall(t, db, r, "accept")
+	worker := flashPrepareRequest{Actor: r.Actor, TaskID: r.TaskID, Generation: r.Generation, EEPROMOperation: flashEEPROMRead}
+	flashEEPROMCall(t, db, worker, "issue")
+	flashEEPROMCall(t, db, worker, "check")
+}
+
+func TestUnboundUSBProbeDoesNotAuthorizeSequencesOrRecovery(t *testing.T) {
+	ctx := t.Context()
+	db, r := flashProbeFixture(t)
+	r.Actor, r.Serial = "shared-agent/0123456789abcdef", ""
+	proof := r.Proof
+	r.Proof = nil
+	if err := json.Unmarshal([]byte(`{"UnboundRead":true,"unbound_read":true}`), &r); err != nil || r.UnboundRead {
+		t.Fatalf("probe permission on wire: %v", err)
+	}
+	_, err := flashProbeJournal(ctx, db, r)
+	checkDesktopFailure(t, err, 403)
+	r.UnboundRead = true
+	for _, change := range []func(*flashProbeRequest){
+		func(q *flashProbeRequest) { q.Action = "recover" },
+		func(q *flashProbeRequest) { q.Actor = "unexpected" },
+		func(q *flashProbeRequest) { q.Proof = proof },
+		func(q *flashProbeRequest) { q.Sequence = &flashSequence{} },
+	} {
+		bad := r
+		change(&bad)
+		_, err = flashProbeJournal(ctx, db, bad)
+		checkDesktopFailure(t, err, 403)
+	}
+}

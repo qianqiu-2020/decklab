@@ -298,6 +298,16 @@ func (sim *usbReaderFixture) executor(t *testing.T) stationflash.Execute {
 			return p, nil
 		case "prepare":
 			sim.loads.Add(1)
+			if limit, ok := ctx.Deadline(); !ok || time.Until(limit) > 2*time.Minute || time.Until(limit) < time.Minute {
+				t.Error("identity loader needs its own short preparation deadline")
+			}
+			if sim.scenario == "timeout" {
+				return nil, context.DeadlineExceeded
+			}
+			if sim.scenario == "cancel-loader" {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
 			if (q["skip_usb3"] == true) == sim.preferUSB3 || q["identity_only"] != (sim.family == "k3") || sim.family == "k1" && q["mode"] != "partitions" {
 				t.Error("wrong RAM profile")
 			}
@@ -342,7 +352,7 @@ func (sim *usbReaderFixture) executor(t *testing.T) stationflash.Execute {
 }
 
 func TestEEPROMReaderTransition(t *testing.T) {
-	for _, kind := range []string{"k1", "legacy", "ss-ok", "ss-stale", "ss-reattached", "ss-missing", "ss-swapped", "ss-forced", "fallback", "forced", "port", "tamper", "moves", "old", "unverified", "changed", "duplicate"} {
+	for _, kind := range []string{"k1", "legacy", "timeout", "cancel-loader", "ss-ok", "ss-stale", "ss-reattached", "ss-missing", "ss-swapped", "ss-forced", "fallback", "forced", "port", "tamper", "moves", "old", "unverified", "changed", "duplicate"} {
 		t.Run(kind, func(t *testing.T) {
 			f := apiStation(t, false)
 			sim := &usbReaderFixture{scenario: kind, family: "k3"}
@@ -364,7 +374,24 @@ func TestEEPROMReaderTransition(t *testing.T) {
 			target := f.discoverOne(t)
 			req := object{"target_id": target["id"], "target_generation": target["generation"], "action": "eeprom-read", "request_id": randomID()}
 			id := text(child(f.call(t, "flash-target", req, 202), "task"), "id")
+			if kind == "cancel-loader" {
+				for deadline := time.Now().Add(3 * time.Second); sim.loads.Load() == 0; {
+					if time.Now().After(deadline) {
+						t.Fatal("loader did not start")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				f.call(t, "task-cancel", object{"id": id, "target_id": target["id"]}, 200)
+			}
 			ret := f.waitJob(t, id)
+			if kind == "timeout" || kind == "cancel-loader" {
+				result := child(ret, "result")
+				if kind == "timeout" && !strings.Contains(text(ret, "error"), "临时加载器超时") ||
+					kind == "cancel-loader" && ret["state"] != "cancelled" ||
+					result["cleanup_confirmed"] != true || result["write_result"] != "not-started" || result["serial"] != nil {
+					t.Errorf("unsafe stop after loader: %v", ret)
+				}
+			}
 			pass := kind == "legacy" || kind == "k1" || kind == "ss-ok" || kind == "forced" || kind == "port" || kind == "fallback"
 			if kind == "ss-ok" {
 				result := child(ret, "result")

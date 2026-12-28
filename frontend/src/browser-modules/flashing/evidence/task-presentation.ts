@@ -183,6 +183,7 @@ export const {createTaskPresentation, failedBeforeWriting} = (function (browser:
       const view = options.view(), task = view.task;
       const title = task?.flash?.native_priority === 'native-boot-priority-v1' ? '修改板上启动介质'
         : view.previewProgress || view.previewRequestId ? '预览写入范围'
+        : task?.flash?.operation === 'eeprom-read' ? '读取板载身份'
         : options.storageRead(task) || task?.kind === 'nor-backup' && phase !== 'writing' && !/^verifying/.test(phase || '') && phase !== 'resetting'
           ? '读取设备存储' : view.flow === 'ram' ? '内存启动' : view.flow === 'fast' ? 'URL 极速刷机' : '刷写与校验';
       const calculating = view.previewTask ? active(view.previewTask) && !view.plan

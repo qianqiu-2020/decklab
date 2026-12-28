@@ -16,6 +16,8 @@ const flashPrepareKind = "flash"
 const flashPrepareMarker = "native-storage-inventory-v1"
 
 type flashPrepareRequest struct {
+	// Local collector decision for a direct, read-only EEPROM operation.
+	UnboundRead bool `json:"-"`
 	// Used only by local dispatch into the preview journal.
 	StreamOptions   *flashStreamOptions `json:"-"`
 	WorkerCapacity  *workerCapacity     `json:"worker_capacity,omitempty"`

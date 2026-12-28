@@ -38,7 +38,8 @@ func (s *Station) flashCapabilities(r request) (object, error) {
 	if e != nil {
 		return nil, e
 	}
-	if r.q.Has("serial") && r.q.Get("serial") != serialOf(row) || !r.owner && (serialOf(row) == "" || !r.allFlash && !r.q.Has("serial")) {
+	unbound := r.allDeviceUSBReader() && !r.q.Has("serial") && gen != nil && *gen != ""
+	if r.q.Has("serial") && r.q.Get("serial") != serialOf(row) || !r.owner && (serialOf(row) == "" && !unbound || !r.allFlash && !r.q.Has("serial")) {
 		return nil, problem(403, "USB flash target board identity changed")
 	}
 	doc, e := usbDoc(row)
@@ -69,7 +70,7 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 	}
 	if serial == "" && caps["eeprom_identity_supported"] == true && doc["supported"] == true {
 		reason = "board-identity-read-required"
-	} else if serial == "" && doc["mode"] == "bootrom" && doc["supported"] == true && r.owner && !flags["eeprom_identity"] && !flags["eeprom_identity_read"] {
+	} else if serial == "" && doc["mode"] == "bootrom" && doc["supported"] == true && (r.owner || r.allDeviceUSBReader()) && !flags["eeprom_identity"] && !flags["eeprom_identity_read"] {
 		reason = "board-identity-reader-unavailable"
 	}
 	maps.Copy(caps, object{

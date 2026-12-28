@@ -91,7 +91,7 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
     const readingStorage = v.storageRead && (v.flow === 'normal' || v.flow === 'fast' && task?.flash?.operation === 'storage-inventory');
     const cancelLabel = preview ? '取消预览' : active && task?.kind === 'ram-boot' ? '取消内存启动'
       : v.otherPreparation || v.nor && selecting || task?.flash?.operation === 'stream-prepare' ? '结束准备'
-        : readingStorage ? '取消读取' : '取消刷机';
+        : readingStorage || task?.flash?.operation === 'eeprom-read' ? '取消读取' : '取消刷机';
     const startLabel = v.plan?.mode === 'boot-card' ? '确认覆盖并制作启动卡'
       : v.plan?.mode === 'production-card' ? '确认覆盖并制作量产卡' : v.plan?.confirm_after_prepare && v.plan.ready === false
       ? (v.systemPlan ? '准备环境并核对写入范围' : '准备环境并核对固件范围') : v.prepareOnly ? '准备刷机环境并读取布局' : '开始刷写';

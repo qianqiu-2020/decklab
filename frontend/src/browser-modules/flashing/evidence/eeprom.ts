@@ -24,11 +24,15 @@ export const {mountEEPROM} = (function (browser: Window) {
   interface USB {port_path?: number[]}
   type Board = FlashBoard;
   interface Reading extends EEPROMHandoff {operation: string; target_id: string; target_generation: string; usb: USB; mac: string; serial: string; verify_result?: string}
-  interface ReadTask {id: string}
+  interface ReadWatch {
+    board: Board; sequence: number; generation: string;
+    cancel?: () => void; stopping?: boolean; cancelUnknown?: boolean;
+  }
   interface PendingIdentity {request: string; target: string; generation: string; port?: string;
     action: IdentityAction; field: IdentityField; value: string}
   interface Priority {state: string; verify_result?: string}
   type Task = FlashTaskReceipt;
+  type ReadTask = Pick<Task, 'id' | 'kind' | 'state' | 'request_id' | 'progress' | 'flash' | 'cancel_requested'>;
   interface Context {board: Board | null; sequence: number; busy: boolean; task: Task | null; flow: string;
     identitySupported: boolean; identityWriteSupported: boolean; identityTaskResume: boolean; needsIdentity: boolean; selecting: boolean}
   interface Options {
@@ -45,10 +49,10 @@ export const {mountEEPROM} = (function (browser: Window) {
     status(message: string, failed?: boolean): void;
     copyText(text: string, silent?: boolean, container?: HTMLElement): boolean;
     client: {
-      request(route: '/api/flash-target', payload: object): Promise<{task: ReadTask}>;
+      request(route: '/api/flash-target' | '/api/task-cancel', payload: object): Promise<{task: Task}>;
       request(route: `/api/task?${string}`): Promise<{task: Task; change?: Priority}>;
       request(route: '/api/flash-selection', payload: object): Promise<{task?: Task; change?: Priority}>;
-      watch(task: ReadTask, context: {key: string}, update: null, current: () => boolean): Promise<Reading | null>;
+      watch(task: ReadTask, context: {key: string; targetId: string}, update: ((job: Task) => void) | null, current: () => boolean): Promise<Reading | null>;
     };
   }
   function mountEEPROM(options: Options) {
@@ -56,10 +60,12 @@ export const {mountEEPROM} = (function (browser: Window) {
     let attachment: Board | null = null, generation: string | undefined;
     let receipt: {id: string; result: Reading} | undefined, note = '', draft = '', field: IdentityField = 'serial';
     let pending: PendingIdentity | undefined;
+    let reading: ReadWatch | undefined;
     let bootValue = '', bootSourceId = '';
     let bootRequest: {job: string; value: string; expected: string; request_id: string; lookup?: boolean} | undefined;
     function showIdentity() {
-      const {board,flow,identitySupported,identityWriteSupported,needsIdentity,busy,task} = options.context();
+      const {board,sequence,flow,identitySupported,identityWriteSupported,needsIdentity,busy,task} = options.context();
+      if (reading && (reading.board !== board || reading.sequence !== sequence || reading.generation !== board?.target_generation)) reading = undefined;
       if (attachment !== board || generation !== board?.target_generation) {
         attachment = board; generation = board?.target_generation; receipt = undefined; draft = note = '';
         if (pending && (pending.target !== board?.target_id || pending.port !== board?.usb?.port_path?.join('.'))) pending = undefined;
@@ -73,11 +79,15 @@ export const {mountEEPROM} = (function (browser: Window) {
       const current = receipt?.result, value = draft.trim();
       const unchanged = current && (field === 'mac' ? current.mac.toLowerCase() === value.toLowerCase() : current.serial === value);
       const hint = !identityWriteSupported || !current || disabled ? '' : !value ? '请输入新的序列号或 MAC 地址。' : unchanged ? '新值与板上当前值相同，无需写入。' : '';
-      render(h(IdentityEditor,{location:location ? location+' · '+tr(active ? '请先结束当前刷机准备或等待任务完成。'
-        : needsIdentity ? '请点击「读取板载身份」后继续。'
-          : identityWriteSupported ? '修改仅作用于此 USB 口上的板卡。' : '读取此 USB 口上的板载身份。')
+      const instruction = reading ? '请保持供电和 USB 连接。'
+        : pending ? pending.action === 'eeprom-read' ? '请查询原读取任务。' : '请查询原修改任务。'
+        : active ? '请先结束当前刷机准备或等待任务完成。'
+        : needsIdentity ? note ? '' : '请点击「读取板载身份」后继续。'
+        : identityWriteSupported ? '修改仅作用于此 USB 口上的板卡。' : '读取此 USB 口上的板载身份。';
+      render(h(IdentityEditor,{location:location ? instruction ? location+' · '+tr(instruction) : location
         : tr('请让目标板进入下载模式，再按物理 USB 位置选择设备。'),
         required:needsIdentity, disabled, writeSupported:identityWriteSupported, pending:pending?.action, current, field, value:draft, hint, note,
+        reading:!!reading, cancelRead:reading?.cancel, stopping:reading?.stopping,
         copyTarget:!disabled && current?.serial && current.serial === board?.serial ? () => {
           const {target_id, target_generation, serial} = current;
           const copied = options.copyText(JSON.stringify({target_id, target_generation, serial}, null, 2), true, identity);
@@ -87,6 +97,38 @@ export const {mountEEPROM} = (function (browser: Window) {
         input:value => { draft = value; showIdentity(); },
         change:value => { field = value; draft = ''; showIdentity(); },
         read:() => editIdentity(pending?.action === 'eeprom-save'), save:() => editIdentity(true)}), identity);
+    }
+    function readProgress(watch: ReadWatch, job: Task) {
+      if (reading !== watch || !options.current(watch.board, watch.sequence)
+          || watch.board.target_generation !== watch.generation) return;
+      if (job.cancel_requested) {
+        watch.stopping = true;
+        watch.cancelUnknown = false;
+      }
+      const {phase, done = -1, total = 0} = job.progress || {};
+      const count = Number.isSafeInteger(done) && Number.isSafeInteger(total) && done >= 0 && total > 0 && done <= total
+        ? ' ('+done+'/'+total+')' : '';
+      note = watch.cancelUnknown ? tr('取消结果未确认，将继续查询原任务。')
+        : watch.stopping ? tr('正在取消读取，等待 USB 释放…')
+        : phase === 'preparing-loader' ? tr('正在准备临时加载器…')+count
+        : tr(job.state === 'queued' ? '等待读取板载身份…' : '正在读取板载身份…');
+      options.status(note);
+      showIdentity();
+    }
+    async function cancelRead(watch: ReadWatch, job: Task) {
+      if (reading !== watch || watch.stopping || !options.current(watch.board, watch.sequence)
+          || watch.board.target_generation !== watch.generation) return;
+      watch.stopping = true;
+      readProgress(watch, job);
+      // A cancel response is not proof of cleanup. Only the original watcher
+      // can complete this read or release the form for a new request.
+      try {
+        const reply = await options.client.request('/api/task-cancel',{...options.scope(watch.board),id:job.id});
+        if (reply.task?.id !== job.id) throw new Error();
+      } catch {
+        watch.cancelUnknown = true;
+        readProgress(watch, job);
+      }
     }
     async function editIdentity(writing: boolean) {
       const {board,sequence,identityTaskResume,identityWriteSupported,needsIdentity} = options.context(), previous = receipt, original = pending;
@@ -103,23 +145,39 @@ export const {mountEEPROM} = (function (browser: Window) {
         Object.assign(payload,{field:changedField,value,read_id:previous.id});
       }
       if (identityTaskResume && !original) pending = {request:payload.request_id,target,port,action,field:changedField,value,generation:before};
+      const watch: ReadWatch | undefined = writing ? undefined : {board,sequence,generation:before};
+      reading = watch;
       receipt = undefined; note = tr(original ? writing ? '正在查询原修改任务…' : '正在查询原读取任务…'
-        : writing ? saving : '正在读取板载身份…'); options.busy(true);
+        : writing ? saving : '正在读取板载身份…');
+      if (watch) options.status(note);
+      options.busy(true);
       const current = () => options.current(board,sequence) && board.target_generation === before;
+      let cancelled = false;
       try {
         const {task} = original ? await options.client.request(
           `/api/task?request_id=${encodeURIComponent(original.request)}&target_id=${encodeURIComponent(target)}`
         ) : await options.client.request('/api/flash-target',payload);
         if (!current()) return;
-        const result = await options.client.watch(task,{key:''},null,current);
-        if (!result || !current()) return;
-        if (!task.id || result.operation !== action || result.target_id !== target || !result.target_generation
+        const result = await options.client.watch(task,{key:'',targetId:target},watch ? job => {
+          if (!current() || reading !== watch) return;
+          const details = job.flash;
+          if (job.kind === 'flash-inspect' && details?.operation === 'eeprom-read'
+              && details.target_id === target && details.target_generation === before
+              && job.request_id === payload.request_id
+              && (job.state === 'running' || job.state === 'queued')) {
+            watch.cancel = () => cancelRead(watch, job);
+          } else watch.cancel = undefined;
+          readProgress(watch, job);
+        } : null,current);
+        if (!current()) return;
+        if (!result || !task.id || result.operation !== action || result.target_id !== target || !result.target_generation
             || typeof result.mac !== 'string' || typeof result.serial !== 'string' || !port
             || !matchesEEPROMPort(result, port, original?.generation ?? before)
             || writing && result.usb.port_path?.join('.') !== port
             || writing && (result.verify_result !== 'verified' || result[changedField] !== (changedField === 'mac' ? value.toLowerCase() : value)))
           throw new Error(tr(writing ? uncertain : '任务响应与请求不匹配'));
         pending = undefined;
+        if (watch) { reading = undefined; options.status(''); }
         if (original && original.generation !== before && result.target_generation !== before) {
           note = tr(writing ? '原修改已校验。请重新读取当前 USB 连接。' : reread);
           return;
@@ -143,12 +201,18 @@ export const {mountEEPROM} = (function (browser: Window) {
           const message = error instanceof Error ? error.message : String(error);
           if (failure.status === 403 && !failure.task) { note = message; return; }
           const recovery = (identityTaskResume || original) && failure.task?.flash?.recovery_required;
+          cancelled = failure.task?.state === 'cancelled' && !recovery;
           if (recovery) options.observe(failure.task!, board, sequence);
           const next = recovery ? '请先查看原任务并确认恢复。'
             : pending ? writing ? '请查询原修改任务。' : '请查询原读取任务。' : reread;
           note = message+' · '+tr(next);
         }
-      } finally { if (options.current(board,sequence)) options.busy(false); }
+      } finally {
+        if (options.current(board,sequence)) {
+          if (watch && reading === watch) { reading = undefined; options.status(note, !cancelled); }
+          options.busy(false);
+        }
+      }
     }
     function priority(task: Task | null) {
       const source = task?.flash?.storage_inventory?.priority_source || '';

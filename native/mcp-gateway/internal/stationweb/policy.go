@@ -309,7 +309,10 @@ func (s *Server) bindAction(r *http.Request, c *invocation, private bool) *probl
 		}
 		if n == "flash-target" {
 			memberRead := c.member != nil && c.member.Role == "maintainer" && !has(m, "serial") && !has(m, "expected_serial")
-			boardRead := c.maintainer() || c.allMaintainer() && str(m, "serial") != "" && !has(m, "expected_serial")
+			// Only an all-device grant can ask the collector to resolve an
+			// unbound USB attachment. Never discard a caller's board constraint.
+			unbound := !has(m, "serial") && !has(m, "execution_lease") && str(m, "target_id") != "" && str(m, "target_generation") != ""
+			boardRead := c.maintainer() || c.allMaintainer() && !has(m, "expected_serial") && (str(m, "serial") != "" || unbound)
 			if action == "eeprom-save" || action == "eeprom-read" && !memberRead && !boardRead || (preset || action == "sequence-run") && !c.recovery() {
 				return forbidden
 			}
@@ -451,9 +454,8 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 	}
 	c.task = c.window != "" || one(n, "tasks", "task", "task-cancel", "task-recovery", "flash-recovery", "flash-events")
 	flash := one(n, "image-prepare", "image-workspace", "flash-target", "flash-capabilities", "flash-discover", "image-library", "image-download", "artifact-create", "flash-plan", "flash-selection", "flash-stream", "flash-recovery", "flash-calibrate") || n == "task-start" && str(c.payload, "target_id") != ""
-	// Only the authenticated grant can extend access to identified USB
-	// targets outside an injected device scope. The original request headers
-	// never enter the collector socket.
+	// The collector also requires the authenticated all-device scope for
+	// unbound identity reads. Flash-All by itself includes Web collaborators.
 	if flash && (g != nil && g.Scope == "all" && g.Role == "maintainer" || c.member != nil && c.member.Role == "maintainer") {
 		h.Set("X-DeckLab-Flash-All", "1")
 	}
