@@ -22,7 +22,7 @@ type packages struct {
 func filename(platform, kind, version string) string {
 	if platform == "darwin" {
 		if kind == "" {
-			return "decklab-" + version + "-macos-arm64-complete.zip"
+			return "decklab-" + version + "-macos-arm64.dmg"
 		}
 		return ""
 	}
@@ -98,7 +98,7 @@ func (s *Service) component(ctx context.Context, kind string) (packages, error) 
 	return packages{source: s.channel, main: item}, e
 }
 func (s *Service) Desktop(ctx context.Context, onlyStatus, local bool) (object, error) {
-	// On Mac the worker ships in the complete ZIP. A missing worker
+	// On Mac the worker ships in the complete package. A missing worker
 	// requires replacing the bundle, never downloading a separate add-on.
 	if s.Platform == "darwin" && (s.setupErr == errOfflineMac || s.setupErr == nil) {
 		return object{"needed": !s.Installed("desktop"), "platform": s.Platform, "local_install": false}, nil

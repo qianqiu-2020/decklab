@@ -11435,7 +11435,8 @@ test('quick start watches actual UARTs without waiting for a rack or issuing boa
   const {h, dialog, poll, buttons, consoles, access, fleet} = await firstBoardGuide();
   assert.match(dialog.textContent, /先看串口日志.*未检测到日志串口/);
   assert.ok(dialog.textContent.includes('macOS 上检查 /dev/cu.*'));
-  assert.ok(dialog.textContent.includes('macOS 解压目录中的终端./decklab demo --port 0'));
+  assert.ok(dialog.textContent.includes('macOS 终端"$HOME/Applications/DeckLab Station/decklab" demo --port 0'));
+  assert.ok(dialog.textContent.includes('前台预览时，也可在该预览的目录运行 ./decklab demo --port 0'));
   assert.match(dialog.textContent, /还没接板.*decklab-demo --port 0.*\\decklab\.exe demo --port 0.*demo-k[13]/);
   assert.equal(consoles().length, 0);
   access.resolve({https_center_managed:false, setup_https_state:'disabled'});

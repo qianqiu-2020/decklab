@@ -10,9 +10,9 @@
 | --- | --- |
 | [Windows x64](install-windows.md) | 用日常账户运行完整安装器。只看日志时可跳过 USB 刷机驱动和容器组件。从开始菜单打开 **DeckLab**。点托盘图标可以重新打开工作台。 |
 | [Ubuntu amd64](install-linux.md) | 安装完整的 `.deb` 包。若浏览器没有打开，在应用菜单搜索 **DeckLab**，或用普通用户运行 `decklab-open`。 |
-| [macOS（Apple 芯片）](install-macos.md) | 打开 DMG，双击「安装 DeckLab」，点「安装并启动」，以后可在菜单栏管理工位。只有 ZIP 时，解压 `decklab-<版本>-macos-arm64-complete.zip`，双击 `Install-DeckLab.command`，输入 `y` 并回车。安装完成后可以关闭终端。两种方式都会在登录这个 Mac 账号时启动工位。 |
+| [macOS（Apple 芯片）](install-macos.md) | 打开 DMG，双击「安装 DeckLab」，点「安装并启动」。以后登录这个 Mac 账号时工位会自动启动，可从菜单栏管理。 |
 
-**Mac 上只想临时试用？** 在解压目录双击 `Start-DeckLab.command`，采集期间保持终端开启。要转为后台安装，先等任务结束，再回到终端按 Control-C 退出前台工位。两种预览包都只能前台运行。刷机可用 USB 预览包或完整包，远程桌面需要完整包。
+**从 1.19.215 或 1.19.216 内网版升级**时，先用新版内网 DMG 点一次「更新并启动」，之后可从工位在线更新。社区版继续用 DMG 升级。只想临时试用时，可[从 DMG 取出命令行工具](install-macos.md#从-dmg-取出命令行工具)。
 
 初次使用时在本机浏览器打开[设置页](http://127.0.0.1:8898/setup)。输入两次相同的管理员密码（12–256 个字符），点「设置密码并登录」。这是管理网页的密码，开发板、SSH 和远程桌面各用自己的账号。已有密码的工位直接登录。
 

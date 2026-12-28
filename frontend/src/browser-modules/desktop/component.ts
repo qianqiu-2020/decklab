@@ -66,7 +66,7 @@ export function createComponent(options: Options) {
       if (componentView !== view) return;
       if (state.needed === false) { componentReady(); return; }
       if (state.platform === 'darwin') {
-        componentMessage('Mac 工位缺少桌面组件。工位空闲时请退出前台运行的 DeckLab，解压 Apple 芯片完整包，再打开 Install-DeckLab.command。');
+        componentMessage('Mac 工位缺少桌面组件。工位空闲后，请先退出前台工位，再打开同渠道的 Apple 芯片版 DMG，双击「安装 DeckLab」。');
         return;
       }
       const pkg = state.package;

@@ -22,7 +22,7 @@ func TestMacOnline(t *testing.T) {
 	h := newMacHarness(t)
 	const (
 		base    = "/repository/test/releases"
-		name    = "decklab-1.0.1-macos-arm64-complete.zip"
+		name    = "decklab-1.0.1-macos-arm64.dmg"
 		version = "1.0.1"
 	)
 	var bytes []byte
@@ -57,13 +57,19 @@ func TestMacOnline(t *testing.T) {
 	channel := func(root string) { macTestChannel(t, root, server.URL+base, server.Certificate().Raw) }
 	first := macTeamFixture(t, "1.0.0", channel)
 	second := macTeamFixture(t, version, channel)
-	bytes = macZip(t, second)
+	nextMenu := macMenuFixture(t, filepath.Join(t.TempDir(), "DeckLab.app"), version)
+	bytes = macTestImage(t, second, func(contents string, info object) {
+		raw := macMenuArchive(t, nextMenu, nil)
+		macFile(t, contents, "Resources/Menu.zip", raw, 0600)
+		info["DeckLabMenuSHA256"] = digest(raw)
+	})
 	portable := New(first, h.base, "")
 	if portable.Available() {
 		t.Fatal("portable installer available")
 	}
 	h.agentPID.Store(int64(os.Getpid() + 100))
 	h.commandOK(true, first, "install")
+	firstMenu := macMenuFixture(t, h.menuPath(), "1.0.0")
 	s := New(h.root, h.base, "")
 	if !s.Available() || portable.Available() {
 		t.Fatal("managed update unavailable or crossed roots")
@@ -76,7 +82,7 @@ func TestMacOnline(t *testing.T) {
 	}
 	await := func(state string) {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(15 * time.Second)
 		for {
 			receipt := s.Receipt(true)
 			result := get(child(receipt, "update_install_status"), "state")
@@ -125,6 +131,7 @@ func TestMacOnline(t *testing.T) {
 	}
 	close(release)
 	await("prepared")
+	h.expectMenu(firstMenu, false)
 	path := filepath.Join(s.cache, blobPrefix+digest(bytes))
 	if downloads.Load() != 1 || h.stops != 0 || h.leases.Load() != 0 {
 		t.Fatal("preparation cut over", downloads.Load())
@@ -143,7 +150,7 @@ func TestMacOnline(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output strings.Builder
-	prepareCtx, finish := context.WithTimeout(t.Context(), 6*time.Second)
+	prepareCtx, finish := context.WithTimeout(t.Context(), 15*time.Second)
 	defer finish()
 	addr, open, err := h.command(prepareCtx, h.root, []string{"update", "--prepare", version}, strings.NewReader(""), &output)
 	want := `"$HOME/Applications/DeckLab Station/decklab" update ` + version
@@ -210,13 +217,14 @@ func TestMacOnline(t *testing.T) {
 			t.Fatal(h.runErr)
 		}
 		h.cancel = nil
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("did not return after self-update", s.Receipt(true))
 	}
 	if s.Available() || web.Available() {
 		t.Fatal("old process can still install")
 	}
 	state := h.expect("1.0.0", false)
+	h.expectMenu(firstMenu, false)
 	if state["pending_version"] != version || child(state, "update_install_status")["state"] != "installing" {
 		t.Fatal(state)
 	}
@@ -226,6 +234,7 @@ func TestMacOnline(t *testing.T) {
 	// launchd's KeepAlive would start the new process after the old one exits.
 	h.commandOK(true, h.root, "service", "start")
 	current := h.expect(version, true)
+	pair := h.expectMenu(nextMenu, true)
 	receipt := child(current, "update_install_status")
 	if receipt["state"] != "installed" || receipt["previous_version"] != "1.0.0" || downloads.Load() != 2 {
 		t.Fatal(receipt, downloads.Load())
@@ -233,6 +242,8 @@ func TestMacOnline(t *testing.T) {
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Fatal("stale cache file", err)
 	}
+	h.commandOK(true, h.root, "rollback", "--to", pair.Previous.Hash)
+	h.expectMenu(firstMenu, true)
 	h.commandOK(false, h.root, "uninstall", "--yes")
 }
 

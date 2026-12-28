@@ -7,6 +7,7 @@ final class InstallerModel: ObservableObject {
         case ready(Installation)
         case working
         case done
+        case removed
         case failed(String)
     }
 
@@ -23,6 +24,7 @@ struct InstallerView: View {
 
     private var title: String {
         switch model.phase {
+        case .ready(let c) where c.removing: return local("继续卸载 DeckLab", "Resume DeckLab Removal")
         case .ready(let c) where c.complete: return local("DeckLab 已安装", "DeckLab is installed")
         case .ready(let c) where c.menuOnly: return local("添加菜单栏管理", "Add DeckLab to the menu bar")
         case .ready(let c) where c.status.installed && !c.sameStation:
@@ -30,6 +32,7 @@ struct InstallerView: View {
         case .ready(let c) where c.status.pending: return local("继续安装", "Resume installation")
         case .ready(let c) where c.sameStation: return local("启动 DeckLab", "Start DeckLab")
         case .done: return local("DeckLab 已就绪", "DeckLab is ready")
+        case .removed: return local("工位已卸载", "Station removed")
         case .failed: return local("需要检查", "Check your installation")
         default: return local("安装 DeckLab", "Install DeckLab")
         }
@@ -38,6 +41,7 @@ struct InstallerView: View {
     private var action: String? {
         switch model.phase {
         case .ready(let c):
+            if c.removing { return local("继续卸载", "Resume Removal") }
             if c.complete { return local("打开菜单栏应用", "Open Menu Bar App") }
             if c.menuOnly { return local("添加到菜单栏", "Add to Menu Bar") }
             if c.sameStation { return local("启动工位", "Start Station") }
@@ -73,6 +77,14 @@ struct InstallerView: View {
 
     @ViewBuilder private var content: some View {
         switch model.phase {
+        case .ready(let c) where c.removing:
+            Text(local("上次卸载已中断。继续将移除工位程序、后台工位登录项和回退副本。保留工位数据和菜单栏应用，不再向资源中心发送请求。",
+                       "Removal was interrupted. Continuing removes the station, its login item and rollback copy. Your data and menu bar app stay in place. No further center request will be sent."))
+                .multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        case .removed:
+            Text(local("工位数据已保留。若不再使用菜单栏应用，可以退出它并从个人应用程序文件夹移除 DeckLab.app。",
+                       "Your data is preserved. If you no longer need the menu bar app, quit it and remove DeckLab.app from your Applications folder."))
+                .multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         case .ready(let choice):
             panel {
                 if choice.menuOnly || choice.complete {
@@ -100,7 +112,7 @@ struct InstallerView: View {
         case .checking:
             ProgressView(local("正在检查安装包和本机工位…", "Checking the package and this Mac…"))
         case .working:
-            ProgressView(local("正在准备工位和菜单栏，请勿推出磁盘映像…", "Preparing DeckLab. Keep the disk image mounted…"))
+            ProgressView(local("正在处理，请勿推出磁盘映像…", "Working. Keep the disk image mounted…"))
         case .failed(let error):
             Image(systemName: "exclamationmark.triangle").font(.system(size: 28)).foregroundStyle(.orange)
             Text(error).multilineTextAlignment(.center).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -149,7 +161,7 @@ struct InstallerView: View {
 
     private var dismissTitle: String {
         switch model.phase {
-        case .done: return local("完成", "Done")
+        case .done, .removed: return local("完成", "Done")
         case .failed: return local("关闭", "Close")
         default: return local("取消", "Cancel")
         }

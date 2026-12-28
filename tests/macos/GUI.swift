@@ -125,8 +125,19 @@ struct CheckGUI {
         }
         try draw(.failed(Notice.pending.localizedDescription), community, "restore", output)
         try check(!Notice.recovery(for:"install").localizedDescription.contains("Start-DeckLab.command") &&
-                  Notice.recovery(for:"uninstall").localizedDescription.contains("Uninstall-DeckLab.command"),
+                  !Notice.recovery(for:"uninstall").localizedDescription.contains("ZIP"),
                   "distinct recovery for install and removal")
+        try JSONSerialization.data(withJSONObject: ["current": ref, "pending": swapped, "pending_operation": "uninstall"]).write(to: journal)
+        let removing = try first.preview()
+        try check(removing.removing && !removing.menuOnly && !removing.complete, "explicit removal recovery")
+        try refuse("install during removal") { try first.install(removing) }
+        try refuse("other edition during removal") { try wrong.preview() }
+        try draw(.ready(removing), community, "remove", output)
+        try draw(.removed, community, "removed", output)
+        try JSONSerialization.data(withJSONObject: ["current": ref, "pending": swapped, "pending_operation": "install"]).write(to: journal)
+        let resuming = try first.preview()
+        try check(resuming.status.pending && !resuming.removing && !resuming.sameStation, "interrupted install on same image")
+        try refuse("stale resume after removal") { try first.resumeRemoval(removing) }
         try JSONSerialization.data(withJSONObject: ["current": ref]).write(to: journal)
         let stopped = try first.preview()
         try check(stopped.sameStation && stopped.status.running == false, "installed and stopped")
@@ -146,6 +157,27 @@ struct CheckGUI {
         let complete = try first.preview()
         try check(complete.complete && exists(station.menu), "reopening installer")
         try check(try first.install(complete) == same.status, "repeat install is a no-op")
+        // The running menu must ignore prepared, partially committed and
+        // unrelated applications, even if the installed file has changed.
+        let installed = try station.menuBuild(at: station.menu)
+        let old = MenuBuild(version: "0.0.1", sha256: String(repeating: "0", count: 64))
+        let committed: [String: Any] = ["current": ref, "pending": [String: String](),
+                                        "menu_executable_sha256": installed.sha256]
+        func replaceRecord(_ patch: [String: Any]) throws {
+            let record = committed.merging(patch) { _, new in new }
+            try JSONSerialization.data(withJSONObject: record).write(to: journal, options: .atomic)
+        }
+        try check(try station.committedMenu(replacing: old) == nil, "legacy journal does not offer replacement")
+        for patch: [String: Any] in [["starting": true], ["pending": pending], ["pending_operation": "install"],
+                                      ["menu_executable_sha256": old.sha256], ["current": prior],
+                                      ["current": ["version": old.version, "sha256": community.manifestHash]]] {
+            try replaceRecord(patch)
+            try check(try station.committedMenu(replacing: old) == nil, "rejected premature or mismatched menu")
+        }
+        try replaceRecord([:])
+        try check(try station.committedMenu(replacing: old) == installed, "committed matching menu")
+        try check(try station.committedMenu(replacing: installed) == nil, "never relaunch the same menu")
+        try JSONSerialization.data(withJSONObject: ["current": ref]).write(to: journal)
         try draw(.done, community, "ready", output)
         try draw(.failed(Notice.conflict.localizedDescription), internalPackage, "failure", output)
         let tray = MenuController(station:station)

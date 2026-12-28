@@ -153,7 +153,7 @@ func (m *macStation) download(ctx context.Context, svc *Service, state macState,
 	if err != nil {
 		return "", err
 	}
-	err = m.stage(ctx, file, p.main.SHA256, func(next macBundle) (bool, error) {
+	err = m.stage(ctx, file, p.main.SHA256, false, func(next macBundle) (bool, error) {
 		if next.version != req.version || !stationrelease.Newer(next.version, state.Current.Version) {
 			return false, errVersion
 		}
@@ -162,12 +162,15 @@ func (m *macStation) download(ctx context.Context, svc *Service, state macState,
 			if err != nil || old.channel != next.channel {
 				return false, errVersion
 			}
+			if err = m.planMenu(ctx, &state, next); err != nil {
+				return false, err
+			}
 			if err = svc.savePrepared(dir, []artifact{p.main}); err != nil {
 				return false, err
 			}
 			return false, svc.record(req, "prepared", nil)
 		}
-		keep, url, err := m.apply(ctx, state, next, self)
+		keep, url, err := m.apply(ctx, state, next, self, false)
 		addr = url
 		return keep, err
 	})
@@ -224,7 +227,7 @@ func (m *macStation) fresh(state macState, next macBundle) error {
 
 // apply is used by the extracted installer, the local CLI and the Web
 // updater. The exclusive collector lease is deliberately taken after staging.
-func (m *macStation) apply(ctx context.Context, state macState, next macBundle, self *macRuntime) (bool, string, error) {
+func (m *macStation) apply(ctx context.Context, state macState, next macBundle, self *macRuntime, localInstall bool) (bool, string, error) {
 	if err := ctx.Err(); err != nil {
 		return false, "", err
 	}
@@ -265,7 +268,14 @@ func (m *macStation) apply(ctx context.Context, state macState, next macBundle, 
 			return false, addr, e
 		}
 		if current.channel != next.channel {
-			return false, "", errVersion
+			// Only a user running the new local installer may opt into the
+			// shared release directory. Neither CLI/Web download nor --archive
+			// is such consent, even when the updater runs outside the service.
+			migrate := localInstall && stationrelease.MacUpdateParent(current.dir, next.dir)
+			rollback := next.ref() == state.Previous && stationrelease.MacUpdateParent(next.dir, current.dir)
+			if self != nil || !migrate && !rollback {
+				return false, "", errVersion
+			}
 		}
 		if stationrelease.Newer(current.version, next.version) && next.ref() != state.Previous {
 			reason := fmt.Sprintf("所选安装包 %s 早于当前版本 %s，无法直接降级。", next.version, current.version)
@@ -273,6 +283,9 @@ func (m *macStation) apply(ctx context.Context, state macState, next macBundle, 
 				return false, "", errors.New(reason + "没有可回退的上一个安装包")
 			}
 			return false, "", errors.New(reason + "如需恢复上一个安装包，请在 ~/Applications/DeckLab Station 双击 Rollback-DeckLab.command")
+		}
+		if e = m.planMenu(ctx, &state, next); e != nil {
+			return false, "", e
 		}
 		svc := New(m.root, m.base, current.version)
 		req := request{version: next.version}
@@ -297,6 +310,9 @@ func (m *macStation) apply(ctx context.Context, state macState, next macBundle, 
 		return keep, "", err
 	}
 	addr, err := m.start(ctx, next.hash)
+	if keep && state.PendingMenu != "" && next.ref() == state.Previous && (err == nil || errors.Is(err, errMacRollback)) {
+		err = m.confirmMenuRollback(state, err)
+	}
 	if keep && errors.Is(err, errMacSession) {
 		// launchd refused the replacement before it even started. A
 		// service that cannot start cannot recover the journal itself.

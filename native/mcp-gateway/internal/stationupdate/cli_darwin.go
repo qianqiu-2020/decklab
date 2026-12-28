@@ -20,7 +20,7 @@ const macCheckDeparture = "上次退出中心未确认，请先核对原登记�
 
 const macInstalledCommand = `"$HOME/Applications/DeckLab Station/decklab"`
 
-const macHelp = `在解压目录安装。管理已安装的工位时，请先进入 ~/Applications/DeckLab Station 目录。
+const macHelp = `安装请打开同渠道 DMG 中的 Install DeckLab。管理已安装的工位时，请先进入 ~/Applications/DeckLab Station 目录。
 ./decklab install [--open] [--confirm]
 ./decklab service start [--open] | stop | status | verify
 ./decklab update [VERSION | --prepare VERSION | --archive FILE --sha256 DIGEST]
@@ -31,8 +31,8 @@ const macHelp = `在解压目录安装。管理已安装的工位时，请先进
 安装到当前账号并在登录 Mac 图形桌面时启动。只有 SSH 会话时，请在解压目录前台运行 ./decklab start。
 停止后可手动启动，下次登录桌面时也会启动。
 卸载保留工位数据和原登记。仅在需要退出自动登记时选择 --leave-center。
-离线更新请先从原渠道取得 ZIP 和 SHA-256。
-回退只替换工位程序，不回滚设置、数据库或日志。`
+离线更新请先从原渠道取得 DMG 和 SHA-256。--archive 也支持旧版 ZIP。
+使用 DMG 更新时也会更新已安装的菜单栏应用。有配套备份时，回退会一起恢复菜单栏应用。设置、数据库和日志保持现状。`
 
 // MacCommand handles only installation commands. Running a portable ZIP
 // remains foreground-only until the user explicitly chooses Install.
@@ -170,7 +170,7 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 		var edition string
 		switch record["profile"] {
 		case "macos-preview", "macos-usb-preview":
-			return "", false, errors.New("预览包仅支持前台运行。需要后台安装时，请另行解压 Apple 芯片完整包，打开其中的 Install-DeckLab.command")
+			return "", false, errors.New("预览包仅支持前台运行。需要后台安装时，请打开 Apple 芯片版 DMG 中的 Install DeckLab")
 		case "macos-complete":
 			switch record["titanx_worker"] {
 			case true:
@@ -200,17 +200,17 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 		if command == "service stop" {
 			return "", false, errors.New("未安装后台工位。要停止前台工位，请回到原启动终端按 Control-C")
 		}
-		return "", false, errors.New("未安装后台工位。请先从完整包打开 Install-DeckLab.command")
+		return "", false, errors.New("未安装后台工位。请先打开 DMG 中的 Install DeckLab")
 	}
 	var source macBundle
 	if state.Operation != "" {
 		start := command == "service start" || command == "service start --open"
-		remove := command == "uninstall --yes" || command == "uninstall --confirm"
+		remove := command == "uninstall --yes" || command == "uninstall --confirm" || command == "uninstall --resume"
 		switch {
 		case state.Operation == "install" && args[0] != "install":
-			return "", false, errors.New("上次安装未完成。请在原完整包中重新打开 Install-DeckLab.command")
+			return "", false, errors.New("上次安装未完成。请重新打开原 DMG 中的 Install DeckLab 继续安装")
 		case state.Operation == "uninstall" && !remove:
-			return "", false, errors.New("上次卸载未完成。请在原完整包中重新打开 Uninstall-DeckLab.command，仅继续本机清理，不会再次请求退出中心")
+			return "", false, errors.New("上次卸载未完成。请打开原 DMG 中的 Install DeckLab 继续卸载，仅继续本机清理，不会再次请求退出中心")
 		case state.Operation == "leave-center" && !start && !remove:
 			return "", false, errors.New(macCheckDeparture)
 		}
@@ -240,18 +240,24 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 		return "", false, errMacPending
 	}
 	stage := func(src, sha string) error {
-		return m.stage(ctx, src, sha, func(next macBundle) (bool, error) {
+		return m.stage(ctx, src, sha, command == "install --with-menu", func(next macBundle) (bool, error) {
+			if command == "install --with-menu" && next.hash == state.Current.Hash {
+				return false, errMacConflict
+			}
 			var keep bool
-			keep, addr, err = m.apply(ctx, state, next, nil)
+			keep, addr, err = m.apply(ctx, state, next, nil, sha == "")
 			return keep, err
 		})
 	}
 	switch command {
-	case "install", "install --open", "install --confirm", "install --open --confirm":
+	case "install", "install --open", "install --confirm", "install --open --confirm", "install --with-menu":
+		if command == "install --with-menu" && (len(args) != 2 || state.Current.Hash == "" || state.Operation != "") {
+			return "", false, errMacConflict
+		}
 		if state.Operation == "install" {
 			// Reuse the verified staging slot; a second full copy may not fit.
 			if err = m.verify(ctx, source); err == nil {
-				_, addr, err = m.apply(ctx, state, source, nil)
+				_, addr, err = m.apply(ctx, state, source, nil, false)
 			}
 		} else {
 			err = stage(root, "")
@@ -269,6 +275,13 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 		if err == nil {
 			fmt.Fprintln(out, "DeckLab 已停止。下次登录或手动启动时恢复。")
 		}
+	case "uninstall --resume":
+		// Only resume the matching removal journal verified above. If another
+		// window already finished, never start a new uninstall in its place.
+		if len(args) != 2 || state.Operation != "uninstall" {
+			return "", false, errMacConflict
+		}
+		err = m.uninstall(ctx, state, false, false, input, out)
 	case "uninstall --yes", "uninstall --confirm", "uninstall --yes --leave-center":
 		if len(args) != strings.Count(command, " ")+1 {
 			return "", false, errors.New(macHelp)
@@ -295,7 +308,7 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 					from += "（清单 " + state.Current.Hash[:12] + "）"
 					to += "（清单 " + state.Previous.Hash[:12] + "）"
 				}
-				if !confirmMac(ctx, input, out, fmt.Sprintf("将工位程序由 %s 回退至 %s。配置、数据库和日志保持现状。", from, to)) {
+				if !confirmMac(ctx, input, out, fmt.Sprintf("将工位程序由 %s 回退至 %s。有配套备份时一并恢复已安装的菜单栏应用。配置、数据库和日志保持现状。", from, to)) {
 					return "", false, ctx.Err()
 				}
 			}
@@ -306,7 +319,7 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 			if err != nil {
 				return "", false, err
 			}
-			_, addr, err = m.apply(ctx, state, prev, nil)
+			_, addr, err = m.apply(ctx, state, prev, nil, false)
 			return addr, false, err
 		case args[0] == "update" && len(args) == 5 && args[1] == "--hermes-image" && args[3] == "--sha256":
 			svc := New(m.root, m.base, "")

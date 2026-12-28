@@ -147,6 +147,8 @@ func (m *macStation) run(ctx context.Context, serve macServe) error {
 	} else if operation, e := m.lock(); e == nil {
 		// launchd can restart during a CLI download. Only finalize an
 		// abandoned receipt when no command still owns the operation.
+		_ = m.clearStage()
+		_ = m.discardDownload()
 		err = svc.interrupted()
 		operation.Close()
 		if err != nil {

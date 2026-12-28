@@ -1,5 +1,5 @@
 // The update views render a snapshot and send actions back to the controller.
-import {translate, type Offer} from './model';
+import {manualMacInstall, translate, type Offer} from './model';
 
 interface DialogProps {
   offer: Offer;
@@ -67,10 +67,9 @@ export function UpdateDialog({offer, busy, hidePackage, installStatus,
   const command = pkg?.platform === 'linux' ? 'sudo decklab-update ' + pkg.version : '';
   const manualCommand = !!command && !pkg?.local;
   const foreground = !hidePackage && offer.macForeground;
-  const instructions = foreground ? '在 Mac 上解压新包。工位空闲后，在原启动终端按 Control-C 停止前台工位。使用默认数据目录时，打开 Install-DeckLab.command。使用自定义目录时，在新包目录里按原命令启动。'
+  const instructions = foreground ? '工位空闲后，在原启动终端按 Control-C 停止前台工位。若用过自定义数据目录，请先备份，图形安装器使用默认目录。然后打开新版 DMG，双击「安装 DeckLab」。'
     : !pkg ? '' : pkg.prepare ? '点“仅准备更新”可先下载并校验安装包，现有连接可继续使用。'
-    : pkg.local ? '下载安装后，DeckLab 会自动重新启动。' : pkg.platform === 'darwin'
-    ? '在运行 DeckLab 的 Mac 上下载并解压，打开 Install-DeckLab.command 完成更新。'
+    : pkg.local ? '下载安装后，DeckLab 会自动重新启动。' : pkg.platform === 'darwin' ? manualMacInstall
     : pkg.platform === 'windows'
     ? '在运行 DeckLab 的 Windows 控制机下载，从浏览器的下载列表打开安装包。'
     : '在控制机终端运行下方命令，校验安装包后会升级现有 Debian 包。';
@@ -94,6 +93,8 @@ export function UpdateDialog({offer, busy, hidePackage, installStatus,
       !foreground && h('p', null, pkg?.prepare ? '安装前请等任务、SSH、ADB 和远程桌面会话结束。重启时连接可能短暂中断。'
         : '请先结束正在运行的板卡任务，再在运行 DeckLab 的控制机上安装。'),
       h('p', {id:'update-instructions', hidden:prepared && !!pkg?.prepare}, instructions),
+      pkg?.platform === 'darwin' && pkg.local && h('p', null,
+        '「立即更新」会同时更新工位和已安装的菜单栏应用。'),
       h('p', {id:'update-command-row', hidden:!manualCommand},
         h('code', {id:'update-command', 'data-i18n-ignore':''}, command),
         h('button', {id:'update-copy', type:'button', hidden:!manualCommand, onClick:() => copy(command)}, '复制安装命令'))),

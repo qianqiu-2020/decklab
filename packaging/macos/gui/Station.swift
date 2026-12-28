@@ -23,11 +23,11 @@ struct Notice: LocalizedError {
     static func recovery(for operation: String?) -> Notice {
         switch operation {
         case "install":
-            return Notice(local("上次安装尚未完成。请等待安装结束。若已中断，请重新打开原安装包继续。",
-                                "Wait for installation to finish. If interrupted, reopen the original installer to continue."))
+            return Notice(local("上次安装尚未完成。若已中断，请打开同一版本和渠道的原磁盘映像继续安装。",
+                                "If installation was interrupted, reopen the original disk image for the same version and edition to resume."))
         case "uninstall":
-            return Notice(local("上次卸载尚未完成。若已中断，请从原版完整 ZIP 打开 Uninstall-DeckLab.command 继续。",
-                                "If removal was interrupted, open Uninstall-DeckLab.command from the original complete ZIP."))
+            return Notice(local("上次卸载尚未完成。若已中断，请打开同一版本和渠道的原磁盘映像继续卸载。旧版也可打开原安装包中的 Uninstall-DeckLab.command。",
+                                "To resume removal, reopen the original disk image for the same version and edition. For older releases, run Uninstall-DeckLab.command from the original package."))
         case "leave-center":
             return Notice(local("请先到资源中心核对工位是否已退出，再按安装指南完成卸载或恢复运行。",
                                 "Check whether the station left the resource center, then follow the installation guide to finish removal or restart."))
@@ -40,13 +40,15 @@ struct Notice: LocalizedError {
 // Every operation is a fixed command. The station owns the operation lock,
 // task admission, installation journal and launchd service.
 enum Command {
-    case status, verify, install, start, stop
+    case status, verify, install, upgradeWithMenu, resumeRemoval, start, stop
 
     var arguments: [String] {
         switch self {
         case .status: return ["service", "status"]
         case .verify: return ["service", "verify"]
         case .install: return ["install"]
+        case .upgradeWithMenu: return ["install", "--with-menu"]
+        case .resumeRemoval: return ["uninstall", "--resume"]
         case .start: return ["service", "start"]
         case .stop: return ["service", "stop"]
         }
@@ -100,6 +102,12 @@ func exists(_ url: URL) -> Bool {
     return lstat(url.path, &info) == 0 || errno != ENOENT
 }
 
+struct MenuBuild: Equatable {
+    static let identifier = "io.decklab.menu"
+    let version: String
+    let sha256: String
+}
+
 // Use an allowlisted environment so CLI overrides from a development shell
 // cannot redirect a GUI operation to a portable station or a different user.
 struct Station {
@@ -110,6 +118,40 @@ struct Station {
     var menu: URL { apps.appendingPathComponent("DeckLab.app") }
     var root: URL { apps.appendingPathComponent("DeckLab Station") }
     var data: URL { home.appendingPathComponent("Library/Application Support/DeckLab") }
+    var journal: URL { data.appendingPathComponent(".macos/installation.json") }
+
+    func menuBuild(at path: URL) throws -> MenuBuild {
+        let contents = path.appendingPathComponent("Contents")
+        let exe = contents.appendingPathComponent("MacOS/DeckLabMenu")
+        let info = contents.appendingPathComponent("Info.plist")
+        guard trusted(path, .typeDirectory), trusted(contents, .typeDirectory),
+              trusted(exe.deletingLastPathComponent(), .typeDirectory), trusted(exe, .typeRegular),
+              trusted(info, .typeRegular),
+              let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: info), format: nil) as? [String: Any],
+              plist["CFBundleIdentifier"] as? String == MenuBuild.identifier, plist["CFBundleExecutable"] as? String == "DeckLabMenu",
+              let version = plist["CFBundleShortVersionString"] as? String, !version.isEmpty,
+              plist["CFBundleVersion"] as? String == version else { throw Notice.conflict }
+        try run(URL(fileURLWithPath: "/usr/bin/codesign"), ["--verify", "--strict", "--arch", "arm64", path.path])
+        return MenuBuild(version: version, sha256: try digest(exe))
+    }
+
+    // The installer can stage both apps long before the switch is committed.
+    // A file change alone must never launch a different program.
+    func committedMenu(replacing original: MenuBuild) throws -> MenuBuild? {
+        guard trusted(apps, .typeDirectory), trusted(journal, .typeRegular) else { return nil }
+        let bytes = try Data(contentsOf: journal)
+        guard let record = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              record["pending_operation"] == nil, record["starting"] == nil,
+              (record["pending"] as? [String: String])?.isEmpty == true,
+              let current = record["current"] as? [String: String], let version = current["version"],
+              let hash = record["menu_executable_sha256"] as? String else { return nil }
+        let expected = MenuBuild(version: version, sha256: hash)
+        guard original != expected, try menuBuild(at: menu) == expected else { return nil }
+        let status = try self.current()
+        guard status.ready, status.version == version, status.manifest_sha256 == current["sha256"],
+              try Data(contentsOf: journal) == bytes else { return nil }
+        return expected
+    }
 
     @discardableResult
     func run(_ tool: URL, _ arguments: [String]) throws -> Data {
@@ -161,7 +203,7 @@ struct Station {
     // The menu lives outside the replaceable station directory. Re-read the
     // current journal after every update instead of pinning yesterday's CLI.
     func installedTool() throws -> URL {
-        let state = data.appendingPathComponent(".macos/installation.json")
+        let state = journal
         let exe = root.appendingPathComponent("decklab")
         let manifest = root.appendingPathComponent("bundle-manifest.json")
         guard exists(root) else { throw Notice.missing }

@@ -4,11 +4,13 @@ import SwiftUI
 struct Installation {
     let status: StationStatus
     let sameStation: Bool
-    let existingMenu: String?
+    let existingMenu: MenuBuild?
     let menuMatches: Bool
 
+    var updatePair: Bool { status.installed && !status.pending && !sameStation && existingMenu != nil }
     var menuOnly: Bool { sameStation && status.running == true && !menuMatches }
     var complete: Bool { sameStation && menuMatches && status.running == true }
+    var removing: Bool { status.pending_operation == "uninstall" }
 }
 
 struct Distribution {
@@ -43,8 +45,7 @@ final class PreparedInstall {
     private let package: Distribution
     private let gateway: URL
     private let menu: URL
-    private let menuDigest: String
-    static let menuID = "io.decklab.menu"
+    private let build: MenuBuild
 
     init(package: Distribution, station: Station) throws {
         self.package = package
@@ -65,7 +66,8 @@ final class PreparedInstall {
             guard inventory == Data((package.manifestHash + "\n").utf8),
                   try Self.edition(at: gateway.deletingLastPathComponent()) == package.edition
             else { throw Notice.package }
-            menuDigest = try Self.checkMenu(menu, station: station)
+            build = try station.menuBuild(at: menu)
+            guard build.version == package.version else { throw Notice.package }
         } catch {
             try? FileManager.default.removeItem(at: work)
             throw error
@@ -79,20 +81,9 @@ final class PreparedInstall {
         return try String(contentsOf: marker, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private static func checkMenu(_ path: URL, station: Station) throws -> String {
-        let exe = path.appendingPathComponent("Contents/MacOS/DeckLabMenu")
-        let info = path.appendingPathComponent("Contents/Info.plist")
-        guard trusted(path, .typeDirectory), trusted(exe, .typeRegular), trusted(info, .typeRegular),
-              let plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: info), format: nil) as? [String: Any],
-              plist["CFBundleIdentifier"] as? String == menuID, plist["CFBundleExecutable"] as? String == "DeckLabMenu"
-        else { throw Notice.conflict }
-        try station.run(URL(fileURLWithPath: "/usr/bin/codesign"), ["--verify", "--strict", path.path])
-        return try digest(exe)
-    }
-
-    private func existingMenu() throws -> String? {
+    private func existingMenu() throws -> MenuBuild? {
         guard exists(station.menu) else { return nil }
-        do { return try Self.checkMenu(station.menu, station: station) } catch {
+        do { return try station.menuBuild(at: station.menu) } catch {
             throw Notice(local("个人应用程序文件夹中已有其他或损坏的 DeckLab.app。请先在访达中核对，安装器不会覆盖它。",
                                "Another or damaged DeckLab.app already exists in your Applications folder. Check it in Finder before installing."))
         }
@@ -103,8 +94,12 @@ final class PreparedInstall {
         let installedMenu = try existingMenu()
         let status = try station.status(using: gateway)
         let same = status.manifest_sha256 == package.manifestHash
-        if status.pending && !(status.pending_operation == "install" && same) {
-            throw Notice.recovery(for: status.pending_operation)
+        if status.pending {
+            guard same, status.pending_manifest_sha256 == package.manifestHash,
+                  status.version == package.version, status.running == false,
+                  status.pending_operation == "install" || status.pending_operation == "uninstall"
+            else { throw Notice.recovery(for: status.pending_operation) }
+            return Installation(status: status, sameStation: false, existingMenu: installedMenu, menuMatches: false)
         }
         if status.installed {
             guard status.ready, let version = status.version else { throw Notice.conflict }
@@ -123,18 +118,33 @@ final class PreparedInstall {
             }
         }
         return Installation(status: status, sameStation: status.installed && same, existingMenu: installedMenu,
-                            menuMatches: installedMenu == menuDigest)
+                            menuMatches: installedMenu == build)
     }
 
     func install(_ choice: Installation) throws -> StationStatus {
         // A second window may have installed another edition while this one
         // was waiting for the user. Never silently change the reviewed action.
-        guard try station.status(using: gateway) == choice.status,
+        guard !choice.removing, try station.status(using: gateway) == choice.status,
               try existingMenu() == choice.existingMenu else { throw Notice.changed }
+        // Old menus have no journal observer. During an interactive upgrade
+        // the installer owns their normal quit and relaunch. If the station
+        // refuses the upgrade, reopen only the unchanged, previously open app.
+        let reopen = choice.updatePair ? try quitMenu() : false
+        var completed = false
+        defer {
+            if reopen && !completed, let prior = choice.existingMenu,
+               (try? existingMenu()) == prior, let restored = try? station.current(),
+               restored.ready && restored.manifest_sha256 == choice.status.manifest_sha256 {
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = false
+                NSWorkspace.shared.openApplication(at: station.menu, configuration: config)
+            }
+        }
         if choice.sameStation && choice.status.running == false {
             _ = try station.change(.start, from: choice.status)
         } else if !choice.sameStation {
-            let attempt = Result { try station.run(gateway, Command.install.arguments) }
+            let command: Command = choice.updatePair ? .upgradeWithMenu : .install
+            let attempt = Result { try station.run(gateway, command.arguments) }
             let after = try station.status(using: gateway)
             guard after.ready, after.running == true, after.manifest_sha256 == package.manifestHash else {
                 _ = try attempt.get()
@@ -143,12 +153,40 @@ final class PreparedInstall {
         }
         let live = try station.current()
         guard live.ready, live.address != nil, live.manifest_sha256 == package.manifestHash,
-              try existingMenu() == choice.existingMenu else { throw Notice.changed }
-        if !choice.menuMatches { try publishMenu(replacing: choice.existingMenu) }
+              try existingMenu() == (choice.updatePair ? build : choice.existingMenu) else { throw Notice.changed }
+        if !choice.updatePair && !choice.menuMatches { try publishMenu(replacing: choice.existingMenu) }
+        completed = true
         return live
     }
 
-    private func publishMenu(replacing prior: String?) throws {
+    func resumeRemoval(_ choice: Installation) throws {
+        guard choice.removing, choice.status.manifest_sha256 == package.manifestHash,
+              try station.status(using: gateway) == choice.status else { throw Notice.changed }
+        // The command rechecks the pending removal under the station lock.
+        // Never turn a stale selection into a new uninstall or center request.
+        let attempt = Result { try station.run(gateway, Command.resumeRemoval.arguments) }
+        let after = try station.status(using: gateway)
+        guard !after.installed, !after.pending else {
+            _ = try attempt.get()
+            throw Notice.changed
+        }
+    }
+
+    private func quitMenu() throws -> Bool {
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: MenuBuild.identifier)
+            .filter { $0.bundleURL?.standardizedFileURL.path == station.menu.standardizedFileURL.path }
+        // Ask the old menu to exit normally. It refuses while a service
+        // action is in progress. Never kill the menu or the station.
+        for other in running { other.terminate() }
+        for _ in 0..<40 where running.contains(where: { !$0.isTerminated }) { Thread.sleep(forTimeInterval: 0.1) }
+        if running.contains(where: { !$0.isTerminated }) {
+            throw Notice(local("请等待当前操作结束，退出原菜单栏应用后再重新检查。",
+                               "Wait for the current action to finish, quit the old menu bar app, then check again."))
+        }
+        return !running.isEmpty
+    }
+
+    private func publishMenu(replacing prior: MenuBuild?) throws {
         guard trusted(station.apps, .typeDirectory) else { throw Notice.conflict }
         let fm = FileManager.default
         let stage = station.apps.appendingPathComponent(".decklab-menu-" + UUID().uuidString)
@@ -156,19 +194,8 @@ final class PreparedInstall {
         defer { try? fm.removeItem(at: stage) }
         let app = stage.appendingPathComponent("DeckLab.app")
         try fm.copyItem(at: menu, to: app)
-        guard try Self.checkMenu(app, station: station) == menuDigest, try existingMenu() == prior else { throw Notice.conflict }
-        if prior != nil {
-            let running = NSRunningApplication.runningApplications(withBundleIdentifier: Self.menuID)
-                .filter { $0.bundleURL?.standardizedFileURL.path == station.menu.standardizedFileURL.path }
-            // Ask the old menu to exit normally. It refuses while a service
-            // action is in progress. Never kill the menu or the station.
-            for other in running { other.terminate() }
-            for _ in 0..<40 where running.contains(where: { !$0.isTerminated }) { Thread.sleep(forTimeInterval: 0.1) }
-            if running.contains(where: { !$0.isTerminated }) {
-                throw Notice(local("工位已就绪。请退出旧的菜单栏图标，再重新检查。",
-                                   "The station is ready. Quit the old menu bar app, then check again."))
-            }
-        }
+        guard try station.menuBuild(at: app) == build, try existingMenu() == prior else { throw Notice.conflict }
+        if prior != nil { _ = try quitMenu() }
         guard try existingMenu() == prior,
               renamex_np(app.path, station.menu.path, UInt32(prior == nil ? RENAME_EXCL : RENAME_SWAP)) == 0
         else { throw Notice.changed }
@@ -265,6 +292,11 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     window.standardWindowButton(.closeButton)?.isEnabled = true
                 }
                 do {
+                    if choice.removing {
+                        try await Task.detached(priority: .userInitiated) { try input.resumeRemoval(choice) }.value
+                        model.phase = .removed
+                        return
+                    }
                     _ = try await Task.detached(priority: .userInitiated) { try input.install(choice) }.value
                     let config = NSWorkspace.OpenConfiguration()
                     config.activates = false
@@ -274,7 +306,7 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if requestLogin { config.arguments = ["--show-at-login"] }
                     let app = try await NSWorkspace.shared.openApplication(at: station.menu, configuration: config)
                     guard app.bundleURL?.standardizedFileURL.path == station.menu.standardizedFileURL.path,
-                          app.bundleIdentifier == PreparedInstall.menuID else { throw Notice.changed }
+                          app.bundleIdentifier == MenuBuild.identifier else { throw Notice.changed }
                     requestLogin = false
                     model.phase = .done
                 } catch { model.phase = .failed(error.localizedDescription) }

@@ -45,18 +45,6 @@ func validPath(name string) bool {
 // Snapshot an offline artifact before opening the archive. The source may be
 // replaced or written concurrently by the local user.
 func verified(path, expected, dir string, limit int64) (*os.File, error) {
-	if !digestPattern.MatchString(expected) || !regular(path) {
-		return nil, errArchive
-	}
-	src, e := os.Open(path)
-	if e != nil {
-		return nil, e
-	}
-	defer src.Close()
-	fi, e := src.Stat()
-	if e != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > limit {
-		return nil, errArchive
-	}
 	dst, e := os.CreateTemp(dir, ".verified-")
 	if e != nil {
 		return nil, e
@@ -69,17 +57,36 @@ func verified(path, expected, dir string, limit int64) (*os.File, error) {
 			return nil, e
 		}
 	}
-	h := sha256.New()
-	n, e := io.Copy(io.MultiWriter(dst, h), io.LimitReader(src, limit+1))
-	if e != nil || n != fi.Size() || hex.EncodeToString(h.Sum(nil)) != expected {
+	if e = copyVerified(path, expected, dst, limit); e != nil {
 		discard(dst)
-		return nil, errArchive
+		return nil, e
 	}
 	if _, e = dst.Seek(0, io.SeekStart); e != nil {
 		discard(dst)
 		return nil, e
 	}
 	return dst, nil
+}
+
+func copyVerified(path, expected string, dst *os.File, limit int64) error {
+	if !digestPattern.MatchString(expected) || !regular(path) {
+		return errArchive
+	}
+	src, e := os.Open(path)
+	if e != nil {
+		return e
+	}
+	defer src.Close()
+	fi, e := src.Stat()
+	if e != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > limit {
+		return errArchive
+	}
+	h := sha256.New()
+	n, e := io.Copy(io.MultiWriter(dst, h), io.LimitReader(src, limit+1))
+	if e != nil || n != fi.Size() || hex.EncodeToString(h.Sum(nil)) != expected {
+		return errArchive
+	}
+	return nil
 }
 func discard(f *os.File) {
 	f.Close()

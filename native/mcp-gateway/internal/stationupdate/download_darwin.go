@@ -73,6 +73,10 @@ func (m *macStation) discardDownload() error {
 	if err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
+	// A pre-DMG release can have left its single, versioned ZIP here.
+	if len(names) == 1 && names[0] == "decklab-"+version+"-macos-arm64-complete.zip" {
+		name = names[0]
+	}
 	if len(names) > 1 || len(names) == 1 && names[0] != name {
 		return errMacDownload
 	}

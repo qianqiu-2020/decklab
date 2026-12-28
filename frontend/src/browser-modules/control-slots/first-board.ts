@@ -102,10 +102,11 @@ function DemoHelp() {
     h('dl', null,
       h('dt', null, 'Ubuntu 终端'),
       h('dd', null, h('code', null, 'decklab-demo --port 0')),
-      h('dt', null, 'macOS 解压目录中的终端'),
-      h('dd', null, h('code', null, './decklab demo --port 0')),
+      h('dt', null, 'macOS 终端'),
+      h('dd', null, h('code', null, '"$HOME/Applications/DeckLab Station/decklab" demo --port 0')),
       h('dt', null, 'Windows 安装目录中的 PowerShell'),
       h('dd', null, h('code', null, '.\\decklab.exe demo --port 0'))),
+    h('p', null, '已在 Mac 上运行前台预览时，也可在该预览的目录运行 ./decklab demo --port 0。'),
     h('p', null, '打开终端显示的地址，选 demo-k3 看模拟日志。结束时在终端按 Ctrl+C。'));
 }
 

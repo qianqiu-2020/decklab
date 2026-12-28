@@ -2,6 +2,7 @@ package stationupdate
 
 import (
 	"archive/zip"
+	"context"
 	"crypto/sha256"
 	"debug/macho"
 	"encoding/hex"
@@ -29,18 +30,39 @@ const (
 
 type macBundle struct {
 	dir, hash, version, channel string
+	menu                        string // staged, verified menu inventory, outside the immutable station tree
 }
 
 // An explicit offline archive and the channel's download must go through the
 // same digest check. A bundle manifest describes the files; it is not a
 // substitute for the separately supplied archive digest.
-func (dst macStage) archive(archive, sha string) (macBundle, error) {
-	dir := dst.dir
-	f, err := verified(archive, sha, dir, 512<<20)
+func (dst macStage) archive(ctx context.Context, archive, sha string) (macBundle, error) {
+	var f *os.File
+	var err error
+	var info object
+	if strings.EqualFold(filepath.Ext(archive), ".dmg") {
+		f, info, err = dst.image(ctx, archive, sha)
+	} else {
+		// Preserve separately checksummed ZIPs from earlier releases.
+		f, err = verified(archive, sha, dst.dir, 512<<20)
+	}
 	if err != nil {
 		return macBundle{}, err
 	}
 	defer discard(f)
+	if err = ctx.Err(); err != nil {
+		return macBundle{}, err
+	}
+	b, err := dst.unpack(f)
+	if err == nil && info != nil && (b.hash != info["DeckLabManifestSHA256"] ||
+		b.version != info["CFBundleShortVersionString"] ||
+		line(filepath.Join(b.dir, "release-edition.txt")) != info["DeckLabEdition"]) {
+		return macBundle{}, errVersion
+	}
+	return b, err
+}
+
+func (dst macStage) unpack(f *os.File) (macBundle, error) {
 	fi, err := f.Stat()
 	if err != nil {
 		return macBundle{}, err

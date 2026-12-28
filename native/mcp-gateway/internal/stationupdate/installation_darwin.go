@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"decklab/mcp-gateway/internal/stationowner"
@@ -129,11 +130,15 @@ type macCopy struct {
 	Version string `json:"version,omitempty"`
 }
 type macState struct {
-	Current   macCopy `json:"current"`
-	Previous  macCopy `json:"previous"`
-	Pending   macCopy `json:"pending"`
-	Starting  bool    `json:"starting,omitempty"`
-	Operation string  `json:"pending_operation,omitempty"`
+	Current        macCopy `json:"current"`
+	Previous       macCopy `json:"previous"`
+	Pending        macCopy `json:"pending"`
+	Starting       bool    `json:"starting,omitempty"`
+	Operation      string  `json:"pending_operation,omitempty"`
+	Menu           string  `json:"menu_sha256,omitempty"`
+	MenuExecutable string  `json:"menu_executable_sha256,omitempty"`
+	PreviousMenu   string  `json:"previous_menu_sha256,omitempty"`
+	PendingMenu    string  `json:"pending_menu_sha256,omitempty"`
 }
 
 func (b macBundle) ref() macCopy {
@@ -163,6 +168,18 @@ func (m *macStation) load() (macState, error) {
 		if i != 0 && !macSlot.MatchString(c.Slot) || !digestPattern.MatchString(c.Hash) || !stationrelease.ValidVersion(c.Version) {
 			return macState{}, errMacConflict
 		}
+	}
+	for _, hash := range []string{state.Menu, state.MenuExecutable, state.PendingMenu, state.PreviousMenu} {
+		if hash != "" && !digestPattern.MatchString(hash) {
+			return macState{}, errMacConflict
+		}
+	}
+	if state.Menu != "" && trusted(m.statePath(), false, os.Getuid()) != nil ||
+		(state.Menu == "") != (state.MenuExecutable == "") ||
+		state.PendingMenu != "" && state.Pending.Slot == state.Previous.Slot && (state.Pending != state.Previous || state.PendingMenu != state.PreviousMenu) ||
+		state.PreviousMenu != "" && (state.Previous.Hash == "" || state.Menu == "") ||
+		state.PendingMenu != "" && (state.Pending.Hash == "" || state.Menu == "" || state.Operation != "") {
+		return macState{}, errMacConflict
 	}
 	// A normal swap always switches to a different manifest. A missing
 	// operation tag must not turn a local move into a swap on launch.
@@ -218,7 +235,7 @@ func (m *macStation) discard(c macCopy) error {
 	return os.RemoveAll(b.dir)
 }
 
-func (m *macStation) stage(ctx context.Context, source, sha string, install func(macBundle) (bool, error)) error {
+func (m *macStation) stage(ctx context.Context, source, sha string, withMenu bool, install func(macBundle) (bool, error)) error {
 	if err := m.clearStage(); err != nil {
 		return err
 	}
@@ -227,12 +244,23 @@ func (m *macStation) stage(ctx context.Context, source, sha string, install func
 		return err
 	}
 	dst := macStage{dir: dir, marker: m.stagePath()}
-	defer os.Remove(dst.marker)
 	keep := false
 	defer func() {
+		if errors.Is(err, errMacImageCleanup) {
+			// A volume can still be present. Retain the private journal for
+			// recovery and never recursively remove a live mount point.
+			return
+		}
 		if !keep {
 			_ = os.RemoveAll(dir)
+			if dst.menuID != 0 {
+				fi, _ := os.Lstat(dir + ".menu")
+				if macStageID(fi) == dst.menuID {
+					_ = os.RemoveAll(dir + ".menu")
+				}
+			}
 		}
+		_ = os.Remove(dst.marker)
 	}()
 	if err := dst.record(""); err != nil {
 		return err
@@ -241,13 +269,34 @@ func (m *macStation) stage(ctx context.Context, source, sha string, install func
 	if sha == "" {
 		b, err = dst.directory(source)
 	} else {
-		b, err = dst.archive(source, sha)
+		if strings.EqualFold(filepath.Ext(source), ".dmg") {
+			if _, e := os.Lstat(m.menuPath()); !errors.Is(e, os.ErrNotExist) {
+				dst.menu = macMenuFiles{}
+			}
+		}
+		b, err = dst.archive(ctx, source, sha)
 	}
 	if err != nil {
 		return err
 	}
 	if err = m.verify(ctx, b); err != nil {
 		return err
+	}
+	if withMenu {
+		parent := filepath.Dir(source)
+		if sha != "" || filepath.Base(source) != "DeckLab" || trusted(parent, true, os.Getuid()) != nil {
+			return errMacConflict
+		}
+		dst.menu, err = macReadMenu(ctx, filepath.Join(parent, "DeckLab.app"), b.version, "")
+		if err != nil {
+			return err
+		}
+	}
+	if dst.menu != nil {
+		b.menu = dst.menu.hash()
+		if err = dst.writeMenu(ctx, b); err != nil {
+			return err
+		}
 	}
 	keep, err = install(b)
 	return err
@@ -266,6 +315,7 @@ func (m *macStation) swap(state macState, next macBundle) (bool, error) {
 	}
 	if err := unix.RenamexNp(next.dir, m.root, unix.RENAME_SWAP); err != nil {
 		state.Pending = macCopy{}
+		state.PendingMenu = ""
 		return false, errors.Join(err, m.save(state))
 	}
 	return true, nil
@@ -275,7 +325,17 @@ func (m *macStation) finish(state macState) error {
 	if state.Pending.Hash == "" {
 		return nil
 	}
-	retire := state.Previous
+	retire, retireMenu := state.Previous, state.PreviousMenu
+	if state.PendingMenu != "" {
+		exe, err := m.exchangeMenu(state, false)
+		if err != nil {
+			return err
+		}
+		state.PreviousMenu, state.Menu, state.MenuExecutable = state.Menu, state.PendingMenu, exe
+		state.PendingMenu = ""
+	} else {
+		state.PreviousMenu, state.Menu, state.MenuExecutable = "", "", ""
+	}
 	state.Previous = state.Current
 	state.Previous.Slot = state.Pending.Slot
 	state.Current = state.Pending
@@ -283,6 +343,9 @@ func (m *macStation) finish(state macState) error {
 	state.Pending, state.Starting = macCopy{}, false
 	if err := m.save(state); err != nil {
 		return err
+	}
+	if retire.Slot != state.Previous.Slot || state.PreviousMenu == "" {
+		_ = m.discardMenu(retire, retireMenu)
 	}
 	if retire.Hash != "" && retire.Slot != state.Previous.Slot {
 		// Leave any changed copy in place, including files added by the user.
@@ -305,12 +368,18 @@ func (m *macStation) restore(state macState) error {
 }
 
 func (m *macStation) abort(state macState) error {
-	candidate := state.Pending
-	state.Pending, state.Starting = macCopy{}, false
+	candidate, menu := state.Pending, state.PendingMenu
+	if menu != "" {
+		if _, err := m.exchangeMenu(state, true); err != nil {
+			return err
+		}
+	}
+	state.Pending, state.Starting, state.PendingMenu = macCopy{}, false, ""
 	if err := m.save(state); err != nil {
 		return err
 	}
 	if candidate != state.Previous {
+		_ = m.discardMenu(candidate, menu)
 		_ = m.discard(candidate)
 	}
 	return errMacRollback
@@ -339,6 +408,11 @@ func (m *macStation) localFiles(state macState) (atRoot, agent bool, err error) 
 			if b, err := m.inspect(c); err != nil || trusted(b.dir, true, os.Getuid()) != nil {
 				return false, false, errMacConflict
 			}
+		}
+	}
+	if state.PreviousMenu != "" {
+		if _, err := macReadMenu(context.Background(), m.menuSlot(state.Previous), state.Previous.Version, state.PreviousMenu); err != nil {
+			return false, false, err
 		}
 	}
 	if _, e := os.Lstat(m.plist); state.Pending.Hash != "" && errors.Is(e, os.ErrNotExist) {
@@ -411,7 +485,7 @@ func (m *macStation) removeFiles(state macState) error {
 		return err
 	}
 	if state.Previous.Hash != "" {
-		err = m.discard(state.Previous)
+		err = errors.Join(m.discardMenu(state.Previous, state.PreviousMenu), m.discard(state.Previous))
 	}
 	return errors.Join(err, m.discard(state.Pending))
 }

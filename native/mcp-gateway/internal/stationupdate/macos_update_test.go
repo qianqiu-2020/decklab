@@ -55,7 +55,7 @@ func TestMacChannel(t *testing.T) {
 	if _, err := service("arm64").Check(t.Context(), true); err == nil {
 		t.Fatal("partial channel recognized as local package")
 	}
-	const name = "decklab-1.0.1-macos-arm64-complete.zip"
+	const name = "decklab-1.0.1-macos-arm64.dmg"
 	asset := object{"name": name, "sha256": strings.Repeat("a", 64), "size": 100}
 	packages := object{"darwin": asset}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -79,7 +79,8 @@ func TestMacChannel(t *testing.T) {
 	if _, err := s.resolveInstall(t.Context(), request{version: "1.0.2"}); err == nil {
 		t.Fatal("accepted a version not advertised by the channel")
 	}
-	for _, bad := range []string{"decklab-1.0.1-macos-arm64-preview.zip", "decklab-1.0.1-macos-amd64-complete.zip", "decklab-1.0.1-windows-x64-setup.exe"} {
+	for _, bad := range []string{"decklab-1.0.1-macos-arm64-complete.zip", "decklab-1.0.1-macos-arm64-complete.dmg",
+		"decklab-1.0.1-macos-arm64-preview.zip", "decklab-1.0.1-macos-amd64.dmg", "decklab-1.0.1-windows-x64-setup.exe"} {
 		asset["name"] = bad
 		offer, err := s.Check(t.Context(), true)
 		if err != nil || offer["available"] != false || offer["local_install"] != false || child(offer, "package") != nil {

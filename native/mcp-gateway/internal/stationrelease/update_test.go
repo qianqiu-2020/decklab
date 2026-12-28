@@ -28,7 +28,7 @@ func TestUpdateLatestPinned(t *testing.T) {
 			item["sha256"] = sha
 			data = object{"schema": 1, "version": version, "edition": "internal", "packages": object{"linux": item}, "notes": " notes "}
 		}
-		mac := "decklab-" + version + "-macos-arm64-complete.zip"
+		mac := "decklab-" + version + "-macos-arm64.dmg"
 		macEntry := object{"name": mac, "size": len(content), "sha256": sha}
 		if c.Internal() {
 			data["packages"].(object)["darwin"] = macEntry

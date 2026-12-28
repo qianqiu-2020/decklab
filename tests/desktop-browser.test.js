@@ -439,7 +439,7 @@ let chrome, ws;
     await evaluate(`fixture.configured=false; fixture.componentCode='desktop-component-missing';
       fixture.componentStatus={platform:'darwin',needed:true,local_install:false};
       $('b-desktop').click(); $('b-desktop').click()`);
-    await until(`$('desktop-component-status').textContent.includes('Install-DeckLab.command') || fixture.posts.length`,
+    await until(`/Apple 芯片版 DMG.*双击「安装 DeckLab」/.test($('desktop-component-status').textContent) || fixture.posts.length`,
       'Mac setup instructions shown before any connection or discovery');
     assert.deepEqual(await evaluate('fixture.posts'), [], 'a missing component cannot discover a service on the board');
     assert.equal(await evaluate('fixture.componentReads'), 1);
@@ -449,7 +449,8 @@ let chrome, ws;
     const macShot = await rpc('Page.captureScreenshot',{format:'png'});
     fs.writeFileSync(path.join(output,'desktop-missing-mac.png'),Buffer.from(macShot.data,'base64'));
     await evaluate('DeckLabI18n.setLocale("en")');
-    await until(`$('desktop-component-status').innerText.includes('Apple silicon') && $('desktop-refresh').innerText.includes('Reconnect')`,
+    await until(`/Apple silicon DMG.*double-click Install DeckLab/.test($('desktop-component-status').innerText) &&
+      $('desktop-refresh').innerText.includes('Reconnect')`,
       'Mac installation guidance can switch language');
     await evaluate(`DeckLabI18n.setLocale('zh-CN'); fixture.configured=true; fixture.componentCode=undefined; fixture.quick=true;
       $('desktop-refresh').click(); $('desktop-refresh').click()`);

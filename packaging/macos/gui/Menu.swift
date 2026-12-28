@@ -38,8 +38,13 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let login = NSMenuItem()
     private var state: StationStatus?
     private var checkError: Error?
-    private var busy = false
+    private var busy = false {
+        didSet { if !busy { checkReplacement() } }
+    }
     private var revision = 0
+    private var installedBuild: MenuBuild?
+    private var journalWatcher: DispatchSourceFileSystemObject?
+    private var replacementCheck: Task<Void, Never>?
 
     init(station: Station) { self.station = station }
 
@@ -54,12 +59,71 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         configure()
         refresh()
+        watchInstallation()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(wake(_:)),
             name: NSWorkspace.didWakeNotification, object: nil)
         if CommandLine.arguments.dropFirst().elementsEqual(["--show-at-login"]),
            SMAppService.mainApp.status == .notRegistered {
             changeLogin()
         }
+    }
+
+    // An online switch doesn't launch an app on behalf of an absent menu.
+    // Only the running copy at the installed path watches the journal. Watch
+    // the directory because both the journal and the app are replaced by rename.
+    private func watchInstallation() {
+        guard Bundle.main.bundleURL.standardizedFileURL.path == station.menu.standardizedFileURL.path,
+              let build = try? station.menuBuild(at: station.menu),
+              Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String == build.version else { return }
+        installedBuild = build
+        let fd = open(station.journal.deletingLastPathComponent().path, O_EVTONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { return }
+        let watcher = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        watcher.setEventHandler { [weak self] in self?.checkReplacement() }
+        watcher.setCancelHandler { close(fd) }
+        journalWatcher = watcher
+        watcher.resume()
+        checkReplacement()
+    }
+
+    private func checkReplacement() {
+        guard !busy, let original = installedBuild else { return }
+        replacementCheck?.cancel()
+        replacementCheck = Task {
+            // Coalesce the writes during preparation, restart and commit.
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, !busy, NSApp.modalWindow == nil else { return }
+            let next = await Task.detached { [station] in
+                try? station.committedMenu(replacing: original)
+            }.value
+            guard next != nil, !Task.isCancelled, !busy, NSApp.modalWindow == nil else { return }
+            busy = true
+            revision += 1
+            update(local("正在更新菜单栏", "Updating Menu Bar"))
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = false
+            config.createsNewApplicationInstance = true
+            // No --show-at-login flag. The user's login choice stays intact.
+            if let app = try? await NSWorkspace.shared.openApplication(at: station.menu, configuration: config),
+               app.processIdentifier != getpid(), !app.isTerminated,
+               app.bundleIdentifier == MenuBuild.identifier,
+               app.bundleURL?.standardizedFileURL.path == station.menu.standardizedFileURL.path {
+                installedBuild = nil
+                busy = false
+                NSApp.terminate(nil)
+            } else {
+                // Keep the old menu usable. Retry only on a refresh / new change.
+                installedBuild = nil
+                busy = false
+                installedBuild = original
+                update(local("请重新打开菜单栏应用", "Reopen the Menu Bar App"))
+            }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        journalWatcher?.cancel()
+        replacementCheck?.cancel()
     }
 
     func configure() {
@@ -142,6 +206,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func refresh() {
         guard !busy else { return }
+        checkReplacement()
         revision += 1
         let request = revision
         Task {

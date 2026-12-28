@@ -10,9 +10,11 @@ Install DeckLab on the computer connected to the board. This computer is the **w
 | --- | --- |
 | [Windows x64](install-windows.md) | Run the full installer under your usual account. For serial logs you can skip the flashing driver and container software. Open **DeckLab** from Start or click the DeckLab icon in the system tray. |
 | Ubuntu amd64 | In the download directory, type `sudo apt install ./decklab_`, press Tab to complete the file name and check the version before installing. If the browser stays closed, open **DeckLab** from the application menu or run `decklab-open` as your usual user. |
-| [Mac with Apple silicon](install-macos.md) | Open the DMG and double-click **Install DeckLab**. You can manage the station from the menu bar. For ZIP-only releases, extract `decklab-<version>-macos-arm64-complete.zip`, open `Install-DeckLab.command`, type `y` and press Return. You can close Terminal after installation. Both methods start the station when you sign in to this Mac account. |
+| [Mac with Apple silicon](install-macos.md) | Open the DMG, double-click **Install DeckLab** and choose **Install and Start**. Use the menu bar to manage the station. It starts when you sign in to this Mac account. |
 
-**Trying DeckLab without installing it on your Mac?** Open `Start-DeckLab.command` in the extracted folder and leave Terminal open while collecting. Before installing the background service, wait for tasks to finish and press Control-C in that terminal. Both previews run in the foreground only. For flashing, use the USB preview or the complete package. Remote desktop requires the complete package.
+**Upgrading on Windows?** Setup switches the old default **DeckLab** desktop shortcut to the tray launcher. If you have no desktop shortcut, select **Create a desktop shortcut** to add one. After a successful upgrade, Setup removes the old access-mode entries for this installation from Start. It keeps shortcuts with custom arguments or a different target. You can also open `decklab-tray.exe` in the installation folder.
+
+**Upgrading an internal Mac station from 1.19.215 or 1.19.216?** Open the new internal DMG once and choose **Update and Start**. After that you can update from DeckLab. Community users continue to update from a DMG. See [running without installation](install-macos.md#从-dmg-取出命令行工具) for a temporary station.
 
 On the workstation, open the [local setup page](http://127.0.0.1:8898/setup) if needed. Set and save an administrator password of 12–256 characters. This password controls the DeckLab website. The board, SSH and remote desktop use their own accounts.
 

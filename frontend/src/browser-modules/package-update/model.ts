@@ -57,6 +57,7 @@ type MarkdownLoader = (options: {html: boolean; linkify: boolean}) => Markdown;
 
 export const targetVersion = /^[0-9]{1,6}(?:\.[0-9]{1,6}){2}$/;
 export const installedVersion = /^[0-9][A-Za-z0-9.+~_-]{0,79}$/;
+export const manualMacInstall = '在运行 DeckLab 的 Mac 上打开同渠道的新版 DMG，然后双击「安装 DeckLab」。';
 const secureUrl = /^https:\/\/[^\s]+$/;
 
 export function matches(receipt: Receipt | undefined, install: Install) {
@@ -137,8 +138,8 @@ export function checkedOffer(update: CheckResponse, installed?: string): Offer {
   }
   const macForeground = update.platform === 'darwin' && update.local_install === false && update.install_blocker === 'mac-foreground';
   if (update.platform === 'darwin' && update.channel === 'offline') {
-    return {macForeground, status:translate(macForeground ? '此版本只支持离线更新。请获取适用于 Apple 芯片的完整包。'
-      : '此版本只支持离线更新。请获取适用于 Apple 芯片的完整包，解压后打开 Install-DeckLab.command。')};
+    return {macForeground, status:translate(macForeground ? '此版本只支持离线更新。请获取同渠道的 Apple 芯片版 DMG。'
+      : '此版本只支持离线更新。请获取同渠道的 Apple 芯片版 DMG，打开磁盘映像并双击「安装 DeckLab」。')};
   }
   const release = update.channel === 'nexus' ? 'Nexus 内部版' : 'GitHub 正式版';
   const offer: Offer = {status:translate('当前版本') + ' v' + update.current + ' · ' + translate(release) + ' v' + update.latest};
@@ -151,9 +152,12 @@ export function checkedOffer(update: CheckResponse, installed?: string): Offer {
   } else {
     offer.availableVersion = update.latest;
     addHistory(offer, update, update.current, update.latest);
-    if ((platform !== 'windows' && platform !== 'linux' && platform !== 'darwin') || typeof url !== 'string' || !secureUrl.test(url)) {
+    if ((platform !== 'windows' && platform !== 'linux' && platform !== 'darwin') || typeof url !== 'string' ||
+        !secureUrl.test(url) ||
+        (platform === 'darwin' && !url.split(/[?#]/, 1)[0].endsWith('/decklab-' + update.latest + '-macos-arm64.dmg'))) {
       offer.status += ' · ' + translate(!update.package && !update.package_version && installed?.includes('+local.g')
         ? '此本地构建仅支持检查更新，请在控制机上手动安装正式版。' : '当前平台暂无可校验的安装包');
+      if (platform === 'darwin') offer.status += ' ' + translate(manualMacInstall);
     } else {
       const local = update.local_install === true;
       offer.pkg = {version:update.latest, url, platform, local,

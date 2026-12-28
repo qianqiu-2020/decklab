@@ -312,7 +312,7 @@ func TestMacInstallPackagePrompt(t *testing.T) {
 		for _, args := range [][]string{{"install"}, {"install", "--open", "--confirm"}} {
 			var out bytes.Buffer
 			_, _, err := h.command(t.Context(), root, args, strings.NewReader("n\n"), &out)
-			if err == nil || !strings.Contains(err.Error(), "预览包") || !strings.Contains(err.Error(), "Install-DeckLab.command") || out.Len() != 0 {
+			if err == nil || !strings.Contains(err.Error(), "预览包") || !strings.Contains(err.Error(), "DMG") || out.Len() != 0 {
 				t.Errorf("%s: %v %q", profile, err, out.String())
 			}
 		}
@@ -653,7 +653,7 @@ func TestMacFailureRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 		var pending string
-		if err = h.stage(t.Context(), second, "", func(b macBundle) (bool, error) {
+		if err = h.stage(t.Context(), second, "", false, func(b macBundle) (bool, error) {
 			pending = b.hash
 			state.Pending = b.ref()
 			state.Starting = afterSwap
@@ -718,7 +718,7 @@ func TestMacReleaseArchive(t *testing.T) {
 	h.commandTimeout = time.Minute
 	h.verify = macPaths("", "").verify
 	root := t.TempDir()
-	b, err := (macStage{dir: root}).archive(archive, sha)
+	b, err := (macStage{dir: root}).archive(t.Context(), archive, sha)
 	if err != nil {
 		t.Fatal("verify package", err)
 	}

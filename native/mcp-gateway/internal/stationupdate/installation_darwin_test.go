@@ -259,3 +259,23 @@ func TestMacUnmarkedInstallConflict(t *testing.T) {
 		t.Fatal("published unmarked login item")
 	}
 }
+
+func TestMacInstallerResumeUninstall(t *testing.T) {
+	for _, layout := range []string{"slot", "root", "login"} {
+		t.Run(layout, func(t *testing.T) {
+			h, pkg, _ := interruptedMac(t, "uninstall", layout)
+			different := macFixture(t, "1.0.1", func(root string) { macFile(t, root, "index.html", []byte("other"), 0600) })
+			if _, err := h.call(different, "", "uninstall", "--resume"); !errors.Is(err, errMacConflict) {
+				t.Fatal("accepted another installer", err)
+			}
+			h.commandOK(false, pkg, "uninstall", "--resume")
+			h.expect("", false)
+			h.commandOK(true, pkg, "install")
+			if _, err := h.call(pkg, "", "uninstall", "--resume"); err == nil {
+				t.Fatal("started a new uninstall")
+			}
+			h.expect("1.0.1", true)
+			h.commandOK(false, h.root, "uninstall", "--yes")
+		})
+	}
+}

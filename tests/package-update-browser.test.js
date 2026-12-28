@@ -14,7 +14,7 @@ const evidence = process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root, 'build
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-package-update-browser-'));
 const baseline = '1.19.116', latest = '1.20.0';
 const fullPackageURL = platform === 'linux' ? 'https://updates.example.test/decklab_1.20.0_amd64.deb'
-  : platform === 'darwin' ? 'https://updates.example.test/decklab-1.20.0-macos-arm64-complete.zip'
+  : platform === 'darwin' ? 'https://updates.example.test/decklab-1.20.0-macos-arm64.dmg'
   : 'https://updates.example.test/decklab-1.20.0-windows-x64-setup.exe';
 const installs = [], preparations = [], access = [], checks = [], errors = [];
 const blockedTask = '0123456789abcdef01234567', taskReads = [];
@@ -296,18 +296,26 @@ const server = http.createServer(async (request, response) => {
   const dialog = element('update-dialog'), dialogText = dialog + '.innerText';
   assert.doesNotMatch(await evaluate(dialogText), /Control-C/);
   if (platform === 'darwin') {
+    assert.match(await evaluate(dialogText), /「立即更新」会同时更新工位和已安装的菜单栏应用。/);
+    assert.doesNotMatch(await evaluate(dialogText), /双击「安装 DeckLab」/);
     channel = 'offline';
     await press('update-check');
     await until(`/离线更新/.test(${status}) && !${fullButton}.checkVisibility()`, 'local Mac build has no remote channel');
-    assert.match(await evaluate(status), /Apple.+Install-DeckLab[.]command/);
+    assert.match(await evaluate(status), /Apple 芯片版 DMG.*双击「安装 DeckLab」/);
     assert.equal(await evaluate(element('update-download') + '.checkVisibility()'), false);
     assert.equal(await evaluate(prepareButton + '.checkVisibility()'), false);
     assert.equal(await evaluate(element('update-command-row') + '.checkVisibility()'), false);
     assert.doesNotMatch(await evaluate(dialogText), /Control-C/);
     await screenshot('offline.png');
+    await evaluate('DeckLabI18n.setLocale("en")');
+    await press('update-check');
+    await until(`/offline updates only.*Apple silicon DMG.*double-click Install DeckLab/.test(${status})`,
+      'English offline DMG guidance');
+    await evaluate('DeckLabI18n.setLocale("zh-CN")');
     foreground = true;
     await press('update-check');
-    await until(`/启动终端.*Control-C.*Install-DeckLab[.]command.*自定义/.test(${dialogText})`, 'stop the Mac preview before installing an offline package');
+    await until(`/启动终端.*Control-C.*自定义.*默认目录.*DMG.*双击「安装 DeckLab」/.test(${dialogText})`,
+      'stop the Mac preview and preserve data before using the offline DMG');
     assert.equal(await evaluate(fullButton + '.checkVisibility()'), false);
     assert.equal(await evaluate(element('update-download') + '.checkVisibility()'), false);
     await rpc('Emulation.setDeviceMetricsOverride', {width:390, height:760, deviceScaleFactor:1, mobile:true});
@@ -322,6 +330,14 @@ const server = http.createServer(async (request, response) => {
     foreground = false;
   }
   channel = 'github';
+  if (platform === 'darwin') {
+    downloadURL = 'https://updates.example.test/decklab-1.20.0-macos-arm64-complete.zip';
+    await press('update-check');
+    await until(`/GitHub 正式版.*暂无可校验.*同渠道的新版 DMG.*双击「安装 DeckLab」/.test(${status}) && !${fullButton}.checkVisibility()`,
+      'do not offer the previous ZIP as the new Mac release');
+    assert.equal(await evaluate(element('update-download') + '.checkVisibility()'), false);
+    assert.equal(await evaluate(prepareButton + '.checkVisibility()'), false);
+  }
   downloadURL = 'data:text/plain,inert-download';
   await press('update-check');
   await until(`/GitHub 正式版/.test(${status}) && /暂无可校验/.test(${status}) && !${fullButton}.checkVisibility()`,
@@ -538,7 +554,8 @@ const server = http.createServer(async (request, response) => {
   await press('update-check');
   await until(element('update-blocker') + '?.checkVisibility() && !' + fullButton + '.checkVisibility()', 'remote update guidance');
   if (platform === 'darwin') {
-    assert.match(await evaluate(element('update-instructions') + '.textContent'), /Install-DeckLab[.]command/);
+    assert.match(await evaluate(element('update-instructions') + '.textContent'), /同渠道.*DMG.*双击「安装 DeckLab」/);
+    assert.equal(await evaluate(element('update-download') + '.href'), fullPackageURL.replace(latest, historyTarget));
     assert.equal(await evaluate(element('update-command-row') + '.checkVisibility()'), false);
     assert.equal(await evaluate(element('update-command') + '.textContent'), '');
   }
@@ -548,7 +565,8 @@ const server = http.createServer(async (request, response) => {
     foreground = true;
     await evaluate('DeckLabI18n.setLocale("en")');
     await press('update-check');
-    await until(`/terminal.*Control-C.*Install-DeckLab[.]command.*custom/.test(${dialogText})`, 'English Mac preview guidance');
+    await until(`/Control-C.*terminal.*custom.*default folder.*DMG.*double-click Install DeckLab/.test(${dialogText})`,
+      'English Mac preview guidance');
     assert.equal(await evaluate(element('update-download') + '.checkVisibility()'), true);
     assert.equal(await evaluate(fullButton + '.checkVisibility()'), false);
     await screenshot('foreground-manual-en.png');
