@@ -424,6 +424,11 @@ try {
             throw "Shortcut still references a program/default icon: $($shortcut.IconLocation)"
         }
     }
+    & (Join-Path $PSScriptRoot 'test_windows_shortcuts.ps1') -InstallDir $target -Reinstall {
+        param($tasks)
+        Run-Setup -Options @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=english',
+            ('/DIR="' + $target + '"'), "/MERGETASKS=$tasks")
+    }
     $receipt = if ($Station) { 'windows-station-install-verification.json' } else { 'windows-install-verification.json' }
     $verification = if ($ReceiptPath) { $ReceiptPath } else { Join-Path (Join-Path $root 'dist') $receipt }
     $extra = @()
@@ -489,6 +494,7 @@ try {
     $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw 'Uninstall failed.' }
     if (-not (Test-Path -LiteralPath $sentinel)) { throw 'Uninstall removed user data.' }
+    if (Test-Path -LiteralPath $desktopLink) { throw 'Uninstall left the DeckLab desktop shortcut.' }
     if (Test-Path -LiteralPath $startupLink) { throw 'Uninstall left the DeckLab startup shortcut.' }
     Write-Host 'Installer migration, remembered upgrade directory, runtime preservation, shortcut icons and uninstall passed.'
 } finally {

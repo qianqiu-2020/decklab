@@ -141,12 +141,12 @@ Type: files; Name: "{app}\titanx\component-manifest.json"
 Name: "{app}\data"; Flags: uninsneveruninstall
 
 [Icons]
-Name: "{group}\DeckLab"; Filename: "{app}\decklab-tray.exe"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"
+Name: "{group}\DeckLab"; Filename: "{app}\decklab-tray.exe"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"; Check: InstallMenuLauncher
 #if FileExists(BundleDir + "\usb-driver\spacemit_usb.inf")
-Name: "{group}\DeckLab - 安装 USB 刷机驱动"; Filename: "{app}\Install-decklab-USB-Driver.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"
+Name: "{group}\DeckLab - 安装 USB 刷机驱动"; Filename: "{app}\Install-decklab-USB-Driver.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"; Check: SafeMenuFolder
 #endif
-Name: "{group}\卸载 DeckLab"; Filename: "{uninstallexe}"
-Name: "{userdesktop}\DeckLab"; Filename: "{app}\decklab-tray.exe"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"; Tasks: desktopicon
+Name: "{group}\卸载 DeckLab"; Filename: "{uninstallexe}"; Check: SafeMenuFolder
+Name: "{userdesktop}\DeckLab"; Filename: "{app}\decklab-tray.exe"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"; Check: InstallDesktopLauncher
 Name: "{userstartup}\DeckLab Tray"; Filename: "{app}\decklab-tray.exe"; Parameters: "--no-browser"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"; Tasks: autostart
 
 [CustomMessages]
@@ -213,6 +213,8 @@ begin
   Result := ExpandConstant('{param:DECKLABUPDATE|0}') = '1';
 end;
 
+#include "windows-shortcuts.iss"
+
 #ifdef FleetAdminDigest
 { Setup runs per-user. Never launch an installed program with an elevated
   uninstaller token, or after an unverified replacement of the program or CA. }
@@ -245,10 +247,15 @@ begin
   end;
 end;
 
+#endif
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Notice: String;
 begin
+  if CurUninstallStep = usUninstall then ProtectCustomLaunchers;
+  if CurUninstallStep = usPostUninstall then ReleaseCustomLaunchers;
+#ifdef FleetAdminDigest
   { Only after the user has confirmed an actual uninstall, before deleting
     the executable. Setup, updates and a cancelled uninstall cannot run this. }
   if (CurUninstallStep <> usUninstall) or IsAutomaticUpdate or
@@ -265,8 +272,8 @@ begin
   end;
   Log(Notice);
   if not UninstallSilent then MsgBox(Notice, mbInformation, MB_OK);
-end;
 #endif
+end;
 
 function InstalledStartupLink: Boolean;
 begin
@@ -829,7 +836,11 @@ var
 #endif
 begin
   if CurStep = ssInstall then NativeInstallStarted := True;
-  if CurStep = ssDone then CollectRetirement;
+  if CurStep = ssDone then
+  begin
+    CollectRetirement;
+    if RetirementExitCode = 0 then RemoveLegacyLaunchers;
+  end;
   if CurStep = ssPostInstall then
   begin
     NativeInstallDone := True;
