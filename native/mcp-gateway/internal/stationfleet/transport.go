@@ -209,6 +209,40 @@ func readDeployment(root, raw, path string, explicit bool) deployment {
 var shortCode = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 var badResponse = issue(502, "无法确认中心响应，请检查网络、TLS 信任和中心地址")
 
+// Some TUN clients terminate the socket on a synthetic benchmarking address
+// and originate the real connection from the workstation's LAN interface.
+// Keep the route-selected address for ordinary traffic, including VPNs. Never
+// guess between adapters or replay enrollment to try a list of addresses.
+var benchmarkNetwork = netip.MustParsePrefix("198.18.0.0/15")
+
+func enrollmentSource(source netip.Addr, addresses func() ([]string, error)) netip.Addr {
+	// As with TCPAddr.IP, the enrollment value never includes an interface zone.
+	source = source.Unmap().WithZone("")
+	if !benchmarkNetwork.Contains(source) {
+		return source
+	}
+	local, err := addresses()
+	if err != nil {
+		return source
+	}
+	var candidate netip.Addr
+	for _, raw := range local {
+		ip, err := netip.ParseAddr(raw)
+		ip = ip.Unmap()
+		if err != nil || !ip.Is4() || !ip.IsPrivate() {
+			continue
+		}
+		if candidate.IsValid() && candidate != ip {
+			return source
+		}
+		candidate = ip
+	}
+	if candidate.IsValid() {
+		return candidate
+	}
+	return source
+}
+
 // RoundTrip deliberately has no redirect, proxy, or automatic replay path.
 func (n *Node) center(ctx context.Context, address, route, token string, body object) (object, error) {
 	return n.centerRequest(ctx, address, route, token, body, false)
@@ -248,9 +282,10 @@ func (n *Node) centerRequest(ctx context.Context, address, route, token string, 
 			return nil, badResponse
 		}
 		defer conn.Close()
-		// Report the actual source address of this authenticated connection.
+		// The center still requires an exact match with its observed peer.
 		body = maps.Clone(body)
-		body["address"] = conn.LocalAddr().(*net.TCPAddr).IP.String()
+		source := conn.LocalAddr().(*net.TCPAddr).AddrPort().Addr()
+		body["address"] = enrollmentSource(source, hostnetwork.Addresses).String()
 		transport.DialTLSContext = func(context.Context, string, string) (net.Conn, error) { return conn, nil }
 	}
 	method := "GET"

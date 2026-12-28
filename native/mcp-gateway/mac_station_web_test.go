@@ -5,7 +5,10 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,11 +42,26 @@ func TestMacWebOrigins(t *testing.T) {
 // The first browser visit must actually reach the local setup form. Use a
 // loopback alias as the configured address so even a regression stays local.
 func TestMacStationFirstSetupAddress(t *testing.T) {
-	for _, managed := range []bool{false, true} {
-		t.Run(map[bool]string{true: "managed", false: "foreground"}[managed], func(t *testing.T) {
+	for _, mode := range []string{"foreground", "managed", "fresh"} {
+		t.Run(mode, func(t *testing.T) {
+			managed := mode != "foreground"
 			root, base := macStationFixture(t)
-			const bind = "127.0.0.2"
-			if managed {
+			bind := "127.0.0.2"
+			var target string
+			if mode == "fresh" {
+				bind = "0.0.0.0"
+				listener, err := net.Listen("tcp4", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				target = listener.Addr().String()
+				listener.Close()
+				// A list of local addresses is valid only with a wildcard
+				// primary bind. Exercise the real listener without LAN access.
+				t.Setenv("DECKLAB_HTTPS_LISTEN_ADDRESSES", "127.0.0.1")
+				t.Setenv("DECKLAB_HTTPS_PORT", strings.TrimPrefix(target, "127.0.0.1:"))
+				t.Setenv("DECKLAB_HTTPS_CERT_MODE", "self-signed")
+			} else if managed {
 				if err := os.MkdirAll(base, 0700); err != nil {
 					t.Fatal(err)
 				}
@@ -89,6 +107,12 @@ func TestMacStationFirstSetupAddress(t *testing.T) {
 			if err != nil || page.StatusCode != 200 || !strings.Contains(string(body), "<form") {
 				t.Fatal("first visit cannot set a password")
 			}
+			if target != "" {
+				if c, err := net.DialTimeout("tcp", target, time.Second); err == nil {
+					c.Close()
+					t.Fatal("HTTPS active before password")
+				}
+			}
 			value := rand.Text()
 			form := url.Values{"password": {value}, "confirm": {value}}
 			req, err := http.NewRequestWithContext(ctx, "POST", origin+"setup", strings.NewReader(form.Encode()))
@@ -104,6 +128,30 @@ func TestMacStationFirstSetupAddress(t *testing.T) {
 			res.Body.Close()
 			if res.StatusCode != 303 || res.Header.Get("Location") != "/?setup=workstation" {
 				t.Fatalf("first setup failed: %s", res.Status)
+			}
+			if target != "" {
+				ca, err := client.Get(origin + "DeckLab-Root-CA.cer")
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err := io.ReadAll(ca.Body)
+				ca.Body.Close()
+				roots := x509.NewCertPool()
+				if err != nil || ca.StatusCode != 200 {
+					t.Fatalf("local root: %d, %v", ca.StatusCode, err)
+				}
+				if !roots.AppendCertsFromPEM(raw) {
+					root, err := x509.ParseCertificate(raw)
+					if err != nil {
+						t.Fatal(err)
+					}
+					roots.AddCert(root)
+				}
+				c, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", target, &tls.Config{RootCAs: roots})
+				if err != nil {
+					t.Fatal("fresh setup did not activate HTTPS", err)
+				}
+				c.Close()
 			}
 			saved, err := stationconfig.Saved(stationconfig.Path(base))
 			env := stationconfig.ObjectAt(saved, "environment")

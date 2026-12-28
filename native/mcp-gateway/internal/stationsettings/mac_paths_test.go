@@ -41,8 +41,9 @@ func TestMacInstallPathsReadOnly(t *testing.T) {
 		{`{"version":1,"environment":{"BIND":"192.0.2.1","PORT":"18898"}}`, "127.0.0.1:18898"},
 		{`{"version":1,"environment":{"BIND":"2001:db8::1"}}`, "127.0.0.1:8898"},
 		{`{"version":1,"environment":{"BIND":"127.0.0.2"}}`, "127.0.0.1:8898"},
-		{`{"version":1,"environment":{"BIND":"0.0.0.0"}}`, "0.0.0.0:8898"},
-		{`{"version":1,"environment":{"BIND":"::"}}`, "[::]:8898"},
+		{`{"version":1,"environment":{"BIND":"0.0.0.0"}}`, "127.0.0.1:8898"},
+		{`{"version":1,"environment":{"BIND":"::"}}`, "127.0.0.1:8898"},
+		{`{"version":1,"environment":{"BIND":"0.0.0.0","AUTH_TOKEN":"fixture-only"}}`, "0.0.0.0:8898"},
 		{`{"version":1,"environment":{"BIND":"192.0.2.1","PORT":"18898","AUTH_TOKEN":"fixture-only"}}`, "192.0.2.1:18898"},
 		{`{"version":1,"environment":{"BIND":"2001:db8::1","AUTH_TOKEN":"fixture-only"}}`, "[2001:db8::1]:8898"},
 		{`{"version":1,"environment":{"BIND":"example.test"}}`, ""},
@@ -216,5 +217,56 @@ func TestMacWebRestartKeepsLastWorkingListener(t *testing.T) {
 	if recovered.Revision() != proposal.Revision || recovered.Environment()["PORT"] != "0" ||
 		recovered.Saved("PORT") || recovered.MacListenerSettings() != selected {
 		t.Fatal("a pending edit shadowed the launcher port")
+	}
+}
+
+func TestMacManagedListenerPreservesEarlierChoices(t *testing.T) {
+	for _, tc := range []struct {
+		name, saved, key, value string
+	}{
+		{"new", "", "", ""},
+		{"foreground", "", "", ""},
+		{"local", `{"version":1,"environment":{"BIND":"127.0.0.1"}}`, "", ""},
+		{"earlier-default", `{"version":1,"environment":{"AUTH_TOKEN":"test-only"}}`, "", ""},
+		{"disabled", `{"version":1,"environment":{"HTTPS_PORT":"0"}}`, "", ""},
+		{"network", `{"version":1,"environment":{"BIND":"192.0.2.3"}}`, "", ""},
+		{"env", "", "DECKLAB_BIND", "127.0.0.1"},
+		{"separate", "", "DECKLAB_HTTPS_BIND", "192.0.2.3"},
+		{"launcher", "", "DECKLAB_AUTH_TOKEN", "test-only"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, key := range []string{"DECKLAB_BIND", "DECKLAB_HTTPS_BIND", "DECKLAB_AUTH_TOKEN"} {
+				t.Setenv(key, "")
+			}
+			if tc.key != "" {
+				t.Setenv(tc.key, tc.value)
+			}
+			p := MacServicePaths{Base: t.TempDir(), Managed: tc.name != "foreground"}
+			path := stationconfig.Path(p.Base)
+			if tc.saved != "" {
+				if err := os.WriteFile(path, []byte(tc.saved), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				if err := p.PrepareListener(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			data, err := os.ReadFile(path)
+			if tc.name == "new" {
+				record, err := stationconfig.Saved(path)
+				env := stationconfig.ObjectAt(record, "environment")
+				if err != nil || len(env) != 1 || env["BIND"] != "0.0.0.0" {
+					t.Fatal("missing initial bind", err)
+				}
+			} else if tc.saved == "" {
+				if !os.IsNotExist(err) {
+					t.Fatal("wrote defaults for a custom listener")
+				}
+			} else if err != nil || string(data) != tc.saved {
+				t.Fatal("rewrote earlier settings")
+			}
+		})
 	}
 }

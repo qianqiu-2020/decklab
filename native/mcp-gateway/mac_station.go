@@ -62,11 +62,14 @@ func serveMacStation(parent context.Context, root, base string, webArgs []string
 		return err
 	}
 	defer station.Close()
+	paths := stationsettings.MacServicePaths{Base: base, Managed: managed}
+	if err = paths.PrepareListener(); err != nil {
+		return err
+	}
 	cfg, err := stationweb.ReadConfig(base, root)
 	if err != nil {
 		return err
 	}
-	paths := stationsettings.MacServicePaths{Base: base, Managed: managed}
 	if err = paths.Validate(cfg.Settings.Environment()); err != nil {
 		return err
 	}

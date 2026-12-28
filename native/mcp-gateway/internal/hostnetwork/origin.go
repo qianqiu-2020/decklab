@@ -32,9 +32,9 @@ func StartupBind(platform, bind string, hasPassword bool) string {
 			return "127.0.0.1"
 		}
 	case "darwin":
-		// A wildcard already serves the local setup address. A specific
-		// LAN address or a 127/8 alias cannot accept the required Host.
-		if !ip.Unmap().IsUnspecified() && ip != netip.IPv6Loopback() {
+		// The login item, like the Windows tray, must not open a LAN
+		// listener before setup. A 127/8 alias isn't a valid setup Host.
+		if ip != netip.IPv6Loopback() {
 			return "127.0.0.1"
 		}
 	}

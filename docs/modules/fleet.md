@@ -139,6 +139,8 @@ decklab-center --db "$db" station-certificate-addresses "$node_id" 192.0.2.10 19
 
 中心启用自动登记时，在私有部署配置中填写 `station-self-enroll-project` 和 `station-self-enroll-networks`，并加载现有工位签发 CA。通过 Nginx 等代理接入时，用 `station-self-enroll-proxies` 指定可信代理的实际源 IP。代理必须保留真实客户端地址，并覆盖 `X-Real-IP`。部署可用 Kubernetes 网络策略把中心服务入口限制到对应代理。中心同时核对工位主动连接时使用的本机 IP 和代理确认的地址，二者一致才登记。
 
+如果 VPN 或代理的 TUN 网卡把连接地址改成了 `198.18.0.0/15` 范围内的虚拟地址，工位会使用本机唯一的私有 IPv4 地址申请登记。中心仍核对实际来源和允许的网段。有多个候选地址时，工位不会逐个尝试。若登记失败，请检查到中心的路由、代理和允许的网段，在本机重试即可，无需重新安装。
+
 ##### 工位域名和 IP 变化
 
 中心可以直接应答一个工位 DNS 区，例如 `stations.example.test`。记录来自中心数据库：区内每个已分配给在用工位的域名，解析到这台工位已分配的 IP。退休的工位不再解析。启用时在私有部署配置中填写：

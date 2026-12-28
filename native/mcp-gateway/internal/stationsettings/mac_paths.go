@@ -43,6 +43,32 @@ func NewMacWeb(base, data, socket string, previous *MacListenerSettings) *Servic
 
 func (p MacServicePaths) AgentSocket() string { return filepath.Join(p.Base, "agent.sock") }
 
+// Seed only a new login item's private settings. Existing installations
+// without a saved BIND have historically meant loopback, too. Do not change
+// that meaning on upgrade, or the default of a portable foreground station.
+func (p MacServicePaths) PrepareListener() error {
+	if !p.Managed || os.Getenv("DECKLAB_BIND") != "" || os.Getenv("DECKLAB_HTTPS_BIND") != "" || os.Getenv("DECKLAB_AUTH_TOKEN") != "" {
+		return nil
+	}
+	path := stationconfig.Path(p.Base)
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		return err
+	}
+	// Recheck after acquiring the writer lock. A concurrent setup may
+	// have saved an explicit listener since the first lookup.
+	tx, err := stationconfig.Begin(path, "")
+	if err != nil {
+		return err
+	}
+	defer tx.Close()
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		return err
+	}
+	saved := stationconfig.Clone(tx.Saved)
+	stationconfig.ObjectAt(saved, "environment")["BIND"] = "0.0.0.0"
+	return tx.Commit(saved, nil)
+}
+
 // MacInstallAddress checks the service paths and returns the HTTP address.
 // Use the login item's defaults, never the installer's shell overrides.
 // Creating a Service would finalize the foreground activation receipt.

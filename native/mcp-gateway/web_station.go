@@ -289,7 +289,7 @@ func serveStationWebFrom(parent context.Context, args []string, restart func(), 
 	defer h.CloseAgent()
 	if *cert == "" {
 		start := h.StartHTTPS
-		if cfg.Password == "" && (platform == "windows" || *bind != httpsBind) {
+		if cfg.Password == "" && (platform == "windows" || platform == "darwin") {
 			start = h.StartHTTPSAfterSetup
 		}
 		stopHTTPS := start(ctx, *base, httpsBind, env)

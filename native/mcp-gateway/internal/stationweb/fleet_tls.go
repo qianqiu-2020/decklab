@@ -32,7 +32,7 @@ type webTLS struct {
 	loopback                     []string
 }
 
-// A first-run Windows station adds HTTPS after the local password is saved.
+// A first-run desktop station adds HTTPS after the local password is saved.
 // Once published, both the listener policy and its status are immutable.
 func (s *Server) tlsState() (*webTLS, object) {
 	s.httpsMu.RLock()

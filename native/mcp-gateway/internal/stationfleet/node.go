@@ -398,7 +398,7 @@ func registrationError(err error, rename bool) error {
 	}
 	message := map[string]string{
 		"station-name-in-use":                          "这个工位名称已被占用，请换一个名称。",
-		"station-source-address-not-allowed":           "中心无法确认工位当前 IP，或此网络未开放自动登记。",
+		"station-source-address-not-allowed":           "中心未能核对工位 IP。请检查 VPN 或代理是否改变了出口地址，并确认当前网络允许自动登记。",
 		"station-certificate-address-already-assigned": "此 IP 已分配给另一台工位，请联系中心管理员。",
 		"station-address-in-use":                       "工位当前 IP 仍登记在另一台工位名下，请联系中心管理员。",
 		"station-registration-changed":                 "中心已有此工位的登记记录，请核对原工位名称和网络。",
