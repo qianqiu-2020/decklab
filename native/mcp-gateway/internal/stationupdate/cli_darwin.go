@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"decklab/mcp-gateway/internal/desktopentry"
 	"decklab/mcp-gateway/internal/stationadmin"
 	"decklab/mcp-gateway/internal/stationrelease"
 )
@@ -99,7 +100,7 @@ func MacCommand(ctx context.Context, root, base string, args []string, out io.Wr
 	addr, open, err := m.command(ctx, root, args, os.Stdin, out)
 	if addr != "" && err == nil {
 		fmt.Fprintln(out, "DeckLab:", addr)
-		if open && exec.CommandContext(ctx, "/usr/bin/open", addr).Run() != nil {
+		if open && exec.CommandContext(ctx, "/usr/bin/open", desktopentry.URL(addr)).Run() != nil {
 			fmt.Fprintln(out, "请在浏览器打开上方地址。")
 		}
 	}

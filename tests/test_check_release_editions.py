@@ -684,6 +684,10 @@ class ReleaseEditionTests(unittest.TestCase):
             profile = Path('examples/serial-drivers/meter.json')
             (root / profile).parent.mkdir(parents=True)
             (root / profile).write_text('{"id":"meter"}')
+            entry = Path('native/mcp-gateway/internal/desktopentry/open.js')
+            (root / entry).parent.mkdir(parents=True)
+            (root / entry).write_text('export function desktopOpen() {}')
+            (root / entry.with_suffix('.d.ts')).write_text('export function desktopOpen(): void;')
             git = ['git', '-C', str(root)]
             subprocess.run([*git, 'init', '--quiet'], check=True)
             subprocess.run([*git, 'add', '.'], check=True)
@@ -692,9 +696,12 @@ class ReleaseEditionTests(unittest.TestCase):
             (root / 'frontend/src/app.ts').write_text('unreviewed source')
             (root / 'static/app.js').write_text('unreviewed bundle')
             (root / profile).write_text('unreviewed example')
+            (root / entry).write_text('unreviewed script')
 
             def build_archived_frontend(archive):
                 self.assertEqual((archive / profile).read_text(), '{"id":"meter"}')
+                self.assertEqual((archive / entry).read_text(), 'export function desktopOpen() {}')
+                self.assertTrue((archive / entry.with_suffix('.d.ts')).is_file())
                 source = (archive / 'frontend/src/app.ts').read_bytes()
                 (archive / 'static').mkdir()
                 (archive / 'static/app.js').write_bytes(source)

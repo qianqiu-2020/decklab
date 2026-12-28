@@ -12,6 +12,7 @@
     --field:#627590;--link:#abc6ff;--focus:#97bbff;--bad:#ffa5ad;--ok:#86dbad}
 }
 *{box-sizing:border-box}
+.desktop-open-notice::backdrop{background:var(--bg,Canvas)}
 body{display:grid;min-height:100vh;min-height:100dvh;place-items:center;grid-template-columns:minmax(0,1fr);
   background:var(--bg);color:var(--ink);margin:0;padding:clamp(12px,3vw,36px);font:16px/1.55 system-ui,sans-serif}
 main{width:min(100%,462px);padding:clamp(20px,4vw,34px);background:var(--surface);border:1px solid var(--border);
@@ -221,5 +222,11 @@ window.addEventListener('blur', () => displayPassword(false));
 </details>
 {{end}}
 </main>
+{{if and .desktopOpen .nonce}}
+<script type="module" nonce="{{.nonce}}">
+{{.desktopOpen}}
+desktopOpen({{if .setup}}'setup'{{else}}'login'{{end}}, () => () => true);
+</script>
+{{end}}
 </body>
 </html>

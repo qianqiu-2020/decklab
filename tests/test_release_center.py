@@ -15,13 +15,18 @@ SOURCE = 'a' * 40
 
 
 class CenterSourceTests(unittest.TestCase):
-    def test_browser_stage_includes_bundled_driver_examples(self):
+    def test_browser_stage_includes_shared_workbench_inputs(self):
         root = Path(__file__).resolve().parents[1]
         recipe = root / 'packaging/kubernetes/fleet-center/Dockerfile'
         instructions = recipe.read_text().splitlines()
-        copy = 'COPY examples/serial-drivers/*.json examples/serial-drivers/'
-        self.assertLess(instructions.index(copy), instructions.index('RUN node frontend/build.mjs'))
-        self.assertIn('!examples/serial-drivers/*.json', recipe.with_suffix('.dockerignore').read_text().splitlines())
+        paths = recipe.with_suffix('.dockerignore').read_text().splitlines()
+        for pattern, names in [('examples/serial-drivers/*.json', ['*.json']),
+                               ('native/mcp-gateway/internal/desktopentry/open.*', ['open.js', 'open.d.ts'])]:
+            folder = pattern.rsplit('/', 1)[0] + '/'
+            copy = f'COPY {pattern} {folder}'
+            self.assertLess(instructions.index(copy), instructions.index('RUN node frontend/build.mjs'))
+            for name in names:
+                self.assertIn('!' + folder + name, paths)
 
     def test_image_and_release_use_the_same_committed_version(self):
         root = Path(__file__).resolve().parents[1]

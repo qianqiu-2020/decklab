@@ -221,6 +221,9 @@ func (t *Tray) handle(win uintptr, id uint32, w, l uintptr) uintptr {
 	case reopenEvent:
 		t.open()
 	case readyEvent:
+		// Only the very first foreground launch opens a page itself. Queue
+		// explicit clicks while the station is relocating after that.
+		t.quiet = true
 		if t.openOnReady && t.active.Load() != nil {
 			t.openOnReady = false
 			t.open()

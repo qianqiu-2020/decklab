@@ -202,7 +202,7 @@ func TestBrowserLaunch(t *testing.T) {
 				if len(opened) != 0 || buf.Len() != 0 {
 					t.Fatal(opened, buf.String())
 				}
-			} else if !slices.Equal(opened, []string{server.URL + tc.want}) || buf.String() != server.URL+tc.want+"\n" {
+			} else if !slices.Equal(opened, []string{server.URL + tc.want + "#decklab-open"}) || buf.String() != server.URL+tc.want+"\n" {
 				t.Fatal(opened, buf.String())
 			}
 		})

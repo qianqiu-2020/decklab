@@ -27,10 +27,11 @@ import {createWorkbenchFlashEntry} from './flashing';
 import {stationAccess} from './station-access';
 import {mountWorkbenchTasks} from './task-navigation';
 import {mountWorkbenchToolbar} from './toolbar';
+import {desktopOpen} from '../../../../native/mcp-gateway/internal/desktopentry/open.js';
 
 
 /* Compose the workbench controllers and connect their component events. */
-(function (browser: Window) {
+function startWorkbench(browser: Window) {
   'use strict';
 
   type Terminal = ReturnType<typeof terminalViewModule.create>;
@@ -93,8 +94,10 @@ import {mountWorkbenchToolbar} from './toolbar';
   const canRecoverHolds = () => boardRecoveryAuthorized || maintainerRecoveryAuthorized;
   const wiringEntry = mountWiringEntry(window, $('wiring-entry'),
     inspect => { void openWiringGuide(inspect ? 'status' : 'wiring'); }, () => { void openWiringGuide('access'); });
-  let setupOpened = false;
+  let setupOpened = false, localWorkbench = false;
   const access = stationAccess(fetch, result => {
+    localWorkbench = (result.admin_browser_session === true || result.open_access === true) &&
+      !result.maintenance_browser_session && !result.grant_actor && !result.collaborator && !result.fleet_allocation_id;
     sharing.updateAccess(result);
     archives.setLogShareRole(result.collaboration_enabled ? result.log_share_role : undefined);
     packageUpdate.observeAccess(result);
@@ -673,4 +676,7 @@ import {mountWorkbenchToolbar} from './toolbar';
   }, 3000);
   access.start();
   archives.startRefresh();
-})(window);
+  return () => localWorkbench;
+}
+
+desktopOpen('workbench', () => startWorkbench(window));

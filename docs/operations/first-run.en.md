@@ -12,6 +12,8 @@ Install DeckLab on the computer connected to the board. This computer is the **w
 | Ubuntu amd64 | In the download directory, type `sudo apt install ./decklab_`, press Tab to complete the file name and check the version before installing. If the browser stays closed, open **DeckLab** from the application menu or run `decklab-open` as your usual user. |
 | [Mac with Apple silicon](install-macos.md) | Open the DMG, double-click **Install DeckLab** and choose **Install and Start**. Use the menu bar to manage the station. It starts when you sign in to this Mac account. |
 
+Opening DeckLab from the tray, menu bar or desktop shortcut checks for an existing tab at the same address in the same browser profile. If the browser blocks switching tabs, select your original DeckLab tab. To open a second workbench, paste the station address into a new tab.
+
 **Upgrading on Windows?** Setup switches the old default **DeckLab** desktop shortcut to the tray launcher. If you have no desktop shortcut, select **Create a desktop shortcut** to add one. After a successful upgrade, Setup removes the old access-mode entries for this installation from Start. It keeps shortcuts with custom arguments or a different target. You can also open `decklab-tray.exe` in the installation folder.
 
 **Upgrading an internal Mac station from 1.19.215 or 1.19.216?** Open the new internal DMG once and choose **Update and Start**. After that you can update from DeckLab. Community users continue to update from a DMG. See [running without installation](install-macos.md#从-dmg-取出命令行工具) for a temporary station.

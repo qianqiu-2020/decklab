@@ -5,6 +5,7 @@ COPY frontend/package.json frontend/package-lock.json frontend/
 RUN npm --prefix frontend ci --include=dev --ignore-scripts --no-audit --no-fund
 COPY frontend/ frontend/
 COPY examples/serial-drivers/*.json examples/serial-drivers/
+COPY native/mcp-gateway/internal/desktopentry/open.* native/mcp-gateway/internal/desktopentry/
 COPY index.html ./
 RUN node frontend/build.mjs
 

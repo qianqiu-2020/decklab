@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"decklab/mcp-gateway/internal/desktopentry"
 	"golang.org/x/sys/windows"
 )
 
@@ -41,7 +42,7 @@ func Console() (context.Context, func()) {
 }
 func OpenBrowser(r Ready, setup bool) {
 	if target := r.BrowserURL(setup); target != "" {
-		url, e := windows.UTF16PtrFromString(target)
+		url, e := windows.UTF16PtrFromString(desktopentry.URL(target))
 		if e == nil {
 			_ = windows.ShellExecute(0, nil, url, nil, nil, windows.SW_SHOWNORMAL)
 		}

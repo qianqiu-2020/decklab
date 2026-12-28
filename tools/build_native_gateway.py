@@ -106,7 +106,8 @@ def collector_go_inputs(go, build_args, invocation, station_registry):
 
 def gateway_embedded_input(root, path):
     """Keep the development watcher and build receipts aware of go:embed inputs."""
-    return (path.relative_to(root).as_posix() in ('internal/stationflash/import.sha256',
+    return (path.relative_to(root).as_posix() in ('internal/desktopentry/open.js',
+                                                 'internal/stationflash/import.sha256',
                                                  'internal/stationcore/ssh_key_edit.sh',
                                                  'internal/stationweb/login.html')
             or path.parent.name == 'stationdesktop' and path.name.endswith('_target.py'))

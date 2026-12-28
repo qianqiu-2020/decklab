@@ -214,13 +214,14 @@ Filename: "{sys}\cmd.exe"; Parameters: "{code:DockerInstallerCommand}"; WorkingD
 Filename: "{code:WingetPath}"; Parameters: "install --id SUSE.RancherDesktop --exact --source winget --interactive"; Description: "{cm:InstallContainerRuntime}"; Check: CanInstallRancherDesktop; Flags: postinstall unchecked skipifsilent runasoriginaluser
 #endif
 Filename: "{app}\decklab-tray.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProtectedLAN}"; Check: OfferDefaultStart; Flags: postinstall nowait skipifsilent runasoriginaluser
+Filename: "{app}\decklab-tray.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProtectedLAN}"; Check: OfferManualStart; Flags: postinstall unchecked nowait skipifsilent runasoriginaluser
 
 [Code]
 var
   PreviousMode, PreviousPort, RetirementExitCode: Integer;
   RetirementRoot, PreviousDir: String;
   RetirementToolsReady, NativeInstallStarted, NativeInstallDone, RetirementAccepted, PreviousSplit, PreviousTray: Boolean;
-  PreserveTitanX: Boolean;
+  PreserveTitanX, ExistingInstall: Boolean;
   SuggestedFreshDir, CreatedFreshDir: String;
 
 function IsAutomaticUpdate: Boolean;
@@ -340,6 +341,7 @@ function PrepareExistingInstall(Dir: String): String;
 var
   Code: Integer;
   Edition, OldDir: String;
+  HasStation: Boolean;
 begin
   Result := '';
   Edition := GetPreviousData('ReleaseEdition', '');
@@ -389,8 +391,11 @@ begin
       Exit;
     end;
   end;
-  if not IsAutomaticUpdate and not (FileExists(AddBackslash(Dir) + 'decklab.exe') or
-      FileExists(AddBackslash(Dir) + 'seriald.exe')) then Exit;
+  { Capture this before files are replaced. A stopped installation has no
+    launcher to resume and must not look like a fresh installation. }
+  HasStation := FileExists(AddBackslash(Dir) + 'decklab.exe') or FileExists(AddBackslash(Dir) + 'seriald.exe');
+  ExistingInstall := HasStation or (Edition <> '') or (OldDir <> '');
+  if not IsAutomaticUpdate and not HasStation then Exit;
   if InspectStation(Dir, ' -StopSplitStation', Code) then
   begin
     if Code = 4 then
@@ -628,7 +633,12 @@ end;
 
 function OfferDefaultStart: Boolean;
 begin
-  Result := (PreviousMode = 0) and (RetirementExitCode = 0);
+  Result := not ExistingInstall and (PreviousMode = 0) and (RetirementExitCode = 0);
+end;
+
+function OfferManualStart: Boolean;
+begin
+  Result := ExistingInstall and (PreviousMode = 0) and (RetirementExitCode = 0);
 end;
 
 function HostProgram(UseTray: Boolean): String;
@@ -649,9 +659,8 @@ begin
   begin
     if (PreviousMode = 2) or (PreviousMode = 3) then Result := '--bind 0.0.0.0'
     else Result := '--bind 127.0.0.1';
-    Result := Result + ' --port ' + IntToStr(PreviousPort);
-    { The old LAN-Open script opened a browser. Tray mode 3 is quiet LAN. }
-    if (PreviousMode = 4) or (PreviousTray and (PreviousMode = 3)) then Result := Result + ' --no-browser';
+    { Resume the station only. The update page reconnects in its original tab. }
+    Result := Result + ' --port ' + IntToStr(PreviousPort) + ' --no-browser';
   end
   else if (PreviousMode = 2) or (PreviousMode = 3) then
   begin

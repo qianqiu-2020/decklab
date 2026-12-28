@@ -17,6 +17,27 @@ func TestTrayWin64ABI(t *testing.T) {
 	}
 }
 
+func TestOnlyQueueShortcutWhenSupervisorWillNotOpen(t *testing.T) {
+	for _, quiet := range []bool{false, true} {
+		tray := &Tray{quiet: quiet}
+		tray.handle(0, reopenEvent, 0, 0)
+		if tray.openOnReady != quiet {
+			t.Fatal("foreground launch must not open twice; quiet startup should honor a click")
+		}
+	}
+	tray := &Tray{}
+	tray.active.Store(&Station{})
+	tray.handle(0, readyEvent, 0, 0)
+	tray.active.Store(nil) // Data directory relocation.
+	if tray.openOnReady {
+		t.Fatal("relocation alone should not open a browser")
+	}
+	tray.handle(0, reopenEvent, 0, 0)
+	if !tray.openOnReady {
+		t.Fatal("lost explicit click during relocation")
+	}
+}
+
 func TestTrayDoesNotTreatWindowCloseOrStrayMessagesAsStationStop(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

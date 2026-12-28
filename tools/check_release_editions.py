@@ -87,11 +87,12 @@ def build_public_assets(git, commit, sources, center_version):
         archive = root / 'source.zip'
         recipe = 'tools/build_go_fleet_center.py'
         inputs = ['frontend', 'index.html']
-        # The station bundle imports these profiles at build time. Older
-        # revisions have no profile directory, which git archive would reject.
-        profiles = subprocess.check_output([*git, 'ls-tree', '-r', '--name-only', commit, '--',
-                                            'examples/serial-drivers'], text=True)
-        inputs.extend(name for name in profiles.splitlines() if name.endswith('.json'))
+        # Only include shared inputs that exist on the reviewed revision.
+        # Older tags predate the driver samples or the desktop launcher.
+        shared = subprocess.check_output([*git, 'ls-tree', '-r', '--name-only', commit, '--',
+                                          'examples/serial-drivers', 'native/mcp-gateway/internal/desktopentry'],
+                                         text=True)
+        inputs.extend(name for name in shared.splitlines() if name.endswith(('.json', '/open.js', '/open.d.ts')))
         if center_version is not None:
             inputs.extend([recipe, 'tools/release_inputs', 'LICENSE', 'NOTICE', 'native/fleet-center',
                            'packaging/decklab-center-go.service', 'vendor/preact', 'tools/frontend_assets.py'])

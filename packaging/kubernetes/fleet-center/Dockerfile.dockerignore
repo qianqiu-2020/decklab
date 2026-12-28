@@ -16,6 +16,8 @@ frontend/.build.lock
 !tools/release_inputs/
 !tools/release_inputs/version.py
 !native/
+!native/mcp-gateway/internal/desktopentry/open.js
+!native/mcp-gateway/internal/desktopentry/open.d.ts
 !native/fleet-center/
 !native/fleet-center/**
 native/fleet-center/ui/app.js

@@ -3,6 +3,7 @@ package stationtray
 import (
 	"unsafe"
 
+	"decklab/mcp-gateway/internal/desktopentry"
 	"golang.org/x/sys/windows"
 )
 
@@ -100,7 +101,7 @@ func (t *Tray) open() {
 		return
 	}
 	_, target := s.Status()
-	t.show(target)
+	t.show(desktopentry.URL(target))
 }
 
 func (t *Tray) menu(p point) {
@@ -157,7 +158,7 @@ func (t *Tray) menu(p point) {
 	state, target = s.Status()
 	switch action {
 	case open:
-		t.show(target)
+		t.show(desktopentry.URL(target))
 	case copyAddress:
 		if target == "" || !copyText(t.window, target) {
 			t.warning("无法复制本机地址，请检查工位状态或剪贴板。")

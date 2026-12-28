@@ -1,4 +1,5 @@
 require('./initial-user.test.js');
+require('./desktop-entry.test.js');
 require('./serial-progress.test.js');
 require('./board-control.test.js');
 require('./station-plan.test.js');

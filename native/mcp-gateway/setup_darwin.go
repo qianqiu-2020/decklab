@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"decklab/mcp-gateway/internal/desktopentry"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationpath"
 	"decklab/mcp-gateway/internal/stationram"
@@ -134,7 +135,7 @@ func startMac(args []string, out io.Writer) error {
 		fmt.Fprintf(out, "DeckLab: %s  (Ctrl+C to stop)\n", url)
 		if *open {
 			*open = false
-			if err := exec.CommandContext(ctx, "/usr/bin/open", url).Run(); err != nil {
+			if err := exec.CommandContext(ctx, "/usr/bin/open", desktopentry.URL(url)).Run(); err != nil {
 				fmt.Fprintln(os.Stderr, "Open the above address in your browser.")
 			}
 		}

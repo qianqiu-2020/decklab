@@ -2142,6 +2142,8 @@ button.iw-directory-row:hover,.iw-directory-row[aria-pressed=true]{background:va
 /* The same title and close affordance across the tool windows. */
 dialog[class]{border-radius:10px;box-shadow:var(--shadow)}
 dialog[class]::backdrop{background:rgba(10,22,36,.48)}
+/* The duplicate tab hasn't started a station or a port scan. */
+dialog.desktop-open-notice::backdrop{background:var(--ground,Canvas)}
 :is(.agent-share-head,.ft-head,.settings-header,#image-workspace-dialog>header){
   padding-bottom:10px;border-bottom:1px solid var(--line)}
 dialog .settings-header h2,#image-workspace-dialog>header h2{font-size:18px}

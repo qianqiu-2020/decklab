@@ -51,6 +51,17 @@ class WindowsInstallerDefaults(unittest.TestCase):
         self.assertIn(target, postinstall)
         self.assertIn('skipifsilent runasoriginaluser', postinstall)
 
+    def test_upgrading_resumes_quietly_and_does_not_start_a_stopped_station(self):
+        code = self.sections['code']
+        offer = code.split('function offerdefaultstart', 1)[1].split('end;', 1)[0]
+        self.assertIn('not existinginstall and (previousmode = 0) and (retirementexitcode = 0)', offer)
+        manual, = [line for line in self.sections['run'].splitlines() if 'offermanualstart' in line]
+        self.assertIn('unchecked', manual)
+        self.assertIn('skipifsilent', manual)
+        resume = code.split('function hostarguments', 1)[1].split('end\n  else if', 1)[0]
+        self.assertIn("inttostr(previousport) + ' --no-browser'", resume)
+        self.assertIn('resumehost(true)', code)
+
     def test_per_user_install_and_existing_directories(self):
         setup = dict(re.findall(r'(?m)^\s*(\w+)\s*=\s*(.*?)\s*$', self.sections['setup']))
         self.assertEqual(setup['privilegesrequired'], 'lowest')
@@ -141,7 +152,7 @@ class WindowsInstallerDefaults(unittest.TestCase):
                                 r'if curstep = sspostinstall then\s+begin\s+nativeinstalldone := true;\s+'
                                 r'finishretirement;.*?if \(previousmode <> 0\) and \(retirementexitcode = 0\) '
                                 r'then resumehost\(true\);\s+end;')
-        self.assertIn('result := (previousmode = 0) and (retirementexitcode = 0);', code)
+        self.assertIn('result := existinginstall and (previousmode = 0) and (retirementexitcode = 0);', code)
         cancel = code.split('procedure deinitializesetup;', 1)[1].split('\nend;', 1)[0]
         self.assertRegex(cancel, r"(?s)if nativeinstalldone then exit;.*?error := undoretirement;\s+"
                                  r"if error <> '' then log\(error\).*?else if previoussplit and "

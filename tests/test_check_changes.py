@@ -49,6 +49,15 @@ class FocusedChecks(unittest.TestCase):
         self.assertEqual(other, [])
         self.assertIn('./internal/stationweb', commands[0])
 
+    def test_desktop_open_belongs_to_the_login_form_and_workbench(self):
+        for name in ('open.js', 'open.d.ts'):
+            commands, other = checks.plan(checks.ROOT, {'native/mcp-gateway/internal/desktopentry/' + name})
+            self.assertFalse(other)
+            self.assertIn(('node', 'tests/frontend.test.js'), commands)
+            self.assertTrue(any('./internal/stationweb' in cmd for cmd in commands))
+            self.assertTrue(any('test_frontend_assets.py' in cmd for cmd in commands))
+            self.assertTrue(any('test_native_gateway.py' in cmd for cmd in commands))
+
     def test_driver_samples_trigger_native_and_web_checks(self):
         commands, other = checks.plan(checks.ROOT, {'examples/serial-drivers/relay.json'})
         self.assertFalse(other)

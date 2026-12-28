@@ -18,6 +18,7 @@ final class InstallerModel: ObservableObject {
     @Published var hasRoot = false
     @Published var rootStatus: String?
     @Published var retryingRoot = false
+    @Published var existingStation = false
 }
 
 struct InstallerView: View {
@@ -168,6 +169,10 @@ struct InstallerView: View {
                              "You can work locally. Choose Retry Certificate and confirm in macOS, or retry later from the DeckLab menu bar.")
             }
         }
+        if model.existingStation {
+            return local("继续使用原来的工作台标签页即可。若已关闭，可点「打开工位」。",
+                         "Keep using your existing workbench tab. If you closed it, choose Open Station.")
+        }
         return local("点「打开工位」或「完成」关闭安装器，再推出磁盘映像。首次设置在浏览器中完成。",
                      "Choose Open Station or Done to close the installer, then eject the disk image. Finish setup in your browser.")
     }
@@ -196,6 +201,10 @@ struct InstallerView: View {
                     ProgressView().controlSize(.small)
                 } else if case .working = model.phase {
                     ProgressView().controlSize(.small)
+                } else if case .done = model.phase, model.existingStation {
+                    Button(local("打开工位", "Open Station"), action: primary)
+                    Button(dismissTitle, action: cancel).buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction).onExitCommand(perform: cancel)
                 } else {
                     Button(dismissTitle, action: cancel).keyboardShortcut(.cancelAction)
                     if let action {

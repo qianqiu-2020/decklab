@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"decklab/mcp-gateway/internal/desktopentry"
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationsettings"
 )
@@ -96,7 +97,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, setup bool, s
 	w.Header().Set("Referrer-Policy", "same-origin")
 	policy := loginPolicy
 	var nonce string
-	if setup && local {
+	if local {
 		nonce = loginNonce()
 		policy += "; script-src 'nonce-" + nonce + "'"
 	}
@@ -109,7 +110,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request, setup bool, s
 		action = ""
 	}
 	managedMac := s.cfg.Settings != nil && s.cfg.Settings.MacPaths != nil && s.cfg.Settings.MacPaths.Managed
-	loginTemplate.Execute(w, object{"managedMac": managedMac, "english": s.loginEnglish(r), "title": title, "action": action, "hint": hint, "message": message, "local": local, "setup": setup, "nonce": nonce, "windows": runtime.GOOS == "windows", "macos": runtime.GOOS == "darwin"})
+	loginTemplate.Execute(w, object{"managedMac": managedMac, "english": s.loginEnglish(r), "title": title, "action": action, "hint": hint, "message": message, "local": local, "setup": setup, "nonce": nonce, "windows": runtime.GOOS == "windows", "macos": runtime.GOOS == "darwin", "desktopOpen": desktopentry.Script})
 }
 func redirect(w http.ResponseWriter, path string) {
 	w.Header().Set("Location", path)

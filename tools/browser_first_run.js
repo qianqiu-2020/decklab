@@ -20,6 +20,20 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
     fs.writeFileSync(path.join(dir, name + '.png'), Buffer.from((await rpc('Page.captureScreenshot')).data, 'base64'));
   };
   const language = lang => rpc('Network.setExtraHTTPHeaders', {headers:{'Accept-Language':lang}});
+  // A native launcher opens an unrelated tab, without a script opener. Keep
+  // the original tab (and any in-progress setup/terminal state) untouched.
+  async function reopen(paths) {
+    const original = (await rpc('Target.getTargetInfo')).targetInfo.targetId;
+    const opened = await Promise.all(paths.map(path => rpc('Target.createTarget', {url:address + path})));
+    const ids = new Set(opened.map(target => target.targetId));
+    for (let tick = 0; tick < 60; tick++) {
+      const {targetInfos} = await rpc('Target.getTargets');
+      assert.ok(targetInfos.some(target => target.targetId === original));
+      if (!targetInfos.some(target => ids.has(target.targetId))) return;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    throw new Error('Desktop launch left duplicate tabs open for ' + paths.join(', '));
+  }
   // A matching condition also distinguishes the new document from the old
   // page when the 303 redirect races with Runtime.evaluate.
   async function loaded(expression) {
@@ -64,6 +78,9 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
   await rpc('Page.navigate', {url:address + '/'});
   await loaded('document.documentElement?.lang === "zh-CN" && !!document.querySelector("#rules") && !!window.demoPorts');
   await screenshot('first-setup-zh');
+  await evaluate('document.querySelector("#password").value = "draft"');
+  await reopen(['/setup#decklab-open', '/#decklab-open']);
+  assert.equal(await evaluate('document.querySelector("#password").value === "draft"'), true);
   await language('en-US');
   await size(390, 844);
   await rpc('Emulation.setEmulatedMedia', {features:[{name:'prefers-color-scheme',value:'dark'}]});
@@ -103,6 +120,8 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
   // Older stations omit the capability. Do not infer it from flashing.
   assert.equal(await evaluate('!!document.querySelector("#b-first-usb-topology")'), false);
   await screenshot('first-serial-empty', '.wiring-body');
+  await reopen(['/#decklab-open', '/#decklab-open']);
+  assert.equal(await evaluate('!!document.querySelector(".wiring-onboarding[open] .first-local")'), true);
   const trial = 'document.querySelector(".first-demo")';
   assert.equal(await evaluate(trial + '?.open'), false);
   await size(320, 640);
@@ -272,6 +291,8 @@ module.exports = async function firstRun({address, rpc, evaluate, wait, errors})
   await loaded('location.pathname === "/login" && !!document.querySelector("details")');
   await evaluate('document.querySelector("details").open = true');
   await screenshot('first-login-help-390');
+  await reopen(['/#decklab-open']);
+  assert.equal(await evaluate('document.querySelector("details").open'), true);
   assert.deepEqual(errors, []);
   console.log('First run passed: isolated setup, USB topology, USB-only entry, validation, simulated port changes, console and login help.');
 };

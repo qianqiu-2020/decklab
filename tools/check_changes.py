@@ -16,7 +16,7 @@ STATION = ('-timeout=15m', '-tags', 'decklab_registry_slice', '-modfile=registry
 # the flash/task integration tests together can exceed one package timeout.
 CONNECTION_TESTS = '^Test(Batch|Slot|Identify|Alias|Hardware|ResolvedBoard|Serial|Collector|EEPROM|ManagedPort|USB|Terminal|Interactive|ChannelLease|Desktop|Remote)'
 WEB_SUITES = ('frontend', 'share', 'image-store', 'desktop', 'browser-process')
-FRONTEND_SUITES = ('serial-progress', 'board-control', 'board-links', 'flashing', 'device-order',
+FRONTEND_SUITES = ('desktop-entry', 'serial-progress', 'board-control', 'board-links', 'flashing', 'device-order',
                    'i18n', 'session-list', 'station-plan', 'station-status')
 MAC_RELEASE_TESTS = ('test_macos_dmg.py', 'test_macos_payload.py', 'test_check_release_editions.py',
                      'test_verify_release.py', 'test_publish_release.py', 'test_check_published_editions.py')
@@ -86,6 +86,11 @@ def plan(root, paths):
             suites.update(('test_macos.py', 'test_macos_payload.py'))
         elif name == 'native/mcp-gateway/internal/stationweb/login.html':
             modules.setdefault(module, set()).add('./internal/stationweb')
+        elif name.startswith('native/mcp-gateway/internal/desktopentry/open.'):
+            modules.setdefault(module, set()).add('./internal/stationweb')
+            web.add('frontend')
+            typecheck = True
+            suites.update(('test_frontend_assets.py', 'test_native_gateway.py'))
         elif name == 'native/mcp-gateway/mcp-catalog.json' or name.startswith('tests/contracts/'):
             contract = True
         elif (name.startswith(('frontend/', 'static/', 'tests/frontend-fixtures/'))

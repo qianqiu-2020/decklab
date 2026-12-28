@@ -293,7 +293,8 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 busy = false
                 update()
                 if action == .toggle { return }
-                guard (starting || after.manifest_sha256 == before.manifest_sha256), let url = after.address else {
+                let target = action == .copy ? after.address : after.launchAddress
+                guard (starting || after.manifest_sha256 == before.manifest_sha256), let url = target else {
                     throw Notice.changed
                 }
                 if action == .copy {

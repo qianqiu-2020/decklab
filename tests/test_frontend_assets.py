@@ -93,6 +93,13 @@ class PrepareFrontendTests(unittest.TestCase):
                 example.write_text('{"id":"changed-board"}')
                 frontend_assets.prepare_frontend(root)
                 self.assertEqual(commands, [('node', 'frontend/build.mjs', root)])
+                entry = root / 'native/mcp-gateway/internal/desktopentry/open.js'
+                entry.parent.mkdir(parents=True)
+                for version in (1, 2):
+                    commands.clear()
+                    entry.write_text(f'export const version = {version}')
+                    frontend_assets.prepare_frontend(root)
+                    self.assertEqual(commands, [('node', 'frontend/build.mjs', root)])
 
 
 if __name__ == '__main__':

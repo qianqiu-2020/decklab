@@ -110,6 +110,10 @@ func windowsStation(args []string, output io.Writer) (bool, error) {
 		if tray != nil {
 			tray.Ready(nil)
 		}
+		// Moving the data directory restarts the supervisor, not the UI.
+		if !slices.Contains(args, "--no-browser") {
+			args = append(args, "--no-browser")
+		}
 	}
 }
 

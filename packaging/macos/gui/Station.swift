@@ -83,6 +83,14 @@ struct StationStatus: Decodable, Equatable {
         } else if inet_pton(AF_INET, host, &ipv4) != 1 { return nil }
         return u.url
     }
+
+    // Only an explicit desktop open should look for an existing tab. Keep
+    // copied links and the status response clean.
+    var launchAddress: URL? {
+        guard let address, var components = URLComponents(url: address, resolvingAgainstBaseURL: false) else { return nil }
+        components.fragment = "decklab-open"
+        return components.url
+    }
 }
 
 func digest(_ file: URL) throws -> String {

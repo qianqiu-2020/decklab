@@ -364,6 +364,7 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     guard app.bundleURL?.standardizedFileURL.path == station.menu.standardizedFileURL.path,
                           app.bundleIdentifier == MenuBuild.identifier else { throw Notice.changed }
                     requestLogin = false
+                    model.existingStation = choice.status.installed
                     model.phase = .done
                     if model.hasRoot, status.https_root_ca == "checking", let manifest = installedManifest {
                         Task { await followRoot(manifest: manifest) }
@@ -375,7 +376,7 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
             model.phase = .working
             Task {
                 let status = try? await Task.detached(priority: .userInitiated) { [station] in try station.current() }.value
-                guard let url = status?.address, NSWorkspace.shared.open(url) else {
+                guard let url = status?.launchAddress, NSWorkspace.shared.open(url) else {
                     model.phase = .failed(local("请检查工位运行状态，再从菜单栏打开工位。",
                                                 "Check the station, then open it from the menu bar."))
                     return

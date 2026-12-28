@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"decklab/mcp-gateway/internal/desktopentry"
 )
 
 const browserDir = "/run/decklab-web"
@@ -213,7 +215,7 @@ func openLocal(ctx context.Context, dir string, setupOnly bool, out io.Writer, l
 		return nil
 	}
 	fmt.Fprintln(out, url)
-	if launch != nil && launch(url) != nil {
+	if launch != nil && launch(desktopentry.URL(url)) != nil {
 		return errors.New(browserText("请在本机浏览器中打开 ", "Open this address in a browser on this computer: ") + url)
 	}
 	return nil

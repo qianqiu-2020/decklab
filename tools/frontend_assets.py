@@ -49,6 +49,7 @@ def prepare_frontend(root=ROOT):
     with build_lock(frontend / '.build.lock'):
         inputs = sorted((*frontend.glob('*.mjs'), *frontend.glob('*.json'),
                          *(frontend / 'src').rglob('*.ts'), *(frontend / 'src').rglob('*.tsx'),
+                         *(root / 'native/mcp-gateway/internal/desktopentry').glob('open.*'),
                          *(root / 'examples/serial-drivers').glob('*.json'), root / 'index.html'))
         digest = sha256()
         for path in inputs:

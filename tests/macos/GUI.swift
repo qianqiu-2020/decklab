@@ -157,6 +157,7 @@ struct CheckGUI {
         try JSONSerialization.data(withJSONObject: receipt).write(to: state.appendingPathComponent("instance.json"))
         let same = try first.preview()
         try check(same.menuOnly && same.status.address?.absoluteString == address, "add menu without restarting")
+        try check(same.status.launchAddress?.absoluteString == address + "#decklab-open", "mark only the desktop open URL")
         try refuse("old selection") { try first.install(stopped) }
         try refuse("other channel") { try wrong.preview() }
         try draw(.ready(same), community, "add", output, dark: true)
@@ -222,7 +223,7 @@ struct CheckGUI {
                       "http://example.test:12345/", "http://127.0.0.1:0/", "file:///Applications", "http://x@127.0.0.1:80/"] {
             let invalid: [String:Any] = ["url":value, "running":true, "installed":true, "login_item":true, "manifest_sha256":community.manifestHash]
             let status = try JSONDecoder().decode(StationStatus.self, from: JSONSerialization.data(withJSONObject:invalid))
-            try check(status.address == nil, "ignore invalid station address")
+            try check(status.address == nil && status.launchAddress == nil, "ignore invalid station address")
         }
         let root = try station.run(URL(fileURLWithPath: "/usr/bin/unzip"), ["-p",
             internalPackage.resources.appendingPathComponent("DeckLab.zip").path, "DeckLab/station-root-ca.cer"])
