@@ -157,6 +157,14 @@ def read_release(url, opener, base=None, requested=None):
                 if not mac:
                     raise ValueError('Invalid Apple silicon attachment')
                 assets['darwin'] = {key: mac[key] for key in ('name', 'size', 'sha256')}
+            images = [a for a in data['assets'] if a.get('name', '').lower().endswith('.dmg')]
+            if images:
+                from tools.check_macos_dmg import dmg_name
+                image = updates.github_release_asset(data, version, dmg_name(version))
+                if (len(images) != 1 or not image or 'darwin' not in assets
+                        or image['sha256'] == assets['darwin']['sha256']):
+                    raise ValueError('Expected one Apple silicon DMG and its matching ZIP')
+                assets['darwin-dmg'] = {key: image[key] for key in ('name', 'size', 'sha256')}
             matches = [a for a in data['assets'] if a.get('name') in center_names]
             if len(matches) > 1:
                 raise ValueError('more than one published resource center archive')
@@ -377,6 +385,7 @@ def read_candidate(path, version):
             if 'darwin' not in names:
                 raise ValueError('Missing community Mac package')
             names.remove('darwin')
+            names.discard('darwin-dmg')
         names.difference_update(OPTIONAL_COMPONENTS)
         names.difference_update(OFFLINE_ASSETS.values())
         if edition == 'internal':
@@ -391,16 +400,23 @@ def read_candidate(path, version):
         raise ValueError('Candidate report must contain complete Ubuntu offline kits with matching shared assets')
     pair = {'assets': report['assets'], 'public_commit': commit, 'sha256': sha256(raw).hexdigest()}
     if 'macos_internal' in report:
+        from tools.macos_update_manifest import valid_asset, valid_digest
         mac = report['macos_internal']
-        if not re.fullmatch('[0-9a-f]{64}', mac['channel_sha256']):
+        public = report['assets']['community']
+        if not isinstance(mac, dict) or not valid_digest(mac.get('channel_sha256')):
             raise ValueError('Invalid macOS channel identity')
-        for asset in (mac['asset'], report['assets']['community']['darwin']):
-            if (asset['name'] != updates.package_name('darwin', version)
-                    or not re.fullmatch('[0-9a-f]{64}', asset['sha256'])
-                    or type(asset['size']) is not int or not 0 < asset['size'] <= updates.MAX_PACKAGE):
-                raise ValueError('Invalid macOS candidate')
-        if mac['asset']['sha256'] == report['assets']['community']['darwin']['sha256']:
+        archives = [mac.get('asset'), public['darwin']]
+        if not all(valid_asset(asset, updates.package_name('darwin', version)) for asset in archives):
+            raise ValueError('Invalid macOS candidate')
+        if mac['asset']['sha256'] == public['darwin']['sha256']:
             raise ValueError('Mac packages must use their own edition')
+        if 'darwin-dmg' in public or {'dmg', 'dmg_source_sha256', 'menu_sha256'} & mac.keys():
+            from tools.check_macos_dmg import dmg_name
+            images = [mac.get('dmg'), public.get('darwin-dmg')]
+            if (not all(valid_asset(image, dmg_name(version)) for image in images)
+                    or not valid_digest(mac.get('dmg_source_sha256')) or not valid_digest(mac.get('menu_sha256'))
+                    or len({row['sha256'] for row in [*archives, *images]}) != 4):
+                raise ValueError('Expected two distinct Mac DMGs, matching ZIPs and GUI verification')
         pair['macos_internal'] = mac
     if 'embedded_titanx' in report:
         pair['embedded_titanx'] = report['embedded_titanx']
@@ -415,12 +431,20 @@ def audit_macos(base, opener, version, expected, downloads):
         if (latest != target or target['version'] != version or target['edition'] != 'internal'
                 or type(target['schema']) is not int or target['schema'] != 1
                 or target['packages'] != {'darwin': expected['asset']}
+                or ('default_installers' in target) != ('dmg' in expected)
+                or ('dmg' in expected and target['default_installers'] != {'darwin': expected['dmg']})
                 or target['channel_sha256'] != expected['channel_sha256']):
             return {'status': 'artifact_mismatch'}
         result = {'status': 'verified', 'asset': expected['asset']}
+        if 'dmg' in expected:
+            result['dmg'] = expected['dmg']
         if downloads:
-            result['download'] = verify_downloads(target['packages'], opener, prefix)['darwin']
-            if result['download']['status'] != 'verified':
+            assets = {'download': expected['asset']}
+            if 'dmg' in expected:
+                assets['dmg_download'] = expected['dmg']
+            evidence = verify_downloads(assets, opener, prefix)
+            result.update(evidence)
+            if any(item['status'] != 'verified' for item in evidence.values()):
                 result['status'] = 'download_verification_failed'
         return result
     except (KeyError, TypeError, OSError, HTTPException, ValueError) as exc:
@@ -434,7 +458,7 @@ def main():
                         help='internal installation resources containing the packaged update channel and CA')
     parser.add_argument('--candidates', type=Path, help='JSON output from check_release_editions.py')
     parser.add_argument('--verify-downloads', action='store_true',
-                        help='read back GitHub release attachments and verify SHA256SUMS.txt')
+                        help='read back GitHub attachments, SHA256SUMS.txt and any paired internal Mac files')
     args = parser.parse_args()
     try:
         updates.version_key(args.version)

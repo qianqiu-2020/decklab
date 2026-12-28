@@ -36,6 +36,12 @@ def valid_digest(value):
     return isinstance(value, str) and DIGEST.fullmatch(value) is not None
 
 
+def valid_asset(asset, name):
+    return (isinstance(asset, dict) and set(asset) == {'name', 'size', 'sha256'}
+            and asset['name'] == name and type(asset['size']) is int
+            and 0 < asset['size'] <= updates.MAX_PACKAGE and valid_digest(asset['sha256']))
+
+
 def read_file(path, limit=None):
     info = path.lstat()
     if limit is None:
@@ -199,7 +205,8 @@ def inspect_pair(directories, version, config, reference):
 
 
 def check_previous(previous, current):
-    if (set(previous) - {CHANGELOG_DIGEST} != set(current) - {CHANGELOG_DIGEST}
+    optional = {CHANGELOG_DIGEST, 'default_installers'}
+    if (set(previous) - optional != set(current) - optional
             or (CHANGELOG_DIGEST in previous and not valid_digest(previous[CHANGELOG_DIGEST]))
             or type(previous.get('schema')) is not int or previous['schema'] != 1
             or previous.get('edition') != 'internal' or not isinstance(previous.get('notes'), str)
@@ -210,17 +217,28 @@ def check_previous(previous, current):
     version = previous['version']
     before, after = updates.version_key(version), updates.version_key(current['version'])
     asset = previous['packages']['darwin']
-    if (not isinstance(asset, dict) or set(asset) != {'name', 'size', 'sha256'}
-            or asset['name'] != installer_name(version) or type(asset['size']) is not int
-            or not 0 < asset['size'] <= updates.MAX_PACKAGE or not valid_digest(asset['sha256'])):
+    if not valid_asset(asset, installer_name(version)):
         raise ValueError('Previous macOS manifest has invalid package metadata')
+    if 'default_installers' in previous:
+        from tools.check_macos_dmg import dmg_name
+        defaults = previous['default_installers']
+        if (not isinstance(defaults, dict) or set(defaults) != {'darwin'}
+                or not valid_asset(defaults['darwin'], dmg_name(version))
+                or defaults['darwin']['sha256'] == asset['sha256']):
+            raise ValueError('Previous macOS manifest has invalid DMG metadata')
     if before > after or before == after and previous != current:
         raise ValueError('Channel already has a newer release or a different manifest of this version')
 
 
-def release_record(asset, identity, version, notes, history):
+def release_record(asset, identity, version, notes, history, *, dmg=None):
     current = {'schema': 1, 'edition': 'internal', 'version': version, 'notes': notes.strip(),
                'packages': {'darwin': asset}, 'channel_sha256': identity}
+    if dmg is not None:
+        from tools.check_macos_dmg import dmg_name
+        if not valid_asset(dmg, dmg_name(version)) or dmg['sha256'] == asset['sha256']:
+            raise ValueError('Invalid macOS disk image metadata')
+        # Installed clients continue to fetch the ZIP from packages.darwin.
+        current['default_installers'] = {'darwin': dmg}
     if history is not None:
         current[CHANGELOG_DIGEST] = sha256(history).hexdigest()
     return current
@@ -242,7 +260,11 @@ def process(args):
         from tools.publish_release import internal_changelog
         history = internal_changelog(__version__, raw)
     asset, identity = check_archive(args.archive, source)
-    current = release_record(asset, identity, __version__, notes, history)
+    dmg = None
+    if getattr(args, 'dmg', None):
+        from tools.check_macos_dmg import check_dmg
+        dmg, _ = check_dmg(args.dmg, args.archive, 'internal', archive_sha256=asset['sha256'])
+    current = release_record(asset, identity, __version__, notes, history, dmg=dmg)
     if args.previous:
         check_previous(load_object(read_file(args.previous, MAX_MANIFEST)), current)
     body = (json.dumps(current, ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode('utf-8')
@@ -267,6 +289,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('generate', 'verify'))
     parser.add_argument('--archive', required=True, type=Path)
+    parser.add_argument('--dmg', type=Path, help='matching private Mac disk image for first-time installation')
     parser.add_argument('--source', required=True, help='Nexus HTTPS directory already embedded in the ZIP')
     parser.add_argument('--output', required=True, type=Path, help='new private plan directory, or existing one to verify')
     baseline = parser.add_mutually_exclusive_group(required=True)

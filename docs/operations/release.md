@@ -1,6 +1,6 @@
 # 发布 DeckLab
 
-工位交付 Ubuntu amd64 完整 deb 和 Windows x64 安装器。网页、MCP、采集和 Agent 在同一台工位上随包更新。资源中心单独构建和部署。
+工位交付 Ubuntu amd64 完整 deb 和 Windows x64 安装器。发布 Apple 芯片 Mac 完整包时可同时提供图形安装用的 DMG 和更新用的 ZIP。网页、MCP、采集和 Agent 在同一台工位上随包更新。资源中心单独构建和部署。
 
 ## 选定本次发布提交
 
@@ -42,7 +42,20 @@ python3 tools/publish_release.py "$VERSION" --commit "$CORE_COMMIT" \
 
 正式执行时，工具核对提交已进入 GitHub 的 `main`，推送并回读注解标签，上传 Nexus 版本附件并核对 SHA-256，从同一提交的 `CHANGELOG.md` 生成并回读版本目录下的 `changelog.json`，再核对或创建 GitHub 草稿，公开并设为 Latest，最后更新 Nexus 的 `latest.json`。加 `--verify-github-downloads` 可从 GitHub 下载复核。检查回执中的版本、提交、附件和 `both_current` 结果。资源中心是否已部署另行确认。
 
-发布 Apple 芯片 Mac 完整包时，先确认两个渠道的组件分发授权及签名状态。在各自的候选目录放入同名的 `decklab-<版本>-macos-arm64-complete.zip`，候选校验和正式发布都加 `--include-macos`。社区版随 GitHub 附件发布。内部版使用[独立的 Mac 更新目录](macos-private-update.md)，其地址为原更新目录下的 `macos/`，沿用同一 CA。单独运行 `check_release_editions.py` 时传 `--macos-config` 指向内部工位配置目录，发布后用该报告作为 `check_published_editions.py --candidates` 的输入核对两个 ZIP。
+### Apple 芯片 Mac
+
+先确认两种渠道、两种格式各自的组件分发授权和签名状态。社区版仅随 GitHub 附件发布。内部版使用[独立的 Mac 更新目录](macos-private-update.md)，位于原更新目录下的 `macos/`，沿用同一 CA。两种渠道使用相同文件名，分目录保存。
+
+| 本次交付 | 每个渠道的候选文件 | `publish_release.py` 预检和正式发布参数 |
+| --- | --- | --- |
+| 图形安装和更新 | `decklab-<版本>-macos-arm64-complete.dmg` 和同名 `.zip` | `--include-macos-dmg` |
+| 仅 ZIP | `decklab-<版本>-macos-arm64-complete.zip` | `--include-macos` |
+
+提供 DMG 时，在 Apple 芯片 Mac 上用 `tools/build_macos_dmg.py` 一次构建两份镜像，两个渠道各传一组 `--archive`、`--sha256`、`--edition` 和 `--output`。先在 Mac 核验签名和实际安装，再在发布主机上用支持 HFS+ 的 `7zz` 或 `7z` 离线检查。配对工具从选定提交重新计算图形程序的源码摘要，检查两份菜单栏应用一致、各自的 DMG 内嵌对应渠道已验收的 ZIP。缺少任一文件或跨渠道混放时停止。
+
+单独运行 `check_release_editions.py` 时传 `--macos-config` 指向内部工位配置目录。有 DMG 时同时加 `--include-macos-dmg`。发布后将该报告传给 `check_published_editions.py --candidates`，加 `--verify-downloads` 复核两个渠道的实际下载内容。
+
+内部版将 DMG 和 ZIP 放在 `macos/v<版本>/`。提供 DMG 时，`default_installers.darwin` 指向 DMG，`packages.darwin` 始终指向 ZIP。单独离线准备内网清单时，给 `macos_update_manifest.py generate` 和 `verify` 同时传 `--archive <ZIP>` 和 `--dmg <DMG>`。已发布的 ZIP 版保持原样，新增图形安装包用新版本。
 
 若中断，先查两端当前记录。用同一提交和成品重跑可复用已核对的附件。同名附件内容不同或渠道已指向更新版本时，先查明原因。
 
@@ -81,7 +94,9 @@ git tag -a "v$VERSION" "$CORE_COMMIT" -m "DeckLab $VERSION"
 git push github "v$VERSION"
 ```
 
-标签工作流取同一提交通过验收的完整安装包、Windows 安装回执和两种板控驱动，再构建资源中心，生成 `SHA256SUMS.txt` 并校验草稿。若工件过期，重新运行该提交的主分支工作流。轻量工位和可选桌面组件单独验证。如果同时发布 Mac 完整包，等标签工作流结束，核对草稿提交和已有附件，再把已验收的社区版 ZIP 加入草稿及下载说明。保留原校验清单中的所有条目，加入该 ZIP 的 SHA-256 后更新草稿中的 `SHA256SUMS.txt`。不要覆盖已发布附件。下载草稿全部附件后执行以下检查。
+标签工作流取同一提交通过验收的完整安装包、Windows 安装回执和两种板控驱动，再构建资源中心，生成 `SHA256SUMS.txt` 并校验草稿。若工件过期，重新运行该提交的主分支工作流。轻量工位和可选桌面组件单独验证。
+
+如果同时发布 Mac 完整包，等标签工作流结束，核对草稿提交和已有附件，再将验收通过的社区版 ZIP 和本次选用的社区版 DMG 加入草稿。下载说明中优先链接同版 DMG 的 GitHub 下载地址。仅 ZIP 版本链接 ZIP。保留原清单中的所有条目，加入每个新增附件的 SHA-256 后更新草稿中的 `SHA256SUMS.txt`。不要覆盖已发布附件。下载草稿全部附件后执行以下检查。
 
 ```sh
 python3 tools/verify_release.py /path/to/draft-assets --version "$VERSION" \

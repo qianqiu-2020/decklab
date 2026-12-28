@@ -25,6 +25,64 @@ from tools.windows_offline import offline_names as windows_offline_names
 
 
 class ReleaseEditionTests(unittest.TestCase):
+    def test_macos_gui_sources_are_read_from_the_selected_commit(self):
+        from tools.build_macos_dmg import SOURCE_FILES, source_digest
+        from tools.check_release_editions import public_macos_dmg_sources
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for path in SOURCE_FILES:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text('original')
+            frozen = source_digest(root)
+            git = ['git', '-C', tmp]
+            subprocess.run([*git, 'init', '-q'], check=True)
+            subprocess.run([*git, 'add', '.'], check=True)
+            subprocess.run([*git, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                            'commit', '-qm', 'fixture'], check=True)
+            (root / SOURCE_FILES[-1]).write_text('changed')
+            self.assertNotEqual(source_digest(root), frozen)
+            self.assertEqual(public_macos_dmg_sources(root, 'HEAD'), frozen)
+
+    def test_macos_pair_binds_each_dmg_to_its_archive_and_both_to_the_same_menu(self):
+        from tools.check_release_editions import check_macos_pair
+        from tools.check_macos_dmg import dmg_name
+        from tools.macos_update_manifest import installer_name
+
+        version = '1.2.3'
+        editions = ('community', 'internal')
+        roots = {role: Path(role) for role in editions}
+        archives = {role: {'name': installer_name(version), 'size': 3, 'sha256': value * 64}
+                    for role, value in zip(editions, 'ab')}
+        images = {role: {'name': dmg_name(version), 'size': 4, 'sha256': value * 64}
+                  for role, value in zip(editions, 'cd')}
+        menus = dict.fromkeys(editions, 'e' * 64)
+        gui = 'f' * 64
+
+        def check(path, archive, role, *, archive_sha256, source_sha256):
+            self.assertEqual((path, archive), (roots[role] / images[role]['name'], roots[role] / archives[role]['name']))
+            self.assertEqual((archive_sha256, source_sha256), (archives[role]['sha256'], gui))
+            return images[role], menus[role]
+
+        def inspect(source=gui):
+            report = {'assets': {'community': {}, 'internal': {}}}
+            check_macos_pair(report, roots, version, Path('config'), {}, dmg_source=source)
+            return report
+
+        with (patch('tools.macos_update_manifest.inspect_pair', return_value=(archives, '1' * 64)),
+              patch('tools.check_macos_dmg.check_dmg', side_effect=check) as checker):
+            self.assertEqual(inspect(None)['assets']['community'], {'darwin': archives['community']})
+            checker.assert_not_called()
+            report = inspect()
+            self.assertEqual(report['assets']['community']['darwin-dmg'], images['community'])
+            self.assertEqual(report['assets']['internal'], {})
+            self.assertEqual(report['macos_internal']['dmg'], images['internal'])
+            self.assertEqual(report['macos_internal']['dmg_source_sha256'], gui)
+            with patch.dict(menus, internal='2' * 64), self.assertRaisesRegex(ValueError, 'menu bar'):
+                inspect()
+            with patch.dict(images, internal=images['community']), self.assertRaisesRegex(ValueError, 'own edition'):
+                inspect()
+
     def reference(self):
         return {'index.html': '0' * 64, 'static/app.js': '1' * 64,
                 **dict.fromkeys(STATION_RESOURCES, '3' * 64)}

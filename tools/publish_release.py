@@ -55,6 +55,8 @@ def verify_github_assets(release, expected, temporary, checksum):
     actual = {item['name']: {'name': item['name'], 'size': item['size'],
                              'sha256': (item.get('digest') or '').removeprefix('sha256:')}
               for item in release['assets'] if item['state'] == 'uploaded'}
+    if len(actual) != len(release['assets']):
+        raise ValueError('GitHub release has duplicate or unfinished attachments')
     actual_checksum = actual.get(CHECKSUM_MANIFEST)
     if actual_checksum and actual_checksum != expected[CHECKSUM_MANIFEST]:
         with TemporaryDirectory(dir=temporary) as directory:
@@ -69,6 +71,13 @@ def verify_github_assets(release, expected, temporary, checksum):
         differences = sorted(name for name in actual.keys() | expected.keys()
                              if actual.get(name) != expected.get(name))
         raise ValueError('GitHub release does not match the verified attachments: ' + ', '.join(differences))
+    for name in expected:
+        if name.endswith('.dmg'):
+            prefix = f'{updates.PROJECT}/releases/download/{release["tag_name"]}/'
+            before, link, _ = (release.get('body') or '').partition(prefix + name)
+            zip_link = prefix + Path(name).with_suffix('.zip').name
+            if not link or zip_link in before:
+                raise ValueError('Link the Mac DMG before the ZIP in the GitHub release notes')
 
 
 def ensure_tag(tag, commit):
@@ -231,7 +240,8 @@ def checked_assets(directory, assets):
 
 def prepare_macos(nexus, version, candidate, notes, history):
     from tools.macos_update_manifest import check_previous, release_record
-    manifest = release_record(candidate['asset'], candidate['channel_sha256'], version, notes, history)
+    manifest = release_record(candidate['asset'], candidate['channel_sha256'], version, notes, history,
+                              dmg=candidate.get('dmg'))
     body = (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode()
     latest, headers = nexus.read('macos/latest.json')
     if latest is not None:
@@ -258,7 +268,10 @@ def publish(args, pair, commit, notes, history, temporary):
     nexus = Nexus(args.internal_config)
     mac = pair.get('macos_internal')
     if mac:
-        checked_assets(args.internal, {'darwin': mac['asset']})
+        mac_assets = {'darwin': mac['asset']}
+        if 'dmg' in mac:
+            mac_assets['darwin-dmg'] = mac['dmg']
+        checked_assets(args.internal, mac_assets)
         prefix, mac_files, mac_latest = prepare_macos(nexus, args.version, mac, notes, history)
     latest, latest_headers = nexus.read('latest.json')
     if latest:
@@ -272,7 +285,8 @@ def publish(args, pair, commit, notes, history, temporary):
 
     paths = {row['name']: args.community / row['name'] for row in community.values()}
     paths[RECEIPT] = args.community / RECEIPT
-    expected = {path.name: release_file(path) for path in paths.values()}
+    expected = {row['name']: row for row in community.values()}
+    expected[RECEIPT] = release_file(paths[RECEIPT])
     checksum = temporary / CHECKSUM_MANIFEST
     checksum.write_text(''.join(f'{row["sha256"]}  {name}\n'
                                 for name, row in sorted(expected.items())), encoding='ascii')
@@ -307,8 +321,8 @@ def publish(args, pair, commit, notes, history, temporary):
         for future in futures:
             future.result()
     if mac:
-        asset = mac['asset']
-        nexus.verify_asset(prefix + asset['name'], asset, args.internal / asset['name'])
+        for asset in mac_assets.values():
+            nexus.verify_asset(prefix + asset['name'], asset, args.internal / asset['name'])
         for path, (body, before) in mac_files.items():
             nexus.write_manifest(path, body, before, {'If-None-Match': '*'})
     nexus.write_manifest(history_path, history, recorded_history, {'If-None-Match': '*'})
@@ -318,7 +332,8 @@ def publish(args, pair, commit, notes, history, temporary):
     if not existing:
         notes_file = temporary / 'release-notes.md'
         downloads = f'{updates.PROJECT}/releases/download/{tag}'
-        apple = f' · [macOS Apple silicon]({downloads}/{community["darwin"]["name"]})' if mac else ''
+        installer = community.get('darwin-dmg') or community.get('darwin')
+        apple = f' · [macOS Apple silicon]({downloads}/{installer["name"]})' if installer else ''
         notes_file.write_text(
             f'## Install DeckLab\n\n[Windows x64]({downloads}/{community["windows"]["name"]}) · '
             f'[Ubuntu amd64]({downloads}/{community["linux"]["name"]}){apple}\n\n'
@@ -362,6 +377,8 @@ def main():
     parser.add_argument('--xterm-go-source', type=Path)
     parser.add_argument('--include-macos', action='store_true',
                         help='include the reviewed Apple silicon ZIPs on GitHub and the separate Mac update channel')
+    parser.add_argument('--include-macos-dmg', action='store_true',
+                        help='include both Apple silicon ZIPs and use matching DMGs for first-time installation')
     parser.add_argument('--verify-github-downloads', action='store_true')
     parser.add_argument('--receipt', required=True, type=Path, help='write the release and readback report here')
     parser.add_argument('--publish', action='store_true', help='publish after checking both candidate directories')
@@ -381,8 +398,10 @@ def main():
                        '--public-source', str(ROOT), '--public-commit', commit,
                        '--community', str(args.community.resolve()), '--internal', str(args.internal.resolve()),
                        '--require-go-terminal', '--require-modbus-driver', '--require-esphome-board-driver']
-            if args.include_macos:
+            if args.include_macos or args.include_macos_dmg:
                 command += ['--macos-config', str(args.internal_config.resolve())]
+            if args.include_macos_dmg:
+                command.append('--include-macos-dmg')
             if args.community_windows_checkout_crlf:
                 command.append('--community-windows-checkout-crlf')
             if args.xterm_go_source:
@@ -395,6 +414,8 @@ def main():
                     raise ValueError(f'Candidate verification failed. See {args.receipt}')
                 raise ValueError('Candidate verification did not finish. See the error above.')
             pair = read_candidate(candidate, args.version)
+            if args.include_macos_dmg and 'darwin-dmg' not in pair['assets']['community']:
+                raise ValueError('Candidate verification did not confirm both Mac disk images')
             check_compression_parity(pair)
             report = {'version': args.version, 'commit': commit, 'candidate': pair, 'result': 'candidates_verified',
                       'nexus_changelog_sha256': sha256(history).hexdigest()}

@@ -329,6 +329,28 @@ class ReleaseVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'release checksum mismatch'):
             inspect_release(self.root, '1.19.0')
 
+    def test_draft_mac_image_needs_its_own_zip_and_both_checksums(self):
+        self.fixture()
+        archive = self.root / 'decklab-1.19.0-macos-arm64-complete.zip'
+        image = archive.with_suffix('.dmg')
+        image.write_bytes(b'image')
+        with self.assertRaisesRegex(ValueError, 'corresponding ZIP'):
+            inspect_release(self.root, '1.19.0')
+        archive.write_bytes(b'zip')
+        digest = hashlib.sha256(b'zip').hexdigest()
+        with (patch('tools.verify_release.inspect_linux_packages'),
+              patch('tools.macos_update_manifest.check_archive', return_value=({'sha256': digest}, None)),
+              patch('tools.check_macos_dmg.check_dmg') as checker):
+            self.write_checksums('SHA256SUMS.txt', [*self.artifacts, archive.name, image.name])
+            inspect_release(self.root, '1.19.0')
+            checker.assert_called_once_with(image, archive, 'community', archive_sha256=digest)
+            self.write_checksums('SHA256SUMS.txt', [*self.artifacts, archive.name])
+            with self.assertRaisesRegex(ValueError, 'checksum file set mismatch'):
+                inspect_release(self.root, '1.19.0')
+            checker.side_effect = ValueError('wrong edition')
+            with self.assertRaisesRegex(ValueError, 'wrong edition'):
+                inspect_release(self.root, '1.19.0')
+
     def test_aliases_must_match_and_installer_receipt_is_bound_to_exact_file(self):
         self.fixture()
         (self.root / 'decklab_latest_amd64.deb').write_bytes(b'different deb')

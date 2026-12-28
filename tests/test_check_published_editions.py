@@ -62,6 +62,55 @@ class PublishedEditionTests(unittest.TestCase):
         sources[prefix + 'latest.json'] = self.metadata()
         self.assertEqual(check(b'zip'), 'artifact_mismatch')
 
+    def test_apple_dmg_and_zip_are_verified_separately_on_both_channels(self):
+        name = updates.package_name('darwin', self.version)
+        archive = dict(name=name, size=3, sha256=hashlib.sha256(b'zip').hexdigest())
+        image = dict(name=Path(name).with_suffix('.dmg').name, size=3, sha256=hashlib.sha256(b'dmg').hexdigest())
+        release = self.public_release_with_aliases(self.metadata()['packages'])
+        for item in (image, archive):
+            link = f'{updates.PROJECT}/releases/download/v{self.version}/{item["name"]}'
+            release['assets'].append(dict(name=item['name'], size=3, state='uploaded',
+                                          digest='sha256:' + item['sha256'], browser_download_url=link))
+            response = read_release('latest', lambda _: self.response(release))
+            if item == image:
+                self.assertEqual(response['status'], 'invalid_metadata')
+        self.assertEqual(response['assets']['darwin-dmg'], image)
+        self.assertEqual(response['assets']['darwin'], archive)
+        zip_only = {key: row for key, row in response['assets'].items() if key != 'darwin-dmg'}
+        audit = audit_channel('latest', 'tag', lambda _: self.response(release), None, self.version, zip_only)
+        self.assertEqual(audit['candidate_asset_differences'], ['darwin-dmg'])
+        for changed in ({'size': True}, {'digest': 'invalid'}, {'name': 'unexpected.dmg'},
+                        {'browser_download_url': 'https://example.test/file'}, {'state': 'new'}):
+            with self.subTest(changed=changed), patch.dict(release['assets'][-2], changed):
+                self.assertEqual(read_release('latest', lambda _: self.response(release))['status'], 'invalid_metadata')
+        release['assets'].append(release['assets'][-2])
+        self.assertEqual(read_release('latest', lambda _: self.response(release))['status'], 'invalid_metadata')
+
+        latest = self.base + '/macos/latest.json'
+        prefix = self.base + '/macos/v' + self.version + '/'
+        current = dict(self.metadata(), packages={'darwin': archive}, channel_sha256='c' * 64,
+                       default_installers={'darwin': image})
+        expected = dict(asset=archive, dmg=image, channel_sha256=current['channel_sha256'])
+        payloads = {prefix + name: b'zip', prefix + image['name']: b'dmg'}
+
+        def opener(url):
+            if url in (latest, prefix + 'release.json'):
+                return self.response(current)
+            return io.BytesIO(payloads[url])
+
+        check = audit_macos(self.base, opener, self.version, expected, True)
+        self.assertEqual(check['status'], 'verified')
+        self.assertEqual(check['download']['sha256'], archive['sha256'])
+        self.assertEqual(check['dmg_download']['sha256'], image['sha256'])
+        with patch.dict(payloads, {prefix + image['name']: b'bad'}):
+            self.assertEqual(audit_macos(self.base, opener, self.version, expected, True)['status'],
+                             'download_verification_failed')
+        for key, value in [('packages', {'darwin': image}), ('default_installers', {'darwin': archive}),
+                           ('default_installers', None)]:
+            with self.subTest(key=key), patch.dict(current, {key: value}):
+                self.assertEqual(audit_macos(self.base, opener, self.version, expected, False)['status'],
+                                 'artifact_mismatch')
+
     def test_real_update_urls_and_digests_required_for_public_assets(self):
         assets = [{'name': item['name'], 'state': 'uploaded', 'digest': 'sha256:' + item['sha256'],
                    'browser_download_url': f'{updates.PROJECT}/releases/download/v{self.version}/' + item['name'],
@@ -466,6 +515,21 @@ class PublishedEditionTests(unittest.TestCase):
             assets['darwin'] = dict(mac, sha256='c' * 64)
             path.write_text(json.dumps(report))
             self.assertEqual(read_candidate(path, self.version)['macos_internal']['asset'], mac)
+            image = dict(mac, name=Path(mac['name']).with_suffix('.dmg').name, sha256='d' * 64)
+            private = report['macos_internal']
+            private.update(dmg=image, menu_sha256='e' * 64, dmg_source_sha256='f' * 64)
+            path.write_text(json.dumps(report))
+            with self.assertRaisesRegex(ValueError, 'two distinct Mac DMGs'):
+                read_candidate(path, self.version)
+            assets['darwin-dmg'] = dict(image, sha256='1' * 64)
+            path.write_text(json.dumps(report))
+            self.assertEqual(read_candidate(path, self.version)['macos_internal']['dmg'], image)
+            for wrong in (dict(dmg=None), dict(menu_sha256=None), dict(dmg_source_sha256='x' * 64),
+                          dict(dmg=assets['darwin-dmg']), dict(dmg=dict(image, name=mac['name']))):
+                with self.subTest(invalid=list(wrong)), patch.dict(private, wrong):
+                    path.write_text(json.dumps(report))
+                    with self.assertRaisesRegex(ValueError, 'two distinct Mac DMGs'):
+                        read_candidate(path, self.version)
 
     def test_complete_candidates_require_a_full_set_of_optional_profiles(self):
         report = {'schema': 1, 'version': self.version, 'application_matches': True, 'public_commit': self.commit}

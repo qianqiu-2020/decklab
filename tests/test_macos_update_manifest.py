@@ -206,6 +206,34 @@ class MacUpdateManifestTests(unittest.TestCase):
         self.write_baseline(previous)
         self.assertEqual(self.invoke(previous=self.baseline, output=other), current)
 
+    def test_private_dmg_is_an_installer_only_and_does_not_replace_zip_updates(self):
+        self.bundle()
+        image = self.archive.with_suffix('.dmg')
+        asset = {'name': image.name, 'size': 19, 'sha256': 'c' * 64}
+        with patch('tools.check_macos_dmg.check_dmg', return_value=(asset, 'a' * 64)) as checker:
+            current = self.invoke(dmg=image)
+            checksum = sha256(self.archive.read_bytes()).hexdigest()
+            checker.assert_called_once_with(image, self.archive, 'internal', archive_sha256=checksum)
+            self.assertEqual(self.invoke('verify', dmg=image), current)
+        self.assertEqual(current['default_installers'], {'darwin': asset})
+        self.assertEqual(current['packages']['darwin']['name'], self.archive.name)
+        self.assertEqual(current['packages']['darwin']['sha256'], checksum)
+        self.assertEqual(set(current['packages']), {'darwin'})
+        previous = dict(current, version='1.2.3', packages={'darwin': dict(
+            current['packages']['darwin'], name=plan.installer_name('1.2.3'))})
+        previous.pop('default_installers')
+        plan.check_previous(previous, current)
+        plan.check_previous(current, current)
+        bare = {key: row for key, row in current.items() if key != 'default_installers'}
+        with self.assertRaisesRegex(ValueError, 'different manifest'):
+            plan.check_previous(bare, current)
+        with self.assertRaisesRegex(ValueError, 'different manifest'):
+            plan.check_previous(current, bare)
+        for wrong in (None, {}, {'linux': asset}, {'darwin': dict(asset, name='other.dmg')},
+                      {'darwin': dict(asset, sha256=checksum)}, {'darwin': dict(asset, size=True)}):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, 'DMG metadata'):
+                plan.check_previous(dict(previous, default_installers=wrong), current)
+
     def test_optional_importer_requires_pinned_apple_executable(self):
         with patch.object(macos_flash, 'importer_digest', return_value=sha256(MACHO).hexdigest()):
             self.bundle(importer=MACHO + b'changed')

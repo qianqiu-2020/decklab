@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -8,6 +9,64 @@ from tools import publish_release as release
 
 
 class PublishReleaseTests(unittest.TestCase):
+    def test_dmg_release_keeps_zip_updates_and_channels_separate(self):
+        version = '1.2.4'
+        name = release.updates.package_name('darwin', version)
+        image = Path(name).with_suffix('.dmg').name
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = SimpleNamespace(version=version, community=root / 'community', internal=root / 'internal',
+                                   internal_config=root / 'config')
+            pair = {'assets': {}}
+            for edition in ('community', 'internal'):
+                directory = getattr(args, edition)
+                directory.mkdir()
+                entries = pair['assets'][edition] = {}
+                for kind, file in [('linux', 'linux.deb'), ('windows', 'setup.exe'), ('center', 'center.tar.gz'),
+                                   ('darwin', name), ('darwin-dmg', image)]:
+                    path = directory / file
+                    path.write_bytes(b'MZ' + (edition + kind).encode())
+                    entries[kind] = release.release_file(path)
+            (args.community / release.RECEIPT).write_bytes(b'{}')
+            public, private = pair['assets'].values()
+            mac = pair['macos_internal'] = dict(asset=private.pop('darwin'), dmg=private.pop('darwin-dmg'),
+                                                channel_sha256='c' * 64)
+            nexus = Mock()
+            nexus.read.return_value = None, {}
+            draft = dict(draft=True, prerelease=False, tag_name='v' + version, html_url='https://example.test',
+                         assets=[], body='')
+
+            def github(*command, **options):
+                if command[1] == 'create':
+                    notes = command.index('--notes-file') + 1
+                    draft['body'] = Path(command[notes]).read_text()
+                    for value in command[notes + 1:]:
+                        row = release.release_file(Path(value))
+                        draft['assets'].append(dict(name=row['name'], size=row['size'], state='uploaded',
+                                                    digest='sha256:' + row['sha256']))
+                elif command[1] == 'edit':
+                    draft['draft'] = False
+
+            with (patch.object(release, 'Nexus', return_value=nexus), patch.object(release, 'ensure_tag'),
+                  patch.object(release, 'release_info', side_effect=[None, draft, draft]),
+                  patch.object(release, 'gh', side_effect=github), patch('subprocess.check_output', return_value='[]')):
+                release.publish(args, pair, 'e' * 40, 'notes', b'{}', root)
+            self.assertIn('/' + image + ')', draft['body'])
+            self.assertNotIn('/' + name + ')', draft['body'])
+            checksums = (root / release.CHECKSUM_MANIFEST).read_text()
+            for kind in ('darwin', 'darwin-dmg'):
+                self.assertIn(public[kind]['sha256'], checksums)
+            for key in ('asset', 'dmg'):
+                row = mac[key]
+                nexus.verify_asset.assert_any_call('macos/v1.2.4/' + row['name'], row, args.internal / row['name'])
+                self.assertNotIn(row['sha256'], checksums)
+            writes = {call.args[0]: json.loads(call.args[1]) for call in nexus.write_manifest.call_args_list}
+            self.assertEqual(writes['macos/latest.json'], writes['macos/v1.2.4/release.json'])
+            self.assertEqual(writes['macos/latest.json']['packages'], {'darwin': mac['asset']})
+            self.assertEqual(writes['macos/latest.json']['default_installers'], {'darwin': mac['dmg']})
+            self.assertNotIn('darwin', writes['latest.json']['packages'])
+            self.assertNotIn('darwin-dmg', writes['latest.json']['components'])
+
     def test_mac_channel_may_only_advance_from_the_checked_manifest(self):
         version = '1.2.4'
         server = Mock()

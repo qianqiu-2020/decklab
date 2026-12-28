@@ -600,9 +600,16 @@ def inspect_release(directory, version, require_components=False, require_center
     extra_files = []
     from tools.macos_update_manifest import check_archive, installer_name
     mac = directory / installer_name(version)
+    images = [path for path in directory.iterdir() if path.suffix.lower() == '.dmg']
+    if images and (len(images) != 1 or images[0] != mac.with_suffix('.dmg') or not mac.is_file()):
+        raise ValueError('Expected one Apple silicon DMG with its corresponding ZIP')
     if mac.exists() or mac.is_symlink():
-        check_archive(mac, None, community=True)
+        asset, _ = check_archive(mac, None, community=True)
         extra_files.append(mac.name)
+        if images:
+            from tools.check_macos_dmg import check_dmg
+            check_dmg(images[0], mac, 'community', archive_sha256=asset['sha256'])
+            extra_files.append(images[0].name)
     from tools.ubuntu_offline import inspect_ubuntu_offline, offline_names
     offline = offline_names(version)
     if any((directory / offline[role]).exists() for role in ('manifest', 'installer', 'apt')):

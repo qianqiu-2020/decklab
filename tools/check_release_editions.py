@@ -154,6 +154,41 @@ def public_terminal_sources(repository, commit):
         return terminal_source_digests(root / 'native/terminal-worker')
 
 
+def public_macos_dmg_sources(repository, commit):
+    from tools.build_macos_dmg import SOURCE_FILES, source_digest
+    with TemporaryDirectory(prefix='decklab-dmg-inputs-') as folder:
+        root = Path(folder)
+        archive = root / 'inputs.zip'
+        subprocess.run(['git', '--no-replace-objects', '-C', str(repository), 'archive', '--format=zip',
+                        '--output', str(archive), commit, '--', *SOURCE_FILES], check=True)
+        with ZipFile(archive) as files:
+            files.extractall(root)
+        return source_digest(root)
+
+
+def check_macos_pair(report, directories, version, config, reference, *, dmg_source=None):
+    from tools.macos_update_manifest import inspect_pair, valid_digest
+    archives, identity = inspect_pair(directories, version, config, reference)
+    public = report['assets']['community']
+    public['darwin'] = archives['community']
+    private = report['macos_internal'] = {'asset': archives['internal'], 'channel_sha256': identity}
+    if dmg_source is None:
+        return
+    from tools.check_macos_dmg import check_dmg, dmg_name
+    images, menus = {}, {}
+    for edition, archive in archives.items():
+        directory = directories[edition]
+        images[edition], menus[edition] = check_dmg(
+            directory / dmg_name(version), directory / archive['name'], edition,
+            archive_sha256=archive['sha256'], source_sha256=dmg_source)
+    if not valid_digest(menus['community']) or menus['community'] != menus['internal']:
+        raise ValueError('The menu bar application differs between Mac editions')
+    if images['community']['sha256'] == images['internal']['sha256']:
+        raise ValueError('Mac disk images must use their own edition')
+    public['darwin-dmg'] = images['community']
+    private.update(dmg=images['internal'], dmg_source_sha256=dmg_source, menu_sha256=menus['internal'])
+
+
 def public_windows_rows(reference):
     return {name: reference[name] for name in STATION_RESOURCES}
 
@@ -521,6 +556,8 @@ def main():
     parser.add_argument('--version', required=True)
     parser.add_argument('--public-source', type=Path, required=True, help='reviewed community release checkout')
     parser.add_argument('--macos-config', type=Path, help='also check the Mac pair against this update configuration')
+    parser.add_argument('--include-macos-dmg', action='store_true',
+                        help='also check both Apple silicon DMGs against their ZIPs and the public GUI source')
     parser.add_argument('--public-commit', default='HEAD', help='commit or ref in the public source checkout')
     parser.add_argument('--internal-build-record', type=Path, action='append', default=[],
                         help='existing private build-input record to fingerprint locally (repeatable)')
@@ -552,6 +589,8 @@ def main():
     parser.add_argument('--xterm-go-source', type=Path,
                         help='pinned upstream xterm-go Git checkout for a community Windows checkout-converted license')
     args = parser.parse_args()
+    if args.include_macos_dmg and not args.macos_config:
+        parser.error('--include-macos-dmg requires --macos-config')
     if args.windows_terminal_manifest and not args.require_go_terminal:
         parser.error('--windows-terminal-manifest requires --require-go-terminal')
     if args.xterm_go_source and not (args.community_windows_checkout_crlf and args.require_go_terminal):
@@ -600,10 +639,8 @@ def main():
                 windows_offline_directories, args.version, candidates, **windows_offline_checks,
                 terminal_sources=terminal, windows_terminal_manifest=args.windows_terminal_manifest)
         if args.macos_config:
-            from tools.macos_update_manifest import inspect_pair
-            mac, identity = inspect_pair(directories, args.version, args.macos_config, reference)
-            report['assets']['community']['darwin'] = mac['community']
-            report['macos_internal'] = {'asset': mac['internal'], 'channel_sha256': identity}
+            source = public_macos_dmg_sources(args.public_source, commit) if args.include_macos_dmg else None
+            check_macos_pair(report, directories, args.version, args.macos_config, reference, dmg_source=source)
         report['internal_build_records'] = []
         for path in args.internal_build_record:
             with path.open('rb') as record:
