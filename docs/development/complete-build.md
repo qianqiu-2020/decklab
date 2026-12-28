@@ -324,7 +324,7 @@ python3 -m unittest discover -s tests -p 'test_macos*.py'
 
 ### 构建 Mac 图形安装器
 
-DMG 将已验收的同渠道完整包 ZIP 原样封装进 `Install DeckLab.app`，另附独立的菜单栏程序 `DeckLab.app`。工位在线更新、命令行更新和便携试用继续使用 ZIP。1.19.215 的正式完整包提供 ZIP，使用该版本试制的磁盘映像只用于验收。正式增加 DMG 时使用新版本。
+DMG 将已验收的同渠道完整包 ZIP 原样封装进 `Install DeckLab.app`，另附独立的菜单栏程序 `DeckLab.app`。工位在线更新、命令行更新和便携试用继续使用 ZIP。首个提供 DMG 的正式版本是 1.19.216。
 
 在 Apple 芯片的 Mac 上原生构建，需 macOS 14 及以上、Xcode 命令行工具和 Python 3.9 及以上。构建脚本只使用 Python 标准库。先在与两份 ZIP 相同的源码提交中核对 `tools/build_macos_dmg.py`、`packaging/macos/gui/`、`static/decklab.png` 和 `packaging/flash-components/macos/manifest.json`。用 `xcrun --find swiftc` 和 `xcrun --find SetFile` 检查工具。
 

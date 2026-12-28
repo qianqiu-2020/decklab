@@ -8,9 +8,9 @@
 
 | 工位系统 | 安装后如何打开 |
 | --- | --- |
-| [Windows x64](install-windows.md) | 用日常账户运行完整安装器。只看日志时可跳过 USB 刷机驱动和容器组件。从开始菜单打开 **DeckLab**。带托盘的版本还可以点任务栏图标打开工作台。 |
+| [Windows x64](install-windows.md) | 用日常账户运行完整安装器。只看日志时可跳过 USB 刷机驱动和容器组件。从开始菜单打开 **DeckLab**。点托盘图标可以重新打开工作台。 |
 | [Ubuntu amd64](install-linux.md) | 安装完整的 `.deb` 包。若浏览器没有打开，在应用菜单搜索 **DeckLab**，或用普通用户运行 `decklab-open`。 |
-| [macOS（Apple 芯片）](install-macos.md) | 有 DMG 时，打开后双击「安装 DeckLab」，点「安装并启动」，以后可在菜单栏管理工位。只有 ZIP 时，解压 `decklab-<版本>-macos-arm64-complete.zip`，双击 `Install-DeckLab.command`，输入 `y` 并回车。安装完成后可以关闭终端。两种方式都会在登录这个 Mac 账号时启动工位。 |
+| [macOS（Apple 芯片）](install-macos.md) | 打开 DMG，双击「安装 DeckLab」，点「安装并启动」，以后可在菜单栏管理工位。只有 ZIP 时，解压 `decklab-<版本>-macos-arm64-complete.zip`，双击 `Install-DeckLab.command`，输入 `y` 并回车。安装完成后可以关闭终端。两种方式都会在登录这个 Mac 账号时启动工位。 |
 
 **Mac 上只想临时试用？** 在解压目录双击 `Start-DeckLab.command`，采集期间保持终端开启。要转为后台安装，先等任务结束，再回到终端按 Control-C 退出前台工位。两种预览包都只能前台运行。刷机可用 USB 预览包或完整包，远程桌面需要完整包。
 

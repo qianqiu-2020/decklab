@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+## [1.19.216] - 2026-12-28
+
+### Added
+
+- [自制串口驱动](docs/operations/serial-drivers.md)支持接入板控、继电器和仪表。在「系统配置 → 插件」选一个示例，修改指令和应答，用模拟数据调试，再绑定板卡和专用串口。驱动可以导入、导出和停用。设备任务中可回看动作结果和测量值。
+- [Apple 芯片 Mac](docs/operations/install-macos.md)新增 DMG 图形安装器，可从菜单栏打开工作台、查看状态和管理工位。已安装 ZIP 版的用户也可用同渠道 DMG 加装菜单栏。保留 ZIP 更新包。应用采用临时签名，尚未经过 Apple 公证。
+
+### Changed
+
+- [Windows](docs/operations/install-windows.md) 从开始菜单启动后在系统托盘运行，不再留下容易误关的控制台窗口。关闭浏览器后仍会采集串口日志。需要停止工位时，右键单击托盘图标并确认。安装时可选登录后自动启动。
+
 ## [1.19.215] - 2026-12-27
 
 ### Added
@@ -1485,7 +1496,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.215...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.216...HEAD
+[1.19.216]: https://github.com/qianqiu-2020/decklab/compare/v1.19.215...v1.19.216
 [1.19.215]: https://github.com/qianqiu-2020/decklab/compare/v1.19.214...v1.19.215
 [1.19.214]: https://github.com/qianqiu-2020/decklab/compare/v1.19.213...v1.19.214
 [1.19.213]: https://github.com/qianqiu-2020/decklab/compare/v1.19.212...v1.19.213
