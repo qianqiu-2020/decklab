@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [1.19.217] - 2026-12-28
+
+### Changed
+
+- [Apple 芯片 Mac](docs/operations/install-macos.md) 每个渠道只提供一个 DMG。内网版 1.19.215 和 1.19.216 用户请用新版内网 DMG [手动升级一次](docs/operations/macos-private-update.md)，之后点「立即更新」即可一起更新工位和已安装的菜单栏应用。社区版继续用 DMG 离线升级。
+- Windows 安装验收记录保留在构建产物中，下载页不再列出该文件。
+
+### Fixed
+
+- [Windows 安装器](docs/operations/install-windows.md)升级时自动把旧版默认桌面和开始菜单入口迁移到托盘启动器，保留自定义快捷方式。
+- 修复 Mac 上 USB 拓扑漏掉扩展坞下的串口和下载口，以及部分已进入下载模式的板卡未出现在「仅接 USB 刷机」列表的问题。
+
 ## [1.19.216] - 2026-12-28
 
 ### Added
@@ -1496,7 +1508,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.216...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.217...HEAD
+[1.19.217]: https://github.com/qianqiu-2020/decklab/compare/v1.19.216...v1.19.217
 [1.19.216]: https://github.com/qianqiu-2020/decklab/compare/v1.19.215...v1.19.216
 [1.19.215]: https://github.com/qianqiu-2020/decklab/compare/v1.19.214...v1.19.215
 [1.19.214]: https://github.com/qianqiu-2020/decklab/compare/v1.19.213...v1.19.214
