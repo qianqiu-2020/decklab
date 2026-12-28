@@ -12,3 +12,9 @@ Terminal=false
 Categories=Development;
 Keywords=board;serial;UART;logs;
 Keywords[zh_CN]=开发板;串口;UART;日志;
+Actions=Tray;
+
+[Desktop Action Tray]
+Name=Show Tray Icon
+Name[zh_CN]=显示托盘图标
+Exec=/usr/bin/decklab-tray

@@ -510,6 +510,8 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         install_members(desktop_stage, (worker / name for name in descriptor['files']), None)
         stage_launchers(write, version, complete, bool(flash_executor))
         put('packaging/decklab.desktop', 'usr/share/applications/decklab.desktop')
+        put('packaging/decklab-tray', 'usr/bin/decklab-tray', 0o755)
+        put('packaging/decklab-tray.desktop', 'etc/xdg/autostart/decklab-tray.desktop')
         put('static/decklab.svg', 'usr/share/icons/hicolor/scalable/apps/decklab.svg')
         put('rescue.sh', 'usr/libexec/decklab/rescue.sh', 0o755)
         put('packaging/decklab.service', 'lib/systemd/system/decklab.service')
@@ -579,6 +581,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         for name in ('prerm', 'postrm'):
             put('packaging/' + name, 'DEBIAN/' + name, 0o755)
         conffiles = '/etc/decklab/decklab.env\n/etc/sudoers.d/decklab-rescue\n'
+        conffiles += '/etc/xdg/autostart/decklab-tray.desktop\n'
         if visual_cases is not None:
             conffiles += '/etc/decklab/visual-cases.json\n'
         write('DEBIAN/conffiles', conffiles)
@@ -610,6 +613,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             f'Replaces: {replaces}\nMaintainer: DeckLab contributors <root@localhost>\n'
             f'Depends: libc6 (>= 2.35), {ca_dependency}'
             f'openssh-client, sshpass, sudo, adduser, init-system-helpers{flash_dependency}{desktop_dependency}{visual_dependency}\n'
+            'Suggests: gjs, gir1.2-gtk-3.0, gir1.2-dbusmenu-glib-0.4\n'
             f'{recommends}Description: Persistent serial board registry and shared agent console\n'
             ' Serial capture, web terminals, agent operation history and Streamable HTTP MCP.\n'
         ))

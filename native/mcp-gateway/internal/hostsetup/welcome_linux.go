@@ -103,11 +103,16 @@ func desktopSession(user, uid, session, display, wayland, properties string) boo
 	return false
 }
 
-func setupCommand(ctx context.Context, username, uid string) *exec.Cmd {
+func desktopCommand(ctx context.Context, username, uid string, tray bool) *exec.Cmd {
 	runtime := "/run/user/" + uid
-	cmd := exec.CommandContext(ctx, "/usr/sbin/runuser", "--user", username, "--", "/usr/bin/env", "XDG_RUNTIME_DIR="+runtime,
-		"DBUS_SESSION_BUS_ADDRESS=unix:path="+runtime+"/bus", "/usr/bin/systemd-run", "--user", "--quiet", "--collect",
-		"--", "/usr/bin/decklab-open", "--setup-only")
+	args := []string{"--user", username, "--", "/usr/bin/env", "XDG_RUNTIME_DIR=" + runtime,
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + runtime + "/bus", "/usr/bin/systemd-run", "--user", "--quiet", "--collect"}
+	if tray {
+		args = append(args, "--property=PartOf=graphical-session.target", "--", "/usr/bin/decklab-tray")
+	} else {
+		args = append(args, "--", "/usr/bin/decklab-open", "--setup-only")
+	}
+	cmd := exec.CommandContext(ctx, "/usr/sbin/runuser", args...)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}
 	return cmd
 }
@@ -129,7 +134,15 @@ func openSetup(username string) bool {
 	if err != nil || !desktopSession(username, uid, os.Getenv("XDG_SESSION_ID"), os.Getenv("DISPLAY"), os.Getenv("WAYLAND_DISPLAY"), string(properties)) {
 		return false
 	}
-	return setupCommand(ctx, username, uid).Run() == nil
+	if err := desktopCommand(ctx, username, uid, false).Run(); err != nil {
+		return false
+	}
+	// Only the same interactive first install which can open setup may
+	// start the optional tray immediately. XDG handles subsequent logins.
+	if _, err := os.Stat("/usr/bin/gjs"); err == nil {
+		_ = desktopCommand(ctx, username, uid, true).Run()
+	}
+	return true
 }
 
 func Welcome(out io.Writer) error {

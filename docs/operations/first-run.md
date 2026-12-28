@@ -9,7 +9,7 @@
 | 工位系统 | 安装后如何打开 |
 | --- | --- |
 | [Windows x64](install-windows.md) | 用日常账户运行完整安装器。只看日志时可跳过 USB 刷机驱动和容器组件。从开始菜单打开 **DeckLab**。点托盘图标可以重新打开工作台。 |
-| [Ubuntu amd64](install-linux.md) | 安装完整的 `.deb` 包。若浏览器没有打开，在应用菜单搜索 **DeckLab**，或用普通用户运行 `decklab-open`。 |
+| [Ubuntu amd64](install-linux.md) | 安装完整的 `.deb` 包。点顶栏的 **D** 图标，选「完成首次设置」或「打开工作台」。若[托盘图标](install-linux.md#从桌面顶栏进入工位)尚未显示，在应用菜单搜索 **DeckLab**，或用普通用户运行 `decklab-open`。 |
 | [macOS（Apple 芯片）](install-macos.md) | 打开 DMG，双击「安装 DeckLab」，点「安装并启动」。以后登录这个 Mac 账号时工位会自动启动，可从菜单栏管理。 |
 
 **从 1.19.215 或 1.19.216 内网版升级**时，先用新版内网 DMG 点一次「更新并启动」，之后可从工位在线更新。社区版继续用 DMG 升级。只想临时试用时，可[从 DMG 取出命令行工具](install-macos.md#从-dmg-取出命令行工具)。

@@ -116,6 +116,9 @@ def plan(root, paths):
         elif name in ('tools/build_deb.py', 'packaging/postinst', 'packaging/install-station-ca.sh',
                       'packaging/prerm', 'packaging/postrm'):
             suites.update(('test_package.py', 'test_deb_archive.py'))
+        elif name in ('packaging/decklab.desktop', 'packaging/decklab-tray', 'packaging/decklab-tray.desktop',
+                      'tests/ubuntu/tray_panel.py'):
+            suites.update(('test_package.py', 'test_ubuntu_tray.py'))
         elif (name.startswith('packaging/flash-components/') or name in (
                 'tests/fixtures/deckmedia_mock.c', 'tools/build_ram_loaders.py', 'tools/package_flash_loaders.py')):
             suites.update(('test_flash_loaders.py', 'test_install_components.py', 'test_prepared_loaders.py',

@@ -19,7 +19,7 @@ DeckLab is a browser workbench for OS and BSP development. Use a Windows PC, an 
 
 1. Set up the computer connected to the board.
    - [Windows x64](docs/operations/install-windows.md) · Run the full installer and open **DeckLab** from Start. Click the DeckLab icon in the system tray to reopen the workbench.
-   - [Ubuntu amd64](docs/operations/install-linux.md) · Run `sudo apt install ./decklab_<version>_amd64.deb` with the downloaded filename, then `decklab-open`.
+   - [Ubuntu amd64](docs/operations/install-linux.md) · Run `sudo apt install ./decklab_<version>_amd64.deb` with the downloaded filename. Open DeckLab from the **D** icon in the top bar or run `decklab-open`.
    - [Mac with Apple silicon](docs/operations/install-macos.md) · Requires macOS 14 or later. Open the DMG and double-click **Install DeckLab**.
 2. On that computer, set the administrator password in the [local workbench](http://127.0.0.1:8898/). Connect the board’s UART or Debug port and power the board. Choose **Open serial** in **View serial logs**. You can read output before identifying the board. [First-use checklist and troubleshooting](docs/operations/first-run.en.md)
 3. Verify the board's identity and give it a memorable name. After the next reboot, open [History logs](docs/operations/log-operations.md#boot-records) to read the output or select **Compare boots** to see what changed.

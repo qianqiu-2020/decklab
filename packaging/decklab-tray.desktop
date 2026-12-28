@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=DeckLab Tray
+Name[zh_CN]=DeckLab 托盘
+Comment=Show the local workbench in the desktop panel
+Comment[zh_CN]=在桌面顶栏显示本机工位
+TryExec=/usr/bin/decklab-tray
+Exec=/usr/bin/decklab-tray
+Icon=decklab
+Terminal=false

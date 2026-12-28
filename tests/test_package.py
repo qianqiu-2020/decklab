@@ -561,6 +561,7 @@ class PackageTests(unittest.TestCase):
             verify_linux_browser_access(extracted)
             self.assert_member_modes(extracted, {
                 'usr/bin/decklab-open': 0o755, 'usr/bin/decklab-web': 0o755, 'usr/bin/decklab-collector': 0o755,
+                'usr/bin/decklab-tray': 0o755, 'etc/xdg/autostart/decklab-tray.desktop': 0o644,
                 'usr/share/applications/decklab.desktop': 0o644, 'usr/share/icons/hicolor/scalable/apps/decklab.svg': 0o644,
                 'lib/systemd/system/decklab.service': 0o644, 'usr/lib/decklab/decklab-mcp-gateway': 0o755,
                 'usr/lib/decklab/mcp-catalog.json': 0o644, 'usr/lib/decklab/release-edition.txt': 0o644,
@@ -1108,10 +1109,21 @@ invoke() {
             desktop = extracted / 'usr/share/applications/decklab.desktop'
             self.assertIn('Exec=/usr/bin/decklab-open', desktop.read_text().splitlines())
             self.assertIn('Icon=decklab', desktop.read_text().splitlines())
+            autostart = extracted / 'etc/xdg/autostart/decklab-tray.desktop'
+            self.assertIn('TryExec=/usr/bin/decklab-tray', autostart.read_text().splitlines())
+            self.assertIn('/etc/xdg/autostart/decklab-tray.desktop', (root / 'control/conffiles').read_text().splitlines())
+            for entry in (desktop, autostart):
+                self.assertIn('Exec=/usr/bin/decklab-tray', entry.read_text().splitlines())
+                if shutil.which('desktop-file-validate'):
+                    subprocess.run(['desktop-file-validate', entry], check=True)
+            tray = extracted / 'usr/bin/decklab-tray'
+            self.assertTrue(os.access(tray, os.X_OK))
+            self.assertEqual(tray.read_bytes(), (ROOT / 'packaging/decklab-tray').read_bytes())
+            for line in (root / 'control/control').read_text().splitlines():
+                if line.startswith(('Depends:', 'Recommends:')):
+                    self.assertNotRegex(line, r'gjs|gir1.2-|gnome-shell')
             self.assertEqual((extracted / 'usr/share/icons/hicolor/scalable/apps/decklab.svg').read_bytes(),
                              (ROOT / 'static/decklab.svg').read_bytes())
-            if shutil.which('desktop-file-validate'):
-                subprocess.run(['desktop-file-validate', desktop], check=True)
             for command, subcommand in {'decklab-demo': 'demo', 'decklabctl': 'station-cli',
                                         'decklab-admin': 'station-admin', 'decklab-collector': 'station-collector',
                                         'decklab-web': 'station-web', 'decklab-open': 'station-open',

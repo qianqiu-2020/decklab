@@ -253,6 +253,46 @@ func TestBrowserRestartAndHeadless(t *testing.T) {
 	}
 }
 
+func TestTrayAddressDoesNotLaunchOrCache(t *testing.T) {
+	dir := t.TempDir()
+	var setup atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/access" || r.Header.Get("Authorization") != "" {
+			t.Error("unexpected tray request")
+		}
+		if setup.Load() {
+			w.WriteHeader(http.StatusPreconditionRequired)
+			io.WriteString(w, `{"code":"setup-required"}`)
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		io.WriteString(w, `{"code":"unauthorized"}`)
+	}))
+	defer server.Close()
+	remove, err := publishBrowser(dir, "localhost", server.Listener.Addr().(*net.TCPAddr).Port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remove()
+	launch := func(string) error { t.Fatal("tray check opened a browser"); return nil }
+	for _, first := range []bool{true, false} {
+		setup.Store(first)
+		want := server.URL + "/"
+		if first {
+			want += "setup"
+		}
+		var out bytes.Buffer
+		if err := openCommand([]string{"--print-url"}, dir, &out, launch); err != nil || out.String() != want+"\n" {
+			t.Fatal(err, out.String())
+		}
+	}
+	for _, args := range [][]string{{"--print-url", "--setup-only"}, {"--print-url", "http://example.test/"}} {
+		if openCommand(args, dir, io.Discard, launch) == nil {
+			t.Fatal("unexpected arguments accepted", args)
+		}
+	}
+}
+
 func TestInstallingDesktop(t *testing.T) {
 	const original = "Id=s1\nRemote=no\nActive=yes\nName=operator\nUser=1234\nType=x11\nDisplay=:0\n"
 	wayland := strings.ReplaceAll(original, "x11", "wayland")
@@ -271,11 +311,16 @@ func TestInstallingDesktop(t *testing.T) {
 	t.Setenv("DECKLAB_AUTH_TOKEN", "fixture-only")
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	cmd := setupCommand(ctx, "operator", "1234")
+	cmd := desktopCommand(ctx, "operator", "1234", false)
 	if !slices.Equal(cmd.Args, []string{"/usr/sbin/runuser", "--user", "operator", "--", "/usr/bin/env", "XDG_RUNTIME_DIR=/run/user/1234",
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1234/bus", "/usr/bin/systemd-run", "--user", "--quiet", "--collect",
 		"--", "/usr/bin/decklab-open", "--setup-only"}) || !slices.Equal(cmd.Env, []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin"}) {
 		t.Fatal("unexpected first-run command or environment")
+	}
+	tray := desktopCommand(ctx, "operator", "1234", true)
+	if !slices.Equal(tray.Args, append(cmd.Args[:len(cmd.Args)-3:len(cmd.Args)-3],
+		"--property=PartOf=graphical-session.target", "--", "/usr/bin/decklab-tray")) || !slices.Equal(tray.Env, cmd.Env) {
+		t.Fatal("tray must run in the desktop user session", tray.Args)
 	}
 }
 

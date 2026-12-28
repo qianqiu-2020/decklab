@@ -67,6 +67,9 @@ class FocusedChecks(unittest.TestCase):
                 ('packaging/windows-station-ca.ps1', {'test_station_ca.py', 'test_windows_native.py'}),
                 ('tests/macos/GUI.swift', {'test_macos_dmg.py', 'test_macos_install.py'}),
                 ('tests/macos/MenuActions.swift', {'test_macos_dmg.py', 'test_macos_install.py'}),
+                ('packaging/decklab-tray', {'test_package.py', 'test_ubuntu_tray.py'}),
+                ('packaging/decklab-tray.desktop', {'test_package.py', 'test_ubuntu_tray.py'}),
+                ('tests/ubuntu/tray_panel.py', {'test_ubuntu_tray.py'}),
                 ('packaging/windows-shortcuts.iss', {'test_windows_native.py', 'test_fleet_uninstall.py'}),
                 ('tools/test_windows_shortcuts.ps1', {'test_windows_native.py'})):
             with self.subTest(name=name):

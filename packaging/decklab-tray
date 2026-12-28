@@ -1,0 +1,206 @@
+#!/usr/bin/gjs
+// Optional desktop client. The station and its system services do not depend
+// on a graphical session. Use Ubuntu's StatusNotifier host and native menu.
+'use strict';
+
+const {Gio, GLib, GObject} = imports.gi;
+const System = imports.system;
+const launcher = '/usr/bin/decklab-open';
+const watcher = 'org.kde.StatusNotifierWatcher';
+const itemPath = '/StatusNotifierItem';
+const menuPath = '/MenuBar';
+const zh = GLib.get_language_names()[0].startsWith('zh');
+const local = (cn, en) => zh ? cn : en;
+
+if (ARGV.length || Gio.Credentials.new().get_unix_user() === 0 ||
+    ['SSH_TTY', 'SSH_CLIENT', 'SSH_CONNECTION'].some(key => GLib.getenv(key)) ||
+    !(GLib.getenv('WAYLAND_DISPLAY') || GLib.getenv('DISPLAY')?.startsWith(':'))) {
+  System.exit(0);
+}
+
+let Gtk, Gdk, Dbusmenu;
+try {
+  imports.gi.versions.Gtk = '3.0';
+  imports.gi.versions.Gdk = '3.0';
+  imports.gi.versions.Dbusmenu = '0.4';
+  ({Gtk, Gdk, Dbusmenu} = imports.gi);
+} catch (e) {
+  printerr('DeckLab: install gir1.2-gtk-3.0 and gir1.2-dbusmenu-glib-0.4 for tray support.');
+  System.exit(0);
+}
+GLib.set_prgname('decklab');
+GLib.set_application_name('DeckLab');
+if (!Gtk.init_check(null)[0]) System.exit(0);
+
+// The panel may outlive a package upgrade. Only display its version,
+// never use package metadata to choose an executable or browser target.
+function title() {
+  try {
+    const [, data] = GLib.file_get_contents('/usr/lib/decklab/installation.json');
+    const {version} = JSON.parse(new TextDecoder().decode(data));
+    if (typeof version === 'string' && /^[0-9][0-9A-Za-z.+~-]{0,30}$/.test(version)) return 'DeckLab ' + version;
+  } catch (e) { /* Optional while dpkg is replacing the file. */ }
+  return 'DeckLab';
+}
+
+const xml = `<node>
+  <interface name="org.kde.StatusNotifierItem">
+    <property name="Category" type="s" access="read"/>
+    <property name="Id" type="s" access="read"/>
+    <property name="Title" type="s" access="read"/>
+    <property name="Status" type="s" access="read"/>
+    <property name="IconName" type="s" access="read"/>
+    <property name="Menu" type="o" access="read"/>
+    <property name="ItemIsMenu" type="b" access="read"/>
+    <method name="Activate"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+    <method name="ContextMenu"><arg type="i" direction="in"/><arg type="i" direction="in"/></method>
+    <method name="Scroll"><arg type="i" direction="in"/><arg type="s" direction="in"/></method>
+  </interface>
+</node>`;
+
+function start(bus) {
+  const server = Dbusmenu.Server.new(menuPath);
+  const root = Dbusmenu.Menuitem.new();
+  server.set_root(root);
+  function row(label, action) {
+    const item = Dbusmenu.Menuitem.new();
+    if (label) item.property_set('label', label);
+    else item.property_set('type', 'separator');
+    if (action) item.connect('item-activated', action);
+    else item.property_set_bool('enabled', false);
+    root.child_append(item);
+    return item;
+  }
+
+  const status = row(local('DeckLab · 正在检查', 'DeckLab · Checking'));
+  row();
+  const open = row(local('打开工作台', 'Open Workbench'), openStation);
+  const copy = row(local('复制本机地址', 'Copy Local Address'), () => refresh(true));
+  copy.property_set_bool('enabled', false);
+  row(local('刷新状态', 'Refresh Status'), () => refresh());
+  row();
+  row(local('退出托盘，保留工位', 'Quit Tray Only'), () => Gtk.main_quit());
+
+  let checking = false;
+  let copyRequested = false;
+  let again = false;
+  let copyWindow = null;
+
+  function copyAddress(url) {
+    const write = () => {
+      const clipboard = Gtk.Clipboard.get(Gdk.Atom.intern('CLIPBOARD', false));
+      clipboard.set_text(url, -1);
+      clipboard.store();
+    };
+    if (GObject.type_name_from_instance(Gdk.Display.get_default()) !== 'GdkWaylandDisplay') {
+      write();
+      return;
+    }
+    // On Wayland it was the panel, not this process, that got the click.
+    // Publish the selection only once our address window has keyboard focus.
+    const win = new Gtk.Window({title: 'DeckLab', icon_name: 'decklab', decorated: false,
+      resizable: false, type_hint: Gdk.WindowTypeHint.DIALOG, skip_taskbar_hint: true});
+    copyWindow = win;
+    const box = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 6, margin: 16});
+    box.add(new Gtk.Label({label: local('点击此窗口复制本机地址', 'Click here to copy the local address')}));
+    box.add(new Gtk.Label({label: url, selectable: true}));
+    win.add(box);
+    function dismiss() {
+      if (copyWindow === win) win.destroy();
+      return GLib.SOURCE_REMOVE;
+    }
+    const focus = win.connect('focus-in-event', () => {
+      win.disconnect(focus);
+      write();
+      // Let the original application receive the user's next Ctrl+V.
+      GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, dismiss);
+      return false;
+    });
+    win.connect('destroy', () => { copyWindow = null; });
+    // A compositor can decline focus. Do not copy on a much later activation.
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 5000, dismiss);
+    win.show_all();
+    win.present();
+  }
+
+  function update(url) {
+    status.property_set('label', title() + ' · ' +
+      (url ? local('运行中', 'Running') : local('本机地址不可用', 'Local address unavailable')));
+    open.property_set('label', url?.endsWith('/setup')
+      ? local('完成首次设置', 'Finish Setup') : local('打开工作台', 'Open Workbench'));
+    copy.property_set_bool('enabled', Boolean(url));
+    if (url && copyRequested) copyAddress(url);
+    copyRequested = false;
+  }
+
+  // Only decklab-open knows which live listener belongs to this station.
+  // Neither the browser nor the clipboard uses a cached port or a share URL.
+  function refresh(wantCopy = false) {
+    copyWindow?.destroy();
+    copyRequested ||= wantCopy;
+    if (checking) {
+      again = true;
+      return;
+    }
+    checking = true;
+    function finish(url) {
+      checking = false;
+      if (again) {
+        again = false;
+        refresh();
+      } else {
+        update(url);
+      }
+    }
+    try {
+      const child = Gio.Subprocess.new([launcher, '--print-url'],
+        Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+      child.communicate_utf8_async(null, null, (proc, result) => {
+        let url = null;
+        try {
+          const [, output] = proc.communicate_utf8_finish(result);
+          const match = /^http:\/\/(?:127\.0\.0\.1|\[::1\]):([1-9]\d{0,4})\/(?:setup)?\n$/.exec(output);
+          if (proc.get_successful() && match && Number(match[1]) <= 65535) url = output.trim();
+        } catch (e) { /* A stopped or replaced listener is unavailable. */ }
+        finish(url);
+      });
+    } catch (e) {
+      finish(null);
+    }
+  }
+  function openStation() {
+    try {
+      Gio.Subprocess.new([launcher], Gio.SubprocessFlags.STDOUT_SILENCE);
+    } catch (e) {
+      update(null);
+    }
+  }
+  root.connect('about-to-show', () => {
+    refresh();
+    return false;
+  });
+  const monitor = Gio.File.new_for_path('/run/decklab-web/listener').monitor_file(Gio.FileMonitorFlags.NONE, null);
+  monitor.connect('changed', () => refresh());
+  const item = Gio.DBusExportedObject.wrapJSObject(xml, {
+    Category: 'ApplicationStatus', Id: 'decklab', Title: 'DeckLab', Status: 'Active',
+    IconName: 'decklab', Menu: menuPath, ItemIsMenu: true,
+    Activate: openStation, ContextMenu() {}, Scroll() {},
+  });
+  item.export(bus, itemPath);
+  const watch = Gio.bus_watch_name_on_connection(bus, watcher, Gio.BusNameWatcherFlags.NONE,
+    (connection, name, owner) => {
+      connection.call(owner, '/StatusNotifierWatcher', watcher, 'RegisterStatusNotifierItem',
+        new GLib.Variant('(s)', [itemPath]), null, Gio.DBusCallFlags.NO_AUTO_START, 5000, null,
+        (conn, result) => {
+          try { conn.call_finish(result); }
+          catch (e) { printerr('DeckLab: tray host did not accept the icon.'); }
+        });
+      refresh();
+    }, null);
+  return {server, monitor, item, watch};
+}
+
+let tray;
+Gio.bus_own_name(Gio.BusType.SESSION, 'io.decklab.Tray', Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
+  null, bus => { tray = start(bus); }, () => Gtk.main_quit());
+Gtk.main();

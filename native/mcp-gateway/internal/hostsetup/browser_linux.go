@@ -220,14 +220,24 @@ func openLocal(ctx context.Context, dir string, setupOnly bool, out io.Writer, l
 }
 
 func Open(args []string, out io.Writer) error {
+	var launch func(string) error
+	if localDesktop(os.Geteuid()) {
+		launch = launchBrowser
+	}
+	return openCommand(args, browserDir, out, launch)
+}
+
+func openCommand(args []string, dir string, out io.Writer, launch func(string) error) error {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Fprintln(out, browserText("decklab-open 在浏览器中打开本机 DeckLab。没有本机图形会话时只显示地址。",
-			"decklab-open opens the local DeckLab workbench. Without a local desktop it only prints the address."))
+		fmt.Fprintln(out, browserText("decklab-open 在浏览器中打开本机 DeckLab。使用 --print-url 或没有本机图形会话时只显示地址。",
+			"decklab-open opens the local DeckLab workbench. With --print-url or without a local desktop it only prints the address."))
 		return nil
 	}
 	setupOnly := len(args) == 1 && args[0] == "--setup-only"
-	if len(args) > 0 && !setupOnly {
-		return errors.New("usage: decklab-open")
+	if len(args) == 1 && args[0] == "--print-url" {
+		launch = nil
+	} else if len(args) > 0 && !setupOnly {
+		return errors.New("usage: decklab-open [--print-url]")
 	}
 	timeout := 3 * time.Second
 	if setupOnly {
@@ -235,11 +245,7 @@ func Open(args []string, out io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	var launch func(string) error
-	if localDesktop(os.Geteuid()) {
-		launch = launchBrowser
-	}
-	err := openLocal(ctx, browserDir, setupOnly, out, launch)
+	err := openLocal(ctx, dir, setupOnly, out, launch)
 	if err != nil && launch != nil {
 		notice, stop := context.WithTimeout(context.Background(), 3*time.Second)
 		defer stop()
