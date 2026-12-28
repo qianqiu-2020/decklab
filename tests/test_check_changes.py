@@ -33,6 +33,7 @@ class FocusedChecks(unittest.TestCase):
                 for suite in suites:
                     self.assertTrue((checks.ROOT / 'tests' / suite).is_file(), suite)
         for name in ('native/mcp-gateway/internal/usbstat/wire.go',
+                     'native/mcp-gateway/internal/serialdriver/profile.go',
                      'native/mcp-gateway/internal/stationexec/window_windows.go',
                      'native/mcp-gateway/internal/stationflash/import.sha256'):
             with self.subTest(path=name):
@@ -43,6 +44,13 @@ class FocusedChecks(unittest.TestCase):
         commands, other = checks.plan(checks.ROOT, {'native/mcp-gateway/internal/stationweb/login.html'})
         self.assertEqual(other, [])
         self.assertIn('./internal/stationweb', commands[0])
+
+    def test_driver_samples_trigger_native_and_web_checks(self):
+        commands, other = checks.plan(checks.ROOT, {'examples/serial-drivers/relay.json'})
+        self.assertFalse(other)
+        self.assertIn((checks.PYTHON, 'tools/frontend_assets.py'), commands)
+        self.assertIn(('node', 'tests/frontend.test.js'), commands)
+        self.assertTrue(any('./internal/serialdriver' in cmd and '-count=1' in cmd for cmd in commands))
 
     def test_macos_usb_fixture_rebuilds_and_uses_the_packaging_tests(self):
         commands, other = checks.plan(checks.ROOT, {

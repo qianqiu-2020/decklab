@@ -236,7 +236,8 @@ func (binding boardTaskBinding) valid(serial, kind string) bool {
 	control := controlTaskKind(kind)
 	return requestIDPattern.MatchString(binding.Attempt) &&
 		(leaseBound || (control || terminalOpenTaskKind(kind)) && binding.LeaseID == "" && binding.LeaseRevision == 0) &&
-		(control || !binding.Offline && !binding.ControlCleanupFailed) && validBoardCommandPort(kind, binding.USBPort, serial) &&
+		(!binding.Offline || standardControlTask(kind)) && (!binding.ControlCleanupFailed || control) &&
+		validBoardCommandPort(kind, binding.USBPort, serial) &&
 		(binding.InputArtifact == "" || kind == serialBoardTask && artifactID.MatchString(binding.InputArtifact)) &&
 		(!binding.ResolveDownload || kind == controlDownloadKind && !binding.Offline) &&
 		(binding.Download == nil || binding.ResolveDownload && binding.Download.valid() && (binding.Download.IssuedAt > 0) == binding.Issued) &&
@@ -428,7 +429,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 	if shell && req.CaseRun != nil && req.CaseRun.Maintainer && !boardGrantActor.MatchString(req.Actor) {
 		return desktopAdmissionResult{}, &QueueFailure{403, "local cases require a single-board maintainer grant"}
 	}
-	if !validBoardCommandPort(req.Kind, req.USBPort, req.Serial) || req.Offline && !control ||
+	if !validBoardCommandPort(req.Kind, req.USBPort, req.Serial) || req.Offline && !standardControlTask(req.Kind) ||
 		shell != (req.CaseRun != nil) || shell && (!req.CaseRun.valid() || req.Actor != "web" && !req.CaseRun.Maintainer && req.Proof == nil) ||
 		req.ResolveDownload && (req.Kind != controlDownloadKind || req.Offline || req.Actor != "web" && !req.DownloadMaintainer && req.Proof == nil) ||
 		!validRemoteBoardAdmission(req.Kind, req.Remote) {

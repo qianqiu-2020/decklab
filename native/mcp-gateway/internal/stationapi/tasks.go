@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"decklab/mcp-gateway/internal/serialdriver"
 	"decklab/mcp-gateway/internal/stationflash"
 )
 
@@ -116,6 +117,28 @@ func copyReceiptStatus(summary, data Object, includeFirstIssue bool) {
 	}
 }
 
+// Preserve the instrument's original decimal text and unit in compact views.
+// The controller address is a separate numeric field. Never copy raw frames.
+func copyDriverStatus(out, data Object) {
+	control := obj(data, "control")
+	if control["provider"] != "serial-driver" ||
+		!serialdriver.ValidID(str(control, "driver")) || !serialdriver.ValidActionID(str(control, "driver_action")) {
+		return
+	}
+	compact := flashScalars(control, "provider", "driver", "driver_action", "unit", "slot", "acknowledged", "observation")
+	if label := str(control, "driver_action_label"); serialdriver.ValidActionLabel(label) && serialdriver.ValidCustomActionID(str(control, "driver_action")) {
+		compact["driver_action_label"] = label
+	}
+	out["control"] = compact
+	for k, value := range flashScalars(data, "action", "control_result") {
+		out[k] = value
+	}
+	reading := obj(data, "reading")
+	if control["acknowledged"] == true && serialdriver.ValidReading(str(reading, "value"), str(reading, "unit")) {
+		out["reading"] = pick(reading, "value", "unit")
+	}
+}
+
 // status_only uses the original receipt paths on both endpoints. Only copy
 // observed values, including explicit false, zero and null. A task's state
 // alone cannot attest to a command's exit, cleanup or verified round count.
@@ -146,6 +169,7 @@ func taskStatus(task Object) Object {
 		if observation, ok := obj(data, "control")["observation"].(string); ok {
 			result["control"] = Object{"observation": observation}
 		}
+		copyDriverStatus(result, data)
 		copyOperationStatus(result, data)
 		// Polls need only the current step. Include prior results once the
 		// parent has stopped, as for the compact receipt.
@@ -242,6 +266,7 @@ func taskListRow(task Object) Object {
 		})
 		copyReceiptStatus(summary, data, data["source"] == "titanx")
 		copyCommandStatus(summary, data)
+		copyDriverStatus(summary, data)
 		if task["kind"] == "case-plan" && data["case_plan"] != nil {
 			summary["case_name"] = obj(data, "case_plan")["name"]
 		}
@@ -353,6 +378,7 @@ func taskView(result Object, compact bool) Object {
 	} else if observation, ok := data["observation"].(string); ok {
 		summary["control"] = Object{"observation": observation}
 	}
+	copyDriverStatus(summary, data)
 	for _, key := range flashFields {
 		if v, ok := flash[key]; ok {
 			summary[key] = v

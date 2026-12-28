@@ -147,10 +147,13 @@ func seedBrowserPreferences(t *testing.T, base string) {
 func browserSettingsRequest(r *http.Request) bool {
 	if r.Method == http.MethodGet {
 		switch r.URL.Path {
-		case "/", "/index.html", "/api/access", "/api/devices", "/api/port-aliases", "/api/settings", "/api/device-preferences", "/api/tasks":
+		case "/", "/index.html", "/api/access", "/api/devices", "/api/port-aliases", "/api/plugins/board-control", "/api/settings", "/api/device-preferences", "/api/tasks":
 			return true
 		}
 		return strings.HasPrefix(r.URL.Path, "/static/") || strings.HasPrefix(r.URL.Path, "/vendor/")
+	}
+	if r.Method == http.MethodPost && r.URL.Path == "/api/plugins/serial-preview" {
+		return true // strict preview never opens a serial connection
 	}
 	if r.Method != http.MethodPost || !one(r.URL.Path, "/api/settings", "/api/device-preferences", "/api/control-slots") {
 		return false
@@ -179,6 +182,20 @@ func browserSettingsRequest(r *http.Request) bool {
 		}
 	}
 	for key := range docs {
+		if key == "hardware" {
+			hardware, _ := docs[key].(object)
+			rows, ok := hardware["serial_drivers"].([]any)
+			if !ok || len(hardware) != 1 {
+				return false
+			}
+			for _, raw := range rows {
+				row, _ := raw.(object)
+				if row["enabled"] != false && (row["port"] != "COM93241" || row["serial"] != "TEST-BOARD") {
+					return false
+				}
+			}
+			continue
+		}
 		if key != "profiles" {
 			return false
 		}

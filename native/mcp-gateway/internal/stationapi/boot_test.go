@@ -24,6 +24,7 @@ func TestBootRequestExecutionLease(t *testing.T) {
 		reject      bool
 	}{
 		{"explicit", false, explicit, explicit, false},
+		{"serial-driver", false, explicit, explicit, false},
 		{"explicit overrides cache", true, explicit, explicit, false},
 		{"rejected proof never retries with cache", true, explicit, explicit, true},
 		{"cached", true, nil, cached, false},
@@ -31,6 +32,16 @@ func TestBootRequestExecutionLease(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var posts, reads atomic.Int32
+			revision := strings.Repeat("a", 64)
+			hardware := Object{"wiring": Object{"revision": revision}}
+			if tc.name == "serial-driver" {
+				revision = strings.Repeat("b", 64)
+				hardware["providers"] = Object{"enter-download": "serial-driver"}
+				hardware["serial_drivers"] = []Object{
+					{"revision": strings.Repeat("c", 64), "actions": []Object{{"id": "reset"}}},
+					{"revision": revision, "actions": []Object{{"id": "enter-download"}}},
+				}
+			}
 			board := Object{"key": "port", "connection_id": generation, "serial": serial}
 			target := Object{"serial": serial, "target_id": taskID, "target_generation": generation}
 			task := Object{"id": taskID, "request_id": request, "kind": "hardware-enter-download",
@@ -51,7 +62,7 @@ func TestBootRequestExecutionLease(t *testing.T) {
 					}
 					out = Object{"task": task}
 				case "/api/hardware":
-					out = Object{"wiring": Object{"revision": strings.Repeat("a", 64)}}
+					out = hardware
 				case "/api/capabilities":
 					out = caps
 				case "/api/task-start":
@@ -59,7 +70,7 @@ func TestBootRequestExecutionLease(t *testing.T) {
 					var data Object
 					dec := json.NewDecoder(r.Body)
 					dec.UseNumber()
-					if r.Method != "POST" || dec.Decode(&data) != nil || data["request_id"] != request ||
+					if r.Method != "POST" || dec.Decode(&data) != nil || data["request_id"] != request || data["wiring_revision"] != revision ||
 						data["resolve_flash_target"] != true || has(data, "execution_lease") != (tc.want != nil) ||
 						!maps.Equal(obj(data, "execution_lease"), tc.want) {
 						t.Error("unexpected download admission or lease proof")

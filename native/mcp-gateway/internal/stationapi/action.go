@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"decklab/mcp-gateway/internal/serialdriver"
 	"decklab/mcp-gateway/internal/stationshell"
 )
 
@@ -136,6 +137,16 @@ func (s *Session) sshCommand(ctx context.Context, a Attachment, args Object) (Ob
 
 var revisionHash = regexp.MustCompile("^[0-9a-f]{64}$")
 
+// ValidateDriverTask is shared by CLI parsing and MCP admission. Unlike the
+// standard controls, a custom action only has meaning in one reviewed profile.
+func ValidateDriverTask(action, revision, connection, request string) error {
+	if !serialdriver.ValidCustomActionID(action) || !revisionHash.MatchString(revision) ||
+		connection == "" || !requestID.MatchString(request) {
+		return errors.New("hardware-driver requires a custom driver_action and wiring_revision from hardware_actions.serial_drivers, the current connection_id and a stable request_id")
+	}
+	return nil
+}
+
 func validLogin(user, password string) bool {
 	return len(user) > 0 && utf8.RuneCountInString(user) <= 128 && !strings.HasPrefix(user, "-") && !strings.Contains(user, "@") &&
 		strings.IndexFunc(user, func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsPrint(r) }) < 0 &&
@@ -145,8 +156,11 @@ func validLogin(user, password string) bool {
 func (s *Session) start(ctx context.Context, a Attachment, args Object) (Object, error) {
 	kind, request, conn := str(args, "kind"), str(args, "request_id"), str(args, "connection_id")
 	power := false
+	if has(args, "driver_action") && kind != "hardware-driver" {
+		return nil, errors.New("driver_action requires hardware-driver")
+	}
 	switch kind {
-	case "hardware-power-on", "hardware-power-off", "hardware-reset", "hardware-enter-download", "hardware-wake":
+	case "hardware-power-on", "hardware-power-off", "hardware-reset", "hardware-enter-download", "hardware-wake", "hardware-driver":
 		power = true
 	case "identify", "adb-connect", "ssh-connect", "ssh-enable":
 	default:
@@ -155,6 +169,26 @@ func (s *Session) start(ctx context.Context, a Attachment, args Object) (Object,
 	data, e := s.controller(args)
 	if e != nil {
 		return nil, e
+	}
+	if kind == "hardware-driver" {
+		if e := ValidateDriverTask(str(args, "driver_action"), str(args, "wiring_revision"), conn, request); e != nil {
+			return nil, e
+		}
+		if a.Serial == "" || conn != a.Connection {
+			return nil, errors.New("hardware-driver requires an identified board and its current connection")
+		}
+		for key, value := range args {
+			switch key {
+			case "device", "kind", "driver_action", "wiring_revision", "connection_id", "request_id", "execution_lease":
+				continue
+			case "new_session", "resolve_flash_target", "control_id", "recover_from", "ssh_user", "ssh_password":
+				if absent(value) {
+					continue // Some clients materialize the schema defaults.
+				}
+			}
+			return nil, errors.New("hardware-driver accepts only a listed action and its reviewed board binding")
+		}
+		data["driver_action"] = args["driver_action"]
 	}
 	if value, supplied := args["login_os"]; supplied {
 		os, ok := value.(string)
@@ -221,6 +255,15 @@ func (s *Session) start(ctx context.Context, a Attachment, args Object) (Object,
 	}
 	if power || login || kind == "identify" {
 		if task["kind"] != kind || !matchedAttachment(task, a) {
+			return nil, unconfirmed(request, str(task, "id"), errReceipt)
+		}
+	}
+	if kind == "hardware-driver" {
+		// A newly queued request has no controller receipt yet. Once one
+		// exists, never accept a sibling action after a dropped response.
+		control := obj(obj(task, "result"), "control")
+		if (control != nil || task["state"] == "completed") &&
+			(control["provider"] != "serial-driver" || control["driver_action"] != data["driver_action"]) {
 			return nil, unconfirmed(request, str(task, "id"), errReceipt)
 		}
 	}

@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "id": "ascii-board",
+  "name": "串口板卡控制器",
+  "version": "1.0",
+  "baud": 115200,
+  "timeout_ms": 1500,
+  "actions": [
+    {
+      "id": "power-on",
+      "label": "上电",
+      "format": "text",
+      "send": "ON {slot}\r\n",
+      "expect": "OK ON {slot}\r\n"
+    },
+    {
+      "id": "power-off",
+      "label": "断电",
+      "format": "text",
+      "send": "OFF {slot}\r\n",
+      "expect": "OK OFF {slot}\r\n"
+    },
+    {
+      "id": "reset",
+      "label": "复位",
+      "format": "text",
+      "send": "RST {slot}\r\n",
+      "expect": "OK RST {slot}\r\n"
+    },
+    {
+      "id": "enter-download",
+      "label": "进入下载模式",
+      "format": "text",
+      "send": "BOOT {slot}\r\n",
+      "expect": "OK BOOT {slot}\r\n"
+    }
+  ]
+}

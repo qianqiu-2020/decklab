@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "3ba1118d3aa20958bcd379d602fd27c2b087ff295c77030bc5cf3dbc094a5fea",
+ "catalog_sha256": "5f5acccc6401845b4249bdbc2747ce4a0749802726f68853ee0c7b1fd71b40e9",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -105,6 +105,7 @@
   "/api/operation-cancel",
   "/api/ops/v1/devices",
   "/api/plugins/board-control",
+  "/api/plugins/serial-preview",
   "/api/port-aliases",
   "/api/port-history",
   "/api/probe",
@@ -10228,7 +10229,8 @@
         "hardware-power-off",
         "hardware-reset",
         "hardware-enter-download",
-        "hardware-wake"
+        "hardware-wake",
+        "hardware-driver"
        ],
        "title": "Kind"
       },
@@ -10265,6 +10267,22 @@
        "title": "Execution Lease",
        "default": null
       },
+      "driver_action": {
+       "type": "string",
+       "pattern": "^[a-z][a-z0-9-]{0,47}$",
+       "not": {
+        "enum": [
+         "reset",
+         "power-on",
+         "power-off",
+         "enter-download",
+         "wake",
+         "flash",
+         "driver"
+        ]
+       },
+       "description": "Only with hardware-driver. Use exactly one custom action ID from the selected serial_drivers entry. No commands or raw serial bytes."
+      },
       "wiring_revision": {
        "anyOf": [
         {
@@ -10275,7 +10293,8 @@
         }
        ],
        "title": "Wiring Revision",
-       "default": null
+       "default": null,
+       "description": "For serial drivers use the selected serial_drivers[].revision. Required with hardware-driver. For other controls use wiring.revision."
       },
       "control_id": {
        "type": "string",
@@ -10376,10 +10395,63 @@
        "targets"
       ]
      },
+     "then": {
+      "properties": {
+       "kind": {
+        "enum": [
+         "identify"
+        ]
+       }
+      },
+      "not": {
+       "required": [
+        "driver_action"
+       ]
+      }
+     },
      "else": {
       "required": [
        "device"
-      ]
+      ],
+      "if": {
+       "properties": {
+        "kind": {
+         "enum": [
+          "hardware-driver"
+         ]
+        }
+       }
+      },
+      "then": {
+       "required": [
+        "connection_id",
+        "driver_action",
+        "wiring_revision",
+        "request_id"
+       ],
+       "properties": {
+        "device": {
+         "minLength": 1
+        },
+        "connection_id": {
+         "minLength": 1
+        },
+        "wiring_revision": {
+         "type": "string",
+         "pattern": "^[0-9a-f]{64}$"
+        },
+        "request_id": {
+         "pattern": "^[A-Za-z0-9_-]{8,100}$"
+        }
+       }
+      },
+      "else": {
+       "not": {
+        "required": [
+         "driver_action"
+        ]
+       }
+      }
      }
     },
     "outputSchema": {

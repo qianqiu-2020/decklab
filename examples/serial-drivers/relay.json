@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "modbus-coil",
+  "name": "Modbus 单线圈继电器（线圈地址从 0 开始）",
+  "version": "1.0",
+  "baud": 9600,
+  "timeout_ms": 1000,
+  "actions": [
+    {
+      "id": "power-on",
+      "label": "闭合继电器",
+      "format": "hex",
+      "send": "{unit} 05 00 {slot} FF 00 {crc16}",
+      "expect": "{unit} 05 00 {slot} FF 00 {crc16}"
+    },
+    {
+      "id": "power-off",
+      "label": "断开继电器",
+      "format": "hex",
+      "send": "{unit} 05 00 {slot} 00 00 {crc16}",
+      "expect": "{unit} 05 00 {slot} 00 00 {crc16}"
+    }
+  ]
+}

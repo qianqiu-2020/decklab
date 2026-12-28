@@ -134,3 +134,67 @@ func TestIdentifyLoginSubmission(t *testing.T) {
 		})
 	}
 }
+
+func TestDriverActionOptions(t *testing.T) {
+	revision := strings.Repeat("d", 64)
+	pins := " --connection-id link --wiring-revision " + revision
+	custom := "task-start hardware-driver --driver-action read-v" + pins + " --request-id measure-01"
+	for _, bad := range []string{
+		"task-start hardware-driver" + pins,
+		strings.Replace(custom, " --request-id measure-01", "", 1),
+		strings.Replace(custom, " --connection-id link", "", 1),
+		strings.Replace(custom, " --wiring-revision "+revision, "", 1),
+		strings.Replace(custom, "read-v", "reset", 1),
+		strings.Replace(custom, "hardware-driver", "hardware-reset", 1),
+		"task-start identify" + pins,
+		"task-start hardware-reset" + pins + " --request-id=",
+		custom + " --send-hex 00",
+	} {
+		var c invocation
+		if c.parse(strings.Fields(bad)) == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+	for _, cmd := range []string{custom, "task-start hardware-reset" + pins, "task-start hardware-wake"} {
+		var inv invocation
+		if err := inv.parse(strings.Fields(cmd)); err != nil {
+			t.Fatal(cmd, err)
+		}
+		board := stationapi.Attachment{Key: "port", Serial: "DEMO", Connection: "link"}
+		calls := 0
+		api := stationapi.InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/capabilities":
+				io.WriteString(w, `{"api_version":1,"contract":{"name":"decklab-execution","revision":1},
+"tasks":{"request_dedup":{"supported":true,"persistent":true,"parameter":"request_id","scope":["actor","request_id"],"kinds":["hardware-driver","hardware-reset","hardware-wake"]},
+"request_lookup":{"supported":true,"endpoint":"/api/task","parameter":"request_id"},
+"outcome":{"field":"outcome","independent_of_state":true,"values":["verified","unknown","not-issued","issued","observed","acknowledged"]}}}`)
+			case "/api/task-start":
+				calls++
+				var p fields
+				if json.NewDecoder(r.Body).Decode(&p) != nil || p["serial"] != board.Serial || p["connection_id"] != board.Connection || p["kind"] != inv.options["kind"] || p["request_id"] == nil {
+					t.Error("lost submission target")
+				}
+				if inv.has("wiring_revision") && p["wiring_revision"] != revision {
+					t.Error("lost wiring pin")
+				}
+				if cmd == custom && (p["driver_action"] != "read-v" || p["request_id"] != "measure-01") || cmd != custom && p["driver_action"] != nil {
+					t.Error("wrong action")
+				}
+				json.NewEncoder(w).Encode(fields{"task": fields{"id": "task", "state": "queued", "kind": p["kind"], "request_id": p["request_id"], "targets": []fields{{"serial": board.Serial, "connection_id": board.Connection}}}})
+			default:
+				t.Error("unexpected request", r.URL.Path)
+			}
+		})).Session("Bearer sample", "agent", "")
+		if inv.has("connection_id") {
+			stale := board
+			stale.Connection = "new"
+			if _, err := inv.perform(t.Context(), api, stale, stationapi.Attachment{}, nil); err == nil || calls != 0 {
+				t.Fatal("followed a replacement connection")
+			}
+		}
+		if _, err := inv.perform(t.Context(), api, board, stationapi.Attachment{}, nil); err != nil || calls != 1 {
+			t.Fatal(cmd, err, calls)
+		}
+	}
+}

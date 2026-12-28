@@ -1863,6 +1863,85 @@ print(json.dumps(dict(event='result', result=dict(devices=devices))))
             observe('cancelled')
             self.assertEqual((base / 'executions').read_text(), '1')
 
+    def test_serial_meter_via_web_and_mcp(self):
+        import select
+
+        board, meter = serial_pty(), serial_pty()
+        for pair in (board, meter):
+            for fd in pair:
+                self.addCleanup(os.close, fd)
+        serial, key = 'BOARD-METER', 'fixture-board'
+        profile = (ROOT / 'examples/serial-drivers/meter.json').read_text()
+        port = os.ttyname(meter[1])
+
+        @contextmanager
+        def collector(root):
+            directory = seed_terminal(self, root, serial, key, board, 'fixture-meter')
+            path = root / 'web-settings.json'
+            settings = json.loads(path.read_text())
+            binding = dict(profile=json.loads(profile), serial=serial, port=port,
+                           slot=3, unit=1, enabled=True, allow_agent=True)
+            settings['documents']['hardware'] = dict(serial_drivers=[binding])
+            path.write_text(json.dumps(settings))
+            with native_process(self, root, directory):
+                yield
+
+        with standalone(collector) as (request, rpc):
+            token = request('/api/agent-share', dict(scope='device', role='operator', serial=serial))['token']
+            observer = request('/api/agent-share', dict(scope='device', role='observer', serial=serial))['token']
+            board_row, = rpc('list_devices', _bearer=token)['devices']
+            pin = dict(device=serial, connection_id=board_row['connection_id'])
+            sample = dict(profile_json=profile, slot=3, unit=1, action_id='read-voltage', reply_hex=b'3.300\n'.hex())
+            simulated = request('/api/plugins/serial-preview', sample)
+            self.assertTrue(simulated['matched'])
+            self.assertEqual(simulated['reading'], dict(value='3.300', unit='V'))
+            with self.assertRaises(HTTPError) as denied:
+                request('/api/plugins/serial-preview', sample, token)
+            self.assertEqual(denied.exception.code, 403)
+            self.assertNotIn('serial_drivers', rpc('hardware_actions', _bearer=observer, **pin))
+            hardware = rpc('hardware_actions', _bearer=token, **pin)
+            driver, = hardware['serial_drivers']
+            self.assertEqual(driver['actions'][0]['id'], sample['action_id'])
+            self.assertNotIn(port, json.dumps(hardware))
+            self.assertNotIn('MEAS:', json.dumps(hardware))
+            payload = dict(pin, kind='hardware-driver', driver_action=sample['action_id'],
+                           wiring_revision=driver['revision'], request_id=secrets.token_hex(12))
+            for change in [dict(wiring_revision='0' * 64), dict(driver_action='reset'), dict(send_hex='00'),
+                           dict(connection_id='stale'), dict(request_id='')]:
+                with self.assertRaises(AssertionError):
+                    rpc('start_task', _bearer=token, **dict(payload, **change))
+            self.assert_no_new_tasks(request('/api/tasks')['tasks'])
+            self.assertFalse(select.select([meter[0]], [], [], 0)[0])
+            issued = rpc('start_task', _bearer=token, **payload)['task']
+            self.assertTrue(select.select([meter[0]], [], [], 3)[0])
+            self.assertEqual(os.read(meter[0], 1024), b'MEAS:VOLT:DC?\n')
+            os.write(meter[0], b'3.300\n')
+            task = rpc('get_task', _bearer=token, device=serial, request_id=payload['request_id'],
+                       compact=True, until='terminal', wait_seconds=6)
+            self.assertEqual((task['id'], task['state'], task['outcome']), (issued['id'], 'completed', 'acknowledged'))
+            self.assertEqual(task['result']['reading'], simulated['reading'])
+            original = rpc('get_task', _bearer=token, device=serial, task_id=issued['id'], compact=False)['task']
+            self.assertEqual(original['result']['reading'], task['result']['reading'])
+            lookup = '/api/task?request_id=' + payload['request_id']
+            self.assertEqual(request(lookup, token=token)['task']['id'], issued['id'])
+            control = task['result']['control']
+            self.assertEqual((control['driver'], control['driver_action']), (driver['id'], sample['action_id']))
+            self.assertEqual(rpc('start_task', _bearer=token, **payload)['task']['id'], issued['id'])
+            self.assertFalse(select.select([meter[0]], [], [], 0.1)[0])
+
+            # The command can already have reached the instrument when a
+            # client cancels. No reading or automatic resend is justified.
+            payload['request_id'] = secrets.token_hex(12)
+            pending = rpc('start_task', _bearer=token, **payload)['task']
+            self.assertTrue(select.select([meter[0]], [], [], 3)[0])
+            self.assertEqual(os.read(meter[0], 1024), b'MEAS:VOLT:DC?\n')
+            rpc('cancel_task', _bearer=token, device=serial, task_id=pending['id'])
+            stopped = rpc('get_task', _bearer=token, device=serial, request_id=payload['request_id'],
+                          compact=True, until='terminal', wait_seconds=6)
+            self.assertEqual((stopped['id'], stopped['state'], stopped['outcome']), (pending['id'], 'cancelled', 'unknown'))
+            self.assertNotIn('reading', stopped.get('result', {}))
+            self.assertFalse(select.select([meter[0]], [], [], 0)[0])
+
     def test_native_board_control_on_reviewed_wiring(self):
         with self.wired_station() as (request, rpc, serial, device, wiring, presses, entity, download, base):
             payload = dict(kind='hardware-reset', connection_id=device['connection_id'],

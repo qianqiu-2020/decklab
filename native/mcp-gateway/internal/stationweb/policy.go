@@ -125,7 +125,7 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 	device := p.boardMaintainer()
 	desktop := strings.HasPrefix(n, "desktop/")
 	private := p.owner && (s.admin() != "" || direct(r))
-	if n == "plugins/board-control" {
+	if one(n, "plugins/board-control", "plugins/serial-preview") {
 		if !p.owner {
 			return nil, &problem{403, "请先登录工位管理账号", "owner-sign-in-required"}
 		}
@@ -148,7 +148,7 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 			return nil, denied("单板维护者只能在授权的个人板上送验脚本")
 		}
 	}
-	config := one(n, "plugins/board-control", "device-preferences", "control-slots", "port-aliases") || c.post && one(n, "identify-batch", "usb-download-resolve")
+	config := one(n, "plugins/board-control", "plugins/serial-preview", "device-preferences", "control-slots", "port-aliases") || c.post && one(n, "identify-batch", "usb-download-resolve")
 	if !p.owner && (config || one(n, "usb-topology", "usb-throughput", "flash-calibrate", "desktop/configure") || metadata && !device || library && !p.managesCases() && !device && !(n == "board-test-cases" && p.portMaintainer())) {
 		return nil, forbidden
 	}
@@ -252,8 +252,8 @@ func (c *invocation) bindQuery() *problem {
 	if binding && (g.Scope != "device" || !slices.Equal(q["serial"], []string{g.Serial})) {
 		return forbidden
 	}
-	terminal := one(n, "session", "session-events", "sessions", "desktop/preview") || n == "input-owner" && slices.Contains(q["scope"], "serial") || n == "activity" && slices.Contains(q["capture"], "1")
-	if !binding && !one(n, "team-test-cases", "board-test-cases", "probe-settings") && !(terminal && g.Scope == "device") {
+	pinned := one(n, "session", "session-events", "sessions", "desktop/preview", "hardware") || n == "input-owner" && slices.Contains(q["scope"], "serial") || n == "activity" && slices.Contains(q["capture"], "1")
+	if !binding && !one(n, "team-test-cases", "board-test-cases", "probe-settings") && !(pinned && g.Scope == "device") {
 		q.Del("connection_id")
 	}
 	q.Del("serial")
@@ -265,10 +265,40 @@ func (c *invocation) bindQuery() *problem {
 	return nil
 }
 
+// Only board operators may select a configured custom action. A shared
+// link, port-only grant or center allocation carries no such permission.
+// The collector checks the live binding and allow_agent independently.
+func (p principal) driverAccess() bool {
+	if p.fleet || p.share != "" || p.ticket != nil {
+		return false
+	}
+	if p.owner {
+		return true
+	}
+	if p.member != nil {
+		return p.member.Revoked == nil && one(p.member.Role, "operator", "maintainer")
+	}
+	g := p.grant
+	if g == nil || g.Fleet != nil || !one(g.Scope, "all", "device") || g.Scope == "device" && g.Serial == "" {
+		return false
+	}
+	// Legacy station-issued board grants and the built-in assistant have
+	// no collaborator role. A delegated grant must carry its actual role.
+	return one(g.Role, "operator", "maintainer") || g.Role == "" && g.Issuer == ""
+}
+
 func (s *Server) bindAction(r *http.Request, c *invocation, private bool) *problem {
 	m, n, g := c.payload, c.name, c.grant
 	kind, action, sid := str(m, "kind"), str(m, "action"), str(m, "sid")
 	device := c.boardMaintainer()
+	if n == "task-start" && kind == "hardware-driver" {
+		if !c.driverAccess() || g != nil && g.Scope == "device" && m["serial"] != g.Serial {
+			return forbidden
+		}
+		if !mediaJSON(r) || str(m, "serial") == "" || str(m, "connection_id") == "" || str(m, "request_id") == "" {
+			return &problem{400, "自定义动作需要指定板号、当前连接和请求编号", ""}
+		}
+	}
 	preset := n == "flash-target" && one(action, "sequence-save", "sequence-list", "sequence-delete")
 	if n == "desktop/input" && action == "secret" && !private {
 		return forbidden
@@ -430,7 +460,7 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 	// The collector can identify a blocking pending-UART task only for
 	// the authenticated owner. Never trust a client-supplied owner flag.
 	serialInput := one(n, "session-send", "send", "probe") && one(str(c.payload, "sid"), "", "serial")
-	if c.task || flash || serialInput || strings.HasPrefix(n, "desktop/") || one(n, "plugins/board-control", "case-plans", "board-test-cases", "team-test-cases", "devices", "task-start", "ssh-connect", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "switch-mode", "control-slots", "hardware", "usb-topology", "usb-throughput") {
+	if c.task || flash || serialInput || strings.HasPrefix(n, "desktop/") || one(n, "plugins/board-control", "plugins/serial-preview", "case-plans", "board-test-cases", "team-test-cases", "devices", "task-start", "ssh-connect", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "switch-mode", "control-slots", "hardware", "usb-topology", "usb-throughput") {
 		bit := "0"
 		if c.owner {
 			bit = "1"

@@ -33,7 +33,15 @@ func OpenControlPort(path string, baud int, limit time.Duration) (ControlPort, e
 	return port, nil
 }
 
+// A short read deadline lets a framed driver distinguish a complete
+// response from a second fragment even with a 200 ms overall timeout.
+func OpenDriverPort(req CaptureRequest, limit time.Duration) (ControlPort, error) {
+	return timedWindowsRelay(req, limit, 20)
+}
 func openWindowsRelay(req CaptureRequest, limit time.Duration) (*windowsRelay, error) {
+	return timedWindowsRelay(req, limit, 100)
+}
+func timedWindowsRelay(req CaptureRequest, limit time.Duration, readMS uint32) (*windowsRelay, error) {
 	com, err := openCOM(req.Path)
 	if errors.Is(err, ErrCOMUnsupported) {
 		return nil, ErrRelayUnsupported
@@ -47,7 +55,7 @@ func openWindowsRelay(req CaptureRequest, limit time.Duration) (*windowsRelay, e
 	}
 	millis := uint32((limit + time.Millisecond - 1) / time.Millisecond)
 	if err := windows.SetCommTimeouts(com.handle, &windows.CommTimeouts{
-		ReadTotalTimeoutConstant: 100, WriteTotalTimeoutConstant: millis,
+		ReadTotalTimeoutConstant: readMS, WriteTotalTimeoutConstant: millis,
 	}); err != nil {
 		_ = com.Close()
 		return nil, err

@@ -12,9 +12,18 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"decklab/mcp-gateway/internal/serialdriver"
+	"decklab/mcp-gateway/internal/strictjson"
 )
 
 func controlTaskKind(kind string) bool {
+	return kind == "hardware-driver" || standardControlTask(kind)
+}
+
+// Only standard actions can target an offline board or a port-mode attachment.
+// A custom action always requires the original live board connection.
+func standardControlTask(kind string) bool {
 	switch kind {
 	case "hardware-reset", "hardware-power-on", "hardware-power-off", "hardware-wake", "hardware-enter-download", "hardware-flash":
 		return true
@@ -62,31 +71,34 @@ func checkExclusiveOwner(ctx context.Context, tx *sql.Tx, serial string, now flo
 }
 
 type controlReceipt struct {
-	Provider      string `json:"provider"`
-	Observation   string `json:"observation"`
-	Unit          *int   `json:"unit"`
-	Slot          *int   `json:"slot"`
-	Controller    string `json:"controller"`
-	Driver        string `json:"driver"`
-	Acknowledged  bool   `json:"acknowledged"`
-	DriverID      string `json:"driver_receipt_id"`
-	Transport     string `json:"transport,omitempty"`
-	SerialWritten bool   `json:"serial_written,omitempty"`
+	Provider          string `json:"provider"`
+	Observation       string `json:"observation"`
+	Unit              *int   `json:"unit"`
+	Slot              *int   `json:"slot"`
+	Controller        string `json:"controller,omitempty"`
+	Driver            string `json:"driver"`
+	DriverAction      string `json:"driver_action,omitempty"`
+	DriverActionLabel string `json:"driver_action_label,omitempty"`
+	Acknowledged      bool   `json:"acknowledged"`
+	DriverID          string `json:"driver_receipt_id,omitempty"`
+	Transport         string `json:"transport,omitempty"`
+	SerialWritten     bool   `json:"serial_written,omitempty"`
 }
 
 type controlResult struct {
-	Action        string         `json:"action"`
-	Control       controlReceipt `json:"control"`
-	ControlResult string         `json:"control_result"`
-	Duration      *int           `json:"duration_ms"`
-	Driver        string         `json:"driver"`
-	DriverID      string         `json:"driver_receipt_id"`
-	ExitCode      *int           `json:"exit_code"`
-	HTTPStatus    *int           `json:"http_status"`
-	OK            bool           `json:"ok"`
-	Provider      string         `json:"provider"`
-	Slot          *int           `json:"slot"`
-	Unit          *int           `json:"unit"`
+	Action        string          `json:"action"`
+	Control       controlReceipt  `json:"control"`
+	ControlResult string          `json:"control_result"`
+	Duration      *int            `json:"duration_ms"`
+	Driver        string          `json:"driver"`
+	DriverID      string          `json:"driver_receipt_id"`
+	ExitCode      *int            `json:"exit_code"`
+	HTTPStatus    *int            `json:"http_status"`
+	OK            bool            `json:"ok"`
+	Provider      string          `json:"provider"`
+	Slot          *int            `json:"slot"`
+	Unit          *int            `json:"unit"`
+	Reading       json.RawMessage `json:"reading,omitempty"`
 	// Diagnosis is the slot identification's wiring evidence chain; it may
 	// appear on any update and stays in the final result.
 	Diagnosis json.RawMessage `json:"diagnosis,omitempty"`
@@ -99,7 +111,7 @@ func readControlResult(raw json.RawMessage) (controlResult, bool) {
 	var result controlResult
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if len(raw) > 8192 || !canonicalRegistryFields(raw, "control") || dec.Decode(&result) != nil {
+	if len(raw) > 8192 || dec.Decode(&result) != nil || !result.validFields(raw) {
 		return result, false
 	}
 	if result.Diagnosis != nil {
@@ -129,6 +141,11 @@ func readControlResult(raw json.RawMessage) (controlResult, bool) {
 			!controlIdentifier.MatchString(r.Driver) || r.Controller != "" {
 			return result, false
 		}
+	case "serial-driver":
+		if !serialdriver.ValidID(r.Driver) || !serialdriver.ValidActionID(r.DriverAction) ||
+			r.Slot == nil || *r.Slot < 0 || *r.Slot > 255 || r.Unit == nil || *r.Unit < 0 || *r.Unit > 255 {
+			return result, false
+		}
 	case "serial-relay":
 		if r.Unit == nil || *r.Unit < 1 || *r.Unit > 247 || r.Slot == nil || *r.Slot < 1 || *r.Slot > 65536 ||
 			r.Driver != "" || r.Controller != "" {
@@ -153,6 +170,60 @@ func readControlResult(raw json.RawMessage) (controlResult, bool) {
 		return result, false
 	}
 	return result, true
+}
+
+// The serial driver records a completed exchange, never a bare UART write.
+// Check field presence as well as decoded values: a false serial_written or
+// empty driver_receipt_id would otherwise be indistinguishable from absence.
+func (result controlResult) validFields(raw json.RawMessage) bool {
+	doc, err := strictjson.Decode(raw)
+	fields, _ := doc.(map[string]any)
+	control, _ := fields["control"].(map[string]any)
+	if err != nil || control == nil {
+		return false
+	}
+	serial := result.Control.Provider == "serial-driver"
+	for _, object := range []map[string]any{fields, control} {
+		for name, value := range object {
+			if !canonicalRegistryField(name) || !serial && name == "driver_action" {
+				return false
+			}
+			if name == "driver_action_label" && (!serial || !serialdriver.ValidCustomActionID(result.Control.DriverAction) ||
+				!serialdriver.ValidActionLabel(result.Control.DriverActionLabel)) {
+				return false
+			}
+			if !serial {
+				continue
+			}
+			switch name {
+			case "driver_receipt_id", "serial_written", "controller", "transport", "diagnosis", "exit_code", "http_status":
+				return false
+			}
+			if value == nil || (name == "driver" || name == "provider") && value == "" {
+				return false
+			}
+		}
+	}
+	if result.Reading == nil {
+		return true
+	}
+	reading, _ := fields["reading"].(map[string]any)
+	value, _ := reading["value"].(string)
+	unit, _ := reading["unit"].(string)
+	return serial && result.Action == "driver" && result.OK && result.Control.Acknowledged &&
+		result.Control.supportsAction("driver") && len(reading) == 2 && serialdriver.ValidReading(value, unit)
+}
+
+// A custom action must not substitute for one of the standard hardware tasks
+// or acquire a storage-write or download capability by changing its name.
+func (r controlReceipt) supportsAction(action string) bool {
+	if r.Provider != "serial-driver" {
+		return action != "driver"
+	}
+	if action == "driver" {
+		return serialdriver.ValidCustomActionID(r.DriverAction)
+	}
+	return action == r.DriverAction && action != "flash"
 }
 
 func canonicalRegistryFields(raw json.RawMessage, nested string) bool {
@@ -190,7 +261,7 @@ func (r controlReceipt) rejectedPowerPress(action, errorCode string) bool {
 
 func (value controlResult) completed(action string) bool {
 	receipt := value.Control
-	return value.OK && value.Action == action && (receipt.Acknowledged || receipt.SerialWritten) &&
+	return value.OK && value.Action == action && receipt.supportsAction(action) && (receipt.Acknowledged || receipt.SerialWritten) &&
 		(value.Provider == "" || value.Provider == receipt.Provider) &&
 		(value.Driver == "" || value.Driver == receipt.Driver) &&
 		(value.DriverID == "" || value.DriverID == receipt.DriverID) &&
@@ -261,7 +332,7 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 	if req.Result != nil {
 		var ok bool
 		after, ok = readControlResult(req.Result)
-		if !ok || (req.Event != "complete" && (after.OK || after.Action != "" || after.Provider != "" ||
+		if !ok || (req.Event != "complete" && (after.OK || after.Action != "" || after.Provider != "" || after.Reading != nil ||
 			after.Duration != nil || after.Driver != "" || after.DriverID != "" || after.ExitCode != nil ||
 			after.HTTPStatus != nil || after.Slot != nil || after.Unit != nil)) {
 			return false, invalid
@@ -324,6 +395,15 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 			return false, &QueueFailure{409, "hardware controller receipt changed"}
 		}
 		action := strings.TrimPrefix(row.Kind, "hardware-")
+		if req.Result != nil || req.Event == "issue" {
+			receipt := after.Control
+			if req.Event == "issue" {
+				receipt = before
+			}
+			if !receipt.supportsAction(action) || binding.Port != nil && receipt.Provider == "serial-driver" {
+				return false, invalid
+			}
+		}
 		state, outcome := row.State, journalOutcome(value)
 		now := desktopJournalTime()
 		var terminal, release bool

@@ -21,6 +21,21 @@ func decimalUSBID(hex string) string {
 	return ""
 }
 
+func windowsDriverIdentity(device string, lookup func(string) ([]WindowsPort, error)) ([3]uint64, bool) {
+	if !comName.MatchString(device) {
+		return [3]uint64{}, false
+	}
+	rows, err := lookup(device)
+	if err != nil || len(rows) != 1 || !strings.EqualFold(device, rows[0].Device) || rows[0].HardwareID == "" {
+		return [3]uint64{}, false
+	}
+	ports, err := windowsSnapshot(rows)
+	if err != nil || len(ports) != 1 {
+		return [3]uint64{}, false
+	}
+	return ports[0].Identity, true
+}
+
 // usbParentSerial follows at most six parent nodes in the same USB device. A
 // generated instance ID can be retained as a fallback, but a hub's serial never
 // identifies the attached adapter.

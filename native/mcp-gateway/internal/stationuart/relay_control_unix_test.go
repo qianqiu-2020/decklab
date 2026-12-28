@@ -4,11 +4,36 @@ package stationuart
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+func TestControlPortShortFrameGap(t *testing.T) {
+	_, req := newTestPTY(t)
+	port, err := OpenControlPort(req.Path, req.Baud, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer port.Close()
+	// A dedicated driver checks for trailing data with a very short idle
+	// deadline. Several quiet reads should not cost a full 50 ms each.
+	start := time.Now()
+	for range 6 {
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Millisecond)
+		n, err := port.Read(ctx, make([]byte, 1))
+		expired := ctx.Err()
+		cancel()
+		if n != 0 || !errors.Is(err, context.DeadlineExceeded) || expired != context.DeadlineExceeded {
+			t.Fatalf("quiet frame gap read returned %d, %v, context %v", n, err, expired)
+		}
+	}
+	if elapsed := time.Since(start); elapsed >= 200*time.Millisecond {
+		t.Fatalf("six quiet frame gaps took %v", elapsed)
+	}
+}
 
 func TestControlPortOwnsDedicatedReaderAndWriter(t *testing.T) {
 	master, req := newTestPTY(t)

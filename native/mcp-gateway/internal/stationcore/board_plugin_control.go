@@ -15,11 +15,12 @@ import (
 )
 
 type managedControl struct {
-	provider   string
-	allowAgent bool
-	config     *stationboard.Control
-	job        *job
-	receipt    object
+	provider         string
+	action, revision string
+	allowAgent       bool
+	config           *stationboard.Control
+	job              *job
+	receipt          object
 }
 
 func (s *Station) managedRoute(doc *object, serial, action string) *managedControl {
@@ -42,6 +43,18 @@ func (h hardwareRoute) managedReceipt(out object) {
 	}
 	c := h.managed.config
 	switch h.provider {
+	case serialProvider:
+		out["slot"], out["unit"], out["driver"], out["driver_action"] = c.Slot, c.Unit, c.Profile.ID, h.managed.action
+		// Keep the selected profile's public name with this task. The
+		// wiring may have been changed or removed by the time it is read.
+		if h.action == "driver" {
+			for _, action := range c.Profile.Actions {
+				if action.ID == h.managed.action {
+					out["driver_action_label"] = action.Label
+					break
+				}
+			}
+		}
 	case "external":
 		out["slot"], out["driver"] = c.Slot, c.Driver.ID
 	case "serial-relay":
@@ -102,7 +115,7 @@ func (h *hardwareRoute) dispatchManaged(parent context.Context, s *Station, chec
 				result["http_status"] = status
 			}
 		}
-	case "serial-relay", "external":
+	case "serial-relay", "external", serialProvider:
 		err = h.runBus(ctx, s, issue, check, result)
 	case "command":
 		err = h.commandHelper(ctx, s, issue, check)
@@ -173,6 +186,9 @@ func (h *hardwareRoute) runBus(ctx context.Context, s *Station, issue, check che
 		return issue()
 	}
 	result["slot"] = c.Slot
+	if c.Profile != nil {
+		return h.runSerialDriver(ctx, guarded, result)
+	}
 	if c.Driver != nil {
 		result["driver"] = c.Driver.ID
 		return h.externalHelper(ctx, s, key, guarded, verify, result)

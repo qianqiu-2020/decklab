@@ -110,6 +110,31 @@ func (s *Session) boardStage(ctx context.Context, a Attachment) (Object, error) 
 	return Object{"stage": stage, "basis": basis, "evidence": evidence, "heuristic": true}, nil
 }
 
+// Boards can use different controllers for power and download. Only the
+// controller providing enter-download can supply its revision.
+func downloadRevision(hw Object) (string, error) {
+	const action = "enter-download"
+	if obj(hw, "providers")[action] != "serial-driver" {
+		return str(obj(hw, "wiring"), "revision"), nil
+	}
+	var selected string
+	for _, raw := range list(hw, "serial_drivers") {
+		driver, _ := raw.(Object)
+		if byID(list(driver, "actions"), action) == nil {
+			continue
+		}
+		rev := str(driver, "revision")
+		if selected != "" || !revisionHash.MatchString(rev) {
+			return "", errors.New("无法核对进入下载模式的唯一串口驱动及版本")
+		}
+		selected = rev
+	}
+	if selected == "" {
+		return "", errors.New("进入下载模式的串口驱动不可用")
+	}
+	return selected, nil
+}
+
 func (s *Session) bootTool(ctx context.Context, name string, args Object) (Object, error) {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, waitBudget)
@@ -148,8 +173,12 @@ func (s *Session) bootTool(ctx context.Context, name string, args Object) (Objec
 		if e != nil {
 			return nil, e
 		}
+		revision, e := downloadRevision(info)
+		if e != nil {
+			return nil, e
+		}
 		initial, e = s.Action(ctx, a, "start_task", Object{"request_id": request, "kind": "hardware-enter-download", "connection_id": a.Connection,
-			"wiring_revision": str(obj(info, "wiring"), "revision"), "resolve_flash_target": true,
+			"wiring_revision": revision, "resolve_flash_target": true,
 			"execution_lease": args["execution_lease"]})
 		if e != nil {
 			return nil, e

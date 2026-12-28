@@ -23,6 +23,7 @@ import (
 	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationcases"
+	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationdb"
 	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationimage"
@@ -195,6 +196,7 @@ type attachment struct {
 	rescueNote           atomic.Pointer[string]
 	verifiedSSH          atomic.Pointer[verifiedSSHLink]
 	pause                boardPause
+	management           *boardManagement // shared UART exclusions, including helper resume
 	echo                 *echoWatch
 	controller           *controllerProbe
 	inspecting           atomic.Bool
@@ -440,7 +442,17 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 			station.close(false)
 		}
 	}(s)
-	s.initializeWiring()
+	// Use the hardware document that was loaded with the running settings.
+	// An external file can be moved between validation and opening the
+	// collector. A failed second read must not free dedicated control ports.
+	if opts.Settings.Err() != nil {
+		return nil, errors.New("unable to read station settings")
+	}
+	wiring := wiringDocument(&stationconfig.Snapshot{Documents: opts.Settings.Documents()})
+	if wiring == nil {
+		return nil, errors.New("invalid board control settings")
+	}
+	s.wiring.Store(&wiring)
 	if err = s.validateManagement(); err != nil {
 		return nil, err
 	}
@@ -835,6 +847,17 @@ func (s *Station) attach(ctx context.Context, p stationuart.Port, external *stat
 	skipBoard := pending.SwitchPending != nil || a.portID != "" || observed.controller
 	line, screen, e := s.openReader(ctx, a, skipBoard, old)
 	if e != nil {
+		if errors.Is(e, errControlPort) {
+			// A late alias is a dedicated controller, not a failed UART or
+			// a candidate for a subsequent automatic identity transfer.
+			delete(s.retries, p.Key)
+			delete(s.detached, p.Key)
+			s.mu.Lock()
+			delete(s.failed, p.Key)
+			delete(s.prior.byPath, p.Key)
+			s.mu.Unlock()
+			return nil
+		}
 		// A tty which went away during its own retry must not spend the
 		// replacement's one chance or restart the two-second clock.
 		if retrying.confirmed != nil && !skipBoard && s.failed[p.Key] == a && retrying.briefReconnect(time.Now()).elapsedMS != 0 &&

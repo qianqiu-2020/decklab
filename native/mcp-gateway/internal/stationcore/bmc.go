@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"decklab/mcp-gateway/internal/redfish"
@@ -25,6 +26,9 @@ type boardManagement struct {
 	market  stationboard.Market
 	buses   sync.Map
 	blocked sync.Map
+	// Keep only the last valid port list for capture. A failed wiring
+	// rollback must disable routes without handing their UARTs to readers.
+	ports atomic.Pointer[[]string]
 }
 
 func validateManagedWiring(doc object) error {
@@ -43,13 +47,16 @@ func (s *Station) managementBook(doc *object) *stationboard.Book {
 	m := &s.management
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if s.wiring.Load() != doc {
+		return nil
+	}
 	if m.doc != doc {
-		if s.wiring.Load() != doc {
-			return nil
-		}
 		b, err := stationboard.Compile(*doc)
 		if err != nil {
 			b = nil
+		} else {
+			ports := b.Ports
+			m.ports.Store(&ports)
 		}
 		m.doc, m.book, m.status = doc, b, map[string]object{}
 	}
@@ -62,19 +69,28 @@ func (s *Station) validateManagement() error {
 	return nil
 }
 func (s *Station) managedPorts() func(string) bool {
-	book := s.managementBook(s.wiring.Load())
+	s.managementBook(s.wiring.Load())
+	return s.management.reservedPorts()
+}
+
+// Build a fresh endpoint snapshot for each scan and again around open.
+// Never take the scan or management locks in a paused reader. A caller
+// holding the UART writer can be waiting for that reader to resume.
+func (m *boardManagement) reservedPorts() func(string) bool {
 	reserved := map[string]bool{}
-	if book != nil {
-		for _, p := range book.Ports {
+	if ports := m.ports.Load(); ports != nil {
+		for _, p := range *ports {
 			reserved[stationboard.PortKey(p)] = true
 		}
 	}
 	return func(port string) bool {
-		if len(reserved) > 0 && reserved[stationboard.PortKey(port)] {
+		// Exclusive helpers retain a device name, bus helpers a PortKey.
+		if _, blocked := m.blocked.Load(port); blocked {
 			return true
 		}
-		_, blocked := s.management.blocked.Load(port)
-		return blocked
+		key := stationboard.PortKey(port)
+		_, blocked := m.blocked.Load(key)
+		return reserved[key] || blocked
 	}
 }
 

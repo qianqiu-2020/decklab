@@ -64,8 +64,12 @@ def plan(root, paths):
                 package = path.parent.relative_to(module).as_posix()
                 packages.add('.' if package == '.' else './' + package)
             contract |= module == 'native/mcp-gateway'
-            if name.startswith(('native/mcp-gateway/internal/usbstat/', 'native/mcp-gateway/internal/stationexec/')):
+            if name.startswith(('native/mcp-gateway/internal/usbstat/',
+                                'native/mcp-gateway/internal/serialdriver/', 'native/mcp-gateway/internal/stationexec/')):
                 suites.add('test_package.py')
+        elif path.parent == PurePosixPath('examples/serial-drivers') and path.suffix == '.json':
+            modules.setdefault('native/mcp-gateway', set()).add('./internal/serialdriver')
+            web.update(WEB_SUITES)
         elif name == 'native/mcp-gateway/internal/stationflash/import.sha256':
             modules.setdefault(module, set()).add('./internal/stationflash')
             suites.update(('test_package.py', 'test_macos.py', 'test_macos_update_manifest.py'))
@@ -139,6 +143,9 @@ def plan(root, paths):
     for module, packages in sorted(modules.items()):
         targets = ['./...'] if './...' in packages else sorted(packages)
         options = STATION if module == 'native/mcp-gateway' else ()
+        if './internal/serialdriver' in targets:
+            # The checked examples are outside the Go module's test cache.
+            options += ('-count=1',)
         if module == 'native/macusb':
             options = ('-count=1',)
         base = ('go', '-C', module, 'test', '-p=1', *options)

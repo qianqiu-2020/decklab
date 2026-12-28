@@ -10,6 +10,7 @@ import (
 
 	"decklab/mcp-gateway/internal/esphomeboard"
 	"decklab/mcp-gateway/internal/homeassistant"
+	"decklab/mcp-gateway/internal/serialdriver"
 	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationtask"
 )
@@ -19,7 +20,7 @@ const haProvider = "home-assistant"
 var hardwareActions = []string{"reset", "enter-download", "wake", "power-on", "power-off", "flash"}
 
 func hardwareKind(kind string) bool {
-	return strings.HasPrefix(kind, "hardware-") && slices.Contains(hardwareActions, kind[9:])
+	return kind == "hardware-driver" || strings.HasPrefix(kind, "hardware-") && slices.Contains(hardwareActions, kind[9:])
 }
 
 type hardwareRoute struct {
@@ -105,6 +106,9 @@ func (s *Station) hardware(r request, v view) (object, error) {
 	actions, providers, routes := []string{}, object{}, object{}
 	doc := s.wiring.Load()
 	for _, h := range s.boardControls(v.controlKey(), r.actor) {
+		if h.provider == serialProvider && !r.canUseSerialDriver(h.managed.config) {
+			continue
+		}
 		actions = append(actions, h.action)
 		providers[h.action] = h.provider
 		routes[h.action] = h.providers()
@@ -113,6 +117,9 @@ func (s *Station) hardware(r request, v view) (object, error) {
 		return nil, staleWiring()
 	}
 	out := object{"actions": actions, "supported": true, "adapter": hardwareAdapter(runtime.GOOS), "providers": providers, "routes": routes, "wiring": s.boardWiring(doc, v.controlKey())}
+	if profiles := s.serialProfiles(doc, v.serial(), r, v.live()); len(profiles) > 0 {
+		out["serial_drivers"] = profiles
+	}
 	// Advertising the option does not enumerate USB or claim the console.
 	out["controlled_download_supported"] = slices.Contains(actions, "enter-download") && s.canResolveDownload(r, v)
 	s.managementCapabilities(v.serial(), out)
@@ -129,7 +136,7 @@ func (s *Station) hardware(r request, v view) (object, error) {
 		}
 		out["slot_handoff"] = handoff
 	}
-	if !s.current(v) {
+	if !s.current(v) || s.wiring.Load() != doc {
 		return nil, staleWiring()
 	}
 	return s.caseHardware(r, v, out)
@@ -175,7 +182,12 @@ func (r request) checkControlInput(v view) error {
 func (s *Station) submitHardware(r request) (object, error) {
 	m := r.data
 	kind, id := text(m, "kind"), text(m, "request_id")
-	if !r.only("wiring_revision", "resolve_flash_target") {
+	if kind == "hardware-driver" {
+		if !r.only("wiring_revision", "driver_action") || !serialdriver.ValidCustomActionID(text(m, "driver_action")) || id == "" ||
+			text(m, "serial") == "" || text(m, "connection_id") == "" || text(m, "wiring_revision") == "" {
+			return nil, problem(400, "驱动动作需要原设备、连接、接线版本、动作标识及请求编号")
+		}
+	} else if !r.only("wiring_revision", "resolve_flash_target") {
 		return nil, problem(400, "hardware task accepts only a configured action and target")
 	}
 	if value, ok := m["resolve_flash_target"]; ok && value != false {
@@ -215,11 +227,11 @@ func (s *Station) submitHardware(r request) (object, error) {
 	if v.b == nil && !v.byPort() || m["connection_id"] != v.connection() || m["serial"] != nil && m["serial"] != v.serial() || !s.current(v) {
 		return nil, staleWiring()
 	}
-	h, e := s.route(v.controlKey(), r.actor, strings.TrimPrefix(kind, "hardware-"))
+	h, e := s.taskControlRoute(r, v.controlKey(), strings.TrimPrefix(kind, "hardware-"))
 	if e != nil {
 		return nil, e
 	}
-	if revision, ok := m["wiring_revision"]; ok && revision != text(s.boardWiring(h.wiring, v.controlKey()), "revision") {
+	if h.provider == serialProvider && (v.b == nil || v.byPort() || kind == "hardware-driver" && !v.live()) {
 		return nil, staleWiring()
 	}
 	if e := r.checkControlInput(v); e != nil {

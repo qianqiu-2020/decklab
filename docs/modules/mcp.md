@@ -442,8 +442,8 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `execute_command` | 使用现有 SSH 配置执行 POSIX shell 命令，返回退出码及完成状态 |
 | `execute_adb_command` | 在已核实的 USB ADB 上执行一条命令并保存回执。直连时先调用 `claim_board`，按原请求号查回任务 |
 | `execute_session_command` | 在当前板卡预约下逐条执行串口、ADB 或 SSH 命令，任务列表按会话汇总。每条命令都可以按原编号查回执 |
-| `start_task` | 提交设备识别、建立终端或板卡控制，包括复位、上电、断电、唤醒和进入下载模式。建立 SSH 或 ADB 会话需要板卡授权、全设备授权或主访问凭据。主访问 MCP 可用 `kind=ssh-connect` 和原连接编号、请求编号提交 SSH 用户及密码。登录成功并核对板卡身份后可保存凭据，回执无密码 |
-| `hardware_actions` | 查询可用控制动作、通路、接线版本和控制器观测。用 `list_devices` 返回的 `connection_id` 核对设备连接。带 `request_id` 提交板控任务后，`start_task` 会核对回执中的动作、板卡序列号和连接编号 |
+| `start_task` | 提交设备识别、建立终端、标准板控或[自定义串口驱动动作](#自定义串口驱动动作)。建立 SSH 或 ADB 会话需要板卡授权、全设备授权或主访问凭据。主访问 MCP 可用 `kind=ssh-connect` 和原连接编号、请求编号提交 SSH 用户及密码。登录成功并核对板卡身份后可保存凭据，回执无密码 |
+| `hardware_actions` | 查询可用控制动作、通路、接线版本和控制器观测。用 `list_devices` 返回的 `connection_id` 核对设备连接。`serial_drivers` 按驱动列出动作和当前版本。带 `request_id` 提交板控任务后，`start_task` 会核对回执中的动作、板卡序列号和连接编号 |
 | `verify_adb_wiring` | 在已识别板卡的当前连接上执行设备信息中的「核实 ADB」，返回物理端口和启动编号，并更新工位接线记录 |
 | `list_tasks` / `get_task` / `cancel_task` | `list_tasks` 默认返回任务摘要，`compact=false` 恢复本页完整回执。`category=flashing` 使用网页刷机记录的筛选，`target_id` 可限定为记录中指定的 USB 目标。`category=file-transfer` 查询文件传输。`connection_id` 按原连接筛选，给出未识别设备的 `device` 时默认使用该设备的当前连接。`get_task` 可传 `wait_seconds`（0–60）在本次调用内等待：默认在任务状态、阶段、结果或 `updated` 变化时返回，加 `until="terminal"` 则一直等到任务结束或超时。无论 `wait_seconds` 填多少，本次调用都在 45 秒内返回；任务仍在进行时，回执带 `timed_out=true` 和 `hint`，`hint` 写明继续等待要调用的 `get_task`。传 `compact=true` 只取小体积摘要 |
 | `reboot_to_bootrom` | 让板卡复位进入 USB BootROM 下载模式，并返回已核实的下载目标。这是回到 BootROM 的推荐入口。工具自己读取当前连接和接线版本，提交带 `resolve_flash_target=true` 的 `hardware-enter-download`，一直等到任务结束（最多 `wait_seconds`，整个调用在 45 秒内返回）。回执包含 `ok`、`flash_target`、耗时、错误、`download_error`、`timed_out` 和启发式启动阶段，任务仍在进行时另带 `hint`。`flash_target` 可以原样作为 `run_fastboot_sequence`、`probe_flash_target` 等工具的 `target` 参数。板卡已在 BootROM 时调用它，仍会再复位一次，已加载到内存的内容会丢失。同一个 `request_id` 返回原任务，应答丢失或超时后用它继续等；新的一次尝试换新的 `request_id` |
@@ -664,7 +664,7 @@ SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用�
 
 ### 主访问工具
 
-插件市场的 `list_board_control_plugins` 与 `install_board_control_plugin` 使用网页相同的目录、发行渠道和安装回执。安装完成后可从列表读取用于板控配置的清单路径。
+板控插件的 `list_board_control_plugins` 与 `install_board_control_plugin` 使用网页相同的目录、发行渠道和安装回执。安装完成后可从列表读取用于板控配置的清单路径。
 
 可信的远程 MCP 客户端可以连接 DeckLab 自带的 HTTPS `/mcp`，在客户端的机密配置中填写 `Authorization: Bearer <已配置的主访问令牌>`。下表包含工位主用户的管理工具及可委托的操作。全设备维护者也可在每块已核实的板上使用下表标注的单板维护能力。普通 Agent 用 `tools/list` 查看当前令牌可用的工具。
 
@@ -977,11 +977,32 @@ Agent 只能查询或取消自己的任务、访问自己的镜像及备份；�
 
 核对 USB 位置和新旧值后，用 `save_board_eeprom` 提交读取任务的 `read_id`、`field`（`serial` 或 `mac`）及新值。网页和 MCP 的读取回执可以互用。用原 `request_id` 跟踪任务，`outcome` 为 `verified` 才表示板上回读验证通过。如果保存结果不明，先查询原任务。再次修改前重新读取当前板载身份。 [实板操作与回读](flashing.md#修改-eeprom-中的序列号或以太网基础-mac)
 
+### 自定义串口驱动动作
+
+先用 `list_devices` 选定在线板卡，再调用 `hardware_actions(device=板号, connection_id=当前连接)`。
+从同一个 `serial_drivers` 条目取得 `revision` 和 `actions[].id`。代理须有这块板的操作权限，并且该驱动已启用「允许 AI」。
+工位没有返回对应条目时停止，不能改用串口写入。
+
+例如，仪表的「读取直流电压」动作编号为 `read-voltage`。把下面的变量替换为刚核对的值，每次新测量使用不同的请求号。
+
+```python
+start_task(device=serial, connection_id=connection_id, request_id=request_id,
+           kind="hardware-driver", driver_action="read-voltage", wiring_revision=driver["revision"])
+get_task(device=serial, request_id=request_id, until="terminal", wait_seconds=15)
+```
+
+应答丢失时只查原请求号。核对 `task.state`、`task.outcome` 和 `task.result.control` 中的驱动与动作。
+测量值在 `task.result.reading`，例如 `{"value":"3.300","unit":"V"}`。控制器地址是 `control.unit`。
+断线、取消或结果未确认时，先查原任务和设备现状，避免重复触发继电器。
+
+复位、上电、断电、唤醒和进入下载模式继续用各自原有的 `hardware-*` 任务。
+如果通路为 `serial-driver`，同样取该驱动的 `revision` 作为 `wiring_revision`，省略 `driver_action`。
+
 ### 镜像与写入计划
 
 已登记并接好控制线的板卡，工位管理员和该板卡的维护者都可用 MCP 发起与网页一致的下载模式准备流程。维护者使用的板控动作须已启用「允许 AI」。先用 `list_devices` 取得当前连接编号，再用 `hardware_actions` 核对 `enter-download` 和接线版本。
 
-最省事的入口是 `reboot_to_bootrom(device, request_id)`：它自己读取当前连接和接线版本，提交带 `resolve_flash_target=true` 的 `hardware-enter-download`，等待任务结束并返回已核实的 `flash_target`。从 Linux、U-Boot、卡住的 SPL 或已在 BootROM 的状态都能用，重试时沿用同一个 `request_id`。板卡已在 BootROM 时，它同样会让控制器复位板卡，所以之前 `stage` 到内存里的 SPL 或 U-Boot 都会丢失，需要重新加载。控制器确认后，工位最多等约 30 秒核实新的 USB 枚举。复位生效前仍在运行的固件（例如正在做 DDR 训练的 SPL）可能先枚举出一个 USB 设备；这个设备读不到本板身份时，工位会放掉它，继续等下一次枚举。返回别的板号或串口回显不唯一时仍直接失败。需要自己控制参数时，也可以直接调用 `start_task`，传入 `kind="hardware-enter-download"`、`resolve_flash_target=true`、原连接编号、`wiring_revision` 和稳定的 `request_id`。返回未配置接线时，传空字符串作为接线版本。
+最省事的入口是 `reboot_to_bootrom(device, request_id)`：它自己读取当前连接和接线版本，提交带 `resolve_flash_target=true` 的 `hardware-enter-download`，等待任务结束并返回已核实的 `flash_target`。从 Linux、U-Boot、卡住的 SPL 或已在 BootROM 的状态都能用，重试时沿用同一个 `request_id`。板卡已在 BootROM 时，它同样会让控制器复位板卡，所以之前 `stage` 到内存里的 SPL 或 U-Boot 都会丢失，需要重新加载。控制器确认后，工位最多等约 30 秒核实新的 USB 枚举。复位生效前仍在运行的固件（例如正在做 DDR 训练的 SPL）可能先枚举出一个 USB 设备；这个设备读不到本板身份时，工位会放掉它，继续等下一次枚举。返回别的板号或串口回显不唯一时仍直接失败。需要自己控制参数时，也可以直接调用 `start_task`，传入 `kind="hardware-enter-download"`、`resolve_flash_target=true`、原连接编号、`wiring_revision` 和稳定的 `request_id`。如果 `providers["enter-download"]` 是 `serial-driver`，使用包含该动作的唯一驱动的 `revision`。其他通路使用 `wiring.revision`，没有接线版本时传空字符串。
 
 `wiring_revision` 和 `resolve_flash_target` 只用于 `hardware-*` 任务。其它任务传这些参数会明确报错，不会提示成接线版本不匹配。
 

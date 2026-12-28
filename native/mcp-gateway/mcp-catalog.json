@@ -5448,7 +5448,7 @@
     },
     {
       "name": "start_task",
-      "description": "For serial identification, owners and board maintainers use kind=identify with current connection_id and request_id. For a known system without boot output, owners and all-device maintainers can add login_os on one request or per target. No reset or boot marker. Port mode deliberately skips identification. Start a durable device task. For hardware actions use the wiring revision from hardware_actions.\n        To reset a board into BootROM download mode and get its verified USB target, prefer\n        reboot_to_bootrom(device, request_id): it does the hardware-enter-download steps below in one call.\n\n        With hardware-enter-download, resolve_flash_target verifies the new USB target. Poll get_task for\n        result.flash_target, then use that exact USB generation. For a second independent SSH terminal, use kind=ssh-connect with new_session=true, the current connection_id and a unique request_id. Read result.sid with get_task. Default SSH reuse never selects these terminals. ADB opens a separate terminal for each new request. Opening SSH or ADB requires a board grant,\n        an all-device grant or owner access. Owners can reuse control_id for input. For ADB recovery,\n        an owner uses kind adb-connect, the original connection_id,\n        and recover_from set to a failed task with USB disconnect evidence. This can restart the board's\n        ADB service. Omit request_id and use adb-recovery-<original-task-id> to look up a lost receipt.\n        For ssh-connect, the station owner can supply ssh_user and ssh_password with the original\n        connection_id and a new request_id, as in the Web SSH dialog. Credentials are saved only after\n        a successful, verified login and do not appear in the task receipt. For a batch (identify only), replace single-target fields with targets=[{device,connection_id,request_id}]. Use distinct request IDs and poll get_task per result.",
+      "description": "For serial identification, owners and board maintainers use kind=identify with current connection_id and request_id. For a known system without boot output, owners and all-device maintainers can add login_os on one request or per target. No reset or boot marker. Port mode deliberately skips identification. Start a durable device task. For hardware controls use hardware_actions. For serial drivers pin wiring_revision to the selected serial_drivers[].revision. Keep standard hardware kinds for reset, power, wake and enter-download. For one listed custom action use kind=hardware-driver, driver_action, wiring_revision, current connection_id and a unique request_id on the identified board. Read result.control and optional result.reading via get_task. Query the same request_id after a lost reply.\n        To reset a board into BootROM download mode and get its verified USB target, prefer\n        reboot_to_bootrom(device, request_id): it does the hardware-enter-download steps below in one call.\n\n        With hardware-enter-download, resolve_flash_target verifies the new USB target. Poll get_task for\n        result.flash_target, then use that exact USB generation. For a second independent SSH terminal, use kind=ssh-connect with new_session=true, the current connection_id and a unique request_id. Read result.sid with get_task. Default SSH reuse never selects these terminals. ADB opens a separate terminal for each new request. Opening SSH or ADB requires a board grant,\n        an all-device grant or owner access. Owners can reuse control_id for input. For ADB recovery,\n        an owner uses kind adb-connect, the original connection_id,\n        and recover_from set to a failed task with USB disconnect evidence. This can restart the board's\n        ADB service. Omit request_id and use adb-recovery-<original-task-id> to look up a lost receipt.\n        For ssh-connect, the station owner can supply ssh_user and ssh_password with the original\n        connection_id and a new request_id, as in the Web SSH dialog. Credentials are saved only after\n        a successful, verified login and do not appear in the task receipt. For a batch (identify only), replace single-target fields with targets=[{device,connection_id,request_id}]. Use distinct request IDs and poll get_task per result.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,
@@ -5473,7 +5473,8 @@
               "hardware-power-off",
               "hardware-reset",
               "hardware-enter-download",
-              "hardware-wake"
+              "hardware-wake",
+              "hardware-driver"
             ],
             "title": "Kind"
           },
@@ -5510,6 +5511,22 @@
             "title": "Execution Lease",
             "default": null
           },
+          "driver_action": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,47}$",
+            "not": {
+              "enum": [
+                "reset",
+                "power-on",
+                "power-off",
+                "enter-download",
+                "wake",
+                "flash",
+                "driver"
+              ]
+            },
+            "description": "Only with hardware-driver. Use exactly one custom action ID from the selected serial_drivers entry. No commands or raw serial bytes."
+          },
           "wiring_revision": {
             "anyOf": [
               {
@@ -5520,7 +5537,8 @@
               }
             ],
             "title": "Wiring Revision",
-            "default": null
+            "default": null,
+            "description": "For serial drivers use the selected serial_drivers[].revision. Required with hardware-driver. For other controls use wiring.revision."
           },
           "control_id": {
             "type": "string",
@@ -5621,10 +5639,63 @@
             "targets"
           ]
         },
+        "then": {
+          "properties": {
+            "kind": {
+              "enum": [
+                "identify"
+              ]
+            }
+          },
+          "not": {
+            "required": [
+              "driver_action"
+            ]
+          }
+        },
         "else": {
           "required": [
             "device"
-          ]
+          ],
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "hardware-driver"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "connection_id",
+              "driver_action",
+              "wiring_revision",
+              "request_id"
+            ],
+            "properties": {
+              "device": {
+                "minLength": 1
+              },
+              "connection_id": {
+                "minLength": 1
+              },
+              "wiring_revision": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "request_id": {
+                "pattern": "^[A-Za-z0-9_-]{8,100}$"
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "driver_action"
+              ]
+            }
+          }
         }
       },
       "outputSchema": {
@@ -5635,7 +5706,7 @@
     },
     {
       "name": "hardware_actions",
-      "description": "Read board control actions, configured routes, wiring revision and the latest stored management observation. Pass connection_id from list_devices to check the same attachment before starting a task. Does not trigger hardware calls.",
+      "description": "Read board control actions, configured routes, wiring revision and the latest stored management observation. When present, serial_drivers lists each driver, its revision, and the action IDs, labels and measurement units it exposes. Pass connection_id from list_devices to check the same attachment before starting a task. Does not trigger hardware calls.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,

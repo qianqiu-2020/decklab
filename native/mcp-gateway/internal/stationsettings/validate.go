@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/hostnetwork"
+	"decklab/mcp-gateway/internal/stationboard"
 	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationdesktop"
 	"decklab/mcp-gateway/internal/stationimage"
@@ -164,7 +165,7 @@ func AgentTokens(doc Object, password string) (map[string]string, error) {
 }
 
 func hardwareValid(doc Object) bool {
-	if !only(doc, "boards", "home_assistant", "board_tests") {
+	if !only(doc, "boards", "home_assistant", "board_tests", "serial_drivers") {
 		return false
 	}
 	tests := child(doc, "board_tests")
@@ -239,8 +240,17 @@ func (s *Service) validate(snapshot *stationconfig.Snapshot) error {
 	if d := child(snapshot.Documents, "desktop"); d != nil && stationdesktop.Validate(d) != nil {
 		return invalid("远程桌面配置无效")
 	}
-	if d := child(snapshot.Documents, "hardware"); d != nil && !hardwareValid(d) {
-		return invalid("板控配置无效")
+	if d := child(snapshot.Documents, "hardware"); d != nil {
+		if !hardwareValid(d) {
+			return invalid("板控配置无效")
+		}
+		excluded, err := SerialExclusions(env["SERIAL_EXCLUDE_PORTS"])
+		if err != nil {
+			return err
+		}
+		if err := stationboard.CheckSerialDrivers(d, excluded...); err != nil {
+			return invalid(err.Error())
+		}
 	}
 	if d := child(snapshot.Documents, "flash"); d != nil && !flashValid(d) {
 		return invalid("刷机配置无效")

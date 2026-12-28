@@ -93,7 +93,7 @@ func (s *Station) describeExecution(platform string, c stationComponents) object
 	}
 	doc["ssh_provisioning"] = "profile-controlled"
 	doc["hardware"] = object{"actions": slices.Clone(hardwareActions), "configuration": "explicit-serial", "host_adapter": hardwareAdapter(platform),
-		"default": "disabled", "availability_endpoint": "/api/hardware", "adb_discovery_scan": c.adb}
+		"serial_driver_schema": 1, "driver_task": "hardware-driver", "default": "disabled", "availability_endpoint": "/api/hardware", "adb_discovery_scan": c.adb}
 	images := object{
 		"catalog_endpoint": "/api/image-catalog", "library_endpoint": "/api/image-library",
 		"import_endpoint": "/api/image-download", "import_task_kind": "image-download",

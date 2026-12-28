@@ -297,12 +297,27 @@ Ctrl-C 请求取消并报告任务 ID；若查询断网，任务不会被自动�
 
 ## 配置的硬件操作
 
-`decklabctl --device <标签> hardware` 只列出管理员为该板配置的电源、复位和刷机操作，
-不会执行工具。授权范围内可用 `task-start hardware-reset` 等发起后台任务；
+`decklabctl --device <标签> hardware` 只查询已配置的板控和仪表动作。
+授权范围内可用 `task-start hardware-reset` 等发起后台任务。
 查状态、取消及重连恢复均使用同一任务 ID。操作默认未配置，agent 能否执行由每项
 `allow_agent` 决定。需要独占串口的工具还须设置 `exclusive_serial`；期间只有该串口
 停止采集，日志记录这个空档。工具清理失败时保持暂停，需确认工具已退出后再重启采集器。
 见 [硬件扩展](hardware-control.md) 和 [HTTP 接口](../reference/http-api.md)。
+
+例如，要用仪表测量一次电压，先从 `devices` 核对板号和当前连接，再从 `hardware` 的 `serial_drivers` 里找到 `read-voltage` 和同一条目的 `revision`。
+以下示例中 `SERIAL` 是已识别的板号，`CONNECTION` 是对应的 `connection_id`，`REVISION` 是驱动的 `revision`。每次新测量都更换 `REQUEST`，并保留原值用于查回。
+
+```sh
+decklabctl devices
+decklabctl --device "$SERIAL" hardware
+decklabctl --device "$SERIAL" task-start hardware-driver --driver-action read-voltage \
+  --connection-id "$CONNECTION" --wiring-revision "$REVISION" --request-id "$REQUEST"
+decklabctl --device "$SERIAL" task-request "$REQUEST"
+```
+
+测量回执示例为 `task.result.reading = {"value":"3.300","unit":"V"}`。如果提交后断开，用最后一条命令查原请求，勿重新发送。
+标准动作通过同一驱动执行时可带 `--connection-id` 和 `--wiring-revision`，仍用原动作名，如 `task-start hardware-reset`。
+
 ## 网页设备助手
 
 工位管理员在网页顶部打开「设备助手」，在「模型设置」保存模型地址和 API Key。支持兼容 Chat Completions 的 HTTPS 地址。模型密钥保留在工位，浏览器通过同源请求推进模型与设备工具调用。

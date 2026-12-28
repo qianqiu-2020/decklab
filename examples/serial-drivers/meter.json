@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "scpi-meter",
+  "name": "SCPI 万用表",
+  "version": "1.0",
+  "baud": 9600,
+  "timeout_ms": 3000,
+  "actions": [
+    {
+      "id": "read-voltage",
+      "label": "读取直流电压",
+      "format": "text",
+      "send": "MEAS:VOLT:DC?\n",
+      "expect": "{value}\n",
+      "unit": "V"
+    }
+  ]
+}

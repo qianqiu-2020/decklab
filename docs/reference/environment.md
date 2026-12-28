@@ -487,10 +487,16 @@ Enter download mode manually for this flow. See the
 capacity limits. Reload the collector to replace its cached binding configuration;
 new plans must match the binding revision and contents.
 
-`DECKLAB_HARDWARE` optionally selects a bounded JSON file of explicitly configured
-per-serial power/reset/flashing argv (UTF-8 with optional BOM, at most 64 KiB).
-Default is disabled; no automatic action or
-sudo is used. Agent access is disabled per action unless explicitly configured.
+`DECKLAB_HARDWARE` optionally selects a hardware configuration file (UTF-8
+JSON with optional BOM, at most 512 KiB). It can include board controllers,
+per-board commands and dedicated `serial_drivers` bindings. The station reads
+the file only when no inline hardware document exists. Saving a driver in
+the Web settings stores the whole hardware document inline and leaves the
+external file untouched. To keep managing the wiring in that file, edit
+the file directly and reload the collector. The settings API reports
+[`hardware_external`](http-api.md) while the file is in use.
+Loading the file does not issue any hardware commands or invoke `sudo`.
+Agent access to custom serial drivers must be enabled per binding.
 See [hardware extensions](../modules/hardware-control.md) for configuration, offline
 power commands, cancellation and exclusive UART handoff.
 

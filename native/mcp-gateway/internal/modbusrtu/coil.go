@@ -13,8 +13,14 @@ func WriteCoil(unit, slot int, energized bool) [8]byte {
 	if energized {
 		frame[4] = 0xff
 	}
+	binary.LittleEndian.PutUint16(frame[6:], CRC16(frame[:6]))
+	return frame
+}
+
+// CRC16 computes the Modbus RTU checksum. Send the low byte first.
+func CRC16(data []byte) uint16 {
 	crc := uint16(0xffff)
-	for _, value := range frame[:6] {
+	for _, value := range data {
 		crc ^= uint16(value)
 		for range 8 {
 			if crc&1 == 1 {
@@ -24,8 +30,7 @@ func WriteCoil(unit, slot int, energized bool) [8]byte {
 			}
 		}
 	}
-	binary.LittleEndian.PutUint16(frame[6:], crc)
-	return frame
+	return crc
 }
 
 func RelayGap(baud int) time.Duration {

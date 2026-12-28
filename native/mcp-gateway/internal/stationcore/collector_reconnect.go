@@ -589,18 +589,38 @@ func (s *Station) openReader(ctx context.Context, a *attachment, pending bool, o
 	return line, nil, err
 }
 
+var errControlPort = errors.New("serial port reserved for board control")
+
 func (a *attachment) openLine() (*stationuart.Line, error) {
+	// An adapter's by-id link can appear or move between discovery and
+	// open, including a retry or a paused reader returning from a helper.
+	reserved := func() bool {
+		return a.management != nil && a.management.reservedPorts()(a.port.Device)
+	}
+	if reserved() {
+		return nil, errControlPort
+	}
 	req := a.settings.request()
 	req.Written = a.written
-	return stationuart.OpenLine(a.port, req)
+	line, err := stationuart.OpenLine(a.port, req)
+	if reserved() {
+		if line != nil {
+			line.Close()
+		}
+		return nil, errControlPort
+	}
+	return line, err
 }
 
 func (s *Station) openProfile(a *attachment, serial string) (*stationuart.Line, error) {
 	a.settings = s.localProfile(serial, a.port.Key).line
+	a.management = &s.management
 	line, err := a.openLine()
 	if err != nil {
-		a.conflict.Store(stationuart.OpenConflict(err))
-		s.noteOpenFailure(a)
+		if !errors.Is(err, errControlPort) {
+			a.conflict.Store(stationuart.OpenConflict(err))
+			s.noteOpenFailure(a)
+		}
 		return nil, err
 	}
 	if !stationuart.Attached(s.config.Directory, a.port) {

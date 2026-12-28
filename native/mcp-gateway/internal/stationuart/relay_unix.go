@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -41,6 +42,19 @@ func OpenControlPort(path string, baud int, _ time.Duration) (ControlPort, error
 		return nil, err
 	}
 	return port, nil
+}
+
+func OpenDriverPort(req CaptureRequest, _ time.Duration) (ControlPort, error) {
+	// Dedicated controllers are excluded from ordinary discovery. Check for
+	// existing readers before opening and changing the terminal settings.
+	device, err := filepath.EvalSymlinks(req.Path)
+	if err != nil {
+		return nil, err
+	}
+	if len(ExternalReaders([]Port{{Device: device, Identity: req.Identity}})) != 0 {
+		return nil, unix.EBUSY
+	}
+	return openUnixRelay(req)
 }
 
 func openUnixRelay(req CaptureRequest) (*unixRelay, error) {
@@ -91,7 +105,19 @@ func relayIO(ctx context.Context, fd int, event int16, transfer func(int, []byte
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		ready, err := pollUART(poll, 50)
+		// The frame-end read may only have a few milliseconds. Do not
+		// consume the remaining command budget waiting for a full poll.
+		wait := 50 * time.Millisecond
+		if deadline, ok := ctx.Deadline(); ok {
+			wait = min(wait, time.Until(deadline))
+			if wait <= 0 {
+				// Match the caller's context, including a cancellation
+				// that raced the deadline, before reporting silence.
+				<-ctx.Done()
+				return 0, ctx.Err()
+			}
+		}
+		ready, err := pollUART(poll, int((wait+time.Millisecond-1)/time.Millisecond))
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}

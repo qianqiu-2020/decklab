@@ -43,7 +43,7 @@ TITANX_UNITS = ('decklab-titanx.service', 'decklab-titanx-prepare.service',
 
 NATIVE_COLLECTOR_PACKAGES = (
     'stationentry', 'stationadb', 'stationdriver', 'stationflash', 'stationlease', 'stationowner', 'stationtask',
-    'stationuart', 'controllerhttp', 'homeassistant', 'modbusrtu', 'redfish', 'spacemitbmc', 'strictjson',
+    'stationuart', 'controllerhttp', 'homeassistant', 'modbusrtu', 'redfish', 'serialdriver', 'spacemitbmc', 'strictjson',
     'esphomeboard', 'hostnetwork', 'logscan', 'stationaccess', 'stationartifact', 'stationboard',
     'stationcases', 'stationconfig', 'stationcore', 'stationdb', 'stationdemo', 'stationdesktop', 'stationimage',
     'stationexec', 'stationlog', 'stationpath', 'stationram', 'stationrelease', 'stationsettings', 'stationshell', 'stationterm',
@@ -66,7 +66,7 @@ def agent_build_id(root=ROOT, *, visual_runner=None):
                    if (gateway / n).is_file())
     sources.extend(module_sources(gateway, ('stationapi', 'stationagent', 'stationweb', 'stationvisual', 'stationcases',
                                              'stationaccess', 'stationconfig', 'stationsettings', 'strictjson',
-                                             'hostnetwork', 'teamrounds', 'visualframe')))
+                                             'hostnetwork', 'serialdriver', 'teamrounds', 'visualframe')))
     digest = hashlib.sha256()
     for path in sorted(sources):
         digest.update(path.relative_to(root).as_posix().encode('utf-8') + b'\0' + path.read_bytes() + b'\0')

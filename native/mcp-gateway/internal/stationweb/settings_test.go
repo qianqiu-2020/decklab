@@ -88,6 +88,37 @@ func TestSettingsFirstRunAndOwnerBoundary(t *testing.T) {
 	call(t, s, post(`{"action":"save","revision":"`+current["revision"].(string)+`","configuration":{"version":1,"environment":{"AUTH_TOKEN":""}}}`), 409)
 }
 
+func TestSettingsHardwareSourceVisibleOnOwnerRead(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "hardware.json")
+	if err := os.WriteFile(path, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := json.Marshal(object{"version": 1, "environment": object{"HARDWARE": path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(stationconfig.Path(base), saved, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, object{"restarting": false})
+	}, func(c *Config) {
+		c.Settings = stationcore.NewSettings(base, "web")
+		c.ServiceTokens = map[string]string{"worker": "fixture-worker"}
+	})
+	call(t, s, bearer(request("/api/settings", ""), "fixture-worker"), 403)
+	got := output(t, call(t, s, bearer(request("/api/settings", ""), s.admin()), 200))
+	if got["hardware_external"] != true || stationconfig.ObjectAt(got, "configuration", "documents", "hardware") == nil {
+		t.Fatal("settings did not identify even an empty external document")
+	}
+	api := stationapi.InProcess(s).Session("Bearer "+s.admin(), "web", "")
+	viaMCP, err := api.Action(t.Context(), stationapi.Attachment{}, "get_station_settings", object{})
+	if err != nil || viaMCP["hardware_external"] != true || viaMCP["revision"] != got["revision"] {
+		t.Fatal("MCP and HTTP must describe the same hardware source", err)
+	}
+}
+
 func TestMacSettingsMissingImportCapabilities(t *testing.T) {
 	for _, tc := range []struct {
 		mac      bool

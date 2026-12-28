@@ -88,7 +88,7 @@ func (s *Station) usbOnly(r request) (int, object, error) {
 	if len(paths) > 1 {
 		return 409, object{"code": "usb-download-multiple-ports"}, problem(409, "这块板卡记录了多个已核实的刷机 USB 口，请先核对并清理接线")
 	}
-	h, e := s.route(serial, r.actor, "enter-download")
+	h, e := s.taskControlRoute(r, serial, "enter-download")
 	if e != nil {
 		return 409, nil, problem(409, "这块板卡没有配置进入下载模式的控制器")
 	}

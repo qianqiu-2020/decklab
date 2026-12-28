@@ -772,7 +772,7 @@ class PackageTests(unittest.TestCase):
                      gateway / 'internal/stationagent/worker.go', gateway / 'internal/stationweb/router.go']
             shared = [gateway / 'main.go', gateway / 'registry-slice.mod', gateway / 'registry-slice.sum',
                       gateway / 'internal/strictjson/parser.go', gateway / 'internal/stationcases/mcp.go',
-                      gateway / 'internal/teamrounds/rounds.go']
+                      gateway / 'internal/teamrounds/rounds.go', gateway / 'internal/serialdriver/profile.go']
             ignored = [root / 'decklab_core/terminal_worker.js', root / 'decklab_core/collector_server.py',
                        root / 'vendor/python/protocol.whl', root / 'static/app.js', gateway / 'web_station.go',
                        gateway / 'internal/stationcore/worker_test.go']

@@ -43,3 +43,42 @@ func TestSetupAPIParentTraversalPropagatesAnIncompleteSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWindowsDriverIdentityFollowsLiveCOMOwner(t *testing.T) {
+	original := WindowsPort{Device: "COM11", HardwareID: "USB\\VID_1234&PID_5678\\A", Location: "USBROOT(0)#USB(2)"}
+	rows := []WindowsPort{original}
+	var lookupErr error
+	lookup := func(name string) ([]WindowsPort, error) {
+		if name != "COM11" && name != "com11" {
+			t.Fatalf("invalid COM name reached SetupAPI: %q", name)
+		}
+		return rows, lookupErr
+	}
+	id, ok := windowsDriverIdentity("com11", lookup)
+	if !ok || id == ([3]uint64{}) {
+		t.Fatal("live COM instance not recognized")
+	}
+	if same, ok := windowsDriverIdentity("COM11", lookup); !ok || same != id {
+		t.Fatal("case alias changed identity")
+	}
+	replaced, moved := original, original
+	replaced.HardwareID = "USB\\VID_1234&PID_5678\\B"
+	moved.Location = "USBROOT(0)#USB(4)"
+	for _, other := range []WindowsPort{replaced, moved} {
+		rows = []WindowsPort{other}
+		if next, ok := windowsDriverIdentity("COM11", lookup); !ok || next == id {
+			t.Fatal("replaced or moved COM adapter inherited the previous driver revision")
+		}
+	}
+	for _, rows = range [][]WindowsPort{nil, {original, replaced}, {original, original}, {{Device: "COM11"}}, {{Device: "COM12", HardwareID: original.HardwareID}}} {
+		if _, ok := windowsDriverIdentity("COM11", lookup); ok {
+			t.Fatal("absent, ambiguous or incomplete COM mapping accepted")
+		}
+	}
+	rows, lookupErr = []WindowsPort{original}, errors.New("enumeration interrupted")
+	for _, name := range []string{"COM11", "", "COM0", "COM01", "COM123456789", "/dev/ttyUSB0"} {
+		if _, ok := windowsDriverIdentity(name, lookup); ok {
+			t.Fatalf("invalid name or interrupted lookup accepted for %q", name)
+		}
+	}
+}

@@ -264,6 +264,7 @@ func TestFleetTasksLogsAndRelease(t *testing.T) {
 	f.send(f.claim(), "ok")
 	f.send(f.command("task-start", object{"kind": "board-test", "params": object{"serial": "replacement"}}), "failed")
 	f.send(f.command("task-start", object{"kind": "hardware-reset"}), "failed")
+	f.send(f.command("task-start", object{"kind": "hardware-driver", "params": object{"driver_action": "read-v", "wiring_revision": strings.Repeat("a", 64)}}), "failed")
 	if f.calls["task-start"] != 0 {
 		t.Fatal("untrusted operation reached collector")
 	}

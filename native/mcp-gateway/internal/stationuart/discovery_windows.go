@@ -20,15 +20,21 @@ var (
 )
 
 func windowsEnumerate() ([]Port, error) {
-	rows, err := windowsPorts()
+	rows, err := windowsPorts("")
 	if err != nil {
 		return nil, err
 	}
 	return windowsSnapshot(rows)
 }
 
+// PortIdentity verifies the live COM mapping without opening the port. Use
+// the PnP instance itself here, preserving the legacy terminal hash below.
+func PortIdentity(device string) ([3]uint64, bool) {
+	return windowsDriverIdentity(device, windowsPorts)
+}
+
 func ControllerCandidate(device string) (string, bool) {
-	rows, err := windowsPorts()
+	rows, err := windowsPorts("")
 	if err != nil {
 		return "", false
 	}
@@ -47,7 +53,7 @@ func ControllerCandidate(device string) (string, bool) {
 	return id, found
 }
 
-func windowsPorts() ([]WindowsPort, error) {
+func windowsPorts(driverPort string) ([]WindowsPort, error) {
 	var rows []WindowsPort
 	seen := make(map[windows.GUID]bool)
 	// Setup classes also include CDC ports that do not publish the COM interface
@@ -62,7 +68,7 @@ func windowsPorts() ([]WindowsPort, error) {
 				continue
 			}
 			seen[class] = true
-			ports, err := windowsClassPorts(class)
+			ports, err := windowsClassPorts(class, driverPort)
 			if err != nil {
 				return nil, err
 			}
@@ -72,7 +78,7 @@ func windowsPorts() ([]WindowsPort, error) {
 	return rows, nil
 }
 
-func windowsClassPorts(class windows.GUID) ([]WindowsPort, error) {
+func windowsClassPorts(class windows.GUID, driverPort string) ([]WindowsPort, error) {
 	list, err := windows.SetupDiGetClassDevsEx(&class, "", 0, windows.DIGCF_PRESENT, 0, "")
 	if err != nil {
 		return nil, err
@@ -94,11 +100,14 @@ func windowsClassPorts(class windows.GUID) ([]WindowsPort, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !setupPortName.MatchString(name) {
+		if !setupPortName.MatchString(name) || driverPort != "" && !strings.EqualFold(name, driverPort) {
 			continue
 		}
 		id, err := list.DeviceInstanceID(device)
 		if err != nil {
+			if driverPort != "" {
+				return nil, err // A generic hardware ID is insufficient for a driver command.
+			}
 			fallback, fallbackErr := firstWindowsProperty(list, device, windows.SPDRP_HARDWAREID)
 			if fallbackErr != nil || fallback == nil || *fallback == "" {
 				return nil, err
@@ -106,11 +115,19 @@ func windowsClassPorts(class windows.GUID) ([]WindowsPort, error) {
 			id = *fallback
 		}
 		var location *string
-		if strings.HasPrefix(id, "USB") {
+		if driverPort != "" || strings.HasPrefix(id, "USB") {
 			location, err = firstWindowsProperty(list, device, windows.SPDRP_LOCATION_PATHS)
 			if err != nil {
 				return nil, err
 			}
+		}
+		if driverPort != "" {
+			row := WindowsPort{Device: name, HardwareID: id}
+			if location != nil {
+				row.Location = *location
+			}
+			rows = append(rows, row)
+			continue
 		}
 		ancestor := device.DevInst
 		row, err := windowsPortIdentity(name, id, location, &interfaceSuffix, func() (string, error) {

@@ -420,6 +420,9 @@ func (s *Station) handle(r request) (int, object, error) {
 	if r.path == "board-test-cases" || r.path == "team-test-cases" {
 		return s.cases(r)
 	}
+	if r.path == "plugins/serial-preview" {
+		return previewSerialDriver(r)
+	}
 	if r.path == "plugins/board-control" {
 		return s.boardPlugins(r)
 	}

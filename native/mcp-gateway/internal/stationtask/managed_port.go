@@ -41,7 +41,7 @@ func checkPortWiring(ctx context.Context, tx *sql.Tx, ref string) error {
 }
 
 func (p PortTarget) valid(kind string) bool {
-	return (kind == serialBoardTask || controlTaskKind(kind)) &&
+	return (kind == serialBoardTask || standardControlTask(kind)) &&
 		taskReceiptID.MatchString(p.ID) && p.Path != "" && len(p.Path) <= 2048 &&
 		validIdentityPath(p.Path) && !strings.ContainsFunc(p.Path, unicode.IsControl)
 }

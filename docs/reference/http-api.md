@@ -188,6 +188,13 @@ credential can access it; Agent tokens and webpage-share credentials cannot.
 An open-access installation retains its existing open-owner semantics.
 Responses use `Cache-Control: no-store`.
 
+The optional top-level flag `hardware_external: true` indicates that
+`configuration.documents.hardware` was loaded from the external hardware
+file. To keep using that file, omit `hardware` from the documents you save.
+Saving a hardware document, including an empty object, stores it inline
+and takes precedence over the file on subsequent loads. The external file
+remains unchanged. The flag is read-only and is omitted for inline hardware.
+
 The `activation` receipt keeps the most recent apply attempt across process
 restart. It reports the target revision, restart scope, current phase, and
 timestamped steps. An interrupted or unknown attempt has no confirmed result.
@@ -997,6 +1004,35 @@ For SpacemiT BMC observations, `/api/devices` exposes `management_observation`
 with controller reachability, verified board identity, agent availability and observation time.
 The observation does not grant serial access, power control or allocation.
 See [control adapters](../modules/hardware-control.md).
+
+Stations with serial driver support advertise `hardware.serial_driver_schema = 1`
+and `hardware.driver_task = "hardware-driver"` in `GET /api/capabilities`.
+For a configured controller, call `GET /api/hardware` with the current
+`key`, `serial` and `connection_id`. Each optional `serial_drivers[]` entry
+contains `id`, `name`, `version`, `revision` and `actions[]` with `id`, `label`
+and `unit`. Use that entry's `revision` for `wiring_revision` even when the
+driver supplies a standard control. Existing standard controls keep their
+original kinds. Older clients can omit their revision for standard controls.
+When a custom action is missing, stop and check the current board connection
+and configuration before submitting.
+
+For a **custom** action send `POST /api/task-start` with the board's `key`,
+`serial`, `connection_id`, a stable `request_id`, `kind="hardware-driver"`,
+`driver_action` and the same driver's 64-character lowercase hex
+`wiring_revision`. The action ID must come from that driver's current list
+and match `^[a-z][a-z0-9-]{0,47}$`. The IDs `reset`, `power-on`, `power-off`,
+`wake`, `enter-download`, `flash` and `driver` are reserved. Custom actions
+accept no serial paths, frames or controller addresses. A non-owner needs
+board control access and an explicit `allow_agent` binding. Shared links,
+observers, port-only grants and center allocations cannot run custom actions.
+
+If the reply is lost, look up `GET /api/task?request_id=…` as the original
+caller before considering any new operation. Check the original attachment,
+state and outcome. Once available, `task.result.control` gives
+`provider="serial-driver"`, `driver`, `driver_action`, numeric `unit` and `slot`.
+An instrument can also return `task.result.reading`, for example
+`{"value":"3.300","unit":"V"}`. The value preserves the instrument's decimal
+text. An acknowledged relay command alone does not prove a physical state.
 
 When `/api/hardware` reports `controlled_download_supported=true`, the power
 dialog defaults to `resolve_flash_target=true` on `hardware-enter-download`.
@@ -2793,6 +2829,18 @@ Go 工位可在同一路由管理自定义 Fastboot。`sequence-list` 读取工�
 Go 工位在刷机执行器声明板载身份能力时提供读取和修改。读取按物理 USB 口识别设备，支持空白或重复序列号。写入前会校验同一连接的读取回执并更新连接代号，执行器再核对读取摘要。相同的 `request_id` 和请求内容返回原任务。写入结果无法确认时，原任务保留端口占用，直到通过 `POST /api/flash-recovery` 确认恢复。
 
 ### Board control plugins
+
+The workstation owner can call `POST /api/plugins/serial-preview` to simulate a
+serial driver without opening a port, saving settings or starting a task.
+Send only the original driver text in `profile_json` (up to 64 KiB) to validate
+an import. This returns the parsed `profile` without assigning an address.
+For a frame preview add both `slot` and `unit` as integers from 0 through 255.
+For Modbus RTU commands starting with `{unit}` and ending in `{crc16}`, use a
+device address from 1 through 247. To check a simulated reply,
+include both `action_id` and `reply_hex` (up to 256 bytes encoded as hex).
+The response contains the parsed `profile` and `frames[]` with `id`, `send_hex`
+and `example_hex`. A reply check also returns `matched` and, for a successful
+measurement match, `reading` with a decimal string `value` and its `unit`.
 
 `GET /api/plugins/board-control` lists the optional board control plugins on the
 hardware-owning workstation. `POST /api/plugins/board-control` accepts a catalogue

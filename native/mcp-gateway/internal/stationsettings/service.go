@@ -224,6 +224,11 @@ func (s *Service) request(ctx context.Context, body Object, p Policy) (Object, f
 	}
 	if body == nil {
 		result := s.snapshot(now, false)
+		// Only the resolved snapshot knows whether an inline document has
+		// superseded HARDWARE. This is a read-only hint, never a saved field.
+		if has(now.External, "hardware") {
+			result["hardware_external"] = true
+		}
 		active := s.active.Revision
 		if restartRevision(s.active) == result["restart_revision"] {
 			active = now.Revision

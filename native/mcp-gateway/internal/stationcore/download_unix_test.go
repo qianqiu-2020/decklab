@@ -155,10 +155,17 @@ func TestHardwareDownloadCapability(t *testing.T) {
 }
 
 func TestResolvedBoardDownload(t *testing.T) {
-	for _, scenario := range []string{"echo", "bootrom-echo", "wrong", "swapped", "adb", "moved", "retry-enumeration", "duplicate", "usb-only", "unverified", "ram-reader", "ram-wrong"} {
+	for _, scenario := range []string{"echo", "bootrom-echo", "wrong", "swapped", "adb", "moved", "retry-enumeration", "duplicate", "usb-only", "unverified", "ram-reader", "ram-wrong", "driver", "driver-wrong"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := apiStation(t, false)
-			control, _ := f.resetFixture(t, "serial")
+			serialDriver := scenario == "driver" || scenario == "driver-wrong"
+			var control *apiFixture
+			var port testPort
+			if serialDriver {
+				port, _ = f.installSerialFixture(t, "board")
+			} else {
+				control, _ = f.resetFixture(t, "serial")
+			}
 			const board = "BOARD-1"
 			args := object{"serial": board, "client_id": "tab-one", "request_id": randomID()}
 			endpoint := "task-start"
@@ -225,7 +232,7 @@ func TestResolvedBoardDownload(t *testing.T) {
 				if probes.Add(1) == 1 && scenario == "retry-enumeration" {
 					return object{"devices": []any{}}, nil
 				}
-				if scenario == "wrong" {
+				if scenario == "wrong" || scenario == "driver-wrong" {
 					return singleUSB(testUSB(address, "OTHER-BOARD")), nil
 				}
 				device := testUSB(address, board)
@@ -270,6 +277,13 @@ func TestResolvedBoardDownload(t *testing.T) {
 				}
 			} else {
 				args["connection_id"], args["kind"], args["resolve_flash_target"] = f.a.id, "hardware-enter-download", true
+				if serialDriver {
+					info := f.call(t, "hardware?serial="+board+"&connection_id="+f.a.id, nil, 200)
+					if info["controlled_download_supported"] != true || child(info, "providers")["enter-download"] != serialProvider {
+						t.Fatal("missing driver download action", info)
+					}
+					args["wiring_revision"] = text(info["serial_drivers"].([]any)[0].(object), "revision")
+				}
 				if scenario == "bootrom-echo" {
 					info := f.call(t, "hardware?serial="+board+"&connection_id="+f.a.id, nil, 200)
 					args["wiring_revision"] = text(child(info, "wiring"), "revision")
@@ -281,7 +295,11 @@ func TestResolvedBoardDownload(t *testing.T) {
 			if id == "" {
 				t.Fatal("missing task")
 			}
-			if scenario != "moved" {
+			if serialDriver {
+				driverWire(t, port, "BOOT 3\r\n")
+				issued.Store(true)
+				port.feed(t, "OK BOOT 3\r\n")
+			} else if scenario != "moved" {
 				if got := control.readWire(t, id, "status\n"); got != "status\n" {
 					t.Fatal(got)
 				}
@@ -296,8 +314,15 @@ func TestResolvedBoardDownload(t *testing.T) {
 				control.v.feed(t, "ok: fastboot 0\r\n")
 			}
 			receipt := f.waitJob(t, id)
-			ok := scenario == "echo" || scenario == "bootrom-echo" || scenario == "adb" || scenario == "retry-enumeration" || only && scenario != "ram-wrong"
+			ok := scenario == "echo" || scenario == "bootrom-echo" || scenario == "driver" || scenario == "adb" || scenario == "retry-enumeration" || only && scenario != "ram-wrong"
 			target := child(receipt, "result", "flash_target")
+			if scenario == "driver" {
+				result, route := child(receipt, "result"), child(receipt, "result", "control")
+				if result["ok"] != true || result["action"] != "enter-download" || route["driver_action"] != "enter-download" ||
+					route["provider"] != serialProvider || route["observation"] != "usb-identity-verified" || route["acknowledged"] != true {
+					t.Fatalf("serial download receipt incomplete: %v", receipt)
+				}
+			}
 			if ok {
 				if receipt["state"] != "completed" || receipt["outcome"] != "observed" || target["serial"] != board ||
 					text(target, "target_id") == "" || text(target, "target_generation") == "" || child(receipt, "result", "serial_evidence")["verified"] != (scenario != "bootrom-echo") {
@@ -341,7 +366,9 @@ func TestResolvedBoardDownload(t *testing.T) {
 			if replay := child(f.call(t, endpoint, args, 202), "task"); replay["id"] != id {
 				t.Fatal("duplicate dispatch")
 			}
-			control.expect(t, "")
+			if !serialDriver {
+				control.expect(t, "")
+			}
 		})
 	}
 }

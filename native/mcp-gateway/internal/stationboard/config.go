@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"decklab/mcp-gateway/internal/redfish"
+	"decklab/mcp-gateway/internal/serialdriver"
 	"decklab/mcp-gateway/internal/spacemitbmc"
 	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationuart"
@@ -46,6 +47,8 @@ type Control struct {
 	BMC                             *spacemitbmc.Target
 	Redfish                         *redfish.Target
 	Driver                          *Driver
+	Profile                         *serialdriver.Profile
+	ProfileRevision                 string
 	Controller, Port                string
 	Slot, Unit                      int
 	Framing                         stationuart.CaptureRequest
@@ -57,6 +60,7 @@ type Book struct {
 	Routes  map[string]map[string]*Control
 	Targets map[string]*Control
 	Ports   []string
+	buses   []busBinding
 }
 
 func only(m object, fields ...string) bool {

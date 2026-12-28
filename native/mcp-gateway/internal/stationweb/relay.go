@@ -27,6 +27,8 @@ func bodyLimit(n string) int64 {
 		return 2 << 20
 	case "update-install", "components/desktop/install", "components/titanx/install":
 		return 128
+	case "plugins/serial-preview":
+		return 256 << 10
 	case "plugins/board-control":
 		return 512
 	case "device-preferences":
@@ -211,9 +213,12 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, c *invocation, ra
 		if !c.owner && c.name == "flash-events" && c.actor == "" && hidden(c.q.Get("id")) {
 			return
 		}
-		if c.flashList || c.name == "devices" && c.grant != nil && c.grant.Scope != "all" {
+		hideDrivers := c.name == "hardware" && !c.driverAccess()
+		if hideDrivers || c.flashList || c.name == "devices" && c.grant != nil && c.grant.Scope != "all" {
 			payload, err := readObject(resp.Body, 4<<20)
-			if err == nil {
+			if hideDrivers {
+				delete(payload, "serial_drivers")
+			} else if err == nil {
 				payload, err = c.directory(payload)
 			}
 			switch {

@@ -33,10 +33,7 @@ func PortKey(port string) string {
 		if real, err := filepath.EvalSymlinks(port); err == nil {
 			port = real
 		}
-		// The two device nodes have different rdev numbers but share a UART.
-		if suffix, ok := strings.CutPrefix(port, "/dev/tty."); ok {
-			port = "/dev/cu." + suffix
-		}
+		port = macCalloutPath(port)
 	}
 	if key := characterKey(port); key != "" {
 		return key
@@ -46,6 +43,15 @@ func PortKey(port string) string {
 	}
 	return filepath.Clean(port)
 }
+
+// The two device nodes have different rdev numbers but share a UART.
+func macCalloutPath(port string) string {
+	if suffix, ok := strings.CutPrefix(port, "/dev/tty."); ok {
+		return "/dev/cu." + suffix
+	}
+	return port
+}
+
 func (c *Control) Bus() string {
 	if c.Port != "" {
 		return PortKey(c.Port)
@@ -105,6 +111,9 @@ func Compile(doc object) (*Book, error) {
 			if c.Port != "" {
 				b.Ports = append(b.Ports, c.Port)
 			}
+			if c.Driver != nil || c.Provider == "serial-relay" {
+				b.buses = append(b.buses, busBinding{control: c})
+			}
 			for _, a := range names {
 				route := *c
 				route.Energized = stationconfig.ObjectAt(m, "actions")[a] == true
@@ -126,6 +135,9 @@ func Compile(doc object) (*Book, error) {
 			routes[a] = &Control{Provider: "command", Argv: args, Timeout: time.Duration(seconds) * time.Second, AllowAgent: cmd["allow_agent"] == true, Exclusive: cmd["exclusive_serial"] == true}
 		}
 	}
+	if err := b.addSerialDrivers(doc); err != nil {
+		return nil, err
+	}
 	for _, entry := range stationconfig.ObjectAt(doc, "home_assistant") {
 		cfg, _ := entry.(object)
 		for _, v := range stationconfig.ObjectAt(cfg, "slots") {
@@ -135,13 +147,24 @@ func Compile(doc object) (*Book, error) {
 				return nil, invalid
 			}
 			for action := range stationconfig.ObjectAt(slot, "entities") {
-				if b.Routes[serial][action] != nil {
+				if route := b.Routes[serial][action]; route != nil {
+					if route.Profile != nil {
+						return nil, errors.New("串口驱动与 Home Assistant 在同一块板上重复配置了动作 " + action)
+					}
 					return nil, errors.New("duplicate board control action")
 				}
 			}
 		}
 	}
 	return b, b.CheckBuses()
+}
+
+// A controller can implement many actions. Record one binding per controller
+// rather than relying on a single action or provider per board.
+type busBinding struct {
+	control *Control
+	profile string
+	frames  []string
 }
 
 // CheckBuses is repeated immediately before opening a dedicated control port.
@@ -151,28 +174,44 @@ func (b *Book) CheckBuses() error {
 		bus        string
 		unit, slot int
 	}
+	type busConfig struct {
+		provider, profile string
+		frame             stationuart.CaptureRequest
+	}
+	type command struct{ bus, data string }
 	slots := map[binding]bool{}
-	frames := map[string]stationuart.CaptureRequest{}
-	providers := map[string]string{}
-	for _, routes := range b.Routes {
-		for _, c := range routes {
-			if c.Driver == nil && c.Provider != "serial-relay" {
-				continue
+	configs := map[string]busConfig{}
+	commands := map[command]*Control{}
+	for _, bus := range b.buses {
+		c := bus.control
+		if c.Profile != nil && !serialDriverPort(c.Port) {
+			return errors.New("串口驱动需要独立的有效控制串口")
+		}
+		key := c.Bus()
+		slot := binding{key, c.Unit, c.Slot}
+		cfg := busConfig{provider: c.Provider, profile: bus.profile, frame: c.Framing}
+		cfg.frame.Path = ""
+		if prev, found := configs[key]; found {
+			if prev.profile != cfg.profile {
+				return errors.New("同一控制串口的各个槽位须使用同一份驱动配置")
 			}
-			key := c.Bus()
-			slot := binding{key, c.Unit, c.Slot}
-			if slots[slot] || providers[key] != "" && providers[key] != c.Provider {
+			if slots[slot] && c.Profile != nil {
+				return errors.New("同一控制器的设备地址和槽位重复")
+			}
+			if slots[slot] || prev.provider != cfg.provider {
 				return errors.New("duplicate controller port or slot")
 			}
-			slots[slot] = true
-			providers[key] = c.Provider
-			frame := c.Framing
-			frame.Path = ""
-			if prev, found := frames[key]; found && frame != prev {
+			if prev.frame != cfg.frame {
 				return errors.New("inconsistent relay serial framing")
 			}
-			frames[key] = frame
-			break
+		}
+		slots[slot], configs[key] = true, cfg
+		for _, data := range bus.frames {
+			cmd := command{key, data}
+			if other := commands[cmd]; other != nil && other != c {
+				return errors.New("同一控制串口上不同接线的发送指令相同，请在指令中区分设备地址或槽位")
+			}
+			commands[cmd] = c
 		}
 	}
 	return nil

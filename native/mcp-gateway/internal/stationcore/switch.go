@@ -28,13 +28,6 @@ func wiringDocument(config *stationconfig.Snapshot) object {
 	}
 	return stationconfig.ObjectAt(config.Documents, "hardware")
 }
-func (s *Station) initializeWiring() {
-	if cfg, e := stationconfig.Load(s.settingsPath()); e == nil {
-		if doc := wiringDocument(cfg); doc != nil {
-			s.wiring.Store(&doc)
-		}
-	}
-}
 
 // Unbind only the physical controller routes. The historical board and
 // independent management credentials belong to the board, not this socket.
@@ -296,6 +289,7 @@ func (s *Station) replaceAttachment(a *attachment, id string, assigned *board, s
 	}
 	next := &attachment{echo: &s.echo, port: a.port, id: id, temporary: a.temporary, label: a.attachmentName(), settings: a.settings, device: a.device, stream: newWindow(s.config.Scrollback), started: epoch(), stop: make(chan struct{}), done: make(chan struct{}), newline: local.ending, board: assigned}
 	next.portID, next.callout, next.written = portID, a.callout, a.written
+	next.management = &s.management
 	next.usbPath, next.usbInterface = a.usbPath, a.usbInterface
 	next.conflict.Store(a.conflict.Load())
 	next.log.root = s.logs

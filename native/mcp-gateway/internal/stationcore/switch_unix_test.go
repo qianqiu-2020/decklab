@@ -30,7 +30,12 @@ func TestSwitchPinnedReaderAndBindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.call(t, "switch-mode", f.switchBody(), 409)
-	f.s.initializeWiring()
+	loaded, err := stationconfig.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := wiringDocument(loaded)
+	f.s.wiring.Store(&doc)
 	f.v.feed(t, "old-log\r\n")
 	awaitBytes(t, f.a, "old-log\r\n")
 	q := f.switchBody()

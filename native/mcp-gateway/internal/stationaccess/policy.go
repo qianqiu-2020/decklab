@@ -42,7 +42,7 @@ var (
 	)
 	operateTasks = set(
 		"adb-connect", "file-copy", "file-download", "file-upload", "hardware-enter-download",
-		"hardware-power-off", "hardware-power-on", "hardware-reset", "hardware-wake", "ssh-connect",
+		"hardware-power-off", "hardware-power-on", "hardware-reset", "hardware-wake", "hardware-driver", "ssh-connect",
 	)
 	maintainTasks = set(
 		"flash", "flash-inspect", "flash-preview", "identify", "nor-backup", "ram-boot",

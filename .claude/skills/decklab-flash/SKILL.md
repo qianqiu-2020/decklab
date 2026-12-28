@@ -17,6 +17,8 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 
 ## 只需复位或进入下载模式
 
+已识别的板可用 `hardware_actions` 核对当前连接的控制通路。若 `providers[action]` 为 `serial-driver`，从 `serial_drivers` 找出含该动作的唯一条目，将它的 `revision` 作为 `wiring_revision`。用 `start_task` 提交 `hardware-reset` 或 `hardware-enter-download`、原板号、`connection_id` 和新 `request_id`。这两种标准动作不传 `driver_action`。需要核对刷机 USB 时，只在支持 `controlled_download_supported` 的进入下载模式任务中加 `resolve_flash_target=true`，另核对 `result.flash_target` 中的板号、目标和代次。缺少驱动、接线有变化或核对失败就停止，不能改用原始串口命令。
+
 日志串口未识别时，主用户可在明确获准后按实际接线操作。先核实原板和槽位没有在途操作或占用，读取 `list_control_slots`，要求 `serial_slot_control=true`。用 `control_serial_slot` 传入当前 `revision`、串口控制器的 `controller_key` 和 `controller_connection_id`、整数 `slot`、`expected_serial` 和新 `request_id`。已绑定时核对 `serial_bindings` 唯一且 `controller_current=true`，沿用该条原板号。仅未绑定时板号填空字符串。固定接口另传该接口的 `port_connections`。接线有歧义就停止。
 
 `command="reset"` 只复位，`command="enter-download"` 只进入下载模式。控制器应答后另看启动串口或下载 USB，禁止凭槽位推断写入目标。若要核对待识别串口和原板号，可直接使用 `identify_board_at_control_slot`，已绑定的离线槽位另传原 `expected_serial`。它已包含进入下载模式的动作，无需先复位。以上操作都不写盘。

@@ -160,7 +160,9 @@ func (p CasePlan) loginStage(i int) string {
 
 func (s *Session) reviewFlash(ctx context.Context, a Attachment, c CaseStep, r *PlanReview) (Object, error) {
 	hw, e := s.Get(ctx, a, "/api/hardware", nil)
-	r.wiring = str(obj(hw, "wiring"), "revision")
+	if e == nil {
+		r.wiring, e = downloadRevision(hw)
+	}
 	if e != nil || hw["controlled_download_supported"] != true || !revisionHash.MatchString(r.wiring) {
 		return nil, errors.New("当前板卡没有已核实的刷机控制接线")
 	}

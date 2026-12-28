@@ -1,13 +1,56 @@
 package stationuart
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
+
+func TestSerialDriverRejectsBusyAlias(t *testing.T) {
+	_, req := newTestPTY(t)
+	alias := filepath.Join(t.TempDir(), "controller")
+	if err := os.Symlink(req.Path, alias); err != nil {
+		t.Fatal(err)
+	}
+	req.Path = alias
+	reader, err := os.Open(req.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	cmd := exec.CommandContext(t.Context(), "sleep", "30")
+	cmd.ExtraFiles = []*os.File{reader}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	}()
+	reader.Close()
+	port, err := OpenDriverPort(req, time.Second)
+	if err == nil {
+		port.Close()
+	}
+	if !errors.Is(err, unix.EBUSY) {
+		t.Fatalf("opened an alias of a port another process is reading, got %v", err)
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	port, err = OpenDriverPort(req, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port.Close()
+}
 
 func TestExternalReaders(t *testing.T) {
 	_, req := newTestPTY(t)

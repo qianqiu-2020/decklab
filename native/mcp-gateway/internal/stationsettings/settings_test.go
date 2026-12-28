@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"decklab/mcp-gateway/internal/stationboard"
 	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationcore"
 	"decklab/mcp-gateway/internal/stationsettings"
@@ -127,6 +128,111 @@ func TestSerialExclusionsSavedAndRestored(t *testing.T) {
 	}
 }
 
+func TestSerialDriversPreviewSaveAndReload(t *testing.T) {
+	base := t.TempDir()
+	s := stationcore.NewSettings(base, "web")
+	row := doc{
+		"enabled": true, "allow_agent": false, "serial": "BOARD", "port": "COM77", "unit": 0, "slot": 3,
+		"profile": doc{
+			"schema": 1, "id": "fixture", "name": "测试板控", "version": "1", "baud": 115200, "timeout_ms": 1200,
+			"actions": []any{doc{"id": "reset", "label": "复位", "format": "text", "send": "RST {slot}\r\n", "expect": "OK {slot}\r\n"}},
+		},
+	}
+	initial := s.Revision()
+	change := func(rev string, rows ...any) doc {
+		return edit(rev, patch(nil, doc{"hardware": doc{"serial_drivers": rows}}))
+	}
+	valid := change(initial, row)
+	valid["action"] = "preview"
+	if preview := api(t, s, policy{}, valid, 200); preview["revision"] != initial || preview["preview"] != true {
+		t.Fatal("preview committed settings")
+	}
+	other := stationconfig.Clone(row)
+	other["serial"], other["unit"], other["port"] = "OTHER", 11, "com77"
+	for _, action := range []string{"preview", "save"} {
+		conflict := change(initial, row, other)
+		conflict["action"] = action
+		got := api(t, s, policy{}, conflict, 400)
+		if !strings.Contains(got["error"].(string), "指令相同") || strings.Contains(got["error"].(string), "RST") {
+			t.Fatal("settings must identify conflicting frames without returning the command")
+		}
+	}
+	if _, err := os.Stat(stationconfig.Path(base)); !os.IsNotExist(err) {
+		t.Fatal("preview or invalid save wrote settings")
+	}
+	other["slot"] = 4
+	saved := api(t, s, policy{}, change(initial, row, other), 200)
+	reopened := stationcore.NewSettings(base, "web")
+	if reopened.Err() != nil || reopened.Revision() != saved["revision"] {
+		t.Fatal("station did not restore the saved revision")
+	}
+	restored := api(t, reopened, policy{}, nil, 200)
+	hardware := stationconfig.ObjectAt(restored, "configuration", "documents", "hardware")
+	book, err := stationboard.Compile(hardware)
+	if err != nil || len(book.Routes) != 2 || book.Routes["OTHER"]["reset"].Slot != 4 || book.Routes["BOARD"]["reset"].ProfileRevision != stationconfig.Digest(row) {
+		t.Fatalf("saved hardware changed on reload: %v", err)
+	}
+	api(t, reopened, policy{}, change(initial, row), 409)
+	other["enabled"], other["serial"], other["port"] = false, "", ""
+	api(t, reopened, policy{}, change(reopened.Revision(), row, other), 200)
+	after := stationcore.NewSettings(base, "web")
+	book, err = stationboard.Compile(stationconfig.ObjectAt(after.Documents(), "hardware"))
+	if err != nil || len(book.Routes) != 1 || len(book.Ports) != 1 || book.Routes["OTHER"] != nil {
+		t.Fatalf("draft driver still occupies a port or board: %v", err)
+	}
+}
+
+func TestSerialDriverExclusions(t *testing.T) {
+	const key = "SERIAL_EXCLUDE_PORTS"
+	row := doc{
+		"enabled": true, "allow_agent": false, "serial": "BOARD", "port": "COM5", "unit": 0, "slot": 3,
+		"profile": doc{
+			"schema": 1, "id": "fixture", "name": "测试继电器", "version": "1", "baud": 115200, "timeout_ms": 1200,
+			"actions": []any{doc{"id": "reset", "label": "复位", "format": "text", "send": "RST {slot}\r\n", "expect": "OK {slot}\r\n"}},
+		},
+	}
+	hardware := doc{"serial_drivers": []any{row}}
+	for _, external := range []bool{false, true} {
+		base := t.TempDir()
+		var documents doc
+		if external {
+			path := filepath.Join(base, "hardware.json")
+			if err := os.WriteFile(path, stationconfig.Canonical(hardware), 0600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("DECKLAB_HARDWARE", path)
+		} else {
+			documents = doc{"hardware": hardware}
+		}
+		s := stationcore.NewSettings(base, "web")
+		rev := s.Revision()
+		for _, action := range []string{"preview", "save"} {
+			body := edit(rev, patch(doc{key: "COM50, com5"}, documents))
+			body["action"] = action
+			got := api(t, s, policy{}, body, 400)
+			if !strings.Contains(got["error"].(string), "排除串口 COM5") || s.Revision() != rev {
+				t.Fatal("missing excluded port diagnostic or changed revision")
+			}
+		}
+		saved := api(t, s, policy{}, edit(rev, patch(doc{key: "COM50"}, documents)), 200)
+		api(t, s, policy{}, edit(saved["revision"], patch(doc{key: "com5"}, nil)), 400)
+		if (api(t, s, policy{}, nil, 200)["hardware_external"] == true) != external {
+			t.Fatal("validating exclusions changed the wiring source")
+		}
+		draft := stationconfig.Clone(row)
+		draft["enabled"] = false
+		relay := doc{"provider": "serial-relay", "slot": 1, "port": "COM5", "actions": doc{"reset": true}}
+		legacy := doc{"boards": doc{"BOARD": doc{"control": relay}}, "serial_drivers": []any{draft}}
+		// A disabled driver claims no port. Existing built-in relays
+		// still load, and runtime exclusions decide whether they can run.
+		api(t, s, policy{}, edit(saved["revision"], patch(doc{key: "COM5"}, doc{"hardware": legacy})), 200)
+		opts := stationcore.Options{Base: base}
+		if err := opts.LoadSettings(); err != nil || !slices.Equal(opts.ExcludedSerial, []string{"COM5"}) {
+			t.Fatalf("legacy relay settings failed to reload: %v", err)
+		}
+	}
+}
+
 func TestSettingsInvalidPatchesNeverPersist(t *testing.T) {
 	d := t.TempDir()
 	s := stationcore.NewSettings(d, "web")
@@ -180,6 +286,47 @@ func TestSettingsExternalDocumentsAndLiveChanges(t *testing.T) {
 		t.Fatal(e)
 	}
 	api(t, s, policy{}, edit(saved["revision"], patch(doc{"PORT": "9123"}, nil)), 409)
+}
+
+func TestSettingsHardwareExternalTracksDocumentOrigin(t *testing.T) {
+	base := t.TempDir()
+	path := filepath.Join(base, "hardware.json")
+	if err := os.WriteFile(path, []byte(`{"boards":{"EXAMPLE":{}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DECKLAB_HARDWARE", path)
+	s := stationcore.NewSettings(base, "web")
+	current := api(t, s, policy{}, nil, 200)
+	if current["hardware_external"] != true || stationconfig.ObjectAt(current, "configuration", "documents", "hardware", "boards", "EXAMPLE") == nil {
+		t.Fatal("expanded external hardware missing its source indicator")
+	}
+	for _, include := range []bool{false, true} {
+		exported := api(t, s, policy{}, doc{"action": "export", "include_secrets": include}, 200)
+		if _, found := exported["hardware_external"]; found {
+			t.Fatal("read-only source hint included in backup")
+		}
+	}
+	saved := api(t, s, policy{}, edit(current["revision"], patch(doc{"PORT": "9227"}, nil)), 200)
+	if api(t, s, policy{}, nil, 200)["hardware_external"] != true {
+		t.Fatal("unrelated change detached the external hardware document")
+	}
+	req := edit(saved["revision"], patch(nil, doc{"hardware": doc{}}))
+	req["action"] = "preview"
+	api(t, s, policy{}, req, 200)
+	if api(t, s, policy{}, nil, 200)["hardware_external"] != true {
+		t.Fatal("preview changed hardware origin")
+	}
+	req["action"] = "save"
+	api(t, s, policy{}, req, 200)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, settings := range []*stationsettings.Service{s, stationcore.NewSettings(base, "web")} {
+		after := api(t, settings, policy{}, nil, 200)
+		if _, found := after["hardware_external"]; found || len(stationconfig.ObjectAt(after, "configuration", "documents", "hardware")) != 0 {
+			t.Fatal("inline hardware must take precedence even when HARDWARE remains configured")
+		}
+	}
 }
 
 func TestSettingsScopeAndStartup(t *testing.T) {

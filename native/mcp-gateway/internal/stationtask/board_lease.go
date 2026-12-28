@@ -373,7 +373,7 @@ func checkOperationHolds(ctx context.Context, tx *sql.Tx, serial, serialTaskID, 
 		)) AND NOT (h.task_id=? AND h.state='active' AND h.resource=? AND EXISTS (
 			SELECT 1 FROM tasks t WHERE t.id=h.task_id AND t.state='running'
 			AND (t.kind IN ('serial-command','hardware-reset','hardware-power-on','hardware-power-off',
-				'hardware-wake','hardware-enter-download','hardware-flash','ssh-connect','adb-connect',?,?)
+				'hardware-wake','hardware-enter-download','hardware-flash','hardware-driver','ssh-connect','adb-connect',?,?)
 				OR t.kind=? AND EXISTS(SELECT 1 FROM task_targets x WHERE x.task_id=t.id AND x.connection_id=? AND x.serial=?))
 		)) AND h.task_id<>? ORDER BY h.state='recovery' DESC,h.task_id LIMIT 1`, "board:"+serial, serial, serialTaskID, "board:"+serial, sshEnableKind, uartIdentifyKind,
 		serialRescueKind, connection, serial, ignoredTask).Scan(&holder)

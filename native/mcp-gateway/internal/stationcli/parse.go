@@ -217,6 +217,25 @@ func (c *invocation) parse(args []string) error {
 	if c.action == "task-start" && c.has("new_session") && c.options["kind"] != "ssh-connect" {
 		return errors.New("--new-session requires ssh-connect")
 	}
+	if c.action == "task-start" {
+		if c.has("request_id") && c.options["request_id"] == "" {
+			return errors.New("--request-id cannot be empty")
+		}
+		if c.options["kind"] == "hardware-driver" {
+			if err := stationapi.ValidateDriverTask(c.options["driver_action"], c.options["wiring_revision"], c.options["connection_id"], c.options["request_id"]); err != nil {
+				return errors.New("hardware-driver requires --driver-action and --wiring-revision from hardware, --connection-id and --request-id")
+			}
+		} else if c.has("driver_action") {
+			return errors.New("--driver-action requires hardware-driver")
+		} else if c.has("wiring_revision") || c.has("connection_id") {
+			if !strings.HasPrefix(c.options["kind"], "hardware-") || c.options["kind"] == "hardware-flash" {
+				return errors.New("--connection-id and --wiring-revision require a board control action")
+			}
+			if c.has("wiring_revision") && c.options["wiring_revision"] == "" || c.has("connection_id") && c.options["connection_id"] == "" {
+				return errors.New("hardware revision and connection cannot be empty when supplied")
+			}
+		}
+	}
 	if c.has("login_os") && (c.has("init_boot_marker") || c.action == "task-start" && c.options["kind"] != "identify") {
 		return errors.New("--login-os requires identify without --init-boot-marker")
 	}

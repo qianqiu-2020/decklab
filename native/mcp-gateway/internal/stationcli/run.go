@@ -171,6 +171,13 @@ func (c *invocation) perform(ctx context.Context, api *stationapi.Session, a, b 
 	case "task-cancel", "operation-cancel", "input-release":
 		return post(c.action, o.values("id"))
 	case "task-start":
+		if o["kind"] == "hardware-driver" || o.has("connection_id") || o.has("wiring_revision") {
+			args := o.values("kind", "driver_action", "wiring_revision", "connection_id", "request_id")
+			if !o.has("request_id") {
+				args["request_id"] = stationapi.RandomID(16)
+			}
+			return api.Action(ctx, a, "start_task", args)
+		}
 		if o.has("new_session") {
 			return submit(o["kind"], fields{"new_session": true})
 		}
