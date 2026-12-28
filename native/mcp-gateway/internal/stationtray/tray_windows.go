@@ -21,6 +21,9 @@ const (
 	readyEvent      = 0x8003
 	finishEvent     = 0x8004
 	stopResultEvent = 0x8005
+
+	addTimer  = 1
+	menuTimer = 2
 )
 
 var (
@@ -68,6 +71,7 @@ type Tray struct {
 	// Only the message thread mutates the following fields.
 	window, taskbar, icon                uintptr
 	added, inMenu, stopping, openOnReady bool
+	rightUp                              *point
 }
 
 // Open returns nil without error for a second shortcut. Reopen the first
@@ -191,15 +195,28 @@ func (t *Tray) handle(win uintptr, id uint32, w, l uintptr) uintptr {
 		default:
 		}
 	case 0x0113: // WM_TIMER: Explorer may not yet exist during user logon.
-		if w == 1 && !t.added {
+		if w == addTimer && !t.added {
 			t.addIcon()
+		} else if w == menuTimer && t.rightUp != nil {
+			t.showContextMenu()
 		}
 	case iconEvent:
-		switch uint16(l) {
-		case 0x0400, 0x0401: // NIN_SELECT / NIN_KEYSELECT
+		if t.inMenu {
+			return 0
+		}
+		switch decodeIconEvent(w, l) {
+		case openStation:
 			t.open()
-		case 0x007b: // WM_CONTEXTMENU
-			t.menu(point{int32(int16(w)), int32(int16(w >> 16))})
+		case showMenu:
+			t.showContextMenu()
+		case waitForContext:
+			// Version 4 supplies signed screen coordinates on mouse events.
+			// Give the paired menu request priority; a release on its own
+			// must still work. WM_TIMER is dispatched after queued input.
+			t.rightUp = &point{int32(int16(w)), int32(int16(w >> 16))}
+			if id, _, _ := user32.NewProc("SetTimer").Call(t.window, menuTimer, 80, 0); id == 0 {
+				t.showContextMenu()
+			}
 		}
 	case reopenEvent:
 		t.open()

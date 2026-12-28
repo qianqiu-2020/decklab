@@ -20,6 +20,10 @@
 
 Ubuntu 虚拟机验收可为 `tools/test_deb_vm.py` 加上 `--image-workspace`。用候选包和经过摘要核对的云镜像运行。断网后，已安装的网页及 HTTPS MCP 应能共用主访问授权和镜像导入任务，普通分享令牌看不到控制机目录工具。验收记录保留候选包与云镜像摘要。
 
+## 桌面入口
+
+- **Windows** 在可见区和折叠区分别试右键和 Shift+F10。一次操作只开一个菜单，Esc 可取消，单击仍可打开工作台。若模拟旧版回调，另记版本协商和右键释放事件。
+
 ## Windows 从上一受支持版本整包升级
 
 在两个渠道分别核对上一正式安装包的摘要。用标准账户在同一个 Windows 桌面登录会话中打开前版工位和启动安装器。启动前记录安装目录、服务端口和进程编号，保存可校验的配置和历史记录。SSH 登录可以采集回执，启动安装器的进程仍需位于原工位的桌面会话。Windows Restart Manager 按登录会话关闭进程。[Microsoft Windows Restart Manager](https://learn.microsoft.com/en-us/windows/win32/rstmgr/about-restart-manager)

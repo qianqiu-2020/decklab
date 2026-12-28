@@ -25,7 +25,7 @@ var notifyIcon = windows.NewLazySystemDLL("shell32.dll").NewProc("Shell_NotifyIc
 
 func (t *Tray) notify(action uintptr, tip string) bool {
 	const showTip = 0x80
-	data := notifyIconData{window: t.window, id: 1, flags: 1 | 2 | 4 | showTip, callback: iconEvent, icon: t.icon, version: 4}
+	data := notifyIconData{window: t.window, id: iconID, flags: 1 | 2 | 4 | showTip, callback: iconEvent, icon: t.icon, version: 4}
 	data.size = uint32(unsafe.Sizeof(data))
 	wide, _ := windows.UTF16FromString(tip)
 	copy(data.tip[:len(data.tip)-1], wide)
@@ -36,12 +36,46 @@ func (t *Tray) notify(action uintptr, tip string) bool {
 func (t *Tray) addIcon() {
 	const add, modify, setVersion = 0, 1, 4
 	tip := "DeckLab " + t.version + "\n单击打开工作台，右键管理工位"
-	t.added = (t.notify(add, tip) || t.notify(modify, tip)) && t.notify(setVersion, "")
+	t.clearRightUp()
+	t.added = t.notify(add, tip) || t.notify(modify, tip)
 	if t.added {
-		user32.NewProc("KillTimer").Call(t.window, 1)
+		// A shell that doesn't support v4 already has a usable legacy icon.
+		t.notify(setVersion, "")
+		user32.NewProc("KillTimer").Call(t.window, addTimer)
 	} else {
-		user32.NewProc("SetTimer").Call(t.window, 1, 5000, 0)
+		user32.NewProc("SetTimer").Call(t.window, addTimer, 5000, 0)
 	}
+}
+
+func (t *Tray) clearRightUp() {
+	if t.rightUp != nil {
+		user32.NewProc("KillTimer").Call(t.window, menuTimer)
+		t.rightUp = nil
+	}
+}
+
+func (t *Tray) showContextMenu() {
+	// Legacy wParam is an icon ID. For keyboard invocation position the
+	// popup at the icon, even if the cursor is on a different monitor.
+	p := point{-1, -1}
+	if t.rightUp != nil {
+		p = *t.rightUp
+		t.clearRightUp()
+	} else {
+		key := struct {
+			size   uint32
+			window uintptr
+			id     uint32
+			guid   windows.GUID
+		}{window: t.window, id: iconID}
+		key.size = uint32(unsafe.Sizeof(key))
+		var r struct{ left, top, right, bottom int32 }
+		if hr, _, _ := windows.NewLazySystemDLL("shell32.dll").NewProc("Shell_NotifyIconGetRect").Call(
+			uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&r))); hr == 0 {
+			p = point{(r.left + r.right) / 2, (r.top + r.bottom) / 2}
+		}
+	}
+	t.menu(p)
 }
 
 func (t *Tray) warning(msg string) {
