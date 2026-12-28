@@ -18,7 +18,12 @@ CONNECTION_TESTS = '^Test(Batch|Slot|Identify|Alias|Hardware|ResolvedBoard|Seria
 WEB_SUITES = ('frontend', 'share', 'image-store', 'desktop', 'browser-process')
 FRONTEND_SUITES = ('serial-progress', 'board-control', 'board-links', 'flashing', 'device-order',
                    'i18n', 'session-list', 'station-plan', 'station-status')
+MAC_RELEASE_TESTS = ('test_macos_dmg.py', 'test_macos_payload.py', 'test_check_release_editions.py',
+                     'test_verify_release.py', 'test_publish_release.py', 'test_check_published_editions.py')
 MAC_BUILD_TESTS = {
+    'tools/build_macos_dmg.py': MAC_RELEASE_TESTS,
+    'tools/check_macos_dmg.py': MAC_RELEASE_TESTS,
+    'tools/macos_payload.py': MAC_RELEASE_TESTS,
     'tools/macos_install.py': ('test_macos_install.py',),
     'tools/package_docs.py': ('test_package_docs.py', 'test_macos_install.py'),
     'tools/macos_cases.py': ('test_macos_cases.py',),
@@ -72,9 +77,9 @@ def plan(root, paths):
             web.update(WEB_SUITES)
         elif name == 'native/mcp-gateway/internal/stationflash/import.sha256':
             modules.setdefault(module, set()).add('./internal/stationflash')
-            suites.update(('test_package.py', 'test_macos.py', 'test_macos_update_manifest.py'))
+            suites.update(('test_package.py', 'test_macos.py', 'test_macos_payload.py'))
         elif name.startswith('tools/rapidgzip/importer/') and path.suffix in ('.go', '.py'):
-            suites.update(('test_macos.py', 'test_macos_update_manifest.py'))
+            suites.update(('test_macos.py', 'test_macos_payload.py'))
         elif name == 'native/mcp-gateway/internal/stationweb/login.html':
             modules.setdefault(module, set()).add('./internal/stationweb')
         elif name == 'native/mcp-gateway/mcp-catalog.json' or name.startswith('tests/contracts/'):
@@ -90,6 +95,9 @@ def plan(root, paths):
             else:
                 web.update(WEB_SUITES)
                 unhandled.append(name)
+        elif name == '.github/workflows/release.yml':
+            workflows |= bool(shutil.which('actionlint'))
+            suites.update(('test_publish_release.py', 'test_verify_release.py'))
         elif name.startswith(('.github/workflows/', '.github/actions/')) and shutil.which('actionlint'):
             workflows = True
         elif name.endswith('.md'):
@@ -107,7 +115,15 @@ def plan(root, paths):
             if name.startswith('packaging/flash-components/macos/'):
                 suites.add('test_macos.py')
                 modules.setdefault('native/macusb', set()).add('.')
-        elif name.startswith('packaging/macos/'):
+        elif name in ('packaging/decklab-windows.iss', 'packaging/windows-shortcuts.iss',
+                      'tools/test_windows_installer.ps1', 'tools/test_windows_shortcuts.ps1'):
+            suites.update(('test_windows_native.py', 'test_fleet_uninstall.py'))
+        elif name == 'tools/release_inputs/updates.py':
+            suites.update(MAC_RELEASE_TESTS)
+            suites.add('test_native_release.py')
+        elif name.startswith('packaging/macos/') or name == 'tests/macos/GUI.swift':
+            if name.startswith('packaging/macos/gui/') or name == 'tests/macos/GUI.swift':
+                suites.update(MAC_RELEASE_TESTS)
             suites.update(('test_macos.py', 'test_macos_install.py'))
         elif name in ('native/freerdp/macos_trust.c', 'native/freerdp/test_macos_trust.c'):
             suites.update(MAC_BUILD_TESTS['tools/build_macos_desktop.py'])

@@ -125,6 +125,21 @@ class MacImageTests(unittest.TestCase):
         self.assertFalse(build.app_info(VERSION, {})['LSUIElement'])
         self.assertEqual(plistlib.loads(build.localization(False, 'zh-Hans'))['CFBundleDisplayName'], '安装 DeckLab')
 
+    def test_release_host_needs_only_one_disk_image(self):
+        from tools.release_inputs import updates
+        for edition in ('internal', 'community'):
+            image, archive, _ = self.image(edition)
+            self.assertEqual(image.name, updates.package_name('darwin', VERSION))
+            original = archive.read_bytes()
+            archive.unlink()
+            asset, _ = check.check_dmg(image, archive, edition, extract_archive=True)
+            self.assertEqual(asset['name'], image.name)
+            self.assertEqual(archive.read_bytes(), original)
+            archive.write_bytes(b'do not overwrite')
+            with self.assertRaises(ValueError):
+                check.check_dmg(image, archive, edition, extract_archive=True)
+            self.assertEqual(archive.read_bytes(), b'do not overwrite')
+
     def test_approved_hash_channel_private_resources_and_paths(self):
         for edition, other in [('community', 'internal'), ('internal', 'community')]:
             archive = self.archive(edition)

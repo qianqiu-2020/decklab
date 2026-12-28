@@ -51,7 +51,7 @@ def source_digest(root=ROOT):
 
 
 def dmg_name(version):
-    return f'decklab-{version}-macos-arm64-complete.dmg'
+    return f'decklab-{version}-macos-arm64.dmg'
 
 
 def archive_identity(path, edition, expected):

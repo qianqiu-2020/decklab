@@ -1,3 +1,5 @@
+from copy import deepcopy
+from hashlib import sha256
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,10 +11,10 @@ from tools import publish_release as release
 
 
 class PublishReleaseTests(unittest.TestCase):
-    def test_dmg_release_keeps_zip_updates_and_channels_separate(self):
+    def test_one_dmg_per_channel_no_public_receipt_or_parallel_mac_channel(self):
         version = '1.2.4'
-        name = release.updates.package_name('darwin', version)
-        image = Path(name).with_suffix('.dmg').name
+        image = release.updates.package_name('darwin', version)
+        self.assertEqual(image, 'decklab-1.2.4-macos-arm64.dmg')
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             args = SimpleNamespace(version=version, community=root / 'community', internal=root / 'internal',
@@ -23,14 +25,14 @@ class PublishReleaseTests(unittest.TestCase):
                 directory.mkdir()
                 entries = pair['assets'][edition] = {}
                 for kind, file in [('linux', 'linux.deb'), ('windows', 'setup.exe'), ('center', 'center.tar.gz'),
-                                   ('darwin', name), ('darwin-dmg', image)]:
+                                   ('darwin', image)]:
                     path = directory / file
                     path.write_bytes(b'MZ' + (edition + kind).encode())
                     entries[kind] = release.release_file(path)
             (args.community / release.RECEIPT).write_bytes(b'{}')
             public, private = pair['assets'].values()
-            mac = pair['macos_internal'] = dict(asset=private.pop('darwin'), dmg=private.pop('darwin-dmg'),
-                                                channel_sha256='c' * 64)
+            for edition in ('community', 'internal'):
+                (getattr(args, edition) / 'decklab-1.2.4-macos-arm64-complete.zip').write_bytes(b'build input')
             nexus = Mock()
             nexus.read.return_value = None, {}
             draft = dict(draft=True, prerelease=False, tag_name='v' + version, html_url='https://example.test',
@@ -52,48 +54,102 @@ class PublishReleaseTests(unittest.TestCase):
                   patch.object(release, 'gh', side_effect=github), patch('subprocess.check_output', return_value='[]')):
                 release.publish(args, pair, 'e' * 40, 'notes', b'{}', root)
             self.assertIn('/' + image + ')', draft['body'])
-            self.assertNotIn('/' + name + ')', draft['body'])
             checksums = (root / release.CHECKSUM_MANIFEST).read_text()
-            for kind in ('darwin', 'darwin-dmg'):
-                self.assertIn(public[kind]['sha256'], checksums)
-            for key in ('asset', 'dmg'):
-                row = mac[key]
-                nexus.verify_asset.assert_any_call('macos/v1.2.4/' + row['name'], row, args.internal / row['name'])
-                self.assertNotIn(row['sha256'], checksums)
+            self.assertIn(public['darwin']['sha256'], checksums)
+            self.assertNotIn(private['darwin']['sha256'], checksums)
+            self.assertNotIn(release.RECEIPT, checksums)
+            self.assertNotIn('.zip', checksums)
+            self.assertEqual(sorted(a['name'] for a in draft['assets']),
+                             sorted([release.CHECKSUM_MANIFEST, *(a['name'] for a in public.values())]))
+            self.assertEqual(len(nexus.verify_asset.call_args_list), len(private))
+            for row in private.values():
+                nexus.verify_asset.assert_any_call('v1.2.4/' + row['name'], row, args.internal / row['name'])
             writes = {call.args[0]: json.loads(call.args[1]) for call in nexus.write_manifest.call_args_list}
-            self.assertEqual(writes['macos/latest.json'], writes['macos/v1.2.4/release.json'])
-            self.assertEqual(writes['macos/latest.json']['packages'], {'darwin': mac['asset']})
-            self.assertEqual(writes['macos/latest.json']['default_installers'], {'darwin': mac['dmg']})
-            self.assertNotIn('darwin', writes['latest.json']['packages'])
-            self.assertNotIn('darwin-dmg', writes['latest.json']['components'])
+            self.assertEqual(set(writes), {'latest.json', 'v1.2.4/release.json', 'v1.2.4/changelog.json'})
+            self.assertEqual(writes['latest.json'], writes['v1.2.4/release.json'])
+            packages = {k: private[k] for k in ('darwin', 'linux', 'windows')}
+            self.assertEqual(writes['latest.json']['packages'], packages)
+            self.assertEqual(writes['latest.json']['default_installers'], packages)
+            self.assertNotIn('darwin', writes['latest.json']['components'])
+            self.assertFalse(any(call.args[0].startswith('macos/') for call in nexus.read.call_args_list))
 
-    def test_mac_channel_may_only_advance_from_the_checked_manifest(self):
-        version = '1.2.4'
-        server = Mock()
-        files = {}
-        server.read.side_effect = lambda path: (files.get(path), {'etag': 'old'})
-        asset = dict(name=release.updates.package_name('darwin', version), size=12, sha256='a' * 64)
-        mac = dict(asset=asset, channel_sha256='c' * 64)
+    def test_tag_workflow_keeps_windows_evidence_outside_release_assets(self):
+        workflow = (release.ROOT / '.github/workflows/release.yml').read_text()
+        self.assertIn('--windows-receipt ../packages/' + release.RECEIPT, workflow)
+        self.assertNotIn(release.RECEIPT, workflow.split('assets=(', 1)[1].split('for asset in', 1)[0])
+        self.assertIn('sha256sum "${assets[@]}" | LC_ALL=C sort -k2', workflow)
+        self.assertIn('"${assets[@]}" SHA256SUMS.txt', workflow)
 
-        def prepare():
-            return release.prepare_macos(server, version, mac, 'notes', b'{}')
+    def test_only_complete_the_generated_draft_after_each_confirmed_step(self):
+        tag, notes = 'v1.19.217', 'Test release\n'
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths, public = {}, {}
+            for kind in ('windows', 'linux', 'center', 'darwin'):
+                name = release.updates.package_name(kind, tag[1:]) or 'center.tar.gz'
+                paths[name] = root / name
+                paths[name].write_bytes(b'MZ' + kind.encode())
+                public[kind] = release.release_file(paths[name])
+            manifest = release.CHECKSUM_MANIFEST
+            image = public['darwin']['name']
+            expected = {row['name']: row for row in public.values()}
+            paths[manifest] = root / manifest
+            paths[manifest].write_bytes(release.checksum_bytes(expected))
+            expected[manifest] = release.release_file(paths[manifest])
+            notes_file = root / 'notes.md'
+            notes_file.write_text(release.github_notes(tag, public, notes))
+            simple = {key: row for key, row in public.items() if key != 'darwin'}
+            before = {row['name']: row for row in simple.values()}
+            original = release.checksum_bytes(before)
+            before[manifest] = dict(name=manifest, size=len(original), sha256=sha256(original).hexdigest())
 
-        prefix, staged, (data, before, condition) = prepare()
-        self.assertIsNone(before)
-        self.assertEqual(condition, {'If-None-Match': '*'})
-        self.assertEqual(prefix, 'macos/v1.2.4/')
-        self.assertEqual(json.loads(data)['packages'], {'darwin': asset})
-        files.update({path: value for path, (value, _) in staged.items()})
-        files['macos/latest.json'] = data
-        self.assertEqual(prepare()[2], (data, data, {'If-Match': 'old'}))
-        files['macos/latest.json'] = b'{}'
-        with self.assertRaises(ValueError):
-            prepare()
-        files.clear()
-        files[prefix + 'release.json'] = b'{}'
-        with self.assertRaises(ValueError):
-            prepare()
-        server.put.assert_not_called()
+            def draft(files, body):
+                return dict(id=123, name='DeckLab ' + tag, tag_name=tag, draft=True, prerelease=False, body=body,
+                            assets=[dict(name=row['name'], size=row['size'], state='uploaded',
+                                         digest='sha256:' + row['sha256']) for row in files.values()])
+
+            body = release.github_notes(tag, simple, notes).replace('\n', '\r\n').rstrip()
+            phases = [draft(before, body), draft({**before, image: expected[image]}, body),
+                      draft(expected, body), draft(expected, notes_file.read_text())]
+            calls = [('release', 'upload', tag, str(paths[image])),
+                     ('release', 'upload', tag, str(paths[manifest]), '--clobber'),
+                     ('release', 'edit', tag, '--notes-file', str(notes_file))]
+
+            def complete(initial):
+                return release.complete_mac_draft(initial, tag, public, notes, expected, paths, notes_file)
+
+            # An upload can reach GitHub even if the CLI loses the reply.
+            for i in range(3):
+                with (patch.object(release, 'release_info', side_effect=phases[i:]),
+                      patch.object(release, 'gh', return_value=SimpleNamespace(returncode=1)) as gh):
+                    done = complete(phases[i])
+                    self.assertEqual([c.args for c in gh.call_args_list], calls[i:])
+                    release.verify_github_assets(done, expected, root, paths[manifest])
+
+            for change in (dict(body='edited'), dict(id=124), dict(draft=False), dict(prerelease=True)):
+                with (patch.object(release, 'release_info', return_value={**phases[1], **change}),
+                      patch.object(release, 'gh') as gh, self.assertRaises(ValueError)):
+                    complete(phases[1])
+                gh.assert_not_called()
+            for change in (dict(name='renamed'), dict(tag_name='v1.19.218'), dict(prerelease=True)):
+                with (patch.object(release, 'release_info', side_effect=[phases[2], {**phases[3], **change}]),
+                      patch.object(release, 'gh') as gh, self.assertRaisesRegex(ValueError, 'confirm')):
+                    complete(phases[2])
+                self.assertEqual([c.args for c in gh.call_args_list], calls[-1:])
+            for digest in (None, public['windows']['sha256'], 'sha256:' + '0' * 63):
+                altered = deepcopy(phases[0])
+                altered['assets'][0]['digest'] = digest
+                with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                    release.mac_draft_steps(altered, tag, public, notes, expected)
+            for index in (0, -1):
+                altered = deepcopy(phases[0])
+                altered['assets'][index]['size'] += 1
+                with self.assertRaisesRegex(ValueError, 'differs from'):
+                    release.mac_draft_steps(altered, tag, public, notes, expected)
+            with (patch.object(release, 'release_info', return_value=phases[0]),
+                  patch.object(release, 'gh') as gh, self.assertRaisesRegex(ValueError, 'confirm')):
+                complete(phases[0])
+            self.assertEqual([c.args for c in gh.call_args_list], calls[:1])
 
     def test_versioned_changes_are_bounded_and_exclude_unreleased_content(self):
         body = '## [1.2.4] - 2026-01-02\n\n### Fixed\n\n- 示例\n\n## [1.2.3] - 2026-01-01\n\n- Earlier'

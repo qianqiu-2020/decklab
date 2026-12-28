@@ -15,6 +15,7 @@ PROJECT = 'https://github.com/qianqiu-2020/decklab'
 LATEST = 'https://api.github.com/repos/qianqiu-2020/decklab/releases/latest'
 MAX_RELEASE_NOTES = 24000
 MAX_PACKAGE = 512 * 1024 * 1024
+LEGACY_ATTACHMENTS_THROUGH = (1, 19, 216)  # Standalone Mac ZIP and public Windows install receipt.
 MODBUS_COMPONENTS = ('linux-modbus-driver', 'windows-modbus-driver')
 ESPHOME_BOARD_COMPONENTS = ('linux-esphome-board-driver', 'windows-esphome-board-driver')
 GITHUB_INSTALLER_ALIASES = {
@@ -116,7 +117,7 @@ def packaged_update_channel(directory=None):
 def package_name(platform_id, version):
     return {'linux': f'decklab_{version}_amd64.deb',
             'windows': f'decklab-{version}-windows-x64-setup.exe',
-            'darwin': f'decklab-{version}-macos-arm64-complete.zip'}.get(platform_id)
+            'darwin': f'decklab-{version}-macos-arm64.dmg'}.get(platform_id)
 
 
 def component_name(kind, version):

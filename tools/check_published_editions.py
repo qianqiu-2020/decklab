@@ -115,6 +115,31 @@ def read_public_tag(version, expected_commit, opener):
         return dict(result, status='invalid_metadata', error=type(exc).__name__)
 
 
+def public_mac_assets(data, version):
+    """Old releases used a ZIP (and optionally a DMG) with a different name."""
+    names = [row['name'] for row in data['assets']]
+    legacy = f'decklab-{version}-macos-arm64-complete.zip'
+    disk = updates.package_name('darwin', version)
+    apple = [name for name in names if name.lower().endswith('.dmg') or
+             ('-macos-' in name.lower() and name.lower().endswith('.zip'))]
+    if not apple:
+        return {}
+    expected = {'darwin': disk}
+    if legacy in apple and updates.version_key(version) <= updates.LEGACY_ATTACHMENTS_THROUGH:
+        expected['darwin'] = legacy
+        if len(apple) > 1:
+            expected['darwin-dmg'] = Path(legacy).with_suffix('.dmg').name
+    if sorted(apple) != sorted(expected.values()):
+        raise ValueError('Unexpected Mac release attachments')
+    result = {}
+    for role, name in expected.items():
+        item = updates.github_release_asset(data, version, name)
+        if not item or any(row['sha256'] == item['sha256'] for row in result.values()):
+            raise ValueError('Invalid Apple silicon attachment')
+        result[role] = {key: item[key] for key in ('name', 'size', 'sha256')}
+    return result
+
+
 def read_release(url, opener, base=None, requested=None):
     try:
         data = read_metadata(url, opener)
@@ -140,9 +165,16 @@ def read_release(url, opener, base=None, requested=None):
             if item:
                 assets[kind] = {key: item[key] for key in ('name', 'size', 'sha256')}
         defaults = None
+        if base and 'darwin' in data['packages']:
+            mac = updates.release_package(data, version, base, 'darwin')
+            if not mac or 'default_installers' not in data:
+                raise ValueError('Invalid Mac disk image or missing default installer')
+            assets['darwin'] = {key: mac[key] for key in ('name', 'size', 'sha256')}
         if base and 'default_installers' in data:
             defaults = {platform: assets.get(platform + '-station', assets.get(platform))
                         for platform in ('linux', 'windows')}
+            if 'darwin' in assets:
+                defaults['darwin'] = assets['darwin']
             if data['default_installers'] != defaults or not all(defaults.values()):
                 raise ValueError('default installers do not match the published package profiles')
         center_names = (center_archive_name(version), f'decklab-center-{version}.pyz')
@@ -151,20 +183,10 @@ def read_release(url, opener, base=None, requested=None):
             if center.get('name') in center_names:
                 assets['center'] = {key: center[key] for key in ('name', 'size', 'sha256')}
         else:
-            name = updates.package_name('darwin', version)
-            if any(a.get('name') == name for a in data['assets']):
-                mac = updates.github_release_asset(data, version, name)
-                if not mac:
-                    raise ValueError('Invalid Apple silicon attachment')
-                assets['darwin'] = {key: mac[key] for key in ('name', 'size', 'sha256')}
-            images = [a for a in data['assets'] if a.get('name', '').lower().endswith('.dmg')]
-            if images:
-                from tools.check_macos_dmg import dmg_name
-                image = updates.github_release_asset(data, version, dmg_name(version))
-                if (len(images) != 1 or not image or 'darwin' not in assets
-                        or image['sha256'] == assets['darwin']['sha256']):
-                    raise ValueError('Expected one Apple silicon DMG and its matching ZIP')
-                assets['darwin-dmg'] = {key: image[key] for key in ('name', 'size', 'sha256')}
+            assets.update(public_mac_assets(data, version))
+            if (updates.version_key(version) > updates.LEGACY_ATTACHMENTS_THROUGH
+                    and any(row['name'] == 'windows-install-verification.json' for row in data['assets'])):
+                raise ValueError('Windows installation receipts belong with the build evidence')
             matches = [a for a in data['assets'] if a.get('name') in center_names]
             if len(matches) > 1:
                 raise ValueError('more than one published resource center archive')
@@ -231,7 +253,7 @@ def verify_downloads(assets, opener, prefix):
     return results
 
 
-def verify_checksum_manifest(asset, assets, opener, prefix):
+def verify_checksum_manifest(asset, assets, opener, prefix, *, exact):
     evidence = {'name': CHECKSUM_MANIFEST}
     if not asset or asset['size'] > MAX_CHECKSUM_MANIFEST:
         return dict(evidence, status='missing_or_invalid_metadata')
@@ -255,9 +277,11 @@ def verify_checksum_manifest(asset, assets, opener, prefix):
         entries[entry[2]] = entry[1]
     expected = {item['name']: item['sha256'] for item in assets}
     missing = sorted(expected.keys() - entries.keys())
+    unexpected = sorted(entries.keys() - expected.keys()) if exact else []
     differences = sorted(name for name in expected.keys() & entries.keys() if entries[name] != expected[name])
-    if missing or differences:
-        return dict(evidence, status='entry_mismatch', missing=missing, digest_differences=differences)
+    if missing or unexpected or differences:
+        return dict(evidence, status='entry_mismatch', missing=missing, unexpected=unexpected,
+                    digest_differences=differences)
     return dict(evidence, status='verified', entries_checked=len(expected))
 
 
@@ -292,7 +316,7 @@ def audit_channel(latest_url, target_url, opener, base, version, expected, *, do
         if not base and ('checksum_manifest' in target or public_commit is not None):
             result['published_checksum'] = verify_checksum_manifest(
                 target.get('checksum_manifest'), (*target['assets'].values(), *target['installer_aliases'].values()),
-                opener, prefix)
+                opener, prefix, exact=updates.version_key(version) > updates.LEGACY_ATTACHMENTS_THROUGH)
         result['downloads'] = verify_downloads(target['assets'], opener, prefix)
     return result
 
@@ -333,6 +357,9 @@ def summarize(channels, version):
     esphome = shared_driver_differences(paired_assets, updates.ESPHOME_BOARD_COMPONENTS) if paired_assets else []
     ubuntu_offline = shared_ubuntu_offline_differences(paired_assets) if paired_assets else []
     public_tag_status = channels.get('community', {}).get('public_tag', {}).get('status')
+    macs = [rows['darwin'] for rows in paired_assets.values() if 'darwin' in rows]
+    mac_mismatch = any(row['name'].endswith('.dmg') for row in macs) and (
+        len(macs) != 2 or macs[0]['name'] != macs[1]['name'] or macs[0]['sha256'] == macs[1]['sha256'])
     error = {'request_error', 'invalid_metadata', 'wrong_version'}
     if (public_tag_status in error
             or any(state[key]['status'] in error for state in channels.values() for key in ('latest', 'requested'))):
@@ -341,7 +368,7 @@ def summarize(channels, version):
           or any(state.get('candidate_asset_differences') or state.get('installer_alias_differences')
                  or state.get('latest_matches_versioned_assets') is False for state in channels.values())):
         outcome = 'artifact_mismatch'
-    elif modbus or esphome or ubuntu_offline:
+    elif modbus or esphome or ubuntu_offline or mac_mismatch:
         outcome = 'artifact_mismatch'
     elif payload_status - {'verified'}:
         outcome = 'download_verification_failed'
@@ -359,6 +386,8 @@ def summarize(channels, version):
     comparison = ('same' if len(set(latest.values())) == 1 else 'different') if latest_ok else 'unknown'
     report = {'result': outcome, 'latest_versions': latest, 'latest_comparison': comparison, 'channels': channels,
               'version': version, 'checked_at': datetime.now(timezone.utc).isoformat()}
+    if mac_mismatch:
+        report['macos_edition_mismatch'] = True
     if modbus:
         report['shared_modbus_differences'] = modbus
     if esphome:
@@ -379,6 +408,10 @@ def read_candidate(path, version):
     if not isinstance(commit, str) or not GIT_OBJECT_ID.fullmatch(commit):
         raise ValueError('Candidate report needs the full reviewed public commit')
     complete = {'linux', 'windows', 'center'}
+    if 'macos' in report:
+        if 'macos_internal' in report:
+            raise ValueError('Conflicting Mac release formats')
+        complete.add('darwin')
     for edition in ('community', 'internal'):
         names = set(report['assets'][edition])
         if edition == 'community' and 'macos_internal' in report:
@@ -399,21 +432,37 @@ def read_candidate(path, version):
     if shared_ubuntu_offline_differences(report['assets']):
         raise ValueError('Candidate report must contain complete Ubuntu offline kits with matching shared assets')
     pair = {'assets': report['assets'], 'public_commit': commit, 'sha256': sha256(raw).hexdigest()}
+    if 'macos' in report:
+        from tools.macos_payload import valid_asset, valid_digest
+        mac = report['macos']
+        images = [report['assets'][role]['darwin'] for role in ('community', 'internal')]
+        if (not isinstance(mac, dict)
+                or not all(valid_asset(row, updates.package_name('darwin', version)) for row in images)
+                or not all(valid_digest(mac.get(k)) for k in ('dmg_source_sha256', 'menu_sha256', 'channel_sha256'))):
+            raise ValueError('Invalid Mac disk image or verification record')
+        payloads = mac.get('payload_sha256')
+        if (not isinstance(payloads, dict) or payloads.keys() != {'community', 'internal'}
+                or not all(valid_digest(v) for v in payloads.values())
+                or len({images[0]['sha256'], images[1]['sha256'], *payloads.values()}) != 4):
+            raise ValueError('Expected distinct Mac installers and station payloads')
+        pair['macos'] = mac
     if 'macos_internal' in report:
-        from tools.macos_update_manifest import valid_asset, valid_digest
+        # Read-only audit of archived candidates from before the shared feed.
+        from tools.macos_payload import archive_name, valid_asset, valid_digest
+        if updates.version_key(version) > updates.LEGACY_ATTACHMENTS_THROUGH:
+            raise ValueError('Legacy Mac candidates cannot be published')
         mac = report['macos_internal']
         public = report['assets']['community']
         if not isinstance(mac, dict) or not valid_digest(mac.get('channel_sha256')):
             raise ValueError('Invalid macOS channel identity')
         archives = [mac.get('asset'), public['darwin']]
-        if not all(valid_asset(asset, updates.package_name('darwin', version)) for asset in archives):
+        if not all(valid_asset(asset, archive_name(version)) for asset in archives):
             raise ValueError('Invalid macOS candidate')
         if mac['asset']['sha256'] == public['darwin']['sha256']:
             raise ValueError('Mac packages must use their own edition')
         if 'darwin-dmg' in public or {'dmg', 'dmg_source_sha256', 'menu_sha256'} & mac.keys():
-            from tools.check_macos_dmg import dmg_name
             images = [mac.get('dmg'), public.get('darwin-dmg')]
-            if (not all(valid_asset(image, dmg_name(version)) for image in images)
+            if (not all(valid_asset(image, Path(archive_name(version)).with_suffix('.dmg').name) for image in images)
                     or not valid_digest(mac.get('dmg_source_sha256')) or not valid_digest(mac.get('menu_sha256'))
                     or len({row['sha256'] for row in [*archives, *images]}) != 4):
                 raise ValueError('Expected two distinct Mac DMGs, matching ZIPs and GUI verification')

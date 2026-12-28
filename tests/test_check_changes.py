@@ -10,11 +10,15 @@ from tools import check_changes as checks
 class FocusedChecks(unittest.TestCase):
     def test_macos_build_checks_cover_individual_components_and_shared_callers(self):
         for path, required in {
+            'tools/build_macos_dmg.py': ['macos_dmg', 'check_release_editions', 'publish_release'],
+            'tools/check_macos_dmg.py': ['macos_dmg', 'check_published_editions', 'verify_release'],
+            'tools/macos_payload.py': ['macos_payload', 'check_release_editions', 'verify_release'],
+            'packaging/macos/gui/Installer.swift': ['macos_payload', 'macos_dmg'],
             'tools/build_macos.py': ['macos', 'macos_desktop', 'macos_install', 'macos_cases',
                                      'macos_platform_tools', 'modbus_driver_package', 'package_docs'],
-            'tools/rapidgzip/importer/build_importer.py': ['macos', 'macos_update_manifest'],
-            'tools/rapidgzip/importer/flashplan/pipeline_darwin.go': ['macos', 'macos_update_manifest'],
-            'native/mcp-gateway/internal/stationflash/import.sha256': ['macos', 'macos_update_manifest', 'package'],
+            'tools/rapidgzip/importer/build_importer.py': ['macos', 'macos_payload'],
+            'tools/rapidgzip/importer/flashplan/pipeline_darwin.go': ['macos', 'macos_payload'],
+            'native/mcp-gateway/internal/stationflash/import.sha256': ['macos', 'macos_payload', 'package'],
             'tools/package_docs.py': ['package_docs', 'macos_install'],
             'docs/operations/install-macos.md': ['package_docs'],
             'packaging/macos/Install-DeckLab.command': ['macos_install', 'macos'],
@@ -51,6 +55,18 @@ class FocusedChecks(unittest.TestCase):
         self.assertIn((checks.PYTHON, 'tools/frontend_assets.py'), commands)
         self.assertIn(('node', 'tests/frontend.test.js'), commands)
         self.assertTrue(any('./internal/serialdriver' in cmd and '-count=1' in cmd for cmd in commands))
+
+    def test_release_channels_and_installer_inputs_select_their_shared_checks(self):
+        for name, suites in (
+                ('.github/workflows/release.yml', {'test_publish_release.py', 'test_verify_release.py'}),
+                ('tools/release_inputs/updates.py', {'test_native_release.py', 'test_check_published_editions.py'}),
+                ('tests/macos/GUI.swift', {'test_macos_dmg.py', 'test_macos_install.py'}),
+                ('packaging/windows-shortcuts.iss', {'test_windows_native.py', 'test_fleet_uninstall.py'}),
+                ('tools/test_windows_shortcuts.ps1', {'test_windows_native.py'})):
+            with self.subTest(name=name):
+                commands, other = checks.plan(checks.ROOT, {name})
+                self.assertEqual(other, [])
+                self.assertTrue(suites.issubset({command[-1] for command in commands}))
 
     def test_macos_usb_fixture_rebuilds_and_uses_the_packaging_tests(self):
         commands, other = checks.plan(checks.ROOT, {

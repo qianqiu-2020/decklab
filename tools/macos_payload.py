@@ -1,21 +1,15 @@
-#!/usr/bin/env python3
-"""Generate or verify an offline update plan for a private Apple silicon channel."""
+"""Verify the embedded Mac station payloads before publishing the two disk images."""
 
-import argparse
 from hashlib import sha256
-import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import ssl
 import stat
-import sys
 from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit
-from zipfile import BadZipFile, ZipFile
+from zipfile import ZipFile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools import build_macos, bundle_manifest, macos_cases, macos_flash, release_notes
+from tools import build_macos, bundle_manifest, macos_cases, macos_flash
 from tools.build_native_gateway import macho_header
 from tools.release_inputs import __version__, updates
 from tools.release_inputs.request_json import load_object
@@ -25,11 +19,11 @@ from tools.verify_release import fingerprint
 PLATFORM = 'darwin-arm64'
 MAX_MANIFEST = 1 << 20
 DIGEST = re.compile(r'[0-9a-f]{64}')
-CHANGELOG_DIGEST = 'changelog_sha256'
 
 
-def installer_name(version):
-    return updates.package_name('darwin', version)
+def archive_name(version):
+    # Build input inside the DMG. Older releases also shipped it as an attachment.
+    return f'decklab-{version}-macos-arm64-complete.zip'
 
 
 def valid_digest(value):
@@ -40,19 +34,6 @@ def valid_asset(asset, name):
     return (isinstance(asset, dict) and set(asset) == {'name', 'size', 'sha256'}
             and asset['name'] == name and type(asset['size']) is int
             and 0 < asset['size'] <= updates.MAX_PACKAGE and valid_digest(asset['sha256']))
-
-
-def read_file(path, limit=None):
-    info = path.lstat()
-    if limit is None:
-        limit = info.st_size
-    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
-        raise ValueError(f'Invalid local file: {path.name}')
-    with path.open('rb') as stream:
-        data = stream.read(limit + 1)
-    if len(data) != info.st_size:
-        raise ValueError(f'Local file changed while reading: {path.name}')
-    return data
 
 
 def archive_file(archive, name, limit):
@@ -123,7 +104,7 @@ def community_package(archive, inventory):
 
 def check_archive(path, source, *, community=False):
     info = path.lstat()
-    if (path.name != installer_name(__version__) or not stat.S_ISREG(info.st_mode)
+    if (path.name != archive_name(__version__) or not stat.S_ISREG(info.st_mode)
             or not 0 < info.st_size <= updates.MAX_PACKAGE):
         raise ValueError('Expected this checkout’s Apple silicon complete ZIP')
     with path.open('rb') as stream:
@@ -177,10 +158,10 @@ def inspect_pair(directories, version, config, reference):
     channel = updates.packaged_update_channel(config)
     if not channel:
         raise ValueError('Missing internal update configuration')
-    source = channel['nexus_base'] + '/macos'
+    source = channel['nexus_base']
     assets, files = {}, {}
     for edition in ('community', 'internal'):
-        archive = directories[edition] / installer_name(version)
+        archive = directories[edition] / archive_name(version)
         assets[edition], identity = check_archive(archive, source, community=edition == 'community')
         with ZipFile(archive) as bundle:
             files[edition] = archive_inventory(bundle)['files']
@@ -202,108 +183,3 @@ def inspect_pair(directories, version, config, reference):
     if any(public.get(name, {}).get('sha256') != digest for name, digest in reference.items()):
         raise ValueError('Mac workstation resources differ from the reviewed public source')
     return assets, identity
-
-
-def check_previous(previous, current):
-    optional = {CHANGELOG_DIGEST, 'default_installers'}
-    if (set(previous) - optional != set(current) - optional
-            or (CHANGELOG_DIGEST in previous and not valid_digest(previous[CHANGELOG_DIGEST]))
-            or type(previous.get('schema')) is not int or previous['schema'] != 1
-            or previous.get('edition') != 'internal' or not isinstance(previous.get('notes'), str)
-            or not isinstance(previous.get('packages'), dict) or set(previous['packages']) != {'darwin'}):
-        raise ValueError('Previous manifest must belong to an independent internal macOS channel')
-    if previous['channel_sha256'] != current['channel_sha256']:
-        raise ValueError('Previous manifest belongs to a different update source or trust configuration')
-    version = previous['version']
-    before, after = updates.version_key(version), updates.version_key(current['version'])
-    asset = previous['packages']['darwin']
-    if not valid_asset(asset, installer_name(version)):
-        raise ValueError('Previous macOS manifest has invalid package metadata')
-    if 'default_installers' in previous:
-        from tools.check_macos_dmg import dmg_name
-        defaults = previous['default_installers']
-        if (not isinstance(defaults, dict) or set(defaults) != {'darwin'}
-                or not valid_asset(defaults['darwin'], dmg_name(version))
-                or defaults['darwin']['sha256'] == asset['sha256']):
-            raise ValueError('Previous macOS manifest has invalid DMG metadata')
-    if before > after or before == after and previous != current:
-        raise ValueError('Channel already has a newer release or a different manifest of this version')
-
-
-def release_record(asset, identity, version, notes, history, *, dmg=None):
-    current = {'schema': 1, 'edition': 'internal', 'version': version, 'notes': notes.strip(),
-               'packages': {'darwin': asset}, 'channel_sha256': identity}
-    if dmg is not None:
-        from tools.check_macos_dmg import dmg_name
-        if not valid_asset(dmg, dmg_name(version)) or dmg['sha256'] == asset['sha256']:
-            raise ValueError('Invalid macOS disk image metadata')
-        # Installed clients continue to fetch the ZIP from packages.darwin.
-        current['default_installers'] = {'darwin': dmg}
-    if history is not None:
-        current[CHANGELOG_DIGEST] = sha256(history).hexdigest()
-    return current
-
-
-def process(args):
-    source = updates.nexus_update_base(args.source)
-    # The shared URL checker normalizes the directory. Parse the port too,
-    # since the installed client rejects malformed HTTPS ports.
-    if urlsplit(source).port == 0:
-        raise ValueError('Invalid Nexus update port')
-    notes = read_file(args.notes, 4 * updates.MAX_RELEASE_NOTES).decode('utf-8').strip() if args.notes else ''
-    if len(notes) > updates.MAX_RELEASE_NOTES:
-        raise ValueError('Release notes exceed the update dialog limit')
-    history = None
-    if args.changelog:
-        raw = read_file(args.changelog).decode('utf-8').replace('\r\n', '\n').replace('\r', '\n')
-        release_notes.extract(raw, __version__)
-        from tools.publish_release import internal_changelog
-        history = internal_changelog(__version__, raw)
-    asset, identity = check_archive(args.archive, source)
-    dmg = None
-    if getattr(args, 'dmg', None):
-        from tools.check_macos_dmg import check_dmg
-        dmg, _ = check_dmg(args.dmg, args.archive, 'internal', archive_sha256=asset['sha256'])
-    current = release_record(asset, identity, __version__, notes, history, dmg=dmg)
-    if args.previous:
-        check_previous(load_object(read_file(args.previous, MAX_MANIFEST)), current)
-    body = (json.dumps(current, ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode('utf-8')
-    version_dir = args.output / ('v' + __version__)
-    files = {args.output / 'latest.json': body, version_dir / 'release.json': body}
-    if history is not None:
-        files[version_dir / 'changelog.json'] = history
-    if args.action == 'generate':
-        args.output.mkdir(mode=0o700)
-        version_dir.mkdir(mode=0o700)
-        for path, content in files.items():
-            with path.open('xb') as stream:
-                stream.write(content)
-    else:
-        for path, content in files.items():
-            if read_file(path, MAX_MANIFEST) != content:
-                raise ValueError(f'Local update files do not match the verified release inputs: {path.name}')
-    return current
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('generate', 'verify'))
-    parser.add_argument('--archive', required=True, type=Path)
-    parser.add_argument('--dmg', type=Path, help='matching private Mac disk image for first-time installation')
-    parser.add_argument('--source', required=True, help='Nexus HTTPS directory already embedded in the ZIP')
-    parser.add_argument('--output', required=True, type=Path, help='new private plan directory, or existing one to verify')
-    baseline = parser.add_mutually_exclusive_group(required=True)
-    baseline.add_argument('--previous', type=Path, help='saved latest.json from this exact private Mac channel')
-    baseline.add_argument('--initialize', action='store_true', help='operator confirmed this is a new, empty channel')
-    parser.add_argument('--notes', type=Path, help='optional UTF-8 release notes file')
-    parser.add_argument('--changelog', type=Path, help='optional UTF-8 Markdown history with the current version section')
-    args = parser.parse_args()
-    try:
-        result = process(args)
-    except (BadZipFile, KeyError, OSError, RuntimeError, ValueError) as error:
-        parser.exit(2, f'Mac update manifest: {error}\n')
-    print(json.dumps(result, ensure_ascii=False, sort_keys=True))
-
-
-if __name__ == '__main__':
-    main()

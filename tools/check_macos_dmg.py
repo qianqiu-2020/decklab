@@ -116,19 +116,26 @@ def check_app(files, metadata, icon):
             raise ValueError('Mac application resource differs from its signed inventory')
 
 
-def check_dmg(path, archive, edition, *, archive_sha256=None, source_sha256=None):
+def check_dmg(path, archive, edition, *, archive_sha256=None, source_sha256=None, extract_archive=False,
+              legacy_name=False):
     """Return the downloadable asset and an identity shared across both menus."""
     try:
         path, archive = Path(path), Path(archive)
         before = path.lstat()
         if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= builder.MAX_SIZE:
             raise ValueError('Expected a regular Mac installer')
+        files = read_image(path)
+        if extract_archive:
+            # The release host receives a DMG only. Write just its fixed payload
+            # to the caller's temporary directory, never a path from the image.
+            with archive.open('xb') as out:
+                out.write(files[APP + 'Resources/DeckLab.zip'])
         if archive_sha256 is None:
             archive_sha256 = builder.digest(archive)
         version, manifest = builder.archive_identity(archive, edition, archive_sha256)
-        if path.name != dmg_name(version):
+        expected = archive.with_suffix('.dmg').name if legacy_name else dmg_name(version)
+        if path.name != expected:
             raise ValueError('Mac disk image and ZIP names do not match')
-        files = read_image(path)
         icon = files[builder.VOLUME + '/.VolumeIcon.icns']
         app = {key[len(APP):]: value for key, value in files.items() if key.startswith(APP)}
         if sha256(app['Resources/DeckLab.zip']).hexdigest() != archive_sha256:

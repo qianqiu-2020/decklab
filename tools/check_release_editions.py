@@ -171,27 +171,29 @@ def public_macos_dmg_sources(repository, commit):
         return source_digest(root)
 
 
-def check_macos_pair(report, directories, version, config, reference, *, dmg_source=None):
-    from tools.macos_update_manifest import inspect_pair, valid_digest
-    archives, identity = inspect_pair(directories, version, config, reference)
-    public = report['assets']['community']
-    public['darwin'] = archives['community']
-    private = report['macos_internal'] = {'asset': archives['internal'], 'channel_sha256': identity}
-    if dmg_source is None:
-        return
+def check_macos_pair(report, directories, version, config, reference, *, dmg_source):
+    from tools.macos_payload import archive_name, inspect_pair, valid_digest
     from tools.check_macos_dmg import check_dmg, dmg_name
+    if not valid_digest(dmg_source):
+        raise ValueError('Missing Mac installer source identity')
     images, menus = {}, {}
-    for edition, archive in archives.items():
-        directory = directories[edition]
-        images[edition], menus[edition] = check_dmg(
-            directory / dmg_name(version), directory / archive['name'], edition,
-            archive_sha256=archive['sha256'], source_sha256=dmg_source)
+    with TemporaryDirectory(prefix='decklab-mac-pair-') as folder:
+        work = {edition: Path(folder) / edition for edition in ('community', 'internal')}
+        for edition, scratch in work.items():
+            scratch.mkdir()
+            images[edition], menus[edition] = check_dmg(
+                directories[edition] / dmg_name(version), scratch / archive_name(version), edition,
+                source_sha256=dmg_source, extract_archive=True)
+        archives, identity = inspect_pair(work, version, config, reference)
     if not valid_digest(menus['community']) or menus['community'] != menus['internal']:
         raise ValueError('The menu bar application differs between Mac editions')
     if images['community']['sha256'] == images['internal']['sha256']:
         raise ValueError('Mac disk images must use their own edition')
-    public['darwin-dmg'] = images['community']
-    private.update(dmg=images['internal'], dmg_source_sha256=dmg_source, menu_sha256=menus['internal'])
+    for edition, image in images.items():
+        report['assets'][edition]['darwin'] = image
+    report['macos'] = {'channel_sha256': identity, 'dmg_source_sha256': dmg_source,
+                       'menu_sha256': menus['internal'],
+                       'payload_sha256': {role: item['sha256'] for role, item in archives.items()}}
 
 
 def public_windows_rows(reference):
@@ -560,9 +562,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version', required=True)
     parser.add_argument('--public-source', type=Path, required=True, help='reviewed community release checkout')
-    parser.add_argument('--macos-config', type=Path, help='also check the Mac pair against this update configuration')
+    parser.add_argument('--macos-config', type=Path, help='check both Mac DMGs against the common workstation update configuration')
     parser.add_argument('--include-macos-dmg', action='store_true',
-                        help='also check both Apple silicon DMGs against their ZIPs and the public GUI source')
+                        help=argparse.SUPPRESS)
     parser.add_argument('--public-commit', default='HEAD', help='commit or ref in the public source checkout')
     parser.add_argument('--internal-build-record', type=Path, action='append', default=[],
                         help='existing private build-input record to fingerprint locally (repeatable)')
@@ -644,7 +646,7 @@ def main():
                 windows_offline_directories, args.version, candidates, **windows_offline_checks,
                 terminal_sources=terminal, windows_terminal_manifest=args.windows_terminal_manifest)
         if args.macos_config:
-            source = public_macos_dmg_sources(args.public_source, commit) if args.include_macos_dmg else None
+            source = public_macos_dmg_sources(args.public_source, commit)
             check_macos_pair(report, directories, args.version, args.macos_config, reference, dmg_source=source)
         report['internal_build_records'] = []
         for path in args.internal_build_record:

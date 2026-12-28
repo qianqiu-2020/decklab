@@ -79,7 +79,7 @@ jobs:
           linux=decklab_${version}_amd64.deb
           windows=decklab-${version}-windows-x64-setup.exe
           mkdir publish
-          assets=("$linux" "$windows" windows-install-verification.json "decklab-center-${version}-linux-amd64.tar.gz"
+          assets=("$linux" "$windows" "decklab-center-${version}-linux-amd64.tar.gz"
                   "decklab-modbus-driver-${version}-linux-amd64.tar.gz" "decklab-modbus-driver-${version}-windows-amd64.zip"
                   "decklab-esphome-board-driver-${version}-linux-amd64.tar.gz" "decklab-esphome-board-driver-${version}-windows-amd64.zip")
           if [[ -d packages/.offline ]]; then
@@ -90,8 +90,9 @@ jobs:
             cp "packages/$asset" publish/
           done
           cd publish
-          sha256sum "${assets[@]}" > SHA256SUMS.txt
+          sha256sum "${assets[@]}" | LC_ALL=C sort -k2 > SHA256SUMS.txt
           python3 ../tools/verify_release.py . --version "$version" --require-center \
+            --windows-receipt ../packages/windows-install-verification.json \
             --require-modbus-driver --require-esphome-board-driver --require-go-terminal --require-visual-runner
           downloads="https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME"
           {

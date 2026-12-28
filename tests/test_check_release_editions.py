@@ -47,21 +47,28 @@ class ReleaseEditionTests(unittest.TestCase):
     def test_macos_pair_binds_each_dmg_to_its_archive_and_both_to_the_same_menu(self):
         from tools.check_release_editions import check_macos_pair
         from tools.check_macos_dmg import dmg_name
-        from tools.macos_update_manifest import installer_name
+        from tools.macos_payload import archive_name
 
         version = '1.2.3'
         editions = ('community', 'internal')
         roots = {role: Path(role) for role in editions}
-        archives = {role: {'name': installer_name(version), 'size': 3, 'sha256': value * 64}
+        archives = {role: {'name': archive_name(version), 'size': 3, 'sha256': value * 64}
                     for role, value in zip(editions, 'ab')}
         images = {role: {'name': dmg_name(version), 'size': 4, 'sha256': value * 64}
                   for role, value in zip(editions, 'cd')}
         menus = dict.fromkeys(editions, 'e' * 64)
         gui = 'f' * 64
 
-        def check(path, archive, role, *, archive_sha256, source_sha256):
-            self.assertEqual((path, archive), (roots[role] / images[role]['name'], roots[role] / archives[role]['name']))
-            self.assertEqual((archive_sha256, source_sha256), (archives[role]['sha256'], gui))
+        extracted = []
+
+        def check(path, archive, role, *, source_sha256, extract_archive):
+            self.assertEqual(path, roots[role] / images[role]['name'])
+            self.assertEqual(archive.name, archives[role]['name'])
+            self.assertNotEqual(archive.parent, roots[role])
+            self.assertTrue(extract_archive)
+            self.assertEqual(source_sha256, gui)
+            archive.write_bytes(b'zip')
+            extracted.append(archive)
             return images[role], menus[role]
 
         def inspect(source=gui):
@@ -69,15 +76,17 @@ class ReleaseEditionTests(unittest.TestCase):
             check_macos_pair(report, roots, version, Path('config'), {}, dmg_source=source)
             return report
 
-        with (patch('tools.macos_update_manifest.inspect_pair', return_value=(archives, '1' * 64)),
+        with (patch('tools.macos_payload.inspect_pair', return_value=(archives, '1' * 64)),
               patch('tools.check_macos_dmg.check_dmg', side_effect=check) as checker):
-            self.assertEqual(inspect(None)['assets']['community'], {'darwin': archives['community']})
+            with self.assertRaisesRegex(ValueError, 'source identity'):
+                inspect(None)
             checker.assert_not_called()
             report = inspect()
-            self.assertEqual(report['assets']['community']['darwin-dmg'], images['community'])
-            self.assertEqual(report['assets']['internal'], {})
-            self.assertEqual(report['macos_internal']['dmg'], images['internal'])
-            self.assertEqual(report['macos_internal']['dmg_source_sha256'], gui)
+            self.assertEqual(report['assets'], {role: {'darwin': images[role]} for role in editions})
+            self.assertNotIn('macos_internal', report)
+            self.assertEqual(report['macos']['dmg_source_sha256'], gui)
+            self.assertEqual(report['macos']['payload_sha256'], {k: v['sha256'] for k, v in archives.items()})
+            self.assertFalse(any(p.exists() for p in extracted))
             with patch.dict(menus, internal='2' * 64), self.assertRaisesRegex(ValueError, 'menu bar'):
                 inspect()
             with patch.dict(images, internal=images['community']), self.assertRaisesRegex(ValueError, 'own edition'):

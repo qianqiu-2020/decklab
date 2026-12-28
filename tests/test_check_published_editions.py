@@ -35,8 +35,108 @@ class PublishedEditionTests(unittest.TestCase):
              'browser_download_url': f'{updates.PROJECT}/releases/download/v{self.version}/' + item['name']}
             for item in (*assets.values(), *aliases)]}
 
+    def test_dmg_uses_the_same_channel_root_and_download_checks_as_other_platforms(self):
+        version = '1.19.217'
+        data = self.metadata(version)
+        name = updates.package_name('darwin', version)
+        self.assertEqual(name, 'decklab-1.19.217-macos-arm64.dmg')
+        blobs = {name: b'dmg'}
+        for item in data['packages'].values():
+            blobs[item['name']] = item['name'].encode()
+            item.update(size=len(blobs[item['name']]), sha256=hashlib.sha256(blobs[item['name']]).hexdigest())
+        data['packages']['darwin'] = dict(name=name, size=3, sha256=hashlib.sha256(b'dmg').hexdigest())
+        data['default_installers'] = dict(data['packages'])
+        prefix = self.base + '/v' + version + '/'
+        latest = self.base + '/latest.json'
+        target = prefix + 'release.json'
+
+        def opener(url):
+            if url in (latest, target):
+                return self.response(data)
+            self.assertTrue(url.startswith(prefix))
+            return io.BytesIO(blobs[url[len(prefix):]])
+
+        result = audit_channel(latest, target, opener, self.base, version, data['packages'], downloads=True)
+        self.assertEqual(result['candidate_asset_differences'], [])
+        self.assertEqual(result['downloads']['darwin']['status'], 'verified')
+        self.assertEqual(set(result['downloads']), {'linux', 'windows', 'darwin'})
+        for bad in ({'size': True}, {'sha256': None}, {'name': 'other.dmg'}):
+            with patch.dict(data['packages']['darwin'], bad):
+                self.assertEqual(read_release(target, opener, self.base)['status'], 'invalid_metadata')
+        with patch.dict(data, default_installers={}):
+            self.assertEqual(read_release(target, opener, self.base)['status'], 'invalid_metadata')
+        with patch.dict(blobs, {name: b'bad'}):
+            mismatch = audit_channel(latest, target, opener, self.base, version, data['packages'], downloads=True)
+            self.assertEqual(mismatch['downloads']['darwin']['status'], 'verification_failed')
+
+        public = {'tag_name': 'v' + version, 'draft': False, 'prerelease': False, 'assets': [
+            {'name': row['name'], 'size': row['size'], 'state': 'uploaded', 'digest': 'sha256:' + row['sha256'],
+             'browser_download_url': f'{updates.PROJECT}/releases/download/v{version}/' + row['name']}
+            for row in data['packages'].values()]}
+        public['assets'][-1]['digest'] = 'sha256:' + 'e' * 64
+
+        def read_public():
+            return read_release('tag', lambda _: self.response(public))
+
+        record = read_public()
+        self.assertEqual(record['assets']['darwin']['name'], name)
+        channels = {'internal': result, 'community': {'requested': record, 'latest': record}}
+        self.assertEqual(summarize(channels, version)['result'], 'both_current')
+        with patch.dict(record['assets'], darwin=data['packages']['darwin']):
+            self.assertEqual(summarize(channels, version)['result'], 'artifact_mismatch')
+        for extra in ('windows-install-verification.json', 'decklab-1.19.217-macos-arm64-complete.zip',
+                      'other.dmg', name):
+            with patch.dict(public, assets=[*public['assets'], dict(public['assets'][-1], name=extra)]):
+                self.assertEqual(read_public()['status'], 'invalid_metadata')
+
+        # A stale checksum row is also a broken download even if the attachment is gone.
+        download = f'{updates.PROJECT}/releases/download/v{version}/'
+        listings = [row['digest'][7:] + '  ' + row['name'] for row in public['assets']]
+        for stale in ('windows-install-verification.json', 'decklab-1.19.217-macos-arm64-complete.zip'):
+            raw = ('\n'.join([*listings, 'e' * 64 + '  ' + stale]) + '\n').encode()
+            entry = dict(name='SHA256SUMS.txt', size=len(raw), state='uploaded',
+                         digest='sha256:' + hashlib.sha256(raw).hexdigest(),
+                         browser_download_url=download + 'SHA256SUMS.txt')
+            with patch.dict(public, assets=[*public['assets'], entry]):
+                def fetch(url):
+                    if url in ('latest', 'tag'):
+                        return self.response(public)
+                    return io.BytesIO(raw if url.endswith('SHA256SUMS.txt') else blobs[url[len(download):]])
+
+                audit = audit_channel('latest', 'tag', fetch, None, version, None, downloads=True)
+                self.assertEqual(audit['published_checksum']['status'], 'entry_mismatch')
+                self.assertEqual(audit['published_checksum']['unexpected'], [stale])
+
+    def test_dmg_pair_must_include_independent_edition_evidence(self):
+        data = self.metadata()['packages']
+        data['center'] = {}
+        mac = {'channel_sha256': '1' * 64, 'menu_sha256': '2' * 64, 'dmg_source_sha256': '3' * 64,
+               'payload_sha256': {'community': '4' * 64, 'internal': '5' * 64}}
+        images = {role: dict(name=updates.package_name('darwin', self.version), size=19, sha256=digest * 64)
+                  for role, digest in [('community', '6'), ('internal', '7')]}
+        report = dict(schema=1, version=self.version, application_matches=True, public_commit=self.commit, macos=mac,
+                      assets={role: dict(data, darwin=row) for role, row in images.items()})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'candidate.json'
+
+            def read():
+                path.write_text(json.dumps(report))
+                return read_candidate(path, self.version)
+
+            self.assertEqual(read()['macos'], mac)
+            for field in mac:
+                with self.subTest(field=field), patch.dict(mac, {field: None}), self.assertRaises(ValueError):
+                    read()
+            with patch.dict(report['assets']['internal'], darwin=images['community']), self.assertRaises(ValueError):
+                read()
+            with patch.dict(report, macos_internal={}), self.assertRaises(ValueError):
+                read()
+            del report['assets']['internal']['darwin']
+            with self.assertRaises(ValueError):
+                read()
+
     def test_macos_zip_and_independent_channel_are_both_verified(self):
-        name = updates.package_name('darwin', self.version)
+        name = f'decklab-{self.version}-macos-arm64-complete.zip'
         assets = self.metadata()['packages']
         release = self.public_release_with_aliases(assets)
         item = dict(name=name, size=3, sha256=hashlib.sha256(b'zip').hexdigest())
@@ -63,7 +163,7 @@ class PublishedEditionTests(unittest.TestCase):
         self.assertEqual(check(b'zip'), 'artifact_mismatch')
 
     def test_apple_dmg_and_zip_are_verified_separately_on_both_channels(self):
-        name = updates.package_name('darwin', self.version)
+        name = f'decklab-{self.version}-macos-arm64-complete.zip'
         archive = dict(name=name, size=3, sha256=hashlib.sha256(b'zip').hexdigest())
         image = dict(name=Path(name).with_suffix('.dmg').name, size=3, sha256=hashlib.sha256(b'dmg').hexdigest())
         release = self.public_release_with_aliases(self.metadata()['packages'])
@@ -499,7 +599,7 @@ class PublishedEditionTests(unittest.TestCase):
 
     def test_mac_candidates_must_be_paired_and_distinct(self):
         assets = {role: {} for role in ('linux', 'windows', 'center')}
-        mac = dict(name=updates.package_name('darwin', self.version), size=12, sha256='a' * 64)
+        mac = dict(name=f'decklab-{self.version}-macos-arm64-complete.zip', size=12, sha256='a' * 64)
         report = dict(schema=1, version=self.version, application_matches=True, public_commit=self.commit,
                       assets={'community': assets, 'internal': assets.copy()},
                       macos_internal=dict(asset=mac, channel_sha256='b' * 64))

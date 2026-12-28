@@ -329,7 +329,40 @@ class ReleaseVerificationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'release checksum mismatch'):
             inspect_release(self.root, '1.19.0')
 
-    def test_draft_mac_image_needs_its_own_zip_and_both_checksums(self):
+    def test_dmg_only_downloads_and_separate_ci_receipt_remain_verified(self):
+        self.fixture()
+        private = self.root / 'evidence'
+        private.mkdir()
+        receipt = (self.root / self.receipt).rename(private / self.receipt)
+        image = self.root / 'decklab-1.19.0-macos-arm64.dmg'
+        image.write_bytes(b'Mac DMG')
+        names = [name for name in self.artifacts if name != self.receipt] + [image.name]
+        self.write_checksums('SHA256SUMS.txt', names)
+        with (patch('tools.verify_release.inspect_linux_packages'), patch('tools.macos_payload.check_archive') as payload,
+              patch('tools.check_macos_dmg.check_dmg') as checked):
+            inspect_release(self.root, '1.19.0', windows_receipt=receipt)
+            checked.assert_called_once()
+            self.assertTrue(checked.call_args.kwargs['extract_archive'])
+            self.assertEqual(checked.call_args.args[0], image)
+            payload.assert_called_once_with(checked.call_args.args[1], None, community=True)
+            self.assertFalse(checked.call_args.args[1].parent.exists())
+            with self.assertRaisesRegex(ValueError, 'checksum file set mismatch'):
+                inspect_release(self.root, '1.19.0')
+            changed = json.loads(receipt.read_text())
+            changed['sha256'] = 'c' * 64
+            receipt.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, 'does not match the exact installer'):
+                inspect_release(self.root, '1.19.0', windows_receipt=receipt)
+            (self.root / 'decklab-1.19.0-macos-arm64-complete.zip').write_bytes(b'zip')
+            with self.assertRaisesRegex(ValueError, 'only the Mac DMG'):
+                inspect_release(self.root, '1.19.0', windows_receipt=receipt)
+
+    def test_new_release_needs_the_private_windows_receipt_even_if_a_public_file_exists(self):
+        self.fixture()
+        with self.assertRaisesRegex(ValueError, '--windows-receipt'):
+            inspect_release(self.root, '1.19.217')
+
+    def test_legacy_draft_mac_image_needs_its_own_zip_and_both_checksums(self):
         self.fixture()
         archive = self.root / 'decklab-1.19.0-macos-arm64-complete.zip'
         image = archive.with_suffix('.dmg')
@@ -339,11 +372,11 @@ class ReleaseVerificationTests(unittest.TestCase):
         archive.write_bytes(b'zip')
         digest = hashlib.sha256(b'zip').hexdigest()
         with (patch('tools.verify_release.inspect_linux_packages'),
-              patch('tools.macos_update_manifest.check_archive', return_value=({'sha256': digest}, None)),
+              patch('tools.macos_payload.check_archive', return_value=({'sha256': digest}, None)),
               patch('tools.check_macos_dmg.check_dmg') as checker):
             self.write_checksums('SHA256SUMS.txt', [*self.artifacts, archive.name, image.name])
             inspect_release(self.root, '1.19.0')
-            checker.assert_called_once_with(image, archive, 'community', archive_sha256=digest)
+            checker.assert_called_once_with(image, archive, 'community', archive_sha256=digest, legacy_name=True)
             self.write_checksums('SHA256SUMS.txt', [*self.artifacts, archive.name])
             with self.assertRaisesRegex(ValueError, 'checksum file set mismatch'):
                 inspect_release(self.root, '1.19.0')
@@ -586,6 +619,7 @@ class ReleaseVerificationTests(unittest.TestCase):
                 main()
                 self.assertEqual(release.call_args.kwargs, dict(require_esphome_board_driver=True,
                                                              terminal_sources=sources,
+                                                             windows_receipt=None,
                                                              windows_terminal_manifest=manifest,
                                                              require_visual_runner=True))
             for extra in ([], ['--desktop-component', str(self.root / 'desktop.deb')]):

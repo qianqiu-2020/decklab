@@ -4,7 +4,7 @@
 
 构建机用 Python 运行打包和验收工具，用 Node.js 22 和 npm 按 `frontend/package-lock.json` 生成浏览器资源。安装后的工位无需 Python、Node.js 或外装 MCP SDK。网页、采集、MCP 和 Agent 在同一台主机随整包更新，命令行使用随包提供的原生客户端。资源中心按[发布指南](../operations/release.md)单独构建。
 
-macOS 工位仅支持 Apple 芯片，可本地构建[完整包 ZIP](#macos-完整包)、[图形安装器 DMG](#构建-mac-图形安装器)或[便携预览包](../operations/install-macos.md#源码构建和验收)。
+macOS 工位仅支持 Apple 芯片，先构建[工位程序](#macos-完整包)，再制作[图形安装器 DMG](#构建-mac-图形安装器)。也可本地构建[便携预览包](../operations/install-macos.md#源码构建和验收)。
 
 Ubuntu 和 Windows 优先使用完整包，包含刷机执行器、K1/K3 临时加载器、桌面组件和第三方声明。Windows 另含 USB 驱动。Ubuntu 需要 22.04 或更高版本的系统依赖。轻装工位和独立桌面包可用于调试，外置板控驱动按需安装。
 
@@ -312,19 +312,19 @@ python3 tools/build_macos.py --platform darwin-arm64 --complete \
 python3 -m unittest discover -s tests -p 'test_macos*.py'
 ```
 
-只有显式传入 `--internal` 时才会接受团队组件。为不同版本指定不同的 `--output` 目录，避免同名文件相互覆盖。完整包文件名为 `decklab-<版本>-macos-arm64-complete.zip`，从 `installation.json` 核对组件，解压后用 `./decklab service verify` 核对文件。Mac 上的运行步骤和模拟验收见[安装指南](../operations/install-macos.md)。通过本地构建检查不表示完成了 Apple 公证、线上发布或实板刷写。
+只有显式传入 `--internal` 时才会接受团队组件。为不同版本指定不同的 `--output` 目录，避免同名文件相互覆盖。中间文件 `decklab-<版本>-macos-arm64-complete.zip` 供 DMG 构建使用，从 `installation.json` 核对组件，解压后用 `./decklab service verify` 核对文件。Mac 上的运行步骤和模拟验收见[安装指南](../operations/install-macos.md)。通过本地构建检查不表示完成了 Apple 公证、线上发布或实板刷写。
 
 完整包默认离线更新。`release-edition.txt` 标明版本类型，`installation.json` 的 `offline_updates` 单独表示更新方式。使用 `--complete --internal` 构建时，可按需添加三组互相独立的参数。
 
 - 资源中心使用 `--fleet-center-url "$CENTER_URL"`。如果需要指定签发机构，同时传入 `--fleet-center-ca "$CENTER_CA"`。新工位使用预设值，已有工位保留原设置。
 - 工位地址使用 `--station-defaults /path/to/station-defaults.json`，沿用 Ubuntu 和 Windows 的 JSON 格式。可选填 HTTPS 地址 `DECKLAB_DEVICE_AGENT_URL`、`DECKLAB_IMAGE_INTERNAL_BROWSE` 和 `DECKLAB_TITANX_API_URL`，以及带端口的 `ssl://` 或 `tcp://` 消息服务地址 `DECKLAB_TITANX_BROKER`。请勿携带凭据。Mac 构建只从该文件取值，未提供时不从构建机环境补齐。
-- 在线更新使用 `--nexus-update-base "$UPDATE_BASE"` 指向已提供同渠道 Mac 完整包的更新目录，可配合 `--nexus-update-ca "$UPDATE_CA"`。发布前可[离线生成并核对 Mac 内部更新清单](../operations/macos-private-update.md)。启用后请用隔离工位核对包名、版本、摘要和回退。
+- 在线更新使用 `--nexus-update-base "$UPDATE_BASE"` 指向 Ubuntu 和 Windows 使用的同一更新源，可配合 `--nexus-update-ca "$UPDATE_CA"`。参见[内部更新与旧版过渡](../operations/macos-private-update.md)。启用后用隔离工位核对包名、版本、摘要和回退。
 
 地址和证书由打包环境提供。证书文件只放 PEM 证书。社区版和预览包不接受上述预置参数。
 
 ### 构建 Mac 图形安装器
 
-DMG 将已验收的同渠道完整包 ZIP 原样封装进 `Install DeckLab.app`，另附独立的菜单栏程序 `DeckLab.app`。工位在线更新、命令行更新和便携试用继续使用 ZIP。首个提供 DMG 的正式版本是 1.19.216。
+DMG 将已验收的同渠道完整包 ZIP 原样封装进 `Install DeckLab.app`，另附独立的菜单栏程序 `DeckLab.app`。只发布 DMG，安装和在线更新共用这份文件。需要前台运行时可从 DMG 取出内嵌程序。
 
 在 Apple 芯片的 Mac 上原生构建，需 macOS 14 及以上、Xcode 命令行工具和 Python 3.9 及以上。构建脚本只使用 Python 标准库。先在与两份 ZIP 相同的源码提交中核对 `tools/build_macos_dmg.py`、`packaging/macos/gui/`、`static/decklab.png` 和 `packaging/flash-components/macos/manifest.json`。用 `xcrun --find swiftc` 和 `xcrun --find SetFile` 检查工具。
 
@@ -341,14 +341,14 @@ python3 tools/build_macos_dmg.py \
   --edition internal --output "$INTERNAL"
 ```
 
-两套目录中各新增 `decklab-<版本>-macos-arm64-complete.dmg`，若已存在则停止。内网版需要含团队组件、在线更新配置和对应的刷机执行器。脚本先查渠道、文件清单、版本与摘要，再把本地化的安装器制成只读压缩 HFS+ 映像。它使用 `codesign --sign -` 临时签名，生成后以只读方式重新挂载，核对嵌入的两个 ZIP 和两个应用的签名。保留每个渠道输出的一行 JSON，记录 DMG 的大小、SHA-256 和输入摘要。临时签名检查不提供 Developer ID 身份验证或 Apple 公证。
+两套目录中各新增 `decklab-<版本>-macos-arm64.dmg`，若已存在则停止。内网版需要含团队组件、在线更新配置和对应的刷机执行器。脚本先查渠道、文件清单、版本与摘要，再把本地化的安装器制成只读压缩 HFS+ 映像。它使用 `codesign --sign -` 临时签名，生成后以只读方式重新挂载，核对嵌入的两个 ZIP 和两个应用的签名。保留每个渠道输出的一行 JSON，记录 DMG 的大小、SHA-256 和输入摘要。临时签名检查不提供 Developer ID 身份验证或 Apple 公证。
 
 ### 复核磁盘映像和菜单栏
 
 在同一提交的 Linux 构建机上，准备支持 DMG 和 HFS+ 的 `7zz` 或 `7z`。用上一步相同的目录变量、文件名和 ZIP 摘要执行以下只读检查，无需挂载或运行安装包。
 
 ```sh
-DMG="${ZIP%.zip}.dmg"
+DMG="decklab-${VERSION}-macos-arm64.dmg"
 python3 tools/check_macos_dmg.py --edition community --image "$COMMUNITY/$DMG" \
   --archive "$COMMUNITY/$ZIP" --sha256 "$COMMUNITY_SHA256"
 python3 tools/check_macos_dmg.py --edition internal --image "$INTERNAL/$DMG" \
@@ -389,10 +389,10 @@ PYTHONPATH=tests python3 -m unittest -v test_native_cli test_native_station_web 
 PYTHONPATH=tests python3 -c 'from pathlib import Path; from test_native_station_web import k3_ram_archive; Path("k3.zip").write_bytes(k3_ram_archive())'
 ```
 
-Go 测试还可以覆盖包内桌面、终端、图形执行器和升级回退。`DECKLAB_TEST_MAC_SHA256` 使用构建记录中的 64 位十六进制摘要，请预先赋给 `EXPECTED_SHA256`。使用内网版检查团队用例时，加上 `export DECKLAB_TEST_MAC_CASES="$app"`。
+Go 测试还可以覆盖包内桌面、终端、图形执行器和升级回退。将构建记录中的 **DMG** 摘要赋给 `EXPECTED_SHA256`。内网版的完整包验收需要启用 `decklab_registry_slice`，普通构建使用社区版 DMG。使用内网版检查团队用例时，加上 `export DECKLAB_TEST_MAC_CASES="$app"`。
 
 ```sh
-export DECKLAB_TEST_MAC_ARCHIVE=/path/to/complete.zip
+export DECKLAB_TEST_MAC_ARCHIVE="/path/to/decklab-${VERSION:?请指定版本}-macos-arm64.dmg"
 export DECKLAB_TEST_MAC_SHA256="${EXPECTED_SHA256:?请提供构建记录中的摘要}"
 export DECKLAB_TEST_MAC_GATEWAY="$app/decklab"
 export DECKLAB_TEST_TERMINAL_WORKER="$app/terminal-worker/decklab-terminal-worker"
@@ -401,7 +401,8 @@ export DECKLAB_TEST_FREERDP="$app/desktop-worker/_internal/desktop-runtime/freer
 export DECKLAB_TEST_VISUAL_RUNNER="$app/decklab-visual-runner"
 CGO_ENABLED=1 go -C native/desktop-worker test -p=1 -count=1 ./...
 CGO_ENABLED=1 go -C native/macusb test -p=1 -count=1 ./...
-CGO_ENABLED=0 go -C native/mcp-gateway test -p=1 -count=1 ./...
+env -u DECKLAB_TEST_MAC_ARCHIVE -u DECKLAB_TEST_MAC_SHA256 \
+  CGO_ENABLED=0 go -C native/mcp-gateway test -p=1 -count=1 ./...
 CGO_ENABLED=0 go -C native/mcp-gateway test -p=1 -count=1 -timeout=20m \
   -tags decklab_registry_slice -modfile=registry-slice.mod ./...
 ```

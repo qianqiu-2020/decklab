@@ -18,7 +18,7 @@ from tools.release_inputs.legacy_components import FILENAME as LEGACY_COMPONENTS
 from tools.release_inputs.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deployment_center
 from tools.release_inputs.station_defaults import FILENAME as STATION_DEFAULTS_FILE, check_packaged_defaults
 from tools.release_inputs.fastboot_examples import FILENAME as FASTBOOT_EXAMPLES_FILE, load_examples
-from tools.release_inputs.updates import (GITHUB_INSTALLER_ALIASES, MAX_PACKAGE, component_name,
+from tools.release_inputs.updates import (GITHUB_INSTALLER_ALIASES, LEGACY_ATTACHMENTS_THROUGH, MAX_PACKAGE, component_name,
                                           packaged_update_channel, version_key)
 from tools.build_deb import TITANX_UNITS, browser_install_modes
 from tools.build_third_party_notices import VENDOR, markdown_receipt, verify_installed_markdown
@@ -582,13 +582,19 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
 
 def inspect_release(directory, version, require_components=False, require_center=False, require_modbus_driver=False,
                     *, require_esphome_board_driver=False, terminal_sources=None,
-                    windows_terminal_manifest=None, terminal_manifests=None, require_visual_runner=False):
+                    windows_terminal_manifest=None, terminal_manifests=None, require_visual_runner=False,
+                    windows_receipt=None):
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('invalid package version')
     directory = Path(directory)
     deb = f'decklab_{version}_amd64.deb'
     setup = f'decklab-{version}-windows-x64-setup.exe'
-    windows_receipt = 'windows-install-verification.json'
+    # The CI installation receipt remains mandatory but is no longer an
+    # installer attachment. Older releases included it in SHA256SUMS.
+    legacy_receipt = 'windows-install-verification.json'
+    if windows_receipt is None and version_key(version) > LEGACY_ATTACHMENTS_THROUGH:
+        raise ValueError('Use --windows-receipt to verify the Windows installer against the CI installation report')
+    receipt_path = Path(windows_receipt) if windows_receipt else directory / legacy_receipt
     aliases = {alias: package for alias, package in
                ((GITHUB_INSTALLER_ALIASES['windows'], setup), (GITHUB_INSTALLER_ALIASES['linux'], deb))
                if (directory / alias).exists()}
@@ -598,17 +604,29 @@ def inspect_release(directory, version, require_components=False, require_center
             aliases[alias] = component_name(role, version)
     component_dirs = {}
     extra_files = []
-    from tools.macos_update_manifest import check_archive, installer_name
-    mac = directory / installer_name(version)
+    if windows_receipt is None:
+        extra_files.append(legacy_receipt)
+    from tools.macos_payload import archive_name, check_archive
+    from tools.check_macos_dmg import check_dmg, dmg_name
+    archive = directory / archive_name(version)
+    image = directory / dmg_name(version)
     images = [path for path in directory.iterdir() if path.suffix.lower() == '.dmg']
-    if images and (len(images) != 1 or images[0] != mac.with_suffix('.dmg') or not mac.is_file()):
-        raise ValueError('Expected one Apple silicon DMG with its corresponding ZIP')
-    if mac.exists() or mac.is_symlink():
-        asset, _ = check_archive(mac, None, community=True)
-        extra_files.append(mac.name)
+    if images == [image]:
+        if archive.exists() or archive.is_symlink():
+            raise ValueError('Publish only the Mac DMG')
+        with tempfile.TemporaryDirectory(prefix='decklab-mac-verify-') as folder:
+            payload = Path(folder) / archive.name
+            check_dmg(image, payload, 'community', extract_archive=True)
+            check_archive(payload, None, community=True)
+        extra_files.append(image.name)
+    elif images or archive.exists() or archive.is_symlink():
+        if (version_key(version) > LEGACY_ATTACHMENTS_THROUGH or not archive.is_file()
+                or images and images != [archive.with_suffix('.dmg')]):
+            raise ValueError('Expected a Mac DMG or a legacy image with its corresponding ZIP')
+        asset, _ = check_archive(archive, None, community=True)
+        extra_files.append(archive.name)
         if images:
-            from tools.check_macos_dmg import check_dmg
-            check_dmg(images[0], mac, 'community', archive_sha256=asset['sha256'])
+            check_dmg(images[0], archive, 'community', archive_sha256=asset['sha256'], legacy_name=True)
             extra_files.append(images[0].name)
     from tools.ubuntu_offline import inspect_ubuntu_offline, offline_names
     offline = offline_names(version)
@@ -636,7 +654,7 @@ def inspect_release(directory, version, require_components=False, require_center
         if require_components or any((directory / name).exists() for name in names):
             component_dirs[platform + '_dir'] = directory
             extra_files.extend(names)
-    release_digests = checksums(directory, 'SHA256SUMS.txt', (deb, setup, windows_receipt, *aliases, *extra_files))
+    release_digests = checksums(directory, 'SHA256SUMS.txt', (deb, setup, *aliases, *extra_files))
     for alias, canonical in aliases.items():
         if release_file(directory / alias)['sha256'] != release_file(directory / canonical)['sha256']:
             raise ValueError('stable download alias differs from versioned package: ' + alias)
@@ -649,7 +667,7 @@ def inspect_release(directory, version, require_components=False, require_center
     with (directory / setup).open('rb') as installer:
         if installer.read(2) != b'MZ':
             raise ValueError('installer is not a Windows executable')
-    report = check_windows_receipt(directory / windows_receipt, version, digest, 'community',
+    report = check_windows_receipt(receipt_path, version, digest, 'community',
                                    terminal_sources=terminal_sources, windows_terminal_manifest=windows_terminal_manifest,
                                    station_registry=PACKAGE_STATION_REGISTRY, require_visual_runner=require_visual_runner)
     if report.get('profile') != 'complete':
@@ -703,6 +721,8 @@ def main():
                         help='require the bundled PraisonAI graphical case runner in complete installers')
     parser.add_argument('--require-internal-flash', action='store_true',
                         help='run --capabilities on the reviewed internal Debian flash executor without opening USB')
+    parser.add_argument('--windows-receipt', type=Path,
+                        help='independent installation receipt from the exact Windows build (required for new releases)')
     parser.add_argument('--windows-terminal-manifest', type=Path,
                         help='original Windows terminal-worker/source.json for a receipt without the embedded manifest')
     parser.add_argument('--desktop-component', type=Path, help='verify a station deb together with its desktop addon')
@@ -720,6 +740,8 @@ def main():
         parser.error('--windows-offline requires --wsl-sha256 and either --rancher-sha256 or --docker-sha256')
     if not args.windows_offline and (args.docker_sha256 or args.rancher_sha256 or args.wsl_sha256):
         parser.error('vendor prerequisite digests require --windows-offline')
+    if args.windows_receipt and (args.hermes_image or args.ubuntu_offline or args.windows_offline or args.linux_package):
+        parser.error('--windows-receipt applies to the complete community release')
     if args.windows_terminal_manifest and (not args.require_go_terminal or args.linux_package):
         parser.error('--windows-terminal-manifest requires Windows release verification with --require-go-terminal')
     require_driver = args.require_modbus_driver or args.require_esphome_board_driver
@@ -763,7 +785,7 @@ def main():
             parser.error('choose --linux-package for edition or component checks')
         result = inspect_release(args.directory, args.version, args.require_components, args.require_center,
                                  args.require_modbus_driver, require_esphome_board_driver=args.require_esphome_board_driver,
-                                 terminal_sources=terminal_sources,
+                                 terminal_sources=terminal_sources, windows_receipt=args.windows_receipt,
                                  windows_terminal_manifest=args.windows_terminal_manifest,
                                  require_visual_runner=args.require_visual_runner)
     except (ValueError, OSError, KeyError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
