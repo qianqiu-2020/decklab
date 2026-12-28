@@ -65,6 +65,16 @@ func TestUSBFixture(t *testing.T) {
 		if name == "duplicate" && bytes.Contains(trace, []byte("claim-")) {
 			t.Fatal("ambiguous port was claimed")
 		}
+		if strings.HasPrefix(name, "rom-") {
+			want := 0
+			switch name {
+			case "rom-ok", "rom-inactive", "rom-changed":
+				want = 1
+			}
+			if bytes.Count(trace, []byte("open-rom")) != want || bytes.Count(trace, []byte("claim-k3")) != want {
+				t.Fatalf("unexpected opening or claim of the ROM: %s", trace)
+			}
+		}
 		if err != nil || bytes.Count(trace, []byte("fixture-init")) == 0 ||
 			bytes.Count(trace, []byte("fixture-init")) != bytes.Count(trace, []byte("fixture-exit")) ||
 			bytes.Count(trace, []byte("claim-")) != bytes.Count(trace, []byte("release")) {
@@ -92,6 +102,9 @@ func TestUSBFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	compile("testdata/libusb.c", lib)
+	for _, name := range strings.Fields("rom-ok rom-denied rom-multiple rom-unrelated rom-missing rom-wrong-interface rom-inactive rom-changed rom-stale") {
+		t.Run(name, func(t *testing.T) { run(t, name) })
+	}
 	for _, name := range strings.Fields("normal empty denied no-session invalid-address no-hop no-port list-failed no-bulk-in duplicate-in alternate stale-address stale-session stale-serial stale-vendor stale-product missing-pin wrong-port duplicate swap-session swap-port swap-serial swap-address busy drain-error busy-drain short-write unplug oversize") {
 		t.Run(name, func(t *testing.T) { run(t, name) })
 	}
@@ -110,6 +123,11 @@ func checkFixture(t *testing.T, mode string) {
 				t.Fatal("bad provider accepted")
 			}
 			return
+		case "rom-denied", "rom-multiple", "rom-unrelated", "rom-missing", "rom-wrong-interface":
+			if err != nil || len(devices) != 1 || devices[0].Serial != "test-k1-001" {
+				t.Fatal(devices, err)
+			}
+			return
 		case "empty", "no-session", "invalid-address", "no-hop", "no-port", "no-bulk-in", "duplicate-in", "alternate":
 			if err != nil || len(devices) != 0 {
 				t.Fatal(devices, err)
@@ -118,6 +136,9 @@ func checkFixture(t *testing.T, mode string) {
 		}
 		if err != nil || len(devices) != 2 {
 			t.Fatal(devices, err)
+		}
+		if strings.HasPrefix(mode, "rom-") && (devices[0].Serial != "" || devices[0].Product != 0x1001) {
+			t.Fatal("incorrect ROM identity", devices)
 		}
 		if mode == "normal" {
 			a, b := devices[0], devices[1]
@@ -132,13 +153,16 @@ func checkFixture(t *testing.T, mode string) {
 	defer b.Destroy()
 	b.SetExpectedDevice(7, 0x361c, 0x1001, "test-k3-001")
 	b.SetExpectedInstance("000000000000000a")
+	if strings.HasPrefix(mode, "rom-") {
+		b.SetExpectedDevice(7, 0x361c, 0x1001, "")
+	}
 	path := []int{1, 2, 3}
 	switch mode {
 	case "wrong-port":
 		path[2]++
 	case "stale-address":
 		b.expected.Address++
-	case "stale-session":
+	case "stale-session", "rom-stale":
 		b.SetExpectedInstance("000000000000000b")
 	case "stale-serial":
 		b.expected.Serial = "stale"
@@ -154,7 +178,7 @@ func checkFixture(t *testing.T, mode string) {
 	}
 	err := b.OpenByPortPath(path)
 	switch mode {
-	case "short-write", "unplug", "oversize", "normal", "busy-drain", "drain-error":
+	case "short-write", "unplug", "oversize", "normal", "busy-drain", "drain-error", "rom-ok":
 		if err != nil || !b.IsOpen() {
 			t.Fatal(err)
 		}

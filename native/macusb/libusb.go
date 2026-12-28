@@ -23,12 +23,12 @@ type descriptor struct {
 	serial, configurations uint8
 }
 type configuration struct {
-	_          [4]byte
-	count      uint8
-	_          [4]byte
-	interfaces *usbInterface
-	_          uintptr
-	_          int32
+	_            [4]byte
+	count, value uint8
+	_            [3]byte
+	interfaces   *usbInterface
+	_            uintptr
+	_            int32
 }
 type usbInterface struct {
 	settings *setting
@@ -57,6 +57,7 @@ type library struct {
 	freeList   func(*uintptr, int32)
 	describe   func(uintptr, *descriptor) int32
 	config     func(uintptr, **configuration) int32
+	configAt   func(uintptr, uint8, **configuration) int32
 	freeConfig func(*configuration)
 	bus        func(uintptr) uint8
 	ports      func(uintptr, *byte, int32) int32
@@ -100,7 +101,7 @@ func load(path string) (*library, error) {
 		"init": &api.init, "exit": &api.exit,
 		"get_device_list": &api.devices, "free_device_list": &api.freeList,
 		"get_device_descriptor": &api.describe, "get_active_config_descriptor": &api.config,
-		"free_config_descriptor": &api.freeConfig, "get_bus_number": &api.bus,
+		"get_config_descriptor": &api.configAt, "free_config_descriptor": &api.freeConfig, "get_bus_number": &api.bus,
 		"get_port_numbers": &api.ports, "get_device_address": &api.address,
 		"get_session_data": &api.session, "get_device_speed": &api.speed,
 		"open": &api.open, "get_device": &api.device, "close": &api.close,
@@ -131,22 +132,32 @@ func (lib *library) withDevices(ctx uintptr, visit func([]uintptr) error) error 
 }
 
 type pipes struct {
-	number  int32
-	in, out uint8
+	number   int32
+	in, out  uint8
+	config   uint8
+	inactive bool
 }
 
-// Only claim one unambiguous Fastboot bulk pair in the active configuration.
-// Never change configurations, switch alternate settings or detach a driver.
-func (lib *library) fastboot(dev uintptr) (pipes, bool) {
+// A BootROM can enumerate without an active configuration. Reading its
+// sole descriptor does not select it. Never guess between configurations,
+// treat an I/O failure as absence, or change a setting during discovery.
+func (lib *library) fastboot(dev uintptr, desc descriptor) (pipes, bool) {
 	var conf *configuration
-	if lib.config(dev, &conf) != 0 || conf == nil {
+	const notFound = -5 // LIBUSB_ERROR_NOT_FOUND
+	rc := lib.config(dev, &conf)
+	inactive := rc == notFound && desc.vendor == 0x361c && desc.configurations == 1
+	if inactive {
+		conf = nil
+		rc = lib.configAt(dev, 0, &conf)
+	}
+	if rc != 0 || conf == nil {
 		return pipes{}, false
 	}
 	defer lib.freeConfig(conf)
-	if conf.interfaces == nil {
+	if conf.interfaces == nil || conf.value == 0 {
 		return pipes{}, false
 	}
-	var result pipes
+	result := pipes{config: conf.value, inactive: inactive}
 	for _, iface := range unsafe.Slice(conf.interfaces, conf.count) {
 		if iface.count < 1 || iface.settings == nil {
 			continue

@@ -85,6 +85,11 @@ const mac = {
       usb('2-1.2', 'CP2102', 12, {instance:'25:5',device_number:5, usb_id:'10c4:ea60', serial_state:'unbound'}),
       usb('2-1.3', 'FT232R', 12, {instance:'26:6',device_number:6, usb_id:'0403:6001', serial_state:'connected',
         bindings:[{...uart,device:'/dev/cu.usbserial-example'}]}),
+      usb('2-1.4', 'USB 2.1 Hub', 480, {hub:true, children:[
+        usb('2-1.4.2', 'USB Serial', 12, {device_number:8, usb_id:'1a86:7523', serial_state:'connected',
+          bindings:[{kind:'serial', state:'unidentified', device:'/dev/cu.usbserial-dock', key:'port-fixture'}]}),
+        usb('2-1.4.3', 'USB download gadget', 480, {device_number:9, usb_id:'361c:1001'}),
+      ]}),
     ]},
     macHub.buses[1].children[1],
   ]}],
@@ -331,6 +336,7 @@ module.exports = async function usbTopology({evaluate, rpc, until, saveScreensho
     assert.equal(macWiring.status, '');
     assert.match(macWiring.body, /USB-C 2.*USB 集线器.*5 Gb\/s.*480 Mb\/s/);
     assert.match(macWiring.body, /2-1\.1.*1a86:7523.*尚未列出串口.*2-1\.2.*10c4:ea60.*尚未采集.*FT232R.*Fixture Pico/);
+    assert.match(macWiring.body, /2-1\.4\.2.*1a86:7523.*cu\.usbserial-dock.*2-1\.4\.3.*USB download gadget.*361c:1001/);
     assert.doesNotMatch(macWiring.body, /空闲|个下游端口/);
     await saveScreenshot?.('usb-mac.png');
     await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
@@ -367,7 +373,9 @@ module.exports = async function usbTopology({evaluate, rpc, until, saveScreensho
       !document.querySelector('#usb-topology-status').textContent`), 'recovered Mac topology after retry');
     await evaluate('DeckLabI18n.setLocale("zh-CN")');
     await click('usb-topology-managed');
-    assert.doesNotMatch(await evaluate(`document.querySelector('#usb-topology-tree').textContent`), /CP2102|1a86:7523/);
+    const macManaged = await evaluate(`document.querySelector('#usb-topology-tree').textContent`);
+    assert.doesNotMatch(macManaged, /2-1\.1|CP2102|USB download gadget/);
+    assert.match(macManaged, /2-1\.4\.2.*1a86:7523.*cu\.usbserial-dock/);
     await click('usb-topology-managed');
     await evaluate("usbTopologyFixture.platform = 'macEmpty'");
     await click('usb-topology-refresh');

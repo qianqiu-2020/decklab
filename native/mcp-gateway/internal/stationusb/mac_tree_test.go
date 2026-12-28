@@ -33,6 +33,49 @@ func macDoc(rows ...string) *strings.Reader {
 	return strings.NewReader(`<?xml version="1.0"?><plist version="1.0"><array>` + strings.Join(rows, "") + "</array></plist>")
 }
 
+func TestMacHubDriverPreservesNestedPorts(t *testing.T) {
+	const hub = "<key>bDeviceClass</key><integer>9</integer>"
+	const ids = "<key>idVendor</key><integer>8457</integer><key>idProduct</key><integer>10263</integer>"
+	const uart = "/dev/cu.usbserial-fixture"
+	const rom = "<key>idVendor</key><integer>13852</integer><key>idProduct</key><integer>4097</integer>" +
+		"<key>USB Address</key><integer>9</integer><key>sessionID</key><integer>23</integer>"
+	location := func(id int) string { return fmt.Sprintf("<key>locationID</key><integer>%d</integer>", id) }
+	port := func(n int, row string) string {
+		return macRow(fmt.Sprintf("<key>usb-port-number</key><integer>%d</integer>", n), row)
+	}
+	driver := func(class string, loc int) string {
+		return "<key>IOObjectClass</key><string>" + class + "</string>" + hub + location(loc)
+	}
+	// A dock and its downstream hub each have a driver with no USB address
+	// between the physical device and its ports. Neither adds a hop.
+	treeFor := func(inner string) *MacTree {
+		t.Helper()
+		callout := macRow("<key>IOCalloutDevice</key><string>" + uart + "</string>")
+		ports := macRow(inner, port(2, macRow(bridge, callout)), port(3, macRow(rom+location(0x123000))))
+		second := macRow(hub+ids+location(0x120000), ports)
+		first := macRow(hub+ids+location(0x100000), macRow(driver("AppleUSB20Hub", 0x100000), port(2, second)))
+		tree, err := MacTopology(macDoc(macRow(controller, port(1, first))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tree
+	}
+	for _, name := range []string{"AppleUSB20Hub", "AppleUSB30Hub"} {
+		tree := treeFor(driver(name, 0x120000))
+		if len(tree.Nodes) != 4 || len(tree.hidden) != 0 || tree.SerialPorts[uart] != "1-1.2.2" ||
+			tree.Nodes["1-1.2.2"]["usb_id"] != "1a86:7523" || tree.Nodes["1-1.2.3"]["usb_id"] != "361c:1001" ||
+			tree.Sessions["1-1.2.3"] != 23 {
+			t.Fatal("driver hid or displaced a downstream device", name, tree)
+		}
+	}
+	for _, suspect := range []string{driver("IOUSBHostDevice", 0x120000), driver("AppleUSB20Hub", 0x140000),
+		driver("AppleUSB30Hub", 0x120000) + "<key>idVendor</key><integer>8457</integer>"} {
+		if tree := treeFor(suspect); len(tree.hidden) == 0 || len(tree.SerialPorts) != 0 || len(tree.Sessions) != 0 {
+			t.Fatal("unverified hub exposed its children", tree)
+		}
+	}
+}
+
 func TestMacControllerCandidates(t *testing.T) {
 	const serial = "Fixture-Controller"
 	const esp = controller + `<key>USB Address</key><integer>12</integer>

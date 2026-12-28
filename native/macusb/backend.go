@@ -27,7 +27,7 @@ func (lib *library) inspect(dev uintptr) (Device, byte, pipes, bool) {
 	if dev == 0 || lib.describe(dev, &desc) != 0 || desc.vendor == 0 || desc.product == 0 {
 		return Device{}, 0, pipes{}, false
 	}
-	endpoints, ok := lib.fastboot(dev)
+	endpoints, ok := lib.fastboot(dev, desc)
 	if !ok {
 		return Device{}, 0, pipes{}, false
 	}
@@ -176,6 +176,17 @@ func (b *Backend) OpenByPortPath(path []int) error {
 		}
 		if rc := lib.claim(handle, endpoints.number); rc != 0 {
 			return fmt.Errorf("libusb_claim_interface(%d) failed: %d", endpoints.number, rc)
+		}
+		// On Darwin the claim can activate the first configuration. Before
+		// any transfer, verify that the same attachment now exposes exactly
+		// the interface and endpoints selected from the inactive descriptor.
+		if endpoints.inactive {
+			endpoints.inactive = false
+			current, _, active, ok := lib.inspect(target)
+			if !ok || lib.device(handle) != target || !b.matches(current) || active != endpoints {
+				lib.release(handle, endpoints.number)
+				return changed
+			}
 		}
 		b.handle, b.pipes, b.opened = handle, endpoints, actual
 		return nil

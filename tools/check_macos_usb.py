@@ -727,6 +727,12 @@ def check_executor(flash, directory, *, probe_only, flags):
     rows = events[-1]['result']['devices']
     if {r['device']['usb_serial'] for r in rows} != {'test-k1-001', 'test-k3-001'}:
         raise RuntimeError('Fixture did not supply both expected boards')
+    events, trace_lines = call('discover', case='rom-ok', probe=False)
+    rom = [r['device'] for r in events[-1]['result']['devices'] if r['device']['product_id'] == 0x1001]
+    if (len(rom) != 1 or rom[0].get('usb_serial') or rom[0]['port_path'] != [1, 2, 3]
+            or rom[0]['usb_instance'] != '000000000000000a' or 'rom-descriptor' not in trace_lines
+            or 'open-rom' in trace_lines or 'claim-k3' in trace_lines):
+        raise RuntimeError('An unconfigured ROM must be discoverable without opening or claiming it')
     if probe_only:
         return
     # This path is reached only in a disposable copy with the test library

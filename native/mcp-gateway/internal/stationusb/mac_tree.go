@@ -147,6 +147,20 @@ func MacTopology(r io.Reader) (*MacTree, error) {
 	return tree, nil
 }
 
+// IOService inserts an AppleUSB20Hub / AppleUSB30Hub driver between a
+// physical hub and its ports. It repeats the hub's class and location but
+// isn't another USB hop. Keep incomplete physical devices opaque.
+func (e macEntry) hubDriver(parent macEntry) bool {
+	switch e.values["IOObjectClass"] {
+	case "AppleUSB20Hub", "AppleUSB30Hub":
+		loc, ok := e.location()
+		host, known := parent.location()
+		return ok && known && loc == host && parent.number("bDeviceClass") == 9 &&
+			e.number("USB Address") < 0 && e.number("idVendor") < 0 && e.number("idProduct") < 0
+	}
+	return false
+}
+
 func (tree *MacTree) walk(parent macEntry, owner node, bus int, parentInterface string) error {
 	path := field(owner, "path")
 	for _, entry := range parent.children {
@@ -156,7 +170,7 @@ func (tree *MacTree) walk(parent macEntry, owner node, bus int, parentInterface 
 		complete := vendor >= 0 && product >= 0 && ifaceClass < 0 && (deviceClass >= 0 || entry.number("USB Address") >= 0)
 		class := entry.values["IOObjectClass"]
 		hub := deviceClass == 9 && ifaceClass < 0
-		if complete || class == "IOUSBHostDevice" || class == "IOUSBDevice" || hub {
+		if complete || class == "IOUSBHostDevice" || class == "IOUSBDevice" || (hub && !entry.hubDriver(parent)) {
 			// Match libusb on both sides of the macOS 26 port key change.
 			// PortNumber may describe the connector, not the bus hop.
 			port := cmp.Or(entry.port("PortNum"), parent.port("usb-port-number", "port"))

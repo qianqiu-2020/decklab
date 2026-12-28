@@ -45,8 +45,17 @@ static struct setting settings[] = {
     {.number=0, .cls=3}, {.number=5, .count=3, .cls=255, .sub=0x42, .protocol=3, .endpoints=pipes}
 };
 static const struct interface interfaces[] = {{settings, 1}, {settings+1, 1}};
-static const struct config fastboot = {.count=2, .interfaces=interfaces};
-static const struct config unrelated = {.count=1, .interfaces=interfaces};
+static const struct config fastboot = {.count=2, .value=1, .interfaces=interfaces};
+static const struct config unrelated = {.count=1, .value=1, .interfaces=interfaces};
+// Unconfigured ROM: no USB string, interface zero, just bulk IN and OUT.
+static const struct endpoint rom_pipes[] = {
+    {.address=0x81, .attributes=2}, {.address=0x02, .attributes=2}
+};
+static const struct setting rom_setting = {
+    .count=2, .cls=255, .sub=0x42, .protocol=3, .endpoints=rom_pipes
+};
+static const struct interface rom_interface = {&rom_setting, 1};
+static const struct config rom_config = {.count=1, .value=1, .interfaces=&rom_interface};
 static struct device *claimed;
 static int open_count, lists, configs, next_stage, contexts;
 static unsigned remaining;
@@ -55,6 +64,10 @@ static char reply[66];
 static int mode(const char *name) {
     const char *value = getenv("MACUSB_FIXTURE_CASE");
     return value && !strcmp(value, name);
+}
+static int rom(struct device *dev) {
+    const char *value = getenv("MACUSB_FIXTURE_CASE");
+    return dev == &k3 && value && !strncmp(value, "rom-", 4);
 }
 static int high_speed(void) {
     return mode("usb2") || mode("speed-reject");
@@ -127,14 +140,34 @@ static int stage_for(struct device *dev) {
 int libusb_get_device_descriptor(struct device *dev, struct descriptor *desc) {
     *desc = (struct descriptor){.length=18, .vid=0x361c,
         .pid=(dev == &k1 ? (stage_for(dev) ? 0x1004 : 0x1002) : (stage_for(dev) ? 0x1003 : 0x1001)), .serial=3, .configs=1};
+    if (rom(dev)) {
+        desc->serial=0;
+        if (mode("rom-multiple")) desc->configs=2;
+        if (mode("rom-unrelated")) desc->vid=0x1234;
+    }
     return 0;
 }
 int libusb_get_active_config_descriptor(struct device *dev, const struct config **out) {
+    if (rom(dev)) {
+        if (mode("rom-denied")) return -3;
+        if (dev != claimed || mode("rom-inactive")) return -5;
+        *out = mode("rom-changed") ? &fastboot : &rom_config;
+        configs++;
+        return 0;
+    }
     *out = dev == &other ? &unrelated : &fastboot;
     if (mode("no-bulk-in")) pipes[2].attributes=3;
     if (mode("duplicate-in")) pipes[0].attributes=2;
     if (mode("alternate")) settings[1].alt=1;
     configs++;
+    return 0;
+}
+int libusb_get_config_descriptor(struct device *dev, uint8_t index, const struct config **out) {
+    assert(rom(dev) && index == 0 && !mode("rom-multiple") && !mode("rom-unrelated") && !mode("rom-denied"));
+    if (mode("rom-missing")) return -5;
+    *out = mode("rom-wrong-interface") ? &unrelated : &rom_config;
+    configs++;
+    trace("rom-descriptor");
     return 0;
 }
 void libusb_free_config_descriptor(const struct config *config) {
@@ -175,6 +208,7 @@ unsigned long libusb_get_session_data(struct device *dev) {
 int libusb_get_device_speed(struct device *dev) { return dev == &k1 || high_speed() ? 3 : 4; }
 int libusb_open(struct device *dev, struct device **handle) {
     assert(dev != &other && lists == 1);
+    if (rom(dev)) trace("open-rom");
     if (mode("denied")) return -3;
     open_count++;
     *handle=dev;
@@ -195,14 +229,14 @@ int libusb_get_string_descriptor_ascii(struct device *handle, uint8_t index, cha
                     mode("swap-serial") ? "OTHER-BOARD" : "TEST-K3-001");
 }
 int libusb_claim_interface(struct device *handle, int index) {
-    assert(!claimed && index == 5 && handle != &other);
+    assert(!claimed && index == (rom(handle) ? 0 : 5) && handle != &other);
     if (mode("busy")) return -6;
     claimed=handle;
     trace(handle == &k1 ? "claim-k1" : "claim-k3");
     return 0;
 }
 int libusb_release_interface(struct device *handle, int index) {
-    assert(claimed == handle && index == 5);
+    assert(claimed == handle && index == (rom(handle) ? 0 : 5));
     trace("release");
     claimed=NULL;
     return 0;
@@ -452,7 +486,7 @@ int libusb_bulk_transfer(struct device *handle, uint8_t endpoint, void *data, in
                          int *done, unsigned timeout) {
     assert(handle && handle == claimed && timeout && length>0);
     *done=0;
-    if (endpoint==0x84) {
+    if (endpoint==(rom(handle) ? 0x81 : 0x84)) {
         if (mode("drain-error")) return -4;
         if (mode("busy-drain")) return 0;
         if (!reply[0] && upload_ready) {
@@ -474,7 +508,7 @@ int libusb_bulk_transfer(struct device *handle, uint8_t endpoint, void *data, in
         *done=mode("oversize") ? length+1 : 65;
         return 0;
     }
-    assert(endpoint==3);
+    assert(endpoint==(rom(handle) ? 2 : 3));
     *done=length;
     if (remaining) {
         assert(remaining>=(unsigned)length);
