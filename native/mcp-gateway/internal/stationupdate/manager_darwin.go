@@ -190,6 +190,20 @@ func (m *macStation) run(ctx context.Context, serve macServe) error {
 				return
 			}
 			svc.prunePrepared(nil)
+			// Only the accepted new generation can install its CA. Never
+			// prompt on Web/Agent reconnects, login, rollback or failed swaps.
+			// Use the rollback slot as well as the digest. Reinstalling the
+			// same release from a new archive must check the keychain again.
+			if next != state.Previous {
+				if _, e := os.Lstat(filepath.Join(m.root, macCAFile)); e == nil {
+					m.saveCAStatus(b.hash, "checking")
+					rt.jobs.Add(1)
+					go func() {
+						defer rt.jobs.Done()
+						m.checkInstalledCA(work, b.hash)
+					}()
+				}
+			}
 		}
 		if err := write(m.instance(), instance); err != nil {
 			_ = os.Remove(m.instance())
@@ -230,6 +244,7 @@ func (m *macStation) run(ctx context.Context, serve macServe) error {
 	activeMac.CompareAndSwap(rt, nil)
 	close(rt.exited)
 	rt.mu.Unlock()
+	stop()
 	rt.jobs.Wait()
 	if !committed && next.Hash != "" {
 		err = m.restore(state)

@@ -105,9 +105,9 @@ def archive_identity(path, edition, expected):
             raise ValueError('Mac ZIP does not match the requested edition or version')
         team = {'visual-cases.json', 'release-batch.json', 'legacy-components.json',
                 'titanx/edge', 'titanx/case-cli', 'titanx/manifest.json', 'update-channel.json'}
-        private = team | {'fleet-center.json', 'station-defaults.json', 'update-nexus-ca.pem'}
+        private = team | {'station-root-ca.cer', 'fleet-center.json', 'station-defaults.json', 'update-nexus-ca.pem'}
         if internal:
-            if not team <= files.keys():
+            if not (team | {'station-root-ca.cer'}) <= files.keys():
                 raise ValueError('Missing internal Mac components')
         elif any(name.casefold().startswith(('titanx/', 'visual-fixtures/'))
                  or name.rsplit('/', 1)[-1].casefold() in private for name in files):
@@ -117,6 +117,8 @@ def archive_identity(path, edition, expected):
                     else pins['targets']['darwin-arm64']['decklab-flash'])
         if files['flash/decklab-flash']['sha256'] != executor:
             raise ValueError('Unexpected Mac flash component for this edition')
+        if files.get('flash/libusb-1.0.dylib', {}).get('sha256') != pins['targets']['darwin-arm64']['libusb-1.0.dylib']:
+            raise ValueError('Unexpected Mac USB library')
         for name, row in files.items():
             part = archive.getinfo('DeckLab/' + name)
             if (name.endswith('.command') or name in ('decklab', 'flash/decklab-flash')) and not (

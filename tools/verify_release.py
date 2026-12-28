@@ -122,7 +122,9 @@ def inspect_platform_tools(tools):
 
 def inspect_edition(resources):
     from tools.release_inputs.selftest import BATCH_FILE, check_packaged_batch
+    from tools.release_inputs import station_ca
     channel = packaged_update_channel(resources)
+    station_ca.fingerprint(resources)
     if channel:
         check_packaged_batch(resources)
         deployment_center(resources, environ={})

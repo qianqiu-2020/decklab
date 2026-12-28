@@ -6,12 +6,12 @@ param([switch]$UseCurrentPython, [switch]$LocalFast, [switch]$FastCompression, [
       [string]$LanFirewallTool, [string]$LanFirewallPolicy, [string]$TitanXTools,
       [string]$VisualCases, [string]$ReleaseBatch, [string]$VisualFixtures, [string]$StationDefaults, [string]$LegacyComponents, [string]$FastbootExamples,
       [string]$StationDockerInstaller, [string]$NexusUpdateBase, [string]$NexusUpdateCA,
-      [string]$FleetCenterURL, [string]$FleetCenterCA, [string]$Compiler, [switch]$CoreOnly, [string]$StagingRoot)
+      [string]$FleetCenterURL, [string]$FleetCenterCA, [string]$StationRootCA, [string]$Compiler, [switch]$CoreOnly, [string]$StagingRoot)
 
 if ($ReleaseBatch -and !$VisualCases) { throw 'A batch requires the original registered release catalogue.' }
 if ($WithoutDesktop -and $CoreOnly) { throw 'WithoutDesktop needs the station flashing bundle.' }
 if ($NativeGateway) { $NativeGateway = (Resolve-Path -LiteralPath $NativeGateway).Path }
-if (($LegacyComponents -or $FleetCenterURL -or $FleetCenterCA -or $NexusUpdateCA -or $VisualCases -or $VisualFixtures -or $StationDefaults -or $FastbootExamples -or $StationDockerInstaller -or $LanFirewallTool -or $LanFirewallPolicy -or $TitanXTools) -and !$NexusUpdateBase) {
+if (($StationRootCA -or $LegacyComponents -or $FleetCenterURL -or $FleetCenterCA -or $NexusUpdateCA -or $VisualCases -or $VisualFixtures -or $StationDefaults -or $FastbootExamples -or $StationDockerInstaller -or $LanFirewallTool -or $LanFirewallPolicy -or $TitanXTools) -and !$NexusUpdateBase) {
     throw 'Organization defaults, host tools, test cases, media and private CA require an internal release channel.'
 }
 
@@ -154,6 +154,10 @@ try {
     }
     & $python -c 'import sys; from tools.release_inputs.fleet_defaults import write_packaged_center; write_packaged_center(*sys.argv[1:])' @fleetArguments
     if ($LASTEXITCODE -ne 0) { throw 'Invalid resource center defaults.' }
+    $stationCAArguments = @((Split-Path -Parent $updateChannel))
+    if ($StationRootCA) { $stationCAArguments += (Resolve-Path -LiteralPath $StationRootCA).ProviderPath }
+    & $python -c 'import sys; from tools.release_inputs.station_ca import stage; stage(*sys.argv[1:])' @stationCAArguments
+    if ($LASTEXITCODE -ne 0) { throw 'Invalid organization root CA.' }
     $legacyArguments = @((Split-Path -Parent $updateChannel), $edition)
     if ($LegacyComponents) { $legacyArguments += (Resolve-Path -LiteralPath $LegacyComponents).Path }
     & $python -c 'import sys; from tools.release_inputs.legacy_components import stage_legacy_components; stage_legacy_components(*sys.argv[1:])' @legacyArguments

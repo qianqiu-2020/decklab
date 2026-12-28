@@ -18,6 +18,14 @@
 #ifndef AppIcon
   #error "AppIcon must be supplied by the builder"
 #endif
+#if FileExists(BundleDir + "\_internal\station-root-ca.cer")
+  #if ReleaseEdition != "internal"
+    #error "The community installer cannot contain a private CA"
+  #endif
+  #define StationRootDigest GetSHA256OfFile(BundleDir + "\_internal\station-root-ca.cer")
+#elif ReleaseEdition == "internal"
+  #error "Internal installers require an approved station root CA"
+#endif
 #if FileExists(BundleDir + "\_internal\station-defaults.json")
   #define PrivateStation
 #endif
@@ -95,6 +103,9 @@ Name: "usbdriver"; Description: "{cm:FlashDriverTask}"; Check: UsbDriverNeeded; 
 Source: "{#RetirementTransactionSource}"; Flags: dontcopy
 Source: "windows-transaction-file.cs"; Flags: dontcopy
 Source: "{#RetirementScopeSource}"; Flags: dontcopy
+#ifdef StationRootDigest
+Source: "windows-station-ca.ps1"; Flags: dontcopy
+#endif
 Source: "windows-install-edition.ps1"; Flags: dontcopy
 Source: "windows-upgrade-mode.ps1"; Flags: dontcopy
 Source: "windows-process-launch.cs"; Flags: dontcopy
@@ -181,6 +192,10 @@ english.CenterReleaseUnknown=The center release could not be confirmed. Keep you
 chinesesimplified.CenterReleaseUnknown=未确认退出中心。请保留原数据目录。用原账户和原数据重装后，联网在「系统配置 → 资源共享」点「退出中心」。数据已丢失时请联系中心管理员。
 english.CenterDomainPending=The station left the center. Immediate domain release was not confirmed. Use the HTTPS IP address after reinstalling until the domain becomes available. You do not need to leave the center again.
 chinesesimplified.CenterDomainPending=已退出中心，域名尚未确认即时释放。重装后可先用 HTTPS IP 地址，无需重复退出。
+#endif
+#ifdef StationRootDigest
+english.StationTrustPending=DeckLab is installed. Windows has not confirmed the organization HTTPS certificate. Use the local address or contact IT.
+chinesesimplified.StationTrustPending=DeckLab 已安装。Windows 未确认组织的 HTTPS 根证书。请先使用本机地址，或联系 IT 核对证书。
 #endif
 english.UsbDriverSkipped=DeckLab is installed. Before flashing, use the Start menu to install the USB driver or ask your administrator to provide it.
 chinesesimplified.UsbDriverSkipped=DeckLab 已安装。刷机前可从开始菜单安装 USB 驱动，或联系管理员统一安装。
@@ -828,6 +843,37 @@ begin
   end else Result := ExpandConstant('{localappdata}\Programs\DeckLab');
 end;
 
+#ifdef StationRootDigest
+procedure CheckStationRoot;
+var
+  Status: Integer;
+  Mode: String;
+begin
+  Status := -1;
+  { A user-requested update has a desktop. Unattended IT deployments
+    must not wait for an invisible current-user certificate dialog. }
+  Mode := '';
+  if WizardSilent and not IsAutomaticUpdate then Mode := ' -CheckOnly';
+  try
+    ExtractTemporaryFile('windows-station-ca.ps1');
+    if Exec(ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe'),
+      '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' +
+      ExpandConstant('{tmp}\windows-station-ca.ps1') + '" -Certificate "' +
+      ExpandConstant('{app}\_internal\station-root-ca.cer') + '" -Sha256 {#StationRootDigest}' + Mode,
+      ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Status) and (Status = 0) then
+    begin
+      Log('Organization HTTPS root is present.');
+      Exit;
+    end;
+  except
+    Status := -1;
+  end;
+  Log('Organization HTTPS root not confirmed: ' + IntToStr(Status));
+  if not WizardSilent then
+    MsgBox(ExpandConstant('{cm:StationTrustPending}'), mbInformation, MB_OK);
+end;
+#endif
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   LanguageFile, LanguageCode: String;
@@ -871,6 +917,9 @@ begin
           MsgBox(ExpandConstant('{cm:UsbDriverSkipped}'), mbInformation, MB_OK);
       end;
     end;
+#endif
+#ifdef StationRootDigest
+    if RetirementExitCode = 0 then CheckStationRoot;
 #endif
     { Ordinary [Run] entries execute before ssPostInstall. Resume only after
       the new files are installed and their retirement transaction accepted. }

@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from station_ca_fixture import station_root
 from tools import build_macos, build_native_gateway, build_terminal_worker, bundle_manifest
 from tools.check_macos_binaries import check_commands
 from tools import macos_cases, macos_flash, macos_install, prepare_pgzip
@@ -171,6 +172,7 @@ class MacPackageTests(unittest.TestCase):
                 station_defaults.TITANX_URL: 'https://unused.example.test',
                 station_defaults.TITANX_BROKER: 'ssl://unused.example.test:8883'}):
             root = Path(tmp)
+            opts['station_root_ca'] = station_root(root)
             destination = root / station_defaults.FILENAME
             build_macos.stage_release(root, **opts)
             self.assertFalse(destination.exists())
@@ -217,6 +219,7 @@ class MacPackageTests(unittest.TestCase):
                     build_macos.stage_release(root, complete=True, internal=internal, fleet_center_url=url,
                                               fleet_center_ca=ca if url else None, nexus_update_base=nexus,
                                               nexus_update_ca=ca if nexus else None,
+                                              station_root_ca=ca if internal and not (url and nexus) else None,
                                               station_defaults=source if internal else None)
                     archive = build_macos.package(root, tmp / 'out.zip')
                     with ZipFile(archive) as z:
@@ -226,6 +229,7 @@ class MacPackageTests(unittest.TestCase):
                         self.assertEqual(updates.UPDATE_CHANNEL in files, bool(nexus))
                         self.assertEqual(updates.NEXUS_CA_FILE in files, bool(nexus))
                         self.assertEqual(station_defaults.FILENAME in files, internal)
+                        self.assertEqual(build_macos.station_ca.FILENAME in files, internal)
                         if internal:
                             self.assertEqual(json.loads(z.read('DeckLab/' + station_defaults.FILENAME)), defaults)
                         self.assertNotIn('key.pem', files)
@@ -309,6 +313,8 @@ class MacPackageTests(unittest.TestCase):
             (inputs / 'notices').mkdir()
             shutil.copytree(upstream / 'common/flash-loaders', components / 'common/flash-loaders')
             manifest = json.loads((upstream / 'macos/manifest.json').read_bytes())
+            for name in manifest['libusb']['build_files']:
+                shutil.copyfile(upstream / 'macos' / name, components / 'macos' / name)
             community = json.loads((upstream / 'linux-amd64/manifest.json').read_bytes())
             name = Path(manifest['libusb']['source']).name
             (inputs / name).write_bytes(b'source')
@@ -344,6 +350,10 @@ class MacPackageTests(unittest.TestCase):
                     loaders = json.loads(z.read('DeckLab/flash-loaders/manifest.json'))
                     self.assertEqual(set(loaders['families']), {'k1', 'k3'})
                     self.assertEqual(z.read('DeckLab/flash-third-party/' + name), b'source')
+                    for filename, digest in manifest['libusb']['build_files'].items():
+                        data = z.read('DeckLab/flash-third-party/' + filename)
+                        self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+                    self.assertIn(b'darwin-hotplug.patch', z.read('DeckLab/flash-third-party/libusb-SOURCE.txt'))
                 self.assertNotIn(macos_flash.IMPORTER, files)
                 component(macos_flash.IMPORTER, 2)
                 (temp / 'bad').mkdir()

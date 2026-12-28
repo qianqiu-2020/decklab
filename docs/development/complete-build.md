@@ -8,7 +8,11 @@ macOS 工位仅支持 Apple 芯片，先构建[工位程序](#macos-完整包)�
 
 Ubuntu 和 Windows 优先使用完整包，包含刷机执行器、K1/K3 临时加载器、桌面组件和第三方声明。Windows 另含 USB 驱动。Ubuntu 需要 22.04 或更高版本的系统依赖。轻装工位和独立桌面包可用于调试，外置板控驱动按需安装。
 
-内部工位包可通过 Linux 构建参数 `--fleet-center-url https://fleet.example.test:8900`，或 Windows 参数 `-FleetCenterURL https://fleet.example.test:8900` 预填资源中心。使用组织 CA 时，同时指定 `--fleet-center-ca <PEM 文件>` 或 `-FleetCenterCA <PEM 文件>`。两个平台均只允许内部发行渠道携带这份配置。没有已确定的中心地址时省略这些参数。社区包和内部包的管理员都可在部署时设置自己的中心。详见[工位注册](../modules/fleet.md#预填工位的中心地址)。
+内部工位包可通过 Linux 构建参数 `--fleet-center-url https://fleet.example.test:8900`，或 Windows 参数 `-FleetCenterURL https://fleet.example.test:8900` 预填资源中心。使用组织 CA 时，同时指定 `--fleet-center-ca <PEM 文件>` 或 `-FleetCenterCA <PEM 文件>`。只有内部发行渠道可以携带这份配置。没有已确定的中心地址时省略这些参数。社区包和内部包的管理员都可在部署时设置自己的中心。详见[工位注册](../modules/fleet.md#预填工位的中心地址)。
+
+**内网工位安装包必须携带一张经组织核准的 HTTPS 根证书。** 当资源中心和更新源的构建输入分别只含同一张根证书时，三个平台自动复用它。其他情况，包括离线包、使用不同 CA 或证书链时，Ubuntu 和 macOS 传入 `--station-root-ca <单张根证书.pem>`，Windows 传入 `-StationRootCA <单张根证书.pem>`。使用当前有效、可签发 HTTPS 证书的自签根。构建器只打包其 DER 公共证书，拒绝私钥、叶证书及多张证书。社区包不接受该参数。
+
+安装时按打包的内容摘要检查 `station-root-ca.cer`，不从登记响应、用户改写的端点或网络下载根证书。请在隔离环境核对缺证、已有证书、取消、升级和重复安装，具体行为见[内网包的根证书](../operations/station-https.md#内网包的根证书)。完整包和独立工位包都执行检查，桌面和 TitanX 附加组件不另行导入。
 
 ## 准备两平台的依赖
 
@@ -259,7 +263,15 @@ components/
   libusb-1.0.30.tar.bz2
 ```
 
-以 `packaging/flash-components/macos/manifest.json` 中的 SHA-256 为准。libusb 使用 Homebrew 的 `arm64_sonoma` 归档。先核对归档摘要，再取其中原始的 `libusb/1.0.30/lib/libusb-1.0.0.dylib` 并改为上面的文件名。保留同版本上游源码包。`notices/` 沿用 `packaging/flash-components/linux-amd64/manifest.json` 中的通用许可文件，`BUILD-INFO.txt` 和 `libusb-SOURCE.txt` 由打包工具按 macOS 输入重新生成。K1/K3 加载器、源码书面要约和许可证取自仓库的 `common/flash-loaders/`。
+以 `packaging/flash-components/macos/manifest.json` 中的 SHA-256 为准。在 Apple 芯片 Mac 上用 Xcode 命令行工具构建 libusb，保留上游归档。
+
+```sh
+/bin/bash packaging/flash-components/macos/build-libusb.sh /path/to/libusb-1.0.30.tar.bz2 /path/to/new-output
+```
+
+脚本核对源码摘要，应用热插拔修补。为兼容 macOS 14 及以上系统，构建固定使用 libusb 的 `pipe` 和 `fcntl` 实现。如果产物仍导入 `pipe2`，脚本会停止。测试会实际创建、通知、清空和关闭事件通道，并在独立事件循环中模拟最后一个连接退出时设备断开。测试不访问 USB 设备。
+
+将新目录下的 `libusb-1.0.dylib` 放入对应架构的输入目录。打包工具核对库和构建文件的摘要，并将源码包、补丁、脚本和测试放入 `flash-third-party/`。`notices/` 沿用 `packaging/flash-components/linux-amd64/manifest.json` 中的通用许可文件，`BUILD-INFO.txt` 和 `libusb-SOURCE.txt` 由打包工具按 macOS 输入重新生成。K1/K3 加载器、源码书面要约和许可证取自仓库的 `common/flash-loaders/`。
 
 拥有对应执行器源码的维护者可从上节已应用四个通用补丁、复制完公共模块的临时源码副本继续构建。仅在此副本中按下列步骤操作。
 

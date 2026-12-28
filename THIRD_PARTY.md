@@ -133,7 +133,7 @@ notices and dependency licenses remain in the distribution.
 
 Both the complete Mac package and the macOS USB preview load libusb 1.0.30 (LGPL-2.1-or-later) from
 `flash/libusb-1.0.dylib`. The library is a separate, replaceable file. Its
-unmodified source archive, license and the Homebrew bottle digests are in
+upstream source archive, license, Darwin hotplug patch, regression test and build script are in
 `flash-third-party/` alongside the Go dependency notices. Building a macOS
 archive that contains goflash requires a separately authorized input.
 

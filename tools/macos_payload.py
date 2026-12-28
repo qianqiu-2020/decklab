@@ -66,6 +66,7 @@ def archive_inventory(archive):
 def channel_fingerprint(archive, inventory, source):
     limits = {'installation.json': MAX_MANIFEST, updates.EDITION_FILE: 128,
               updates.UPDATE_CHANNEL: 65536, updates.NEXUS_CA_FILE: 128 << 10,
+              build_macos.station_ca.FILENAME: build_macos.station_ca.LIMIT,
               build_macos.fleet_defaults.CONFIG_FILE: MAX_MANIFEST,
               build_macos.packaged_defaults.FILENAME: MAX_MANIFEST}
     with TemporaryDirectory(prefix='decklab-macos-channel-') as directory:
@@ -142,6 +143,8 @@ def check_archive(path, source, *, community=False):
             if inventory[macos_flash.PROGRAM]['sha256'] != expected:
                 edition = 'community' if community else 'internal'
                 raise ValueError(f'macOS flash executor differs from the reviewed {edition} input')
+            if inventory[macos_flash.LIBRARY]['sha256'] != pins['targets'][PLATFORM]['libusb-1.0.dylib']:
+                raise ValueError('macOS USB library differs from the reviewed input')
         build_macos.verify_archive(stream, manifest)
         stream.seek(0)
         asset = fingerprint(stream)

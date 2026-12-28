@@ -69,6 +69,9 @@ func newMacHarness(t *testing.T) *macHarness {
 	h.listen = func(_, _ string) (net.Listener, error) { return net.Listen("tcp4", "127.0.0.1:0") }
 	h.noJob = exec.Command("/bin/sh", "-c", "exit 113").Run()
 	h.launch = h.launchFake
+	// The system keychain is not redirected by the synthetic HOME.
+	// Exercise a real release archive without reading or modifying it.
+	h.security = func(_ context.Context, _ ...string) ([]byte, error) { return nil, os.ErrPermission }
 	h.verify = func(ctx context.Context, b macBundle) error {
 		verified, err := macDirectory(b.dir, "")
 		if err != nil || verified != b {
@@ -759,6 +762,13 @@ func TestMacReleaseArchive(t *testing.T) {
 	status := h.expect(b.version, true)
 	if status["manifest_sha256"] != b.hash {
 		t.Fatal("wrong package:", status)
+	}
+	if _, err := os.Stat(filepath.Join(h.root, macCAFile)); err == nil {
+		if status["https_root_ca"] != "unconfirmed" {
+			t.Fatal("installer did not report a denied keychain check")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) || status["https_root_ca"] != nil {
+		t.Fatal("unexpected CA in legacy or community installer")
 	}
 	installed, err := macDirectory(h.root, "")
 	if err != nil || installed.hash != b.hash || h.verify(t.Context(), installed) != nil {

@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from station_ca_fixture import station_root
 from tools.release_inputs import __version__
 from tools.build_deb import ROOT, agent_build_id, build, collector_build_id, flash_executor_metadata, flash_notice_files
 from tools import build_desktop_worker as worker, build_terminal_worker as terminal
@@ -320,6 +321,7 @@ class PackageTests(unittest.TestCase):
             version = '1.90.1'
             options = {'complete': True, 'runtime': runtime, 'terminal_worker': self.terminal, 'flash_executor': executor,
                        'flash_notices': notices, 'flash_loaders': loaders, 'titanx_tools': workers,
+                       'station_root_ca': station_root(root),
                        'nexus_update_base': 'https://updates.example.test/repository/software/decklab'}
             # These fixtures exercise the installed files and upgrade paths.
             # test_deb_archive covers both compression modes.
@@ -332,6 +334,11 @@ class PackageTests(unittest.TestCase):
                 with self.subTest(package=package):
                     postinst = subprocess.check_output(['dpkg-deb', '-I', package, 'postinst'], text=True)
                     subprocess.run(['sh', '-n'], input=postinst, text=True, check=True)
+                    self.assertNotIn('@STATION_ROOT_CA@', postinst)
+                    self.assertEqual('install_station_ca()' in postinst, package != addon)
+                    if package != addon:
+                        self.assertIn('ca-certificates', subprocess.check_output(
+                            ['dpkg-deb', '-f', package, 'Depends'], text=True))
                     self.assertNotIn('@TITANX_REFRESH@', postinst)
                     self.assertNotIn('@TITANX_RETIRE@', postinst)
                     self.assertEqual('cmp -s "$edge" "$running"' in postinst, manages_edge)
@@ -348,9 +355,9 @@ class PackageTests(unittest.TestCase):
                                       '-> ../decklab-titanx.service', files)
                         for unit in TITANX_UNITS:
                             self.assertIn('lib/systemd/system/' + unit, files)
-                        self.assertLess(postinst.index('decklab-titanx-boards.path'), postinst.index('cmp -s'))
+                        self.assertLess(postinst.index('decklab-titanx-boards.path'), postinst.index('cmp -s "$edge" "$running"'))
                         if package == complete:
-                            self.assertLess(postinst.index('if $deferred; then exit 0; fi'), postinst.index('cmp -s'))
+                            self.assertLess(postinst.index('if $deferred; then exit 0; fi'), postinst.index('cmp -s "$edge" "$running"'))
                         prerm = subprocess.check_output(['dpkg-deb', '-I', package, 'prerm'], text=True)
                         self.assertIn('decklab-titanx-boards.service decklab-titanx.service', prerm)
             for package, mode, embedded in ((complete, 'embedded', True), (station, 'separate', False)):
@@ -359,6 +366,8 @@ class PackageTests(unittest.TestCase):
                 self.assert_member_modes(extracted, {'usr/lib/decklab/update-channel.json': 0o644,
                                                      'usr/lib/decklab/flash-loaders/manifest.json': 0o644})
                 code = extracted / 'usr/lib/decklab'
+                digest = hashlib.sha256((code / 'station-root-ca.cer').read_bytes()).hexdigest()
+                self.assertIn(f"pin='{digest}'", subprocess.check_output(['dpkg-deb', '-I', package, 'postinst'], text=True))
                 info = json.loads((code / 'installation.json').read_text())
                 self.assertEqual((info['titanx_delivery'], info['titanx_worker']), (mode, embedded))
                 self.assertEqual(info['terminal_audit_default'], 'per-board-fresh')
@@ -1003,6 +1012,7 @@ invoke() {
                     build(root / 'dist', __version__, runtime=runtime, terminal_worker=self.terminal, **{option: catalogue})
             package = build(root / 'dist', package_version, runtime=runtime, terminal_worker=self.terminal,
                             visual_cases=catalogue, local_fast=True,
+                            station_root_ca=station_root(root),
                             nexus_update_base='https://packages.example.test/repository/example/releases')
             self.assertEqual(package.name, 'decklab_%s_amd64.deb' % package_version)
             extracted = root / 'extract'
@@ -1179,6 +1189,7 @@ invoke() {
                                 platform, output, licenses, station_registry=station_registry)):
                 package = build(root / 'dist', '1.90.1', runtime=runtime, terminal_worker=self.terminal,
                                 local_fast=True, visual_cases=catalogue,
+                                station_root_ca=station_root(root),
                                 nexus_update_base='https://packages.example.test/repository/example/releases')
             extracted = root / 'extract'
             subprocess.run(['dpkg-deb', '-x', package, extracted], check=True)

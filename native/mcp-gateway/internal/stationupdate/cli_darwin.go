@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationadmin"
@@ -117,6 +118,9 @@ func (m *macStation) status(out io.Writer) error {
 		result["login_item"] = m.checkAgent() == nil
 		result["version"] = state.Current.Version
 		result["manifest_sha256"] = state.Current.Hash
+		if status := m.caStatus(state.Current.Hash); status != "" {
+			result["https_root_ca"] = status
+		}
 		if state.Previous.Hash != "" {
 			result["previous_version"], result["previous_manifest_sha256"] = state.Previous.Version, state.Previous.Hash
 		}
@@ -175,6 +179,9 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 			switch record["titanx_worker"] {
 			case true:
 				edition = "内部完整包（含团队用例和 TitanX 配套工具）\n"
+				if _, err := os.Lstat(filepath.Join(root, macCAFile)); err == nil {
+					edition += "将检查组织的 HTTPS 根证书，缺少时会请求加入当前用户的登录钥匙串。\n"
+				}
 			case false:
 				edition = "社区完整包（不含团队用例和 TitanX 配套工具）\n"
 			}
@@ -239,11 +246,13 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 	} else if state.Pending.Hash != "" && !(args[0] == "service" && len(args) > 1 && args[1] == "start") {
 		return "", false, errMacPending
 	}
+	var installing string
 	stage := func(src, sha string) error {
 		return m.stage(ctx, src, sha, command == "install --with-menu", func(next macBundle) (bool, error) {
 			if command == "install --with-menu" && next.hash == state.Current.Hash {
 				return false, errMacConflict
 			}
+			installing = next.hash
 			var keep bool
 			keep, addr, err = m.apply(ctx, state, next, nil, sha == "")
 			return keep, err
@@ -256,11 +265,19 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 		}
 		if state.Operation == "install" {
 			// Reuse the verified staging slot; a second full copy may not fit.
+			installing = source.hash
 			if err = m.verify(ctx, source); err == nil {
 				_, addr, err = m.apply(ctx, state, source, nil, false)
 			}
 		} else {
 			err = stage(root, "")
+		}
+		// A new install or an explicit repair has no pending swap. Upgrades
+		// belong to the new login item even if an older gateway launched it.
+		if err == nil && addr != "" && (state.Current.Hash == "" || installing == state.Current.Hash) {
+			if m.checkInstalledCA(ctx, installing) == "unconfirmed" {
+				fmt.Fprintln(out, "未确认组织 HTTPS 根证书。可以先使用本机地址，稍后重新打开原 DMG 检查证书。")
+			}
 		}
 		open = len(args) > 1 && args[1] == "--open"
 	case "service start", "service start --open":

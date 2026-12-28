@@ -25,7 +25,8 @@ class MacImageTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.pins = self.root / 'pins.json'
         self.pins.write_text(json.dumps({
-            'targets': {'darwin-arm64': {'decklab-flash': sha256(b'community').hexdigest()}},
+            'targets': {'darwin-arm64': {'decklab-flash': sha256(b'community').hexdigest(),
+                                         'libusb-1.0.dylib': sha256(b'library').hexdigest()}},
             'internal_executors': {'darwin-arm64': sha256(b'internal').hexdigest()},
         }))
         self.mock(build, 'PINS', self.pins)
@@ -55,12 +56,12 @@ class MacImageTests(unittest.TestCase):
                                                  offline_updates=not internal)).encode(),
             'release-edition.txt': (edition + '\n').encode(), 'flash/decklab-flash': edition.encode(),
             'decklab': MACHO, 'Install-DeckLab.command': b'i', 'Start-DeckLab.command': b's',
-            'Stop-DeckLab.command': b'q',
+            'Stop-DeckLab.command': b'q', 'flash/libusb-1.0.dylib': b'library',
         }
         if internal:
             files.update(dict.fromkeys(('visual-cases.json', 'release-batch.json', 'legacy-components.json',
                                         'titanx/edge', 'titanx/case-cli', 'titanx/manifest.json',
-                                        'update-channel.json'), b'fixture'))
+                                        'update-channel.json', 'station-root-ca.cer'), b'fixture'))
         files.update(extra)
         rows = {name: dict(size=len(data), sha256=sha256(data).hexdigest()) for name, data in files.items()}
         files['bundle-manifest.json'] = json.dumps(dict(schema=1, scope='complete-distribution-files',
@@ -148,7 +149,7 @@ class MacImageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build.archive_identity(archive, edition, '0' * 64)
         for filename in ['titanx/case-cli', 'Fleet-Center.json', 'flash/decklab-flash', 'DeckLab',
-                         '../escape', 'visual-fixtures/image.png', 'update-channel.json']:
+                         '../escape', 'visual-fixtures/image.png', 'update-channel.json', 'flash/libusb-1.0.dylib']:
             with self.subTest(filename=filename), self.assertRaises(ValueError):
                 archive = self.archive('community', **{filename: b'other'})
                 build.archive_identity(archive, 'community', build.digest(archive))

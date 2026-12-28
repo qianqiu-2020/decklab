@@ -56,6 +56,10 @@ def plan(root, paths):
     for name in sorted(paths):
         path = PurePosixPath(name)
         module = '/'.join(path.parts[:2])
+        if (name.startswith(('native/mcp-gateway/internal/stationca/', 'native/mcp-gateway/cmd/check-station-ca/'))
+                or name in ('tools/build_deb.py', 'packaging/postinst', 'packaging/install-station-ca.sh',
+                            'packaging/decklab-windows.iss', 'tools/build_macos.py')):
+            suites.add('test_station_ca.py')
         if module in GO_MODULES and path.suffix in ('.go', '.mod', '.sum', '.c', '.h'):
             packages = modules.setdefault(module, set())
             if module == 'native/macusb' and 'testdata' in path.parts:
@@ -106,7 +110,11 @@ def plan(root, paths):
                 suites.add('test_package_docs.py')
         elif name == 'rescue.sh':
             commands.append(('bash', '-n', name))
-        elif name in ('tools/build_deb.py', 'packaging/postinst', 'packaging/prerm', 'packaging/postrm'):
+        elif name in ('tools/release_inputs/station_ca.py', 'tests/station_ca_fixture.py'):
+            suites.update(('test_station_ca.py', 'test_package.py', 'test_windows_native.py',
+                           'test_macos.py', 'test_macos_payload.py', 'test_verify_release.py'))
+        elif name in ('tools/build_deb.py', 'packaging/postinst', 'packaging/install-station-ca.sh',
+                      'packaging/prerm', 'packaging/postrm'):
             suites.update(('test_package.py', 'test_deb_archive.py'))
         elif (name.startswith('packaging/flash-components/') or name in (
                 'tests/fixtures/deckmedia_mock.c', 'tools/build_ram_loaders.py', 'tools/package_flash_loaders.py')):
@@ -115,6 +123,8 @@ def plan(root, paths):
             if name.startswith('packaging/flash-components/macos/'):
                 suites.add('test_macos.py')
                 modules.setdefault('native/macusb', set()).add('.')
+        elif name in ('tools/build_windows.ps1', 'packaging/windows-station-ca.ps1'):
+            suites.update(('test_station_ca.py', 'test_windows_build_env.py', 'test_windows_native.py'))
         elif name in ('packaging/decklab-windows.iss', 'packaging/windows-shortcuts.iss',
                       'tools/test_windows_installer.ps1', 'tools/test_windows_shortcuts.ps1'):
             suites.update(('test_windows_native.py', 'test_fleet_uninstall.py'))

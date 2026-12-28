@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from station_ca_fixture import station_root
 from tools import build_macos, macos_cases, macos_flash, macos_install, macos_payload as plan
 from tools.release_inputs import __version__, updates
 
@@ -26,13 +27,15 @@ class MacPayloadTests(unittest.TestCase):
         private = self.root / 'pinned' / 'macos'
         private.mkdir(parents=True)
         (private / 'manifest.json').write_text(json.dumps(
-            {'targets': {'darwin-arm64': {'decklab-flash': sha256(MACHO + b'public').hexdigest()}},
+            {'targets': {'darwin-arm64': {'decklab-flash': sha256(MACHO + b'public').hexdigest(),
+                                         'libusb-1.0.dylib': sha256(b'fixture').hexdigest()}},
              'internal_executors': {'darwin-arm64': sha256(MACHO).hexdigest()}}), encoding='utf-8')
         pins = patch.object(macos_flash, 'COMPONENTS', private.parent)
         pins.start()
         self.addCleanup(pins.stop)
 
-    def bundle(self, *, internal=True, online=True, version=__version__, program=MACHO, executor=MACHO, importer=None):
+    def bundle(self, *, internal=True, online=True, version=__version__, program=MACHO, executor=MACHO, importer=None,
+               library=b'fixture'):
         with TemporaryDirectory(dir=self.root) as directory:
             root = Path(directory)
             files = {*build_macos.EXECUTABLES, *macos_install.LAUNCHERS, *build_macos.FLASH_FILES,
@@ -54,13 +57,15 @@ class MacPayloadTests(unittest.TestCase):
                 path.chmod(0o755 if name in programs else 0o644)
             (root / 'decklab').write_bytes(program)
             (root / macos_flash.PROGRAM).write_bytes(executor)
+            (root / macos_flash.LIBRARY).write_bytes(library)
             if importer is not None:
                 (root / macos_flash.IMPORTER).write_bytes(importer)
             (root / 'installation.json').write_text(json.dumps(dict(profile='macos-complete', platform='darwin-arm64',
                 version=version, titanx_worker=internal, offline_updates=not online)), encoding='utf-8')
             build_macos.stage_release(root, complete=True, internal=internal,
                                       nexus_update_base=SOURCE if online else None, nexus_update_ca=None,
-                                      fleet_center_url=None, fleet_center_ca=None)
+                                      fleet_center_url=None, fleet_center_ca=None,
+                                      station_root_ca=station_root(self.root) if internal else None)
             build_macos.package(root, self.archive)
 
     def invoke(self, *, archive=None, source=SOURCE):
@@ -99,6 +104,11 @@ class MacPayloadTests(unittest.TestCase):
         self.archive.write_bytes(private)
         with self.assertRaisesRegex(ValueError, 'community package'):
             plan.inspect_pair(folders, __version__, cfg, {})
+
+    def test_stale_usb_library_rejected_even_with_a_matching_inventory(self):
+        self.bundle(library=b'old')
+        with self.assertRaisesRegex(ValueError, 'USB library'):
+            self.invoke()
 
     def test_optional_importer_requires_pinned_apple_executable(self):
         with patch.object(macos_flash, 'importer_digest', return_value=sha256(MACHO).hexdigest()):

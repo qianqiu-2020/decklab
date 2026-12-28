@@ -62,7 +62,7 @@ func MacChannel(root, version string) (*Channel, bool, error) {
 	}
 	noUpdates := missing("update-channel.json") && missing("update-nexus-ca.pem")
 	stationDefaults := !missing("station-defaults.json")
-	noDefaults := !stationDefaults && missing("fleet-center.json")
+	noDefaults := !stationDefaults && missing("fleet-center.json") && missing("station-root-ca.cer")
 	_, declared := record["offline_updates"]
 	marker, err := readConfig(root, "release-edition.txt", 128)
 	if errors.Is(err, os.ErrNotExist) && !declared && noUpdates && noDefaults {

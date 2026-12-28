@@ -47,6 +47,11 @@ final class PreparedInstall {
     private let menu: URL
     private let build: MenuBuild
 
+    var hasRoot: Bool {
+        package.edition == "internal" &&
+            exists(gateway.deletingLastPathComponent().appendingPathComponent("station-root-ca.cer"))
+    }
+
     init(package: Distribution, station: Station) throws {
         self.package = package
         self.station = station
@@ -140,9 +145,9 @@ final class PreparedInstall {
                 NSWorkspace.shared.openApplication(at: station.menu, configuration: config)
             }
         }
-        if choice.sameStation && choice.status.running == false {
+        if choice.sameStation && !hasRoot && choice.status.running == false {
             _ = try station.change(.start, from: choice.status)
-        } else if !choice.sameStation {
+        } else if !choice.sameStation || hasRoot {
             let command: Command = choice.updatePair ? .upgradeWithMenu : .install
             let attempt = Result { try station.run(gateway, command.arguments) }
             let after = try station.status(using: gateway)
@@ -271,6 +276,8 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     return (input, try input.preview())
                 }.value
                 prepared = input
+                model.hasRoot = input.hasRoot && !option.removing
+                model.rootStatus = nil
                 model.phase = .ready(option)
             } catch { model.phase = .failed(error.localizedDescription) }
             if closing {
@@ -278,6 +285,20 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 NSApp.reply(toApplicationShouldTerminate: true)
             }
         }
+    }
+
+    // The new login item owns an upgrade's system dialog. Read its status
+    // without blocking the window or retrying an unconfirmed import.
+    private func followRoot(_ status: StationStatus) async {
+        for _ in 0..<60 {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard case .done = model.phase else { return }
+            let after = try? await Task.detached { [station] in try station.current() }.value
+            guard after?.manifest_sha256 == status.manifest_sha256 else { return }
+            model.rootStatus = after?.https_root_ca
+            if model.rootStatus != "checking" { return }
+        }
+        model.rootStatus = "unconfirmed"
     }
 
     private func primary() {
@@ -297,7 +318,8 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         model.phase = .removed
                         return
                     }
-                    _ = try await Task.detached(priority: .userInitiated) { try input.install(choice) }.value
+                    let status = try await Task.detached(priority: .userInitiated) { try input.install(choice) }.value
+                    model.rootStatus = status.https_root_ca
                     let config = NSWorkspace.OpenConfiguration()
                     config.activates = false
                     // Keep this installer's selection if the menu was copied
@@ -309,6 +331,9 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
                           app.bundleIdentifier == MenuBuild.identifier else { throw Notice.changed }
                     requestLogin = false
                     model.phase = .done
+                    if model.hasRoot && status.https_root_ca == "checking" {
+                        Task { await followRoot(status) }
+                    }
                 } catch { model.phase = .failed(error.localizedDescription) }
             }
         case .failed: check()

@@ -82,11 +82,15 @@ def publish(source, root, platform, *, internal=False):
     libusb = inputs['libusb']
     archive = Path(libusb['source']).name
     checked_copy(source / archive, notes / archive, libusb['sha256'])
+    for name in ('darwin-hotplug.patch', 'build-libusb.sh', 'darwin_hotplug.c'):
+        checked_copy(COMPONENTS / 'macos' / name, notes / name, libusb['build_files'][name])
     (notes / 'libusb-SOURCE.txt').write_text(
         'libusb 1.0.30, LGPL-2.1-or-later, dynamically linked. See libusb-COPYING.txt.\n'
         f'Upstream source included: {libusb["source"]}\nSHA-256: {libusb["sha256"]}\n'
-        f'Homebrew {pins["bottle"]} bottle SHA-256: {pins["bottle_sha256"]}\n'
-        f'Unmodified lib/libusb-1.0.0.dylib installed as {LIBRARY}.\n'
+        'Modified by DeckLab on 2026-12-28 to let pending Darwin hotplug callbacks finish at exit.\n'
+        'See darwin-hotplug.patch. On Apple silicon with Xcode Command Line Tools, run:\n'
+        f'/bin/bash build-libusb.sh {archive} output\n'
+        f'Install output/libusb-1.0.dylib as {LIBRARY}.\n'
         f'SHA-256: {pins["libusb-1.0.dylib"]}\n', encoding='utf-8')
     extra = ''
     if IMPORTER in files:

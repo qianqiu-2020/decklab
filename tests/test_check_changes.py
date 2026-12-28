@@ -60,6 +60,11 @@ class FocusedChecks(unittest.TestCase):
         for name, suites in (
                 ('.github/workflows/release.yml', {'test_publish_release.py', 'test_verify_release.py'}),
                 ('tools/release_inputs/updates.py', {'test_native_release.py', 'test_check_published_editions.py'}),
+                ('tools/release_inputs/station_ca.py', {'test_station_ca.py', 'test_package.py', 'test_macos.py',
+                                                       'test_verify_release.py', 'test_windows_native.py'}),
+                ('native/mcp-gateway/internal/stationca/root.go', {'test_station_ca.py'}),
+                ('packaging/install-station-ca.sh', {'test_station_ca.py', 'test_package.py'}),
+                ('packaging/windows-station-ca.ps1', {'test_station_ca.py', 'test_windows_native.py'}),
                 ('tests/macos/GUI.swift', {'test_macos_dmg.py', 'test_macos_install.py'}),
                 ('packaging/windows-shortcuts.iss', {'test_windows_native.py', 'test_fleet_uninstall.py'}),
                 ('tools/test_windows_shortcuts.ps1', {'test_windows_native.py'})):
@@ -159,7 +164,7 @@ class FocusedChecks(unittest.TestCase):
         self.assertEqual([c[-1] for c in commands if c[0] == 'node'],
                          [f'tests/{suite}.test.js' for suite in checks.WEB_SUITES])
         self.assertEqual([c[-1] for c in commands if 'unittest' in c],
-                         ['test_deb_archive.py', 'test_package.py', 'test_verify_release.py'])
+                         ['test_deb_archive.py', 'test_package.py', 'test_station_ca.py', 'test_verify_release.py'])
 
     def test_standalone_browser_checks_only_expand_for_shared_changes(self):
         for suite in checks.WEB_SUITES + checks.FRONTEND_SUITES:

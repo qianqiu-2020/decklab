@@ -17,7 +17,7 @@ import textwrap
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from tools.release_inputs import __version__
+from tools.release_inputs import __version__, station_ca
 from tools.release_inputs.fleet_defaults import write_packaged_center
 from tools.release_inputs.legacy_components import stage_legacy_components
 from tools.release_inputs.station_defaults import write_packaged_defaults
@@ -274,9 +274,17 @@ def stage_desktop_runtime(source, destination, inventory):
         target.chmod(mode)
 
 
-def postinst_script(*, manages_edge, addon=False):
+def postinst_script(*, manages_edge, addon=False, root_pin=None):
     name = 'titanx-postinst' if addon else 'postinst'
     template = (ROOT / 'packaging' / name).read_text()
+    if not addon:
+        marker = '    # @STATION_ROOT_CA@\n'
+        if template.count(marker) != 1:
+            raise ValueError('missing station CA marker')
+        script = ''
+        if root_pin:
+            script = (ROOT / 'packaging/install-station-ca.sh').read_text().replace('@ROOT_SHA256@', root_pin)
+        template = template.replace(marker, textwrap.indent(script, '    '))
     indent = '  ' if addon else '    '
     for action, prefix in [('retire', indent), ('refresh', indent + '  ')]:
         marker = f'{prefix}# @TITANX_{action.upper()}@\n'
@@ -323,13 +331,14 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
           complete=False, components_manifest=None, local_fast=False, titanx_tools=None, bundle_platform_tools=False,
           visual_cases=None, visual_fixtures=None, nexus_update_base=None,
           nexus_update_ca=None, separate_desktop=False, fleet_center_url=None, fleet_center_ca=None, legacy_components=None,
+          station_root_ca=None,
           terminal_worker=None, station_defaults=None, visual_runner=None, compile_visual_runner=False,
           fastboot_examples=None, release_batch=None):
     if separate_desktop and not complete:
         raise ValueError('separate desktop installation requires the complete flashing inputs')
     if release_batch and not visual_cases:
         raise ValueError('A batch requires the original registered release catalogue')
-    if (nexus_update_ca or titanx_tools or visual_cases is not None or visual_fixtures is not None or fastboot_examples) and not nexus_update_base:
+    if (station_root_ca or nexus_update_ca or titanx_tools or visual_cases is not None or visual_fixtures is not None or fastboot_examples) and not nexus_update_base:
         raise ValueError('Organization tools, test cases, media and private CA require an internal release channel')
     if (fleet_center_url or fleet_center_ca) and not nexus_update_base:
         raise ValueError('Packaged fleet center defaults require an internal release channel')
@@ -419,6 +428,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                                 *(gateway_notices / name for name in gateway_inventory['notices'])])
         write_packaged_update_channel(update_dir, nexus_update_base, nexus_update_ca)
         write_packaged_center(update_dir, fleet_center_url, fleet_center_ca)
+        root_pin = station_ca.stage(update_dir, station_root_ca)
         write_packaged_defaults(update_dir, station_defaults,
                                 require_titanx=edition == 'internal' and complete and not local_fast)
         if fastboot_examples is not None:
@@ -469,7 +479,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             path.chmod(mode)
         native_catalog.stage(update_dir)
         install_members(stage, [update_dir / name for name in (*SCRIPTS, 'mcp-catalog.json', EDITION_FILE)])
-        optional = (UPDATE_CHANNEL, NEXUS_CA_FILE, 'fleet-center.json', 'station-defaults.json',
+        optional = (UPDATE_CHANNEL, NEXUS_CA_FILE, station_ca.FILENAME, 'fleet-center.json', 'station-defaults.json',
                     'fastboot-examples.json', 'legacy-components.json')
         install_members(stage, (update_dir / name for name in optional if os.path.lexists(update_dir / name)))
         write('usr/lib/decklab/.collector-build-id', build_id + '\n')
@@ -564,13 +574,15 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
                    .replace('@TITANX_RETENTION_SOURCE@', (ROOT / 'packaging/retain-titanx.sh').read_text().rstrip()
                             if retains_titanx else ''))
         write('DEBIAN/preinst', preinst, 0o755)
-        write('DEBIAN/postinst', postinst_script(manages_edge=embeds_titanx or retains_titanx), 0o755)
+        write('DEBIAN/postinst', postinst_script(manages_edge=embeds_titanx or retains_titanx,
+                                                root_pin=root_pin), 0o755)
         for name in ('prerm', 'postrm'):
             put('packaging/' + name, 'DEBIAN/' + name, 0o755)
         conffiles = '/etc/decklab/decklab.env\n/etc/sudoers.d/decklab-rescue\n'
         if visual_cases is not None:
             conffiles += '/etc/decklab/visual-cases.json\n'
         write('DEBIAN/conffiles', conffiles)
+        ca_dependency = 'ca-certificates, openssl, ' if root_pin else ''
         flash_dependency = ''
         if executor_metadata is not None:
             flash_dependency = ', libusb-1.0-0, udev, e2fsprogs, device-tree-compiler, initramfs-tools-core, zstd, xz-utils, bzip2'
@@ -596,7 +608,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             f'Installed-Size: {installed_kib(stage)}\n'
             f'Architecture: {architecture}\nDeckLab-Edition: {edition}\n{provides}Conflicts: {conflicts}\n'
             f'Replaces: {replaces}\nMaintainer: DeckLab contributors <root@localhost>\n'
-            'Depends: libc6 (>= 2.35), '
+            f'Depends: libc6 (>= 2.35), {ca_dependency}'
             f'openssh-client, sshpass, sudo, adduser, init-system-helpers{flash_dependency}{desktop_dependency}{visual_dependency}\n'
             f'{recommends}Description: Persistent serial board registry and shared agent console\n'
             ' Serial capture, web terminals, agent operation history and Streamable HTTP MCP.\n'
@@ -675,6 +687,7 @@ if __name__ == '__main__':
     parser.add_argument('--release-batch', type=Path, help='reviewed release source for the optional board script group')
     parser.add_argument('--visual-cases', type=Path, help='registered graphical case catalogue')
     parser.add_argument('--visual-fixtures', type=Path, help='directory of four pinned graphical test samples')
+    parser.add_argument('--station-root-ca', type=Path, help='approved single PEM organization root for internal installers')
     parser.add_argument('--nexus-update-base', help='raw repository directory for private installer updates')
     parser.add_argument('--nexus-update-ca', type=Path, help='PEM CA for the packaged private Nexus update directory')
     parser.add_argument('--fleet-center-url', help='default resource center origin for an internal station')
@@ -692,6 +705,7 @@ if __name__ == '__main__':
                 nexus_update_base=args.nexus_update_base, nexus_update_ca=args.nexus_update_ca,
                 separate_desktop=args.separate_desktop, fleet_center_url=args.fleet_center_url,
                 fleet_center_ca=args.fleet_center_ca, legacy_components=args.legacy_components,
+                station_root_ca=args.station_root_ca,
                 terminal_worker=args.terminal_worker, station_defaults=args.station_defaults,
                 visual_runner=args.visual_runner, compile_visual_runner=not args.core_only,
                 fastboot_examples=args.fastboot_examples))

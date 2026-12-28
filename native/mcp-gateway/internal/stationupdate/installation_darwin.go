@@ -34,6 +34,7 @@ var (
 
 type macStation struct {
 	apps, root, base, dir, plist, domain string
+	security                             macSecurity
 	listen                               func(string, string) (net.Listener, error)
 	launch                               func(context.Context, ...string) error
 	verify                               func(context.Context, macBundle) error
@@ -43,9 +44,10 @@ func macPaths(home, base string) *macStation {
 	apps := filepath.Join(home, "Applications")
 	return &macStation{
 		apps: apps, root: filepath.Join(apps, "DeckLab Station"), base: base, dir: filepath.Join(base, ".macos"),
-		plist:  filepath.Join(home, "Library", "LaunchAgents", macLabel+".plist"),
-		domain: "gui/" + strconv.Itoa(os.Geteuid()),
-		listen: net.Listen,
+		plist:    filepath.Join(home, "Library", "LaunchAgents", macLabel+".plist"),
+		domain:   "gui/" + strconv.Itoa(os.Geteuid()),
+		security: macSecurityCommand,
+		listen:   net.Listen,
 		launch: func(ctx context.Context, args ...string) error {
 			ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 			defer cancel()

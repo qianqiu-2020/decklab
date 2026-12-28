@@ -15,6 +15,8 @@ final class InstallerModel: ObservableObject {
     @Published var login = true
     @Published var version = ""
     @Published var isInternal = false
+    @Published var hasRoot = false
+    @Published var rootStatus: String?
 }
 
 struct InstallerView: View {
@@ -42,6 +44,7 @@ struct InstallerView: View {
         switch model.phase {
         case .ready(let c):
             if c.removing { return local("继续卸载", "Resume Removal") }
+            if c.complete && model.hasRoot { return local("检查证书并打开", "Check Certificate and Open") }
             if c.complete { return local("打开菜单栏应用", "Open Menu Bar App") }
             if c.menuOnly { return local("添加到菜单栏", "Add to Menu Bar") }
             if c.sameStation { return local("启动工位", "Start Station") }
@@ -102,6 +105,11 @@ struct InstallerView: View {
                 Toggle(local("登录 Mac 时显示菜单栏图标", "Show the menu bar icon at login"), isOn: $model.login)
                     .toggleStyle(.checkbox).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
             }
+            if model.hasRoot {
+                Text(local("将检查组织的 HTTPS 根证书。缺少时，macOS 可能请你确认将它加入当前用户的登录钥匙串。", "DeckLab checks your organization’s HTTPS root certificate. If missing, macOS may ask to trust it in your login keychain."))
+                    .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text(choice.sameStation
                  ? local("从菜单栏打开、启动或停止工位。退出菜单栏应用不会停止采集。",
                          "Open, start or stop the station from the menu bar. Quitting the menu app keeps capture running.")
@@ -113,6 +121,10 @@ struct InstallerView: View {
             ProgressView(local("正在检查安装包和本机工位…", "Checking the package and this Mac…"))
         case .working:
             ProgressView(local("正在处理，请勿推出磁盘映像…", "Working. Keep the disk image mounted…"))
+            if model.hasRoot {
+                Text(local("如有证书提示，请在 macOS 系统窗口中确认。", "If prompted, confirm the certificate in the macOS dialog."))
+                    .foregroundStyle(.secondary)
+            }
         case .failed(let error):
             Image(systemName: "exclamationmark.triangle").font(.system(size: 28)).foregroundStyle(.orange)
             Text(error).multilineTextAlignment(.center).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -121,11 +133,38 @@ struct InstallerView: View {
                 detail("checkmark.circle.fill", local("后台工位", "Station"), local("运行中", "Running"))
                 Divider()
                 detail("menubar.rectangle", local("菜单栏", "Menu bar"), local("点击 D 图标管理工位", "Click the D icon to manage DeckLab"))
+                if model.hasRoot {
+                    Divider()
+                    switch model.rootStatus {
+                    case "installed", "present":
+                        detail("checkmark.seal", local("HTTPS 根证书", "HTTPS root"),
+                               model.rootStatus == "installed" ? local("已安装", "Installed") : local("已存在", "Already present"))
+                    case "checking":
+                        detail("clock", local("HTTPS 根证书", "HTTPS root"), local("正在检查", "Checking"))
+                    default:
+                        detail("exclamationmark.triangle", local("HTTPS 根证书", "HTTPS root"), local("未确认", "Not confirmed"))
+                    }
+                }
             }
-            Text(local("点「打开工位」或「完成」关闭安装器，再推出磁盘映像。首次设置在浏览器中完成。",
-                       "Choose Open Station or Done to close the installer, then eject the disk image. Finish setup in your browser."))
+            Text(finishMessage)
                 .multilineTextAlignment(.center).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var finishMessage: String {
+        if model.hasRoot {
+            switch model.rootStatus {
+            case "checking":
+                return local("请留意 macOS 的证书确认提示。", "Watch for a certificate prompt from macOS.")
+            case "installed", "present":
+                break
+            default:
+                return local("可先在本机使用。稍后重新打开安装器，选择「检查证书并打开」。",
+                             "Use DeckLab locally for now. Reopen the installer later and choose Check Certificate and Open.")
+            }
+        }
+        return local("点「打开工位」或「完成」关闭安装器，再推出磁盘映像。首次设置在浏览器中完成。",
+                     "Choose Open Station or Done to close the installer, then eject the disk image. Finish setup in your browser.")
     }
 
     var body: some View {

@@ -61,6 +61,7 @@ struct StationStatus: Decodable, Equatable {
     let login_item: Bool?
     let version: String?
     let manifest_sha256: String?
+    let https_root_ca: String?
     let pending_operation: String?
     let pending_manifest_sha256: String?
     private let url: String?

@@ -35,6 +35,7 @@ case "$1" in
     fi
     ;;
   configure)
+    # @STATION_ROOT_CA@
     # dpkg keeps the mode of an existing directory. Older builds could
     # ship this one as 0775, which prevents protectedRescue from running.
     repair_helper_directory() {

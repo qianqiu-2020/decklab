@@ -21,11 +21,13 @@ struct CheckGUI {
     static let language = local("zh", "en")
 
     static func draw(_ phase: InstallerModel.Phase, _ dist: Distribution, _ name: String, _ dest: URL,
-                     dark: Bool = false) throws {
+                     dark: Bool = false, rootStatus: String? = nil) throws {
         let model = InstallerModel()
         model.phase = phase
         model.version = dist.version
         model.isInternal = dist.edition == "internal"
+        model.hasRoot = model.isInternal && rootStatus != nil
+        model.rootStatus = rootStatus
         let host = NSHostingController(rootView: InstallerView(model: model, primary: {}, cancel: {}))
         let window = NSWindow(contentViewController: host)
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
@@ -74,7 +76,13 @@ struct CheckGUI {
         let wrong = try PreparedInstall(package: internalPackage, station: station)
         let fresh = try first.preview()
         try check(!fresh.status.installed && !exists(station.root) && !exists(station.menu), "first install check only")
-        try check(!(try wrong.preview()).status.installed, "internal check only")
+        let internalFresh = try wrong.preview()
+        try check(!internalFresh.status.installed, "internal check only")
+        try check(!first.hasRoot && wrong.hasRoot, "only the internal installer offers HTTPS root setup")
+        try draw(.ready(internalFresh), internalPackage, "ca-install", output, rootStatus: "pending")
+        for state in ["checking", "installed", "present", "unconfirmed"] {
+            try draw(.done, internalPackage, "ca-" + state, output, dark: state == "checking", rootStatus: state)
+        }
         try draw(.ready(fresh), community, "install", output)
 
         // Model the existing ZIP's journal, job definition and lock without
@@ -156,6 +164,8 @@ struct CheckGUI {
         try refuse("stale selection after publishing") { try first.install(same) }
         let complete = try first.preview()
         try check(complete.complete && exists(station.menu), "reopening installer")
+        // Only render the same-version action. Never invoke a keychain repair on the host.
+        try draw(.ready(complete), internalPackage, "ca-repair", output, rootStatus: "unconfirmed")
         try check(try first.install(complete) == same.status, "repeat install is a no-op")
         // The running menu must ignore prepared, partially committed and
         // unrelated applications, even if the installed file has changed.
