@@ -131,8 +131,8 @@ def plan(root, paths):
         elif name == 'tools/release_inputs/updates.py':
             suites.update(MAC_RELEASE_TESTS)
             suites.add('test_native_release.py')
-        elif name.startswith('packaging/macos/') or name == 'tests/macos/GUI.swift':
-            if name.startswith('packaging/macos/gui/') or name == 'tests/macos/GUI.swift':
+        elif name.startswith(('packaging/macos/', 'tests/macos/')):
+            if name.startswith(('packaging/macos/gui/', 'tests/macos/')):
                 suites.update(MAC_RELEASE_TESTS)
             suites.update(('test_macos.py', 'test_macos_install.py'))
         elif name in ('native/freerdp/macos_trust.c', 'native/freerdp/test_macos_trust.c'):

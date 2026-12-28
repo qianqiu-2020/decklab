@@ -218,6 +218,7 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var prepared: PreparedInstall?
     private var requestLogin = false
     private var closing = false
+    private var installedManifest: String?
 
     static func main() {
         let app = NSApplication.shared
@@ -235,7 +236,8 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.mainMenu = main
         let host = NSHostingController(rootView: InstallerView(model: model,
             primary: { [weak self] in self?.primary() },
-            cancel: { NSApp.terminate(nil) }))
+            cancel: { NSApp.terminate(nil) },
+            retryRoot: { [weak self] in self?.retryRoot() }))
         window = NSWindow(contentViewController: host)
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         window.title = local("安装 DeckLab", "Install DeckLab")
@@ -250,6 +252,7 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if model.retryingRoot { return .terminateCancel }
         switch model.phase {
         case .checking:
             closing = true
@@ -289,16 +292,46 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     // The new login item owns an upgrade's system dialog. Read its status
     // without blocking the window or retrying an unconfirmed import.
-    private func followRoot(_ status: StationStatus) async {
-        for _ in 0..<60 {
+    private func followRoot(manifest: String) async {
+        for _ in 0..<155 {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
-            guard case .done = model.phase else { return }
-            let after = try? await Task.detached { [station] in try station.current() }.value
-            guard after?.manifest_sha256 == status.manifest_sha256 else { return }
-            model.rootStatus = after?.https_root_ca
+            guard case .done = model.phase, model.rootStatus == "checking" else { return }
+            guard let after = try? await Task.detached(operation: { [station] in try station.current() }).value
+                else { continue }
+            guard case .done = model.phase, installedManifest == manifest else { return }
+            guard after.manifest_sha256 == manifest else {
+                model.rootStatus = "unconfirmed"
+                return
+            }
+            model.rootStatus = after.https_root_ca
             if model.rootStatus != "checking" { return }
         }
         model.rootStatus = "unconfirmed"
+    }
+
+    private func retryRoot() {
+        guard case .done = model.phase, model.hasRoot, let manifest = installedManifest,
+              !model.retryingRoot, model.rootStatus != "checking" else { return }
+        model.retryingRoot = true
+        model.rootStatus = "checking"
+        Task {
+            defer { model.retryingRoot = false }
+            do {
+                let result = try await Task.detached(priority: .userInitiated) { [station] in
+                    try station.retryRoot(manifest: manifest)
+                }.value
+                model.rootStatus = result
+                if result == "checking" {
+                    Task { await followRoot(manifest: manifest) }
+                }
+            } catch {
+                model.rootStatus = "unconfirmed"
+                let alert = NSAlert()
+                alert.messageText = local("未确认 HTTPS 信任", "HTTPS trust not confirmed")
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+            }
+        }
     }
 
     private func primary() {
@@ -319,6 +352,7 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
                         return
                     }
                     let status = try await Task.detached(priority: .userInitiated) { try input.install(choice) }.value
+                    installedManifest = status.manifest_sha256
                     model.rootStatus = status.https_root_ca
                     let config = NSWorkspace.OpenConfiguration()
                     config.activates = false
@@ -331,8 +365,8 @@ final class Installer: NSObject, NSApplicationDelegate, NSWindowDelegate {
                           app.bundleIdentifier == MenuBuild.identifier else { throw Notice.changed }
                     requestLogin = false
                     model.phase = .done
-                    if model.hasRoot && status.https_root_ca == "checking" {
-                        Task { await followRoot(status) }
+                    if model.hasRoot, status.https_root_ca == "checking", let manifest = installedManifest {
+                        Task { await followRoot(manifest: manifest) }
                     }
                 } catch { model.phase = .failed(error.localizedDescription) }
             }

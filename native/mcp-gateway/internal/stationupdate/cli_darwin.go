@@ -24,6 +24,7 @@ const macInstalledCommand = `"$HOME/Applications/DeckLab Station/decklab"`
 const macHelp = `安装请打开同渠道 DMG 中的 Install DeckLab。管理已安装的工位时，请先进入 ~/Applications/DeckLab Station 目录。
 ./decklab install [--open] [--confirm]
 ./decklab service start [--open] | stop | status | verify
+./decklab service check-https [--install-missing]
 ./decklab update [VERSION | --prepare VERSION | --archive FILE --sha256 DIGEST]
 ./decklab update --hermes-image FILE --sha256 DIGEST
 ./decklab rollback --confirm | --to PREVIOUS_MANIFEST_SHA256
@@ -275,11 +276,18 @@ func (m *macStation) command(ctx context.Context, root string, args []string, in
 		// A new install or an explicit repair has no pending swap. Upgrades
 		// belong to the new login item even if an older gateway launched it.
 		if err == nil && addr != "" && (state.Current.Hash == "" || installing == state.Current.Hash) {
-			if m.checkInstalledCA(ctx, installing) == "unconfirmed" {
-				fmt.Fprintln(out, "未确认组织 HTTPS 根证书。可以先使用本机地址，稍后重新打开原 DMG 检查证书。")
+			switch m.checkInstalledCA(ctx, installing) {
+			case "unconfirmed", "untrusted":
+				fmt.Fprintln(out, "未确认组织 HTTPS 根证书。可先使用本机地址，稍后从 DeckLab 菜单栏选择「重试 HTTPS 证书…」。")
 			}
 		}
 		open = len(args) > 1 && args[1] == "--open"
+	case "service check-https", "service check-https --install-missing":
+		if root != m.root || len(args) != len(strings.Fields(command)) {
+			return "", false, errMacConflict
+		}
+		result, pin := m.inspectCA(ctx, state.Current.Hash, len(args) == 3)
+		err = json.NewEncoder(out).Encode(object{"manifest_sha256": state.Current.Hash, "state": result, "repair_sha256": pin})
 	case "service start", "service start --open":
 		hash := state.Current.Hash
 		if state.Pending.Hash != "" {

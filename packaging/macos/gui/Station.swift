@@ -40,12 +40,14 @@ struct Notice: LocalizedError {
 // Every operation is a fixed command. The station owns the operation lock,
 // task admission, installation journal and launchd service.
 enum Command {
-    case status, verify, install, upgradeWithMenu, resumeRemoval, start, stop
+    case status, verify, install, upgradeWithMenu, resumeRemoval, start, stop, checkRoot, retryRoot
 
     var arguments: [String] {
         switch self {
         case .status: return ["service", "status"]
         case .verify: return ["service", "verify"]
+        case .checkRoot: return ["service", "check-https"]
+        case .retryRoot: return ["service", "check-https", "--install-missing"]
         case .install: return ["install"]
         case .upgradeWithMenu: return ["install", "--with-menu"]
         case .resumeRemoval: return ["uninstall", "--resume"]

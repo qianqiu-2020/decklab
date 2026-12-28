@@ -17,12 +17,14 @@ final class InstallerModel: ObservableObject {
     @Published var isInternal = false
     @Published var hasRoot = false
     @Published var rootStatus: String?
+    @Published var retryingRoot = false
 }
 
 struct InstallerView: View {
     @ObservedObject var model: InstallerModel
     let primary: () -> Void
     let cancel: () -> Void
+    let retryRoot: () -> Void
 
     private var title: String {
         switch model.phase {
@@ -138,9 +140,12 @@ struct InstallerView: View {
                     switch model.rootStatus {
                     case "installed", "present":
                         detail("checkmark.seal", local("HTTPS 根证书", "HTTPS root"),
-                               model.rootStatus == "installed" ? local("已安装", "Installed") : local("已存在", "Already present"))
+                               local("已信任", "Trusted"))
                     case "checking":
                         detail("clock", local("HTTPS 根证书", "HTTPS root"), local("正在检查", "Checking"))
+                    case "untrusted":
+                        detail("exclamationmark.triangle", local("HTTPS 根证书", "HTTPS root"),
+                               local("已存入，尚未信任", "Saved, not trusted"))
                     default:
                         detail("exclamationmark.triangle", local("HTTPS 根证书", "HTTPS root"), local("未确认", "Not confirmed"))
                     }
@@ -159,8 +164,8 @@ struct InstallerView: View {
             case "installed", "present":
                 break
             default:
-                return local("可先在本机使用。稍后重新打开安装器，选择「检查证书并打开」。",
-                             "Use DeckLab locally for now. Reopen the installer later and choose Check Certificate and Open.")
+                return local("可先在本机使用。点「重试证书」并在 macOS 窗口确认，也可稍后从 DeckLab 菜单栏重试。",
+                             "You can work locally. Choose Retry Certificate and confirm in macOS, or retry later from the DeckLab menu bar.")
             }
         }
         return local("点「打开工位」或「完成」关闭安装器，再推出磁盘映像。首次设置在浏览器中完成。",
@@ -182,8 +187,14 @@ struct InstallerView: View {
                 .padding(.horizontal, 36).padding(.vertical, 8)
             Divider()
             HStack(spacing: 8) {
+                if case .done = model.phase, model.hasRoot,
+                   !["installed", "present", "checking"].contains(model.rootStatus ?? "") {
+                    Button(local("重试证书", "Retry Certificate"), action: retryRoot)
+                }
                 Spacer()
-                if case .working = model.phase {
+                if model.retryingRoot {
+                    ProgressView().controlSize(.small)
+                } else if case .working = model.phase {
                     ProgressView().controlSize(.small)
                 } else {
                     Button(dismissTitle, action: cancel).keyboardShortcut(.cancelAction)

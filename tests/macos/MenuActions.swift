@@ -3,7 +3,7 @@ import AppKit
 // Exercise the actual menu command path without registering a service or
 // sending an action to the current user's launchd domain.
 extension CheckGUI {
-    static func serviceActions(_ home: URL) throws {
+    static func serviceActions(_ home: URL, root: Data) throws {
         let station = Station(home: home)
         try fm.createDirectory(at: station.root, withIntermediateDirectories: true)
         try fm.createDirectory(at: station.data.appendingPathComponent(".macos"), withIntermediateDirectories: true)
@@ -11,10 +11,15 @@ extension CheckGUI {
         #!/bin/sh
         set -eu
         hash=$(shasum -a 256 "$HOME/Applications/DeckLab Station/bundle-manifest.json" | cut -d' ' -f1)
+        state=untrusted
+        if [ -f "$HOME/approved" ]; then state=present; fi
         case "$*" in
             "service status")
                 if [ -f "$HOME/started" ]; then running=true; else running=false; fi
-                printf '{"installed":true,"version":"1.0.1","login_item":true,"manifest_sha256":"%s","url":"http://127.0.0.1:4321/","running":%s}\n' "$hash" "$running" ;;
+                printf '{"installed":true,"version":"1.0.1","login_item":true,"manifest_sha256":"%s","url":"http://127.0.0.1:4321/","running":%s,"https_root_ca":"%s"}\n' "$hash" "$running" "$state" ;;
+            "service check-https"|"service check-https --install-missing")
+                echo "$*" >> "$HOME/checks"
+                printf '{"manifest_sha256":"%s","state":"%s","repair_sha256":"%s"}\n' "$hash" "$state" "$(cat "$HOME/pin")" ;;
             "service start")
                 echo start >> "$HOME/requests"
                 touch "$HOME/started"
@@ -50,6 +55,7 @@ extension CheckGUI {
         try fm.removeItem(at:unconfirmed)
         try Data().write(to:home.appendingPathComponent("started"))
         try check(try station.change(.stop, from:running) == initial, "explicit stop after reading back")
+        try trustActions(station, root: root, manifest: digest(manifest))
         try Data("changed".utf8).write(to:tool)
         try refuse("replaced binary") { try station.current() }
         try check(try String(contentsOf:home.appendingPathComponent("requests"),encoding:.utf8) == "start\nstop\nstop\nstop\n",

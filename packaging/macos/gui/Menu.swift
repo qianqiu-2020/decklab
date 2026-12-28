@@ -35,6 +35,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let openItem = NSMenuItem()
     private let copyItem = NSMenuItem()
     private let control = NSMenuItem()
+    private let certificate = NSMenuItem()
     private let login = NSMenuItem()
     private var state: StationStatus?
     private var checkError: Error?
@@ -146,6 +147,7 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(openItem, local("打开工位", "Open Station"), "safari", #selector(openStation))
         add(copyItem, local("复制工位地址", "Copy Station Address"), "doc.on.doc", #selector(copyAddress))
         add(control, "", "power", #selector(changeService))
+        add(certificate, "", "checkmark.seal", #selector(checkRoot))
         menu.addItem(.separator())
         add(NSMenuItem(), local("显示工位文件", "Show Station in Finder"), "folder", #selector(showStation))
         add(login, "", "menubar.rectangle", #selector(changeLogin))
@@ -189,6 +191,13 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         control.title = running ? local("停止工位…", "Stop Station…") : local("启动工位", "Start Station")
         control.image = NSImage(systemSymbolName: running ? "stop.circle" : "play.circle", accessibilityDescription: nil)
         control.isEnabled = valid
+        certificate.isHidden = state?.https_root_ca == nil
+        certificate.isEnabled = valid && state?.https_root_ca != "checking"
+        switch state?.https_root_ca {
+        case "checking": certificate.title = local("正在检查 HTTPS 证书…", "Checking HTTPS Certificate…")
+        case "unconfirmed", "untrusted": certificate.title = local("重试 HTTPS 证书…", "Retry HTTPS Certificate…")
+        default: certificate.title = local("检查 HTTPS 证书…", "Check HTTPS Certificate…")
+        }
         if !busy && (state?.pending == true || checkError != nil) {
             control.title = local("查看恢复步骤…", "Show Recovery Steps…")
             control.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
@@ -224,6 +233,30 @@ final class MenuController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openStation() { perform(.open) }
     @objc private func copyAddress() { perform(.copy) }
+    @objc private func checkRoot() {
+        guard !busy, let before = state, before.ready, let hash = before.manifest_sha256,
+              before.https_root_ca != nil, before.https_root_ca != "checking" else { return }
+        revision += 1
+        busy = true
+        update(local("正在检查 HTTPS 证书", "Checking HTTPS Certificate"))
+        Task {
+            defer { busy = false; refresh() }
+            do {
+                let result = try await Task.detached(priority: .userInitiated) { [station] in
+                    try station.retryRoot(manifest: hash)
+                }.value
+                switch result {
+                case "present", "installed":
+                    alert(Notice(local("macOS 已信任工位的 HTTPS 根证书。", "macOS trusts the station's HTTPS root certificate.")))
+                case "checking":
+                    alert(Notice(local("正在检查证书，请留意 macOS 的确认窗口。", "A check is in progress. Watch for a macOS prompt.")))
+                default:
+                    alert(Notice(local("尚未确认 HTTPS 信任。可先在本机使用，稍后从此菜单重试。",
+                                       "HTTPS trust is not confirmed. Work locally and retry from this menu later.")))
+                }
+            } catch { alert(error) }
+        }
+    }
     @objc private func changeService() {
         if let checkError { alert(checkError); return }
         if let state, state.pending { alert(Notice.recovery(for: state.pending_operation)); return }

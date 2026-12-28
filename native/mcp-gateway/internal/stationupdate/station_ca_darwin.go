@@ -14,6 +14,7 @@ import (
 )
 
 const macCAFile = "station-root-ca.cer"
+const macCACheckTimeout = 5 * time.Minute
 
 // The certificate is a distribution resource, not a setting. Neither the
 // enrollment reply nor an administrator's endpoint override can supply it.
@@ -50,14 +51,22 @@ func macRootCA(dir, manifest string) ([]byte, error) {
 
 type macSecurity func(ctx context.Context, args ...string) ([]byte, error)
 
+var errMacCAUntrusted = errors.New("local SSL trust was rejected")
+
 func macSecurityCommand(ctx context.Context, args ...string) ([]byte, error) {
-	return exec.CommandContext(ctx, "/usr/bin/security", args...).Output()
+	out, err := exec.CommandContext(ctx, "/usr/bin/security", args...).Output()
+	// A failed launch, interrupted verifier or unsupported invocation is
+	// not evidence that a stored certificate should be offered for repair.
+	if exit, ok := err.(*exec.ExitError); ok && args[0] == "verify-cert" && exit.ExitCode() == 1 {
+		return nil, errMacCAUntrusted
+	}
+	return out, err
 }
 
-// An existing item may have more specific trust settings (including an
-// explicit denial). Never overwrite it. The browser still checks the actual
-// HTTPS origin and the station proof; presence alone cannot verify a server.
-func installMacCA(ctx context.Context, home, dir string, der []byte, security macSecurity) string {
+// Keychain storage and SSL trust are separate operations. In particular the
+// first can succeed before a native confirmation is cancelled. Never overwrite
+// an existing item here; it may have specific constraints or an explicit deny.
+func checkMacCA(ctx context.Context, home, dir string, der []byte, security macSecurity, installMissing bool) string {
 	cert, err := stationca.ParseRoot(der)
 	if err != nil || ctx.Err() != nil {
 		return "unconfirmed"
@@ -79,13 +88,8 @@ func installMacCA(ctx context.Context, home, dir string, der []byte, security ma
 		}
 		return false, nil
 	}
-	if present, err := find(); err != nil {
-		return "unconfirmed"
-	} else if present {
-		return "present"
-	}
-	keychain := filepath.Join(home, "Library/Keychains/login.keychain-db")
-	if info, err := os.Lstat(keychain); err != nil || !info.Mode().IsRegular() {
+	present, err := find()
+	if err != nil || !present && !installMissing {
 		return "unconfirmed"
 	}
 	// Use a private copy of the verified bytes; the live bundle could be
@@ -99,11 +103,33 @@ func installMacCA(ctx context.Context, home, dir string, der []byte, security ma
 	if os.WriteFile(path, der, 0600) != nil || ctx.Err() != nil {
 		return "unconfirmed"
 	}
+	// Use the local SSL policy without network fetches or an explicit anchor.
+	// The browser independently verifies the leaf, hostname and station proof.
+	verify := func() error {
+		_, err := security(ctx, "verify-cert", "-q", "-L", "-l", "-p", "ssl", "-c", path)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	if present {
+		if err = verify(); err == nil {
+			return "present"
+		}
+		if errors.Is(err, errMacCAUntrusted) {
+			return "untrusted"
+		}
+		return "unconfirmed"
+	}
+	keychain := filepath.Join(home, "Library/Keychains/login.keychain-db")
+	if info, err := os.Lstat(keychain); err != nil || !info.Mode().IsRegular() {
+		return "unconfirmed"
+	}
 	_, err = security(ctx, "add-trusted-cert", "-r", "trustRoot", "-p", "ssl", "-k", keychain, path)
 	// A cancelled prompt, timeout or lost reply is never retried. Read the
 	// original keychain item once before reporting the outcome.
 	present, check := find()
-	if err != nil || check != nil || !present {
+	if err != nil || check != nil || !present || verify() != nil {
 		return "unconfirmed"
 	}
 	return "installed"
@@ -115,12 +141,24 @@ func (m *macStation) saveCAStatus(hash, state string) string {
 }
 
 func (m *macStation) caStatus(hash string) string {
-	status := readObject(filepath.Join(m.dir, "https-root.json"), 1024)
+	path := filepath.Join(m.dir, "https-root.json")
+	status := readObject(path, 1024)
 	if get(status, "manifest") == hash {
 		switch value := get(status, "state"); value {
-		case "checking", "present", "installed", "unconfirmed":
+		case "checking":
+			// A quit or power loss can leave an unfinished check on disk.
+			if info, err := os.Lstat(path); err != nil || time.Since(info.ModTime()) > macCACheckTimeout {
+				return "unconfirmed"
+			}
+			return value
+		case "present", "installed", "unconfirmed", "untrusted":
 			return value
 		}
+	}
+	// Losing the last check (for example after rollback) must not remove
+	// the retry action. The command verifies the manifest before any use.
+	if file, err := os.Lstat(filepath.Join(m.root, macCAFile)); err == nil && file.Mode().IsRegular() {
+		return "unconfirmed"
 	}
 	return ""
 }
@@ -128,30 +166,43 @@ func (m *macStation) caStatus(hash string) string {
 // Only a completed installation can ask macOS for consent. A failed trust
 // operation does not invalidate an otherwise healthy local installation.
 func (m *macStation) checkInstalledCA(ctx context.Context, hash string) string {
-	if _, err := os.Lstat(filepath.Join(m.root, macCAFile)); errors.Is(err, os.ErrNotExist) {
-		return ""
-	}
+	state, _ := m.inspectCA(ctx, hash, true)
+	return state
+}
+
+// Only a matched, previously stored root can be offered for an explicit
+// current-user repair in the GUI. An inconclusive import must not reprompt.
+func (m *macStation) inspectCA(ctx context.Context, hash string, installMissing bool) (string, string) {
 	// An explicit same-version repair can race the previous upgrade's
 	// native prompt. Reuse its status rather than asking twice.
 	lock, err := stationowner.AcquireFile(filepath.Join(m.dir, "https-root.lock"))
 	if errors.Is(err, stationowner.ErrBusy) && m.caStatus(hash) == "checking" {
-		return "checking"
+		return "checking", ""
 	}
 	if err != nil {
-		return "unconfirmed"
+		return "unconfirmed", ""
 	}
 	defer lock.Close()
 	current, err := m.load()
 	if err != nil || current.Operation != "" || current.Pending.Hash != "" || hash == "" || current.Current.Hash != hash {
-		return "unconfirmed"
+		return "unconfirmed", ""
 	}
 	save := func(state string) string { return m.saveCAStatus(hash, state) }
 	der, err := macRootCA(m.root, hash)
+	if err == nil && der == nil {
+		// A community or legacy manifest declares no CA. A declared but
+		// missing resource instead invalidates a previous success below.
+		return "", ""
+	}
 	if err != nil || len(der) == 0 {
-		return save("unconfirmed")
+		return save("unconfirmed"), ""
 	}
 	save("checking")
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, macCACheckTimeout)
 	defer cancel()
-	return save(installMacCA(ctx, filepath.Dir(m.apps), m.dir, der, m.security))
+	state := save(checkMacCA(ctx, filepath.Dir(m.apps), m.dir, der, m.security, installMissing))
+	if state == "untrusted" {
+		return state, digest(der)
+	}
+	return state, ""
 }

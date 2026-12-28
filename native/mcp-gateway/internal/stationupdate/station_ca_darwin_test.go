@@ -42,6 +42,8 @@ func TestMacCertificateImport(t *testing.T) {
 		name, want string
 		adds       int
 	}{
+		{"stored-only", "untrusted", 0}, {"added-only", "unconfirmed", 1},
+		{"verify-unavailable", "unconfirmed", 0},
 		{"present", "present", 0}, {"missing", "installed", 1}, {"denied", "unconfirmed", 1},
 		{"lookup", "unconfirmed", 0}, {"lost", "unconfirmed", 1}, {"unverified", "unconfirmed", 1},
 		{"absent-login", "unconfirmed", 0}, {"cancel", "unconfirmed", 0}, {"leaf", "unconfirmed", 0},
@@ -75,13 +77,29 @@ func TestMacCertificateImport(t *testing.T) {
 					if test.name == "lookup" {
 						return nil, os.ErrPermission
 					}
-					if test.name == "present" || adds > 0 && test.name != "unverified" && test.name != "denied" {
+					if test.name == "present" || test.name == "stored-only" || test.name == "verify-unavailable" ||
+						adds > 0 && test.name != "unverified" && test.name != "denied" {
 						return []byte("SHA-256 hash: " + strings.ToUpper(digest(der)) + "\n"), nil
 					}
 					return []byte("SHA-256 hash: " + strings.Repeat("A", 64) + "\n"), nil
 				}
-				adds++
 				path = args[len(args)-1]
+				if args[0] == "verify-cert" {
+					if !slices.Equal(args[:len(args)-1], []string{"verify-cert", "-q", "-L", "-l", "-p", "ssl", "-c"}) {
+						t.Fatal("SSL check must use local trust and no explicit anchor", args)
+					}
+					if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, der) || filepath.Dir(filepath.Dir(path)) != tmp {
+						t.Fatal("check did not use the verified private copy")
+					}
+					if test.name == "stored-only" || test.name == "added-only" {
+						return nil, errMacCAUntrusted
+					}
+					if test.name == "verify-unavailable" {
+						return nil, os.ErrPermission
+					}
+					return nil, nil
+				}
+				adds++
 				if !slices.Equal(args[:len(args)-1], []string{"add-trusted-cert", "-r", "trustRoot", "-p", "ssl", "-k", filepath.Join(home, key)}) {
 					t.Fatalf("incorrect trust scope: %q", args)
 				}
@@ -93,7 +111,7 @@ func TestMacCertificateImport(t *testing.T) {
 				}
 				return nil, nil
 			}
-			got := installMacCA(ctx, home, tmp, source, security)
+			got := checkMacCA(ctx, home, tmp, source, security, true)
 			if got != test.want || adds != test.adds || adds > 0 && lookup != 2 {
 				t.Fatal(got, adds, lookup)
 			}
@@ -104,6 +122,83 @@ func TestMacCertificateImport(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMacCACheckCommand(t *testing.T) {
+	h := newMacHarness(t)
+	macFile(t, filepath.Dir(h.apps), "Library/Keychains/login.keychain-db", []byte("fixture"), 0600)
+	der := macTestCA(t, true, time.Now().Add(time.Hour))
+	present, trusted, adds := false, false, 0
+	h.security = func(ctx context.Context, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "find-certificate":
+			if present {
+				return []byte("SHA-256 hash: " + digest(der)), nil
+			}
+		case "add-trusted-cert":
+			adds++
+			if adds == 1 {
+				return nil, os.ErrPermission
+			}
+			present = true
+		case "verify-cert":
+			if !trusted {
+				return nil, errMacCAUntrusted
+			}
+		default:
+			t.Fatal("unexpected security command", args[0])
+		}
+		return nil, nil
+	}
+	source := macInternalCAFixture(t, "1.0.0", der)
+	h.commandOK(true, source, "install")
+	hash := get(h.expectCA("1.0.0", "unconfirmed"), "manifest_sha256")
+	starts := h.starts
+	check := func(want, pin string, prompts int, flags ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		args := append([]string{"service", "check-https"}, flags...)
+		addr, open, err := h.command(t.Context(), h.root, args, strings.NewReader(""), &out)
+		result := decode(out.Bytes())
+		if err != nil || open || addr != "" || get(result, "manifest_sha256") != hash ||
+			get(result, "state") != want || result["repair_sha256"] != pin ||
+			adds != prompts || h.starts != starts {
+			t.Fatal(args, err, result, adds, h.starts)
+		}
+		h.expectCA("1.0.0", want)
+	}
+	const install = "--install-missing"
+	if _, err := h.call(source, "", "service", "check-https", install); err == nil {
+		t.Fatal("portable command modified the installed keychain")
+	}
+	if _, err := h.call(h.root, "", "service", "check-https", "--force"); err == nil {
+		t.Fatal("unknown flag accepted")
+	}
+	check("unconfirmed", "", 1)
+	check("unconfirmed", "", 2, install) // only the certificate was stored
+	check("untrusted", digest(der), 2, install)
+	trusted = true // native approval in the GUI, then only recheck
+	check("present", "", 2)
+	check("present", "", 2, install)
+	// A stale or absent receipt must not hide the menu for this edition.
+	if err := os.Remove(filepath.Join(h.dir, "https-root.json")); err != nil {
+		t.Fatal(err)
+	}
+	h.expectCA("1.0.0", "unconfirmed")
+	check("present", "", 2)
+	h.saveCAStatus(hash, "checking")
+	stale := time.Now().Add(-macCACheckTimeout - time.Minute)
+	if err := os.Chtimes(filepath.Join(h.dir, "https-root.json"), stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	h.expectCA("1.0.0", "unconfirmed")
+	check("present", "", 2)
+	if err := os.Remove(filepath.Join(h.root, macCAFile)); err != nil {
+		t.Fatal(err)
+	}
+	check("unconfirmed", "", 2, install)
+	macFile(t, h.root, macCAFile, []byte("changed"), 0600)
+	check("unconfirmed", "", 2, install)
 }
 
 func macInternalCAFixture(t *testing.T, version string, der []byte) string {
@@ -143,6 +238,9 @@ func TestMacCALegacyUpgradeAndRepair(t *testing.T) {
 			if adds.Load() == 2 {
 				return []byte("SHA-256 hash: " + digest(der)), nil
 			}
+			return nil, nil
+		}
+		if args[0] == "verify-cert" {
 			return nil, nil
 		}
 		if adds.Add(1) == 1 {
@@ -197,6 +295,9 @@ func TestMacCAInstallAndUpgrade(t *testing.T) {
 			if imports.Load() != 0 {
 				return []byte("SHA-256 hash: " + digest(der) + "\n"), nil
 			}
+			return nil, nil
+		}
+		if args[0] == "verify-cert" {
 			return nil, nil
 		}
 		imports.Add(1)

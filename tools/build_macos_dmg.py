@@ -25,8 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 GUI = 'packaging/macos/gui'
 PINS = 'packaging/flash-components/macos/manifest.json'
 ICON = 'static/decklab.png'
-SOURCES = {'DeckLabMenu': ('Station.swift', 'Menu.swift'),
-           'DeckLabInstaller': ('Station.swift', 'Installer.swift', 'InstallerView.swift')}
+SOURCES = {'DeckLabMenu': ('Station.swift', 'StationTrust.swift', 'Menu.swift'),
+           'DeckLabInstaller': ('Station.swift', 'StationTrust.swift', 'Installer.swift', 'InstallerView.swift')}
 SOURCE_FILES = ('tools/build_macos_dmg.py', ICON, PINS,
                 *sorted({f'{GUI}/{src}' for files in SOURCES.values() for src in files}))
 VOLUME = 'DeckLab'

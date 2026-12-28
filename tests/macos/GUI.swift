@@ -28,7 +28,7 @@ struct CheckGUI {
         model.isInternal = dist.edition == "internal"
         model.hasRoot = model.isInternal && rootStatus != nil
         model.rootStatus = rootStatus
-        let host = NSHostingController(rootView: InstallerView(model: model, primary: {}, cancel: {}))
+        let host = NSHostingController(rootView: InstallerView(model: model, primary: {}, cancel: {}, retryRoot: {}))
         let window = NSWindow(contentViewController: host)
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         window.titlebarAppearsTransparent = true
@@ -80,7 +80,7 @@ struct CheckGUI {
         try check(!internalFresh.status.installed, "internal check only")
         try check(!first.hasRoot && wrong.hasRoot, "only the internal installer offers HTTPS root setup")
         try draw(.ready(internalFresh), internalPackage, "ca-install", output, rootStatus: "pending")
-        for state in ["checking", "installed", "present", "unconfirmed"] {
+        for state in ["checking", "installed", "present", "unconfirmed", "untrusted"] {
             try draw(.done, internalPackage, "ca-" + state, output, dark: state == "checking", rootStatus: state)
         }
         try draw(.ready(fresh), community, "install", output)
@@ -210,6 +210,7 @@ struct CheckGUI {
             RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
         }
         let items = tray.menu.items
+        try check(items[5].isHidden, "community menu has no certificate action")
         try check(items.first?.title.contains(community.version) == true && items[2].isEnabled &&
             items[3].toolTip == address && items[4].isEnabled && items[4].title == local("停止工位…", "Stop Station…"),
             "native menu presents status, URL and stop")
@@ -223,7 +224,9 @@ struct CheckGUI {
             let status = try JSONDecoder().decode(StationStatus.self, from: JSONSerialization.data(withJSONObject:invalid))
             try check(status.address == nil, "ignore invalid station address")
         }
-        try serviceActions(home.appendingPathComponent("commands"))
+        let root = try station.run(URL(fileURLWithPath: "/usr/bin/unzip"), ["-p",
+            internalPackage.resources.appendingPathComponent("DeckLab.zip").path, "DeckLab/station-root-ca.cer"])
+        try serviceActions(home.appendingPathComponent("commands"), root: root)
         print("GUI checks complete", language)
     }
 }
