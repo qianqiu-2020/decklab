@@ -19,6 +19,7 @@ PACKAGE_STATION_REGISTRY = True
 REGISTRY_TAG = 'decklab_registry_slice'
 REGISTRY_MODULE_FILES = ('registry-slice.mod', 'registry-slice.sum')
 REGISTRY_SQLITE = 'modernc.org/sqlite'
+WINDOWS_TRAY = 'decklab-tray.exe'
 
 
 VISUAL_STATIC = SOURCE.parents[1] / 'packaging/visual-static-linux-amd64.json'
@@ -134,7 +135,7 @@ def gateway_source_inputs(project=None, *, station_registry=False):
     return {'schema': GATEWAY_SOURCE_SCHEMA, 'sha256': source_digest(files), 'files': files}
 
 
-def verify_registry_build(executable, platform, go_version, modules):
+def verify_registry_build(executable, platform, go_version, modules, *, windows_tray=False):
     if not shutil.which('go'):
         raise ValueError('Verifying the station registry gateway needs the Go toolchain on PATH (go version -m)')
     command = ['go', 'version', '-m', '-json', str(Path(executable).resolve())]
@@ -145,9 +146,29 @@ def verify_registry_build(executable, platform, go_version, modules):
     goos, arch = platform.split('-')
     tags = settings.get('-tags', '').split(',')
     if (build['GoVersion'] != go_version or settings.get('GOOS') != goos or settings.get('GOARCH') != arch
-            or REGISTRY_TAG not in tags or REGISTRY_SQLITE not in linked
-            or linked != modules or any(row.get('Replace') for row in dependencies)):
+            or REGISTRY_TAG not in tags or any(row.get('Replace') for row in dependencies)):
         raise ValueError('Station registry gateway build settings or linked modules differ from inventory')
+    if windows_tray:
+        # The GUI launcher must only use dependencies covered by the host's notices.
+        if (build['Path'] != 'decklab/mcp-gateway/cmd/decklab-tray'
+                or not linked.items() <= modules.items() or settings.get('CGO_ENABLED') != '0'):
+            raise ValueError('Unexpected Windows tray launcher build or dependencies')
+    elif REGISTRY_SQLITE not in linked or linked != modules:
+        raise ValueError('Station registry gateway build settings or linked modules differ from inventory')
+
+
+def verify_windows_tray(path, manifest):
+    if not path.is_file() or path.is_symlink() or manifest.get('tray_sha256') != sha256(path):
+        raise ValueError('Windows tray launcher missing or different from inventory')
+    verify_binary(path, 'windows-amd64')
+    with path.open('rb') as stream:
+        stream.seek(60)
+        pe = struct.unpack('<I', stream.read(4))[0]
+        # PE signature and COFF header (24 bytes), then OptionalHeader.Subsystem.
+        stream.seek(pe + 24 + 68)
+        if stream.read(2) != b'\x02\x00':
+            raise ValueError('Windows tray launcher must use the Windows GUI subsystem')
+    verify_registry_build(path, 'windows-amd64', manifest['go_version'], manifest['modules'], windows_tray=True)
 
 
 def verify_gateway(executable, platform, notices, *, require_current_source=False, station_registry=False):
@@ -204,6 +225,8 @@ def verify_gateway(executable, platform, notices, *, require_current_source=Fals
         if notice_modules != {'Go', *manifest['modules'], *native}:
             raise ValueError('Station registry gateway notices contain an unexpected module')
         verify_registry_build(executable, platform, manifest['go_version'], manifest['modules'])
+        if platform == 'windows-amd64':
+            verify_windows_tray(Path(executable).with_name(WINDOWS_TRAY), manifest)
     return manifest
 
 
@@ -211,6 +234,9 @@ def build(platform, output, notices=None, *, ubuntu=False, station_registry=Fals
     if platform not in TARGETS:
         raise ValueError('unsupported gateway platform: ' + platform)
     output = Path(output).resolve()
+    build_tray = station_registry and platform == 'windows-amd64'
+    if build_tray and output.name.casefold() == WINDOWS_TRAY:
+        raise ValueError('Choose separate paths for the Windows station and tray launcher')
     output.parent.mkdir(parents=True, exist_ok=True)
     notices = Path(notices) if notices else output.parent / 'third-party/mcp-gateway'
     goos, arch = platform.split('-')
@@ -276,6 +302,11 @@ def build(platform, output, notices=None, *, ubuntu=False, station_registry=Fals
                     'go_version': collector['environment']['GOVERSION'], 'collector': collector}
         if station_registry:
             manifest['station_registry'] = True
+        if build_tray:
+            tray = temporary / WINDOWS_TRAY
+            go('build', *build_args, '-trimpath', '-buildvcs=false', '-ldflags=' + ldflags + ' -H=windowsgui',
+               '-o', str(tray), './cmd/decklab-tray')
+            manifest['tray_sha256'] = sha256(tray)
         (licenses / 'inventory.json').write_text(json.dumps(manifest, sort_keys=True, indent=2) + '\n',
                                                 encoding='utf-8')
         verify_gateway(exe, platform, licenses, require_current_source=True, station_registry=station_registry)
@@ -285,6 +316,8 @@ def build(platform, output, notices=None, *, ubuntu=False, station_registry=Fals
             shutil.rmtree(notices)
         notices.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(licenses, notices)
+        if build_tray:
+            tray.replace(output.with_name(WINDOWS_TRAY))
         exe.replace(output)
     return output
 

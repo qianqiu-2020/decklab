@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"sync/atomic"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationexec"
 )
 
 // Channel prepares the transport before the caller durably records an issue.
@@ -78,6 +80,7 @@ func (a *adbChannel) Run(ctx context.Context, script string, input io.Reader, ou
 	}
 	if a.conn == nil {
 		cmd := exec.CommandContext(ctx, a.path, "-t", a.id, "shell", script)
+		stationexec.NoWindow(cmd)
 		cmd.Env = append(os.Environ(), "ADB_SERVER_SOCKET=tcp:5037")
 		cmd.WaitDelay = time.Second
 		cmd.Stdout, cmd.Stderr, cmd.Stdin = out, stderr, input

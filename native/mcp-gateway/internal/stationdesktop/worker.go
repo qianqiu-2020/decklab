@@ -17,6 +17,8 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationexec"
 )
 
 const MaxMessage = 12 << 20
@@ -100,6 +102,7 @@ func open(ctx context.Context, path string, config Object, stream *wayVNCStream)
 		return nil, nil, ErrMissing
 	}
 	w.cmd = exec.Command(path, "--desktop-worker")
+	stationexec.NoWindow(w.cmd)
 	w.cmd.Env = append(os.Environ(), "ADB_SERVER_SOCKET=tcp:5037")
 	var err error
 	if w.in, err = w.cmd.StdinPipe(); err != nil {
@@ -317,6 +320,7 @@ func (w *Worker) runHelper(ctx context.Context, command Object) (Object, error) 
 	}
 	data, _ := json.Marshal(command)
 	cmd := exec.CommandContext(ctx, w.helper[0], w.helper[1:]...)
+	stationexec.NoWindow(cmd)
 	out := new(boundedOutput)
 	cmd.Stdin, cmd.Stdout = bytes.NewReader(data), out
 	cmd.WaitDelay = time.Second

@@ -79,6 +79,20 @@ func (j *Journal) Shutdown() string {
 }
 
 func Stop(ctx context.Context, base string) error {
+	return stopRun(ctx, base, "")
+}
+
+// A tray confirmation belongs to the generation whose status was shown.
+// Do not stop a replacement if the data directory moved or we lost ownership
+// while the operator was reading the confirmation.
+func (b Bootstrap) Stop(ctx context.Context, base string) error {
+	if !validID(b.RunID) {
+		return errors.New("invalid station generation")
+	}
+	return stopRun(ctx, base, b.RunID)
+}
+
+func stopRun(ctx context.Context, base, expected string) error {
 	lock, e := stationowner.Acquire(filepath.Join(base, ".station-shutdown"))
 	if e != nil {
 		return e
@@ -87,6 +101,9 @@ func Stop(ctx context.Context, base string) error {
 	current := parseRecord(stationowner.ReadProcessReceipt(ctx, base))
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if expected != "" && current["run_id"] != expected {
+		return errors.New("station was replaced before request")
 	}
 	if current["state"] == "stopped" {
 		return nil
@@ -135,6 +152,28 @@ func Stop(ctx context.Context, base string) error {
 			return nil
 		}
 	}
+}
+
+// Status reads the actual Web listener instead of the command line. Setup,
+// saved settings and a restarted Web worker may all change the address.
+func (b Bootstrap) Status(base string) (string, Ready) {
+	m := parseRecord(stationowner.ReadProcessReceipt(context.Background(), base))
+	if !validID(b.RunID) || m["run_id"] != b.RunID {
+		return "", Ready{}
+	}
+	state, _ := m["state"].(string)
+	if state != "running" {
+		return state, Ready{}
+	}
+	bind, _ := m["bind"].(string)
+	port, _ := m["web_port"].(json.Number)
+	n, _ := port.Int64()
+	pid, _ := m["web_pid"].(json.Number)
+	p, _ := pid.Int64()
+	if p <= 0 || n <= 0 || n > 65535 {
+		return "", Ready{}
+	}
+	return state, Ready{PID: int(p), Bind: bind, Port: int(n)}
 }
 
 // ConfirmParent rejects accidental direct launches and delayed bootstrap

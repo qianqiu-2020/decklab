@@ -36,8 +36,8 @@
 #else
   #define RetainsTitanX "False"
 #endif
-#if !FileExists(BundleDir + "\_internal\mcp-catalog.json") || !FileExists(BundleDir + "\_internal\terminal-worker\decklab-terminal-worker.exe")
-  #error "Build the native DeckLab station and terminal worker before compiling Setup"
+#if !FileExists(BundleDir + "\decklab-tray.exe") || !FileExists(BundleDir + "\_internal\mcp-catalog.json") || !FileExists(BundleDir + "\_internal\terminal-worker\decklab-terminal-worker.exe")
+  #error "Build the native DeckLab station, tray launcher and terminal worker before compiling Setup"
 #endif
 
 #ifndef RetirementTransactionSource
@@ -57,6 +57,7 @@ AppPublisher=decklab contributors
 DefaultDirName={code:DefaultInstallDir}
 DefaultGroupName=DeckLab
 UsePreviousAppDir=yes
+UsePreviousTasks=yes
 DisableDirPage=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -85,6 +86,7 @@ Name: "chinesesimplified"; MessagesFile: "inno-languages\ChineseSimplified.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateShortcut}"; Flags: unchecked
+Name: "autostart"; Description: "{cm:StartOnSignIn}"; Flags: unchecked
 #if FileExists(BundleDir + "\usb-driver\spacemit_usb.inf")
 Name: "usbdriver"; Description: "{cm:FlashDriverTask}"; Check: UsbDriverNeeded; Flags: unchecked checkedonce
 #endif
@@ -103,6 +105,7 @@ Source: "{#BundleDir}\Install-decklab-USB-Driver.ps1"; Flags: dontcopy
 Source: "{#BundleDir}\*"; DestDir: "{app}"; Excludes: "data\*,\bundle-manifest.json"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [InstallDelete]
+Type: files; Name: "{userstartup}\DeckLab Tray.lnk"; Tasks: not autostart; Check: InstalledStartupLink
 #ifdef BundledTitanX
 Type: files; Name: "{app}\titanx\component-manifest.json"
 #endif
@@ -138,12 +141,13 @@ Type: files; Name: "{app}\titanx\component-manifest.json"
 Name: "{app}\data"; Flags: uninsneveruninstall
 
 [Icons]
-Name: "{group}\DeckLab"; Filename: "{app}\Start-decklab-LAN.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"
+Name: "{group}\DeckLab"; Filename: "{app}\decklab-tray.exe"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"
 #if FileExists(BundleDir + "\usb-driver\spacemit_usb.inf")
 Name: "{group}\DeckLab - 安装 USB 刷机驱动"; Filename: "{app}\Install-decklab-USB-Driver.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"
 #endif
 Name: "{group}\卸载 DeckLab"; Filename: "{uninstallexe}"
-Name: "{userdesktop}\DeckLab"; Filename: "{app}\Start-decklab-LAN.cmd"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"; Tasks: desktopicon
+Name: "{userdesktop}\DeckLab"; Filename: "{app}\decklab-tray.exe"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"; Tasks: desktopicon
+Name: "{userstartup}\DeckLab Tray"; Filename: "{app}\decklab-tray.exe"; Parameters: "--no-browser"; WorkingDir: "{app}"; IconFilename: "{app}\{#AppIcon}"; Tasks: autostart
 
 [CustomMessages]
 english.FreshDirectoryError=Could not create a private installation folder. Check the selected drive or choose another folder.
@@ -154,14 +158,18 @@ english.TitanXMissing=To keep the installed TitanX worker, use the internal inst
 chinesesimplified.TitanXMissing=请使用内部版安装器并保留原安装目录，才能继续使用已安装的 TitanX。
 english.CreateShortcut=Create a desktop shortcut
 chinesesimplified.CreateShortcut=创建桌面快捷方式
+english.StartOnSignIn=Start DeckLab in the system tray when I sign in to Windows (no browser)
+chinesesimplified.StartOnSignIn=我登录 Windows 时在系统托盘启动 DeckLab（不打开浏览器）
 english.FlashDriverTask=Install the USB driver for flashing boards (optional, may need administrator approval). Skip for serial logs.
 chinesesimplified.FlashDriverTask=安装 USB 刷机驱动（可选，可能需要管理员确认）。只看串口日志可跳过。
-english.LaunchProtectedLAN=Open DeckLab in your browser to set a password or sign in (LAN access)
-chinesesimplified.LaunchProtectedLAN=打开 DeckLab，在浏览器中设置密码或登录（支持局域网访问）
-english.CloseOtherSession=DeckLab is running from this directory in another Windows session. Close that DeckLab window and run Setup again.
-chinesesimplified.CloseOtherSession=另一个 Windows 登录会话正在从此目录运行 DeckLab。请关闭那个 DeckLab 窗口，再运行安装器。
+english.LaunchProtectedLAN=Start DeckLab in the system tray and open your browser to set a password or sign in (LAN access)
+chinesesimplified.LaunchProtectedLAN=在系统托盘启动 DeckLab，打开浏览器设置密码或登录（支持局域网访问）
+english.CloseOtherSession=DeckLab is running from this directory in another Windows session. Stop DeckLab in that session and run Setup again.
+chinesesimplified.CloseOtherSession=另一个 Windows 登录会话正在从此目录运行 DeckLab。请在原会话停止 DeckLab，再运行安装器。
 english.UnknownUpdateLauncher=Setup could not identify how to restart the current DeckLab. Open DeckLab from its Start menu shortcut and retry.
 chinesesimplified.UnknownUpdateLauncher=无法识别当前 DeckLab 的启动方式。请通过开始菜单的 DeckLab 快捷方式启动后再更新。
+english.ResumeFailed=Setup could not restart DeckLab. Check that it is stopped, then start it from the installation folder.
+chinesesimplified.ResumeFailed=安装程序未能重新启动 DeckLab。请确认工位已停止，再从安装目录启动。
 english.StoppedStationDirectory=Setup already stopped DeckLab. Keep the original installation folder or cancel Setup to restart the previous workstation.
 chinesesimplified.StoppedStationDirectory=安装器已停止原工位。请保留原安装目录，或取消安装以重新启动原工位。
 english.StationStillRunning=DeckLab could not confirm that the workstation and its workers stopped. Check running tasks and board ownership before retrying.
@@ -185,19 +193,18 @@ chinesesimplified.InstallContainerRuntime=为需要容器的用例安装 Rancher
 #endif
 
 [Run]
-Filename: "{code:HostProgram}"; Parameters: "{code:HostArguments}"; WorkingDir: "{app}"; Check: ResumeHost; Flags: nowait runasoriginaluser
 #ifdef StationDockerInstaller
 Filename: "{sys}\cmd.exe"; Parameters: "{code:DockerInstallerCommand}"; WorkingDir: "{app}"; Description: "{cm:InstallContainerRuntime}"; Flags: postinstall unchecked skipifsilent runasoriginaluser
 #else
 Filename: "{code:WingetPath}"; Parameters: "install --id SUSE.RancherDesktop --exact --source winget --interactive"; Description: "{cm:InstallContainerRuntime}"; Check: CanInstallRancherDesktop; Flags: postinstall unchecked skipifsilent runasoriginaluser
 #endif
-Filename: "{sysnative}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\Start-decklab-LAN.ps1"" -WaitOnError"; WorkingDir: "{app}"; Description: "{cm:LaunchProtectedLAN}"; Check: OfferDefaultStart; Flags: postinstall nowait skipifsilent runasoriginaluser
+Filename: "{app}\decklab-tray.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProtectedLAN}"; Check: OfferDefaultStart; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [Code]
 var
   PreviousMode, PreviousPort, RetirementExitCode: Integer;
   RetirementRoot, PreviousDir: String;
-  RetirementToolsReady, NativeInstallStarted, NativeInstallDone, RetirementAccepted, PreviousSplit: Boolean;
+  RetirementToolsReady, NativeInstallStarted, NativeInstallDone, RetirementAccepted, PreviousSplit, PreviousTray: Boolean;
   PreserveTitanX: Boolean;
   SuggestedFreshDir, CreatedFreshDir: String;
 
@@ -261,9 +268,16 @@ begin
 end;
 #endif
 
+function InstalledStartupLink: Boolean;
+begin
+  Result := GetPreviousData('StartupLink', '') = '1';
+end;
+
 procedure RegisterPreviousData(PreviousDataKey: Integer);
 begin
   SetPreviousData(PreviousDataKey, 'ReleaseEdition', '{#ReleaseEdition}');
+  if WizardIsTaskSelected('autostart') then SetPreviousData(PreviousDataKey, 'StartupLink', '1')
+  else SetPreviousData(PreviousDataKey, 'StartupLink', '0');
 end;
 
 function EditionMatches(Dir: String): Boolean;
@@ -369,10 +383,14 @@ begin
       Log(Result);
       Exit;
     end;
-    if (Code div 65536 >= 1) and (Code div 65536 <= 8) and (Code mod 65536 > 0) then
+    { 1..4 old launchers, +4 for confirmed split shutdown, +8 for tray. }
+    if (((Code div 65536 >= 1) and (Code div 65536 <= 8)) or
+        ((Code div 65536 >= 13) and (Code div 65536 <= 16))) and (Code mod 65536 > 0) then
     begin
       PreviousDir := Dir;
       PreviousMode := Code div 65536;
+      PreviousTray := PreviousMode > 8;
+      if PreviousTray then PreviousMode := PreviousMode - 8;
       PreviousSplit := PreviousMode > 4;
       if PreviousSplit then
       begin
@@ -586,34 +604,39 @@ begin
   Result := RetirementExitCode;
 end;
 
-function ResumeHost: Boolean;
-begin
-  Result := (PreviousMode <> 0) and (RetirementExitCode = 0);
-end;
-
 function OfferDefaultStart: Boolean;
 begin
-  Result := not ResumeHost;
+  Result := (PreviousMode = 0) and (RetirementExitCode = 0);
 end;
 
-function HostProgram(Param: String): String;
+function HostProgram(UseTray: Boolean): String;
 begin
-  if (PreviousMode = 2) or (PreviousMode = 3) then
+  { Only a cancelled upgrade may need the old command-line launchers. }
+  if UseTray then
+    Result := AddBackslash(PreviousDir) + 'decklab-tray.exe'
+  else if (PreviousMode = 2) or (PreviousMode = 3) then
     Result := ExpandConstant('{sysnative}\WindowsPowerShell\v1.0\powershell.exe')
   else Result := AddBackslash(PreviousDir) + 'decklab.exe';
 end;
 
-function HostArguments(Param: String): String;
+function HostArguments(UseTray: Boolean): String;
 var
   Launcher: String;
 begin
-  if (PreviousMode = 2) or (PreviousMode = 3) then
+  if UseTray then
+  begin
+    if (PreviousMode = 2) or (PreviousMode = 3) then Result := '--bind 0.0.0.0'
+    else Result := '--bind 127.0.0.1';
+    Result := Result + ' --port ' + IntToStr(PreviousPort);
+    { The old LAN-Open script opened a browser. Tray mode 3 is quiet LAN. }
+    if (PreviousMode = 4) or (PreviousTray and (PreviousMode = 3)) then Result := Result + ' --no-browser';
+  end
+  else if (PreviousMode = 2) or (PreviousMode = 3) then
   begin
     if PreviousMode = 2 then Launcher := 'Start-decklab-LAN.ps1'
     else Launcher := 'Start-decklab-LAN-Open.ps1';
     Result := '-NoProfile -ExecutionPolicy Bypass -File "' + AddBackslash(PreviousDir) +
       Launcher + '" -Port ' + IntToStr(PreviousPort);
-    if NativeInstallDone and not WizardSilent then Result := Result + ' -WaitOnError';
   end else begin
     Result := '--bind 127.0.0.1 --port ' + IntToStr(PreviousPort);
     if PreviousMode = 4 then Result := Result + ' --no-browser';
@@ -621,18 +644,29 @@ begin
   end;
 end;
 
+procedure ResumeHost(UseTray: Boolean);
+var
+  Code: Integer;
+begin
+  if not ExecAsOriginalUser(HostProgram(UseTray), HostArguments(UseTray), PreviousDir,
+    SW_SHOW, ewNoWait, Code) then
+  begin
+    Log('Failed to resume DeckLab: ' + IntToStr(Code));
+    if NativeInstallDone then RetirementExitCode := 9;
+    if not WizardSilent then MsgBox(ExpandConstant('{cm:ResumeFailed}'), mbError, MB_OK);
+  end;
+end;
+
 procedure DeinitializeSetup;
 var
   Error: String;
-  Code: Integer;
 begin
   if NativeInstallDone then Exit;
   ReleaseEmptyDirectory;
   Error := UndoRetirement;
   if Error <> '' then Log(Error)
-  else if PreviousSplit and not NativeInstallStarted then
-    if not ExecAsOriginalUser(HostProgram(''), HostArguments(''), PreviousDir,
-      SW_SHOW, ewNoWait, Code) then Log('Failed to resume the prior station after cancelling setup: ' + IntToStr(Code));
+  { Rollback restores retired files only. Never launch a partially replaced bundle. }
+  else if PreviousSplit and not NativeInstallStarted then ResumeHost(PreviousTray);
 end;
 
 #if FileExists(BundleDir + "\usb-driver\spacemit_usb.inf")
@@ -827,6 +861,8 @@ begin
       end;
     end;
 #endif
+    { Ordinary [Run] entries execute before ssPostInstall. Resume only after
+      the new files are installed and their retirement transaction accepted. }
+    if (PreviousMode <> 0) and (RetirementExitCode = 0) then ResumeHost(True);
   end;
-
 end;

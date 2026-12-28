@@ -1,7 +1,8 @@
 #Requires -Version 5.1
 param(
     [ValidateRange(1, 65535)][int]$Port = 8898,
-    [switch]$WaitOnError
+    [switch]$WaitOnError,
+    [ValidateRange(1, 2147483647)][int]$WatchTrayPID
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,7 +55,7 @@ function Get-DeckLabFirewallSettings([Collections.IDictionary]$Variables, $Saved
 }
 
 # Only installations with an approved policy can run the IT helper.
-function Check-DeckLabFirewall([Diagnostics.Process]$process) {
+function Check-DeckLabFirewall([Diagnostics.Process]$process, [switch]$RequireSupervisor) {
     if (!(Test-Path -LiteralPath $profilePath -PathType Leaf)) { return }
     $config = Get-DeckLabFirewallSettings ([Environment]::GetEnvironmentVariables()) $null $Port
     $settings = Join-Path $config.Base 'web-settings.json'
@@ -91,6 +92,10 @@ function Check-DeckLabFirewall([Diagnostics.Process]$process) {
                     $listenerPort = [int]$station.web_port
                 }
             }
+            if ($RequireSupervisor -and $owner -eq $process.Id) {
+                Start-Sleep -Milliseconds 250
+                continue
+            }
             $connections = @(Get-NetTCPConnection -State Listen -OwningProcess $owner -ErrorAction SilentlyContinue)
             $listener = Test-DeckLabHTTPSListener $connections $owner $listenerPort $httpsPort
             if ($listener -and (Get-Process -Id $owner -ErrorAction Stop).Path -ne $exe) {
@@ -124,6 +129,7 @@ function Check-DeckLabFirewall([Diagnostics.Process]$process) {
         $itStart.WorkingDirectory = Split-Path $profileData.tool
         $itStart.Arguments = '/cryptfile:"' + $profileData.policy + '" /quiet'
         $itStart.UseShellExecute = $false
+        $itStart.CreateNoWindow = $true
         foreach ($name in @($itStart.EnvironmentVariables.Keys)) {
             if ($name -match '^(DECKLAB|SERIALD)_') { $itStart.EnvironmentVariables.Remove($name) }
         }
@@ -136,6 +142,19 @@ function Check-DeckLabFirewall([Diagnostics.Process]$process) {
 }
 
 if ($MyInvocation.InvocationName -eq '.') { return }
+if ($PSBoundParameters.ContainsKey('WatchTrayPID')) {
+    # The GUI already started this supervisor. Never launch a second one,
+    # even if its process or the matching station receipt disappeared.
+    $supervisor = Get-Process -Id $WatchTrayPID -ErrorAction Stop
+    try {
+        if ($supervisor.HasExited -or $supervisor.Path -ne $exe -or
+            $supervisor.SessionId -ne (Get-Process -Id $PID).SessionId) {
+            throw 'Unexpected DeckLab tray supervisor.'
+        }
+        Check-DeckLabFirewall $supervisor -RequireSupervisor
+    } finally { $supervisor.Dispose() }
+    exit 0
+}
 $exitCode = 1
 try {
     if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw "decklab.exe not found: $exe" }

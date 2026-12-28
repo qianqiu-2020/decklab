@@ -106,9 +106,11 @@ foreach ($case in @(@{Profile='Domain'; Status='Review'},@{Profile='Public'; Sta
         [void][IO.Directory]::CreateDirectory($data)
         $settings = Join-Path $data 'web-settings.json'
         $observed = Join-Path $root 'checked.txt'
-        $state = @{calls=0; web=200}
+        $state = @{calls=0; polls=0}
+        $checkedOwners = New-Object 'Collections.Generic.List[int]'
         function Get-NetTCPConnection {
             param($State, $OwningProcess)
+            $checkedOwners.Add($OwningProcess)
             if ($OwningProcess -ne 200 -or $State -ne 'Listen') { throw 'Unexpected listener check' }
             [pscustomobject]@{OwningProcess=200; State='Listen'; LocalPort=9191; LocalAddress='127.0.0.1'}
             [pscustomobject]@{OwningProcess=200; State='Listen'; LocalPort=9443; LocalAddress='192.0.2.1'}
@@ -140,6 +142,22 @@ param([int[]]$Port,[string]$Program)
         Check-DeckLabFirewall $process
         if ($state.calls -ne 1 -or [IO.File]::ReadAllText($observed) -ne '9443') {
             throw 'Did not wait for setup and check only the configured HTTPS listener'
+        }
+        # A tray supervisor never listens itself. Wait for its own split
+        # receipt instead of checking the prior run or the supervisor PID.
+        $receipt = Join-Path $data 'station-processes.json'
+        $ready = [IO.File]::ReadAllText($receipt)
+        [IO.File]::Delete($observed)
+        [IO.File]::WriteAllText($receipt, '{"supervisor_pid":-1,"web_pid":201,"web_port":9191,"state":"running"}')
+        $checkedOwners.Clear()
+        function Start-Sleep {
+            if (++$state.polls -gt 1) { throw 'Receipt was not recognized.' }
+            [IO.File]::WriteAllText($receipt, $ready)
+        }
+        Check-DeckLabFirewall $process -RequireSupervisor
+        if ($state.polls -ne 1 -or ($checkedOwners -join ',') -ne '200' -or
+            [IO.File]::ReadAllText($observed) -ne '9443') {
+            throw 'Tray firewall check did not wait for the matching Web process.'
         }
     } finally {
         foreach ($name in $before.Keys) { [Environment]::SetEnvironmentVariable($name, $before[$name]) }

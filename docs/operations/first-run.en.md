@@ -8,7 +8,7 @@ Install DeckLab on the computer connected to the board. This computer is the **w
 
 | Workstation | First launch |
 | --- | --- |
-| Windows x64 | Run the full installer under your usual account. For serial logs you can skip the flashing driver and container software. Open **DeckLab** from Start. |
+| [Windows x64](install-windows.md) | Run the full installer under your usual account. For serial logs you can skip the flashing driver and container software. Open **DeckLab** from Start or use its system tray icon if available. |
 | Ubuntu amd64 | In the download directory, type `sudo apt install ./decklab_`, press Tab to complete the file name and check the version before installing. If the browser stays closed, open **DeckLab** from the application menu or run `decklab-open` as your usual user. |
 | [Mac with Apple silicon](install-macos.md) | Extract the local build named `decklab-<version>-macos-arm64-complete.zip`. In the `DeckLab` folder, open `Install-DeckLab.command`, type `y` and press Return. You can close Terminal after installation. DeckLab starts when you sign in to this Mac account. |
 

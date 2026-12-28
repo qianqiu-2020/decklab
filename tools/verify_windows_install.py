@@ -74,6 +74,7 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
               'sha256': hashlib.sha256(installer.read_bytes()).hexdigest(),
               'installer_bytes': installer.stat().st_size,
               'web_host_sha256': manifest['files']['decklab.exe']['sha256'],
+              'tray_launcher_sha256': manifest['files']['decklab-tray.exe']['sha256'],
               'manifest_file_bytes': sum(item['size'] for item in manifest['files'].values()),
               'bundle_files': len(manifest['files'])}
     if bundled_titanx:

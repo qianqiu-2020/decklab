@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import re
+import struct
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -21,7 +22,7 @@ class WindowsInstallerDefaults(unittest.TestCase):
 
     def test_first_install_guidance_follows_the_installer_language(self):
         messages = dict(re.findall(r'(?m)^([a-z]+\.\w+)=(.+)$', self.sections['custommessages']))
-        for field in ('createshortcut', 'flashdrivertask', 'launchprotectedlan'):
+        for field in ('createshortcut', 'startonsignin', 'flashdrivertask', 'launchprotectedlan'):
             section = 'run' if field == 'launchprotectedlan' else 'tasks'
             self.assertIn('{cm:' + field + '}', self.sections[section])
             for lang in ('english', 'chinesesimplified'):
@@ -30,6 +31,25 @@ class WindowsInstallerDefaults(unittest.TestCase):
         self.assertIn('串口日志', messages['chinesesimplified.flashdrivertask'])
         self.assertIn('browser', messages['english.launchprotectedlan'])
         self.assertIn('浏览器', messages['chinesesimplified.launchprotectedlan'])
+
+    def test_shortcuts_and_install_finish_use_tray_with_opt_in_user_startup(self):
+        icons = self.sections['icons']
+        target = r'filename: "{app}\decklab-tray.exe"'
+        shortcuts = [line for line in icons.splitlines() if target in line]
+        self.assertEqual(len(shortcuts), 3)
+        for folder in ('group', 'userdesktop', 'userstartup'):
+            line, = [item for item in shortcuts if '{' + folder + '}' in item]
+            self.assertIn('workingdir: "{app}"', line)
+            self.assertEqual('--no-browser' in line, folder == 'userstartup')
+            self.assertEqual('tasks: autostart' in line, folder == 'userstartup')
+        self.assertNotIn('start-decklab-lan.cmd', icons)
+        self.assertIn('useprevioustasks=yes', self.sections['setup'])
+        self.assertRegex(self.sections['tasks'], r'name: "autostart"; .*flags: unchecked')
+        self.assertIn(r'name: "{userstartup}\decklab tray.lnk"; tasks: not autostart; check: installedstartuplink',
+                      self.sections['installdelete'])
+        postinstall, = [line for line in self.sections['run'].splitlines() if 'offerdefaultstart' in line]
+        self.assertIn(target, postinstall)
+        self.assertIn('skipifsilent runasoriginaluser', postinstall)
 
     def test_per_user_install_and_existing_directories(self):
         setup = dict(re.findall(r'(?m)^\s*(\w+)\s*=\s*(.*?)\s*$', self.sections['setup']))
@@ -106,8 +126,27 @@ class WindowsInstallerDefaults(unittest.TestCase):
         launch = code.split('function hostprogram(', 1)[1].split('procedure deinitializesetup', 1)[0]
         self.assertNotIn('{app}', launch)
         self.assertIn("addbackslash(previousdir) + 'decklab.exe'", launch)
+        self.assertIn("addbackslash(previousdir) + 'decklab-tray.exe'", launch)
+        self.assertEqual(launch.count('if usetray then'), 2)
         self.assertRegex(launch, r'(?s)-file ".*?addbackslash\(previousdir\)\s*\+\s*launcher')
-        self.assertIn("execasoriginaluser(hostprogram(''), hostarguments(''), previousdir,", code)
+        self.assertIn("execasoriginaluser(hostprogram(usetray), hostarguments(usetray), previousdir,", code)
+
+    def test_upgrade_resumes_tray_after_file_acceptance_and_cancel_keeps_previous_mode(self):
+        # Inno runs ordinary [Run] entries before ssPostInstall. A pre-tray
+        # installation would still select the console launcher at that point.
+        self.assertNotRegex(self.sections['run'], r'hostprogram|hostarguments|resumehost')
+        code = self.sections['code']
+        steps = code.split('procedure curstepchanged(', 1)[1]
+        self.assertRegex(steps, r'(?s)if curstep = ssinstall then nativeinstallstarted := true;.*?'
+                                r'if curstep = sspostinstall then\s+begin\s+nativeinstalldone := true;\s+'
+                                r'finishretirement;.*?if \(previousmode <> 0\) and \(retirementexitcode = 0\) '
+                                r'then resumehost\(true\);\s+end;')
+        self.assertIn('result := (previousmode = 0) and (retirementexitcode = 0);', code)
+        cancel = code.split('procedure deinitializesetup;', 1)[1].split('\nend;', 1)[0]
+        self.assertRegex(cancel, r"(?s)if nativeinstalldone then exit;.*?error := undoretirement;\s+"
+                                 r"if error <> '' then log\(error\).*?else if previoussplit and "
+                                 r"not nativeinstallstarted then resumehost\(previoustray\);")
+        self.assertEqual(code.count('resumehost('), 3)  # Declaration, cancellation and success.
 
     def test_automatic_upgrade_deselects_usb_driver(self):
         for path in ('native/mcp-gateway/internal/stationupdate/platform_windows.go',
@@ -136,6 +175,38 @@ class WindowsNativeTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         return path
+
+    def test_tray_launcher_checks_gui_subsystem_digest_and_shared_notices(self):
+        gateway = native.build_native_gateway
+        path = self.bundle / gateway.WINDOWS_TRAY
+        pe = bytearray(256)
+        pe[:2] = b'MZ'
+        struct.pack_into('<I', pe, 60, 64)
+        struct.pack_into('<4sH', pe, 64, b'PE\0\0', 0x8664)
+        manifest = {'modules': {'golang.org/x/sys': 'v1.2.3'}, 'go_version': 'go1.26.12'}
+        with self.assertRaisesRegex(ValueError, 'missing'):
+            gateway.verify_windows_tray(path, manifest)
+        build = {'Path': 'decklab/mcp-gateway/cmd/decklab-tray', 'GoVersion': manifest['go_version'],
+                 'Settings': [{'Key': key, 'Value': value} for key, value in
+                              {'-tags': gateway.REGISTRY_TAG, 'GOOS': 'windows', 'GOARCH': 'amd64',
+                               'CGO_ENABLED': '0'}.items()],
+                 'Deps': [{'Path': 'golang.org/x/sys', 'Version': 'v1.2.3'}]}
+        with patch.object(gateway.shutil, 'which', return_value='go'), \
+                patch.object(gateway.subprocess, 'check_output', side_effect=lambda *a, **kw: json.dumps(build)):
+            pe[64 + 24 + 68] = 2
+            self.put(path.name, pe)
+            manifest['tray_sha256'] = gateway.sha256(path)
+            gateway.verify_windows_tray(path, manifest)
+            build['Deps'][0]['Version'] = 'v1.2.4'
+            with self.assertRaisesRegex(ValueError, 'dependencies'):
+                gateway.verify_windows_tray(path, manifest)
+            pe[64 + 24 + 68] = 3
+            path.write_bytes(pe)
+            with self.assertRaisesRegex(ValueError, 'inventory'):
+                gateway.verify_windows_tray(path, manifest)
+            manifest['tray_sha256'] = gateway.sha256(path)
+            with self.assertRaisesRegex(ValueError, 'GUI subsystem'):
+                gateway.verify_windows_tray(path, manifest)
 
     def test_only_browser_assets_and_boot_scripts(self):
         for name in native.BROWSER + native.SCRIPTS:
@@ -179,6 +250,7 @@ class WindowsNativeTest(unittest.TestCase):
 
     def test_profile_assembly_keeps_one_host_and_the_correct_desktop_layout(self):
         exe = self.put('input/decklab.exe')
+        tray = self.put('input/decklab-tray.exe', b'gui launcher fixture')
         self.put('input/third-party/mcp-gateway/inventory.json')
         worker = self.put('component/decklab-mcp-worker.exe').parent
         self.put('component/_internal/desktop-runtime/freerdp/sdk.dll')
@@ -203,6 +275,7 @@ class WindowsNativeTest(unittest.TestCase):
                         terminal.assert_called_with(args.terminal_worker, target / '_internal/terminal-worker',
                                                     native.PLATFORM)
                         self.assertEqual((target / native.HOST).read_bytes(), exe.read_bytes())
+                        self.assertEqual((target / tray.name).read_bytes(), tray.read_bytes())
                         self.assertFalse((target / 'decklab-mcp-gateway.exe').exists())
                         self.assertEqual((target / native.WORKER).exists(), profile == 'complete')
                         self.assertEqual(archive.exists(), profile != 'core')

@@ -8,7 +8,7 @@
 
 | 工位系统 | 安装后如何打开 |
 | --- | --- |
-| [Windows x64](install-windows.md) | 用日常账户运行完整安装器。只看日志时可跳过 USB 刷机驱动和容器组件。从开始菜单打开 **DeckLab**。 |
+| [Windows x64](install-windows.md) | 用日常账户运行完整安装器。只看日志时可跳过 USB 刷机驱动和容器组件。从开始菜单打开 **DeckLab**。带托盘的版本还可以点任务栏图标打开工作台。 |
 | [Ubuntu amd64](install-linux.md) | 安装完整的 `.deb` 包。若浏览器没有打开，在应用菜单搜索 **DeckLab**，或用普通用户运行 `decklab-open`。 |
 | [macOS（Apple 芯片）](install-macos.md) | 解压本地构建的完整包 `decklab-<版本>-macos-arm64-complete.zip`。在 `DeckLab` 目录双击 `Install-DeckLab.command`，输入 `y` 并回车。安装后可关闭终端，以后登录这个 Mac 账号时工位会自动启动。 |
 

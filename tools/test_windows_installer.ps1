@@ -20,6 +20,8 @@ if ($PreviousSetup) {
 }
 $desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'DeckLab.lnk'
 if (Test-Path -LiteralPath $desktopLink) { throw 'Use a clean test account; a DeckLab desktop shortcut already exists.' }
+$startupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'DeckLab Tray.lnk'
+if (Test-Path -LiteralPath $startupLink) { throw 'Use a clean test account; a DeckLab startup shortcut already exists.' }
 # Installed content verification reads the gateway's linked modules with `go version -m`.
 if (-not (Get-Command go.exe -CommandType Application -ErrorAction SilentlyContinue)) {
     throw 'Add the Go toolchain to PATH; installed content verification runs go version -m on the MCP gateway.'
@@ -48,6 +50,7 @@ function Run-Setup([string[]]$Options, [string]$Installer = $setup) {
 
 function Test-RunningUpgrade([string]$BeforeVersion = $version) {
     $hostExe = Join-Path $target 'decklab.exe'
+    $trayExe = Join-Path $target 'decklab-tray.exe'
     $gatewayExe = Join-Path $target 'decklab-mcp-gateway.exe'
     $stationReceipt = Join-Path $target 'data\station-processes.json'
     Add-Type -Path (Join-Path $root 'packaging\windows-process-launch.cs')
@@ -77,7 +80,7 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
             $stop.Dispose()
         }
     }
-    function Get-RunningHost([int]$PreviousPid, [string]$ExpectedVersion) {
+    function Get-RunningHost([int]$PreviousPid, [string]$ExpectedVersion, [switch]$RequireTray) {
         for ($i = 0; $i -lt 60; $i++) {
             if ($PreviousPid -eq 0 -and $hostProcess.HasExited) {
                 throw 'The first DeckLab process exited before setup completed.'
@@ -110,6 +113,9 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
                 $workers = @($station.web_pid, $station.backend_pid, $station.agent_pid)
                 if ($running -and (Same-FilePath $running.Path $hostExe)) {
                     $launch = [DeckLab.Setup.ProcessLaunch]::Read($running)
+                    if ($RequireTray -and $launch.CommandLine -notmatch "\sstation\s+--tray\s+--bind\s+127\.0\.0\.1\s+--port\s+$port\s+--no-browser\s*$") {
+                        throw 'The tray host did not preserve the launch address, port and no-browser setting.'
+                    }
                     $children = @(Get-Process -Name decklab -ErrorAction SilentlyContinue |
                         Where-Object {
                             $_.Id -in $workers -and (Same-FilePath $_.Path $hostExe) -and
@@ -172,9 +178,17 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
             $configuration = Get-Content -LiteralPath $webSettings -Encoding UTF8 -Raw | ConvertFrom-Json
             $configuration.environment | Add-Member -NotePropertyName BIND -NotePropertyValue $expectedBind -Force
             [IO.File]::WriteAllText($webSettings, ($configuration | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
-            $hostProcess = Start-Process -FilePath $hostExe -WorkingDirectory $target -PassThru `
+            $hasTray = Test-Path -LiteralPath $trayExe -PathType Leaf
+            $entry = if ($hasTray) { $trayExe } else { $hostExe }
+            $launcher = Start-Process -FilePath $entry -WorkingDirectory $target -PassThru `
                 -ArgumentList '--bind', '127.0.0.1', '--port', $port, '--no-browser'
-            $before = Get-RunningHost $before.supervisor_pid $BeforeVersion
+            $before = Get-RunningHost $before.supervisor_pid $BeforeVersion -RequireTray:$hasTray
+            if ($hasTray) {
+                if (!$launcher.WaitForExit(10000) -or $launcher.ExitCode -ne 0) {
+                    throw 'GUI launcher did not hand over to the supervisor.'
+                }
+                $hostProcess = Get-Process -Id $before.supervisor_pid
+            } else { $hostProcess = $launcher }
             if ($before.supervisor_pid -ne $hostProcess.Id) { throw 'The saved LAN bind was not applied to the prior host.' }
         }
         Test-Https $BeforeVersion $before.web_pid
@@ -203,7 +217,7 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
             Get-Content -LiteralPath $log -Tail 20 | Write-Host
             throw "Automatic upgrade failed: $($installer.ExitCode)"
         }
-        $after = Get-RunningHost $before.supervisor_pid $version
+        $after = Get-RunningHost $before.supervisor_pid $version -RequireTray
         Test-Https $version $after.web_pid
         if ((Get-FileHash -LiteralPath $webSettings).Hash -ne $tlsConfigHash -or
             (Get-FileHash -LiteralPath $stationCa).Hash -ne $caHash) {
@@ -338,6 +352,7 @@ try {
     $installLog = Join-Path $target 'data\install.log'
     $tasks = if ($driverAvailable) { 'desktopicon,usbdriver' } else { 'desktopicon' }
     Run-Setup -Options @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=english', "/TASKS=$tasks", "/DIR=`"$target`"", "/LOG=`"$installLog`"")
+    if (Test-Path -LiteralPath $startupLink) { throw 'First install enabled startup without a request.' }
     if (Test-Path -LiteralPath $retiredHost) { throw 'Legacy host executable remained after the rename upgrade.' }
     foreach ($name in $retiredFiles) {
         if (Test-Path -LiteralPath (Join-Path $target $name)) { throw ('Previous package file was not retired: ' + $name) }
@@ -352,7 +367,7 @@ try {
     $programFile = Join-Path $target 'README.md'
     Set-Content -LiteralPath $programFile -Value 'old program file' -Encoding ASCII
     # No /DIR: the second install must remember the directory from the first one.
-    Run-Setup -Options @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=chinesesimplified')
+    Run-Setup -Options @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=chinesesimplified', '/MERGETASKS=autostart')
     if ((Get-Content -LiteralPath $languageFile -Raw).Trim() -ne 'en') { throw 'Upgrade reset the existing UI language.' }
     if ((Get-ItemProperty $key).InstallLocation.TrimEnd('\') -ne $target) { throw 'Upgrade forgot the installation directory.' }
     if ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'logs and configuration must survive') { throw 'Upgrade damaged runtime data.' }
@@ -364,7 +379,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Installed ADB failed to start.' }
     & (Join-Path $target 'platform-tools\fastboot.exe') --version
     if ($LASTEXITCODE -ne 0) { throw 'Installed Fastboot failed to start.' }
-    foreach ($name in @('Start-decklab.cmd', 'Start-decklab-LAN-Open.cmd', 'Start-decklab-LAN.cmd')) {
+    foreach ($name in @('decklab-tray.exe', 'Start-decklab.cmd', 'Start-decklab-LAN-Open.cmd', 'Start-decklab-LAN.cmd')) {
         if (-not (Test-Path -LiteralPath (Join-Path $target $name))) { throw "Missing launcher: $name" }
     }
     $iconName = (Get-Content -LiteralPath (Join-Path $target 'app-icon-name.txt') -Raw).Trim()
@@ -387,17 +402,23 @@ try {
         try { $shortcut = $shell.CreateShortcut($inspectionPath) }
         finally { Remove-Item -LiteralPath $inspectionPath }
         Write-Host "Shortcut $($_.Name): target=$($shortcut.TargetPath); args=$($shortcut.Arguments); icon=$($shortcut.IconLocation)"
-        if ($shortcut.TargetPath -like '*Start-decklab*.cmd') { $shortcut }
+        if ($shortcut.TargetPath -like '*Start-decklab*.cmd' -or $shortcut.TargetPath -like '*decklab-tray.exe') { $shortcut }
     })
-    if ($launchLinks.Count -ne 1 -or !(Same-FilePath $launchLinks[0].TargetPath "$target\Start-decklab-LAN.cmd")) {
-        throw "Expected one start-menu launch shortcut for password-protected LAN access in $group."
+    if ($launchLinks.Count -ne 1 -or !(Same-FilePath $launchLinks[0].TargetPath "$target\decklab-tray.exe") -or
+        $launchLinks[0].Arguments) {
+        throw "Expected one start-menu shortcut to the tray launcher in $group."
     }
     if (-not (Test-Path -LiteralPath $desktopLink)) { throw 'Desktop shortcut is missing.' }
     $desktopShortcut = $shell.CreateShortcut($desktopLink)
-    if (-not (Same-FilePath $desktopShortcut.TargetPath "$target\Start-decklab-LAN.cmd")) {
-        throw "Desktop shortcut must start password-protected LAN sharing. Found: $($desktopShortcut.TargetPath)"
+    if (!(Same-FilePath $desktopShortcut.TargetPath "$target\decklab-tray.exe") -or $desktopShortcut.Arguments) {
+        throw "Desktop shortcut must start the tray launcher. Found: $($desktopShortcut.TargetPath)"
     }
     $launchLinks += $desktopShortcut
+    $startupShortcut = $shell.CreateShortcut($startupLink)
+    if (!(Same-FilePath $startupShortcut.TargetPath "$target\decklab-tray.exe") -or $startupShortcut.Arguments -ne '--no-browser') {
+        throw 'The optional user startup shortcut must open the tray without a browser.'
+    }
+    $launchLinks += $startupShortcut
     foreach ($shortcut in $launchLinks) {
         if ($shortcut.IconLocation -notmatch '^(.*),0$' -or -not (Same-FilePath $Matches[1] $iconPath)) {
             throw "Shortcut still references a program/default icon: $($shortcut.IconLocation)"
@@ -439,6 +460,7 @@ try {
             $expectedEdition = (Get-Content -LiteralPath $editionPath -Raw).Trim()
             $removed = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
             if ($removed.ExitCode -ne 0) { throw 'The candidate must uninstall before installing the prior baseline.' }
+            if (Test-Path -LiteralPath $startupLink) { throw 'The candidate left a startup shortcut.' }
             $previousHash = (Get-FileHash -LiteralPath $PreviousSetup).Hash.ToLowerInvariant()
             Run-Setup -Installer $PreviousSetup -Options @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
                 '/SP-', '/MERGETASKS=!usbdriver', '/LANG=english', ('/DIR="' + $target + '"'))
@@ -447,6 +469,9 @@ try {
             }
         }
         $upgrade = Test-RunningUpgrade $previousVersion
+        if ((Test-Path -LiteralPath $startupLink) -ne (!$PreviousSetup)) {
+            throw 'Automatic upgrade changed the previous user startup preference.'
+        }
         if ($previousHash) {
             if ((Get-FileHash -LiteralPath $PreviousSetup).Hash.ToLowerInvariant() -ne $previousHash) {
                 throw 'The prior Windows installer changed during the test.'
@@ -464,6 +489,7 @@ try {
     $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw 'Uninstall failed.' }
     if (-not (Test-Path -LiteralPath $sentinel)) { throw 'Uninstall removed user data.' }
+    if (Test-Path -LiteralPath $startupLink) { throw 'Uninstall left the DeckLab startup shortcut.' }
     Write-Host 'Installer migration, remembered upgrade directory, runtime preservation, shortcut icons and uninstall passed.'
 } finally {
     if (Test-Path -LiteralPath $uninstaller) {

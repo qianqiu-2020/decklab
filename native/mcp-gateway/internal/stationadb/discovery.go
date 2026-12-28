@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationexec"
 	"decklab/mcp-gateway/internal/stationuart"
 	"decklab/mcp-gateway/internal/stationusb"
 )
@@ -221,6 +222,7 @@ func clientFor(path string) *Client {
 			return "", errors.New("控制机缺少 adb")
 		}
 		cmd := exec.CommandContext(ctx, path, args...)
+		stationexec.NoWindow(cmd)
 		// The local server owns the hardware. Never inherit a remote endpoint.
 		cmd.Env = append(os.Environ(), "ADB_SERVER_SOCKET=tcp:5037")
 		var out bounded

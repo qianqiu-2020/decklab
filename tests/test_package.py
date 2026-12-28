@@ -766,7 +766,7 @@ class PackageTests(unittest.TestCase):
                          gateway / 'internal/stationcore/ssh_key_edit.sh', gateway / 'internal/stationflash/import.sha256']
             for package in ('stationentry', 'stationowner', 'stationdriver', 'stationflash', 'stationadb',
                             'stationcore', 'stationpath', 'stationtask', 'stationterm', 'redfish', 'spacemitbmc',
-                            'modbusrtu'):
+                            'modbusrtu', 'stationexec'):
                 collector.append(gateway / 'internal' / package / 'worker.go')
             agent = [root / 'packaging/decklab-agent-runner.service', gateway / 'agent_station.go',
                      gateway / 'internal/stationagent/worker.go', gateway / 'internal/stationweb/router.go']

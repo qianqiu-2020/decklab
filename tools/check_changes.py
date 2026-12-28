@@ -64,7 +64,7 @@ def plan(root, paths):
                 package = path.parent.relative_to(module).as_posix()
                 packages.add('.' if package == '.' else './' + package)
             contract |= module == 'native/mcp-gateway'
-            if name.startswith('native/mcp-gateway/internal/usbstat/'):
+            if name.startswith(('native/mcp-gateway/internal/usbstat/', 'native/mcp-gateway/internal/stationexec/')):
                 suites.add('test_package.py')
         elif name == 'native/mcp-gateway/internal/stationflash/import.sha256':
             modules.setdefault(module, set()).add('./internal/stationflash')

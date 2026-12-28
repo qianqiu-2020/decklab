@@ -75,6 +75,7 @@ function Get-CimInstance {
     $exe = Join-Path $env:FIXTURE_UPGRADE_DIR 'decklab.exe'
     [pscustomobject]@{
         ExecutablePath = $exe
+        Name = 'decklab.exe'
         CommandLine = '"' + $exe + '" ' + $env:FIXTURE_ARGS
         SessionId = (Get-Process -Id $PID).SessionId
     }
@@ -88,6 +89,15 @@ exit $LASTEXITCODE
             ('station --no-browser --bind 127.0.0.1 --port 18898', 4 * 65536 + 18898),
             ('--bind 127.0.0.1 --no-browser', 4 * 65536 + 8898),
             ('--bind 127.0.0.1 --port 8898 --no-browser --unexpected', 0),
+            ('station --tray --bind 127.0.0.1 --port 18898', 9 * 65536 + 18898),
+            ('station --tray --bind 0.0.0.0 --port 21900', 10 * 65536 + 21900),
+            ('station --tray --bind 0.0.0.0 --port 21901 --no-browser', 11 * 65536 + 21901),
+            ('station --tray --bind 127.0.0.1 --port 8898 --no-browser', 12 * 65536 + 8898),
+            ('--tray --bind 127.0.0.1 --port 8898', 0),
+            ('station --tray --bind 127.0.0.1', 0),
+            ('station --tray --bind 0.0.0.0 --port 65536', 0),
+            ('station --tray --no-browser --bind 127.0.0.1 --port 8898', 0),
+            ('station --tray --bind 0.0.0.0 --port 21900 --unexpected', 0),
             ('station-child web', 0),
             ('station-child backend', 0),
         )
@@ -114,6 +124,7 @@ public class Fixture {
 }'
 foreach ($case in @(
     @{args='station --bind 127.0.0.1 --port 19243 --no-browser'; result=(4 * 65536 + 19243)},
+    @{args='station --tray --bind 0.0.0.0 --port 19244 --no-browser'; result=(11 * 65536 + 19244)},
     @{args='--bind 127.0.0.1 --port 9298'; result=(65536 + 9298)},
     @{args='--bind 0.0.0.0 --port 9298'; result=0}
 )) {
@@ -151,6 +162,13 @@ public class Fixture {
             powershell = ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass']
             subprocess.run([*powershell, '-Command', compile_child], cwd=directory,
                            check=True, capture_output=True, timeout=30)
+            # A watcher receives an existing native supervisor, never an
+            # arbitrary process or a request to launch a replacement host.
+            bad_watcher = subprocess.run(
+                [*powershell, '-File', launcher, '-Port', '19543', '-WatchTrayPID', str(os.getpid())],
+                cwd=directory, env=fixture_env(FIXTURE_HOST_EXIT='0'), capture_output=True, timeout=30)
+            self.assertNotEqual(bad_watcher.returncode, 0)
+            self.assertIn(b'Unexpected DeckLab tray supervisor', bad_watcher.stderr)
             for entry in ([*powershell, '-File', launcher, '-Port', '19543', '-WaitOnError'],
                           ['cmd.exe', '/d', '/c', Path(shortcut).name, '-Port', '19543']):
                 for code in (0, 37):

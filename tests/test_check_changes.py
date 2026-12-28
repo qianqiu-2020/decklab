@@ -33,6 +33,7 @@ class FocusedChecks(unittest.TestCase):
                 for suite in suites:
                     self.assertTrue((checks.ROOT / 'tests' / suite).is_file(), suite)
         for name in ('native/mcp-gateway/internal/usbstat/wire.go',
+                     'native/mcp-gateway/internal/stationexec/window_windows.go',
                      'native/mcp-gateway/internal/stationflash/import.sha256'):
             with self.subTest(path=name):
                 commands, other = checks.plan(checks.ROOT, {name})

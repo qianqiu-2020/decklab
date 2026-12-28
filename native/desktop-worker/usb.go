@@ -31,6 +31,7 @@ func adbCommand(argv []string, endpoint string) (*exec.Cmd, error) {
 		return nil, errConfig
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
+	hideADBWindow(cmd)
 	return cmd, nil
 }
 

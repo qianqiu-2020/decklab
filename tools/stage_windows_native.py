@@ -60,6 +60,8 @@ def stage(args):
         notices = args.gateway.parent / NOTICES
         gateway(args.gateway, notices)
         shutil.copy2(args.gateway, bundle / HOST)
+        tray = build_native_gateway.WINDOWS_TRAY
+        shutil.copy2(args.gateway.with_name(tray), bundle / tray)
         shutil.copytree(notices, bundle / NOTICES)
     else:
         build_native_gateway.build(PLATFORM, bundle / HOST, station_registry=True)

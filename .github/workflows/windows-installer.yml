@@ -53,7 +53,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native desktop tests failed.' }
           go -C native/mcp-gateway test '-mod=readonly' ./...
           if ($LASTEXITCODE -ne 0) { throw 'Native gateway tests failed.' }
-          go -C native/mcp-gateway test '-mod=readonly' -tags decklab_registry_slice '-modfile=registry-slice.mod' ./internal/stationtask/ ./internal/stationowner/ ./internal/stationvisual/ ./internal/stationwindows/ ./internal/stationterm/ ./internal/stationupdate/ ./cmd/...
+          go -C native/mcp-gateway test '-mod=readonly' -tags decklab_registry_slice '-modfile=registry-slice.mod' ./internal/stationtask/ ./internal/stationowner/ ./internal/stationvisual/ ./internal/stationwindows/ ./internal/stationtray/ ./internal/stationexec/ ./internal/stationterm/ ./internal/stationupdate/ ./cmd/...
   # The host and terminal use pure Go. Compile them while Windows builds the
   # desktop worker against its native C runtime and the reviewed SDK.
   native:
@@ -80,7 +80,7 @@ jobs:
         with:
           platform: windows-amd64
           output: build/terminal-worker-windows
-      - name: Cross-compile the Windows host and its notices
+      - name: Cross-compile the Windows host, tray launcher and notices
         run: python tools/build_native_gateway.py --platform windows-amd64 --station-registry --output build/windows-host/decklab.exe
       - name: Record the compiled host and worker manifests before transfer
         id: compiled
@@ -88,7 +88,8 @@ jobs:
         run: |
           {
             echo 'checksums<<EOF'
-            sha256sum build/windows-host/decklab.exe build/windows-host/third-party/mcp-gateway/inventory.json \
+            sha256sum build/windows-host/decklab.exe build/windows-host/decklab-tray.exe \
+              build/windows-host/third-party/mcp-gateway/inventory.json \
               build/terminal-worker-windows/source.json
             echo EOF
           } >> "$GITHUB_OUTPUT"

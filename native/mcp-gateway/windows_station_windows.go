@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -21,6 +22,7 @@ import (
 	"decklab/mcp-gateway/internal/stationcore"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationsettings"
+	"decklab/mcp-gateway/internal/stationtray"
 	"decklab/mcp-gateway/internal/stationweb"
 	"decklab/mcp-gateway/internal/stationwindows"
 )
@@ -54,6 +56,11 @@ func windowsStation(args []string, output io.Writer) (bool, error) {
 	} else if strings.EqualFold(filepath.Base(exe), "decklab-mcp-gateway.exe") {
 		return false, nil
 	}
+	if command == "" && len(args) == 0 && strings.EqualFold(filepath.Base(exe), "decklab.exe") {
+		if handled, err := stationtray.ExplorerLaunch(exe); handled {
+			return true, err
+		}
+	}
 	p, e := stationwindows.Locate(exe)
 	if e != nil {
 		return true, e
@@ -76,10 +83,32 @@ func windowsStation(args []string, output io.Writer) (bool, error) {
 		fmt.Fprintln(output, "DeckLab [station] [--bind IP] [--port PORT] [--no-browser]\nDeckLab station-stop | update | ctl | admin | demo")
 		return true, nil
 	}
+	var tray *stationtray.Tray
+	quiet := slices.Contains(args, "--no-browser")
+	if command == "station" && len(args) > 0 && args[0] == "--tray" {
+		args = args[1:]
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		tray, e = stationtray.Open(app.Root, app.Base, app.Version, quiet, cancel)
+		if e != nil || tray == nil {
+			if e != nil && !quiet {
+				stationtray.Alert("无法创建 DeckLab 托盘。请检查当前 Windows 桌面会话。")
+			}
+			return true, e
+		}
+		defer tray.Close()
+	}
 	for {
-		relocate, err := app.launch(ctx, command, args, output)
+		relocate, err := app.launch(ctx, command, args, output, tray)
 		if err != nil || !relocate || ctx.Err() != nil {
+			if tray != nil && err != nil && !quiet && ctx.Err() == nil {
+				stationtray.Alert("DeckLab 已退出。请检查工位是否已经启动、监听端口和数据目录。\n\n可在安装目录中运行 Start-decklab-LAN.cmd 查看详细信息。")
+			}
 			return true, err
+		}
+		if tray != nil {
+			tray.Ready(nil)
 		}
 	}
 }
@@ -87,7 +116,7 @@ func windowsStation(args []string, output io.Writer) (bool, error) {
 // Restart the whole service only after the old supervisor has closed every
 // child and released its directory lock. A changed BASE also moves the grant
 // database, publication receipts and TitanX worker to the new directory.
-func (app windowsInstallation) launch(ctx context.Context, command string, args []string, output io.Writer) (bool, error) {
+func (app windowsInstallation) launch(ctx context.Context, command string, args []string, output io.Writer, tray *stationtray.Tray) (bool, error) {
 	settings := stationsettings.New(app.Base, "web")
 	if settings.Err() != nil {
 		return false, errors.New("unable to load station settings. Check web-settings.json and its referenced files in the station data directory")
@@ -155,8 +184,28 @@ func (app windowsInstallation) launch(ctx context.Context, command string, args 
 			relocate = current.Err() == nil && !strings.EqualFold(filepath.Clean(current.Environment()["BASE"]), filepath.Clean(base))
 			return relocate
 		},
-		Started: func(r stationwindows.Ready) { _ = os.Remove(marker); started(r) },
-		Start:   b.Start,
+		Started: func(r stationwindows.Ready) {
+			_ = os.Remove(marker)
+			if tray != nil {
+				tray.Ready(&stationtray.Station{
+					Base: base,
+					Status: func() (string, string) {
+						state, current := b.Status(base)
+						// Open the stable root. The live Web worker redirects
+						// to setup or login without reading credentials here.
+						return state, current.BrowserURL(false)
+					},
+					Stop: func() error { return b.Stop(ctx, base) },
+				})
+				if len(args) >= 2 && args[0] == "--bind" && args[1] == "0.0.0.0" {
+					if err := stationtray.WatchFirewall(app.Root, r.Port); err != nil {
+						fmt.Fprintln(output, "Could not start the optional DeckLab firewall watcher")
+					}
+				}
+			}
+			started(r)
+		},
+		Start: b.Start,
 	}
 	err := b.Supervise(ctx, config)
 	return relocate, err

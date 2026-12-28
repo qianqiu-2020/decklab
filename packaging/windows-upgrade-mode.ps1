@@ -1,5 +1,5 @@
 # Inspect the running launcher before replacing package files. For local multi-process stations
-# the installer requests a coordinated stop. A mode of 5–8 records that stop.
+# the installer requests a coordinated stop (+4). Tray launchers add 8.
 param([Parameter(Mandatory=$true)][string]$InstallDir, [switch]$StopSplitStation)
 $ErrorActionPreference = 'Stop'
 $executables = @('decklab.exe','seriald.exe') | ForEach-Object { Join-Path $InstallDir $_ }
@@ -77,14 +77,20 @@ $backends = @($processes | Where-Object {
 $launches = @()
 foreach ($proc in $processes) {
     $argsText = $proc.CommandLine -replace '^\s*(?:"[^"]+"|\S+)\s*', ''
-    if ($argsText -notmatch '^(?:station\s+|--legacy-single-process\s+)?(?<quietFirst>--no-browser\s+)?--bind\s+(?<bind>127\.0\.0\.1|0\.0\.0\.0)(?:\s+--port\s+(?<port>\d{1,5}))?(?<quietLast>\s+--no-browser)?\s*$') { continue }
+    if ($argsText -notmatch '^(?:station\s+(?<tray>--tray\s+)?|--legacy-single-process\s+)?(?<quietFirst>--no-browser\s+)?--bind\s+(?<bind>127\.0\.0\.1|0\.0\.0\.0)(?:\s+--port\s+(?<port>\d{1,5}))?(?<quietLast>\s+--no-browser)?\s*$') { continue }
     $bind = $Matches['bind']
     $port = if ($Matches['port']) { [int]$Matches['port'] } else { 8898 }
     if ($port -lt 1 -or $port -gt 65535) { continue }
     if ($Matches['quietFirst'] -and $Matches['quietLast']) { continue }
     $quiet = $Matches['quietFirst'] -or $Matches['quietLast']
     $mode = if ($quiet) { 4 } else { 1 }
-    if ($bind -eq '0.0.0.0') {
+    if ($Matches['tray']) {
+        # A tray supervisor outlives its short-lived GUI launcher. Accept the
+        # exact native command line only and still require a coordinated stop.
+        if ($proc.Name -ne 'decklab.exe' -or $Matches['quietFirst'] -or !$Matches['port']) { continue }
+        if ($bind -eq '0.0.0.0') { $mode = if ($quiet) { 3 } else { 2 } }
+        $mode += 8
+    } elseif ($bind -eq '0.0.0.0') {
         if ($quiet) { continue }
         $parent = if ($useCim) { Get-CimInstance Win32_Process -Filter "ProcessId=$($proc.ParentProcessId)" }
                   else {
