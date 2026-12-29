@@ -17,7 +17,7 @@ from tools.check_release_editions import (XTERM_GO_LICENSE, check_windows_profil
                                          compare, inspect_paired_windows_offline, inspect_shared_driver, inspect_shared_modbus,
                                          inspect_shared_ubuntu_offline, main,
                                          public_native_gateway, public_sources, public_terminal_sources,
-                                         public_windows_rows, terminal_rows, xterm_go_license_checkout)
+                                         public_windows_rows, terminal_rows, windows_build_digests, xterm_go_license_checkout)
 from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
 from tools.verify_release import (browser_source_digest, browser_source_files, release_file, shipped_station_sources,
                                   source_digest)
@@ -157,10 +157,10 @@ class ReleaseEditionTests(unittest.TestCase):
             station = dict(base, profile='station', sha256=installer(component_name('windows-station', version)),
                            desktop_sha256=release_file(desktop)['sha256'])
 
-            def check(first=complete, second=station):
+            def check(first=complete, second=station, *, digests=None):
                 (root / RECEIPT).write_text(json.dumps(first))
                 (root / STATION_RECEIPT).write_text(json.dumps(second))
-                check_windows_profiles(root, 'HEAD', root, version)
+                check_windows_profiles(root, 'HEAD', root, version, build_digests=digests)
 
             check()
             with self.assertRaisesRegex(ValueError, 'running upgrade'):
@@ -169,9 +169,19 @@ class ReleaseEditionTests(unittest.TestCase):
                         'web_host_sha256', WINDOWS_DESKTOP_SDK, 'desktop_sha256'):
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     check(second={**station, key: 'complete' if key == 'profile' else '0' * 64})
+            measured = {p: windows_build_digests(root, version, p) for p in ('complete', 'station')}
             (root / package_name('windows', version)).write_bytes(b'MZ changed')
             with self.assertRaisesRegex(ValueError, 'checksum'):
                 check()
+            for path in root.iterdir():
+                if path.suffix != '.json':
+                    path.unlink()
+            check(digests=measured)
+            for profile, field in (('complete', 'installer'), ('station', 'installer'), ('station', 'desktop')):
+                with self.subTest(profile=profile, field=field), self.assertRaises(ValueError):
+                    check(digests={**measured, profile: {**measured[profile], field: '1' * 64}})
+            with self.assertRaisesRegex(ValueError, 'checksums'):
+                check(digests={'complete': measured['complete']})
 
     def test_two_complete_only_editions_compare_without_debug_profiles(self):
         candidates = self.candidates()

@@ -11,17 +11,19 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON = sys.executable
 GO_MODULES = {'native/mcp-gateway', 'native/fleet-center', 'native/desktop-worker', 'native/macusb'}
-STATION = ('-timeout=15m', '-tags', 'decklab_registry_slice', '-modfile=registry-slice.mod')
-# Same complementary filters as the native station CI. Real terminal tests and
-# the flash/task integration tests together can exceed one package timeout.
+STATION_TIMEOUT = '15m'
+STATION_BUILD = ('-tags', 'decklab_registry_slice', '-modfile=registry-slice.mod')
+STATION = ('-timeout=' + STATION_TIMEOUT, *STATION_BUILD)
+# Local Go checks keep their test cache. CI further splits each half.
 CONNECTION_TESTS = '^Test(Batch|Slot|Identify|Alias|Hardware|ResolvedBoard|Serial|Collector|EEPROM|ManagedPort|USB|Terminal|Interactive|ChannelLease|Desktop|Remote)'
 WEB_SUITES = ('frontend', 'share', 'image-store', 'desktop', 'browser-process')
 FRONTEND_SUITES = ('desktop-entry', 'serial-progress', 'board-control', 'board-links', 'flashing', 'device-order',
                    'i18n', 'session-list', 'station-plan', 'station-status')
-MAC_RELEASE_TESTS = ('test_macos_dmg.py', 'test_macos_payload.py', 'test_check_release_editions.py',
+MAC_RELEASE_TESTS = ('test_macos_dmg.py', 'test_macos_community.py', 'test_macos_payload.py', 'test_check_release_editions.py',
                      'test_verify_release.py', 'test_publish_release.py', 'test_check_published_editions.py')
 MAC_BUILD_TESTS = {
     'tools/build_macos_dmg.py': MAC_RELEASE_TESTS,
+    'tools/macos_community.py': MAC_RELEASE_TESTS,
     'tools/check_macos_dmg.py': MAC_RELEASE_TESTS,
     'tools/macos_payload.py': MAC_RELEASE_TESTS,
     'tools/macos_install.py': ('test_macos_install.py',),
@@ -104,9 +106,16 @@ def plan(root, paths):
             else:
                 web.update(WEB_SUITES)
                 unhandled.append(name)
-        elif name == '.github/workflows/release.yml':
+        elif name in ('.github/workflows/release.yml', '.github/workflows/ci.yml',
+                      '.github/workflows/windows-installer.yml', '.github/workflows/macos-installer.yml'):
             workflows |= bool(shutil.which('actionlint'))
             suites.update(('test_publish_release.py', 'test_verify_release.py'))
+            if name == '.github/workflows/ci.yml':
+                suites.update(('test_ci_station.py', 'test_check_changes.py'))
+            if name == '.github/workflows/windows-installer.yml':
+                suites.add('test_ci_windows_upgrade.py')
+            if name == '.github/workflows/macos-installer.yml':
+                suites.update(MAC_RELEASE_TESTS)
         elif name.startswith(('.github/workflows/', '.github/actions/')) and shutil.which('actionlint'):
             workflows = True
         elif name.endswith('.md'):
@@ -183,10 +192,14 @@ def plan(root, paths):
         if module == 'native/macusb':
             options = ('-count=1',)
         base = ('go', '-C', module, 'test', '-p=1', *options)
-        if module == 'native/mcp-gateway' and ('./internal/stationcore' in targets or './...' in targets):
-            commands.append((*base, '-skip=' + CONNECTION_TESTS, *targets))
-            commands.append((*base, '-run=' + CONNECTION_TESTS, *targets))
-        else:
+        if module == 'native/mcp-gateway' and './...' in targets:
+            commands.extend((PYTHON, 'tools/ci_station.py', group) for group in ('connections', 'remaining'))
+            continue
+        if module == 'native/mcp-gateway' and './internal/stationcore' in targets:
+            targets.remove('./internal/stationcore')
+            commands.append((*base, '-skip=' + CONNECTION_TESTS, './internal/stationcore'))
+            commands.append((*base, '-run=' + CONNECTION_TESTS, './internal/stationcore'))
+        if targets:
             commands.append((*base, *targets))
     if web:
         if web != {'browser-process'}:

@@ -1,5 +1,6 @@
 """Read both official release channels and optionally verify the downloaded bytes."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from functools import partial
 from hashlib import sha256
@@ -234,23 +235,31 @@ def read_release(url, opener, base=None, requested=None):
         return {'status': 'invalid_metadata', 'error': type(exc).__name__}
 
 
-def verify_downloads(assets, opener, prefix):
-    results = {}
-    for kind, asset in assets.items():
+def verify_download(asset, opener, prefix, *, retry=False):
+    for attempt in range(2):
         row = {'name': asset['name']}
+        if attempt:
+            row['attempts'] = attempt + 1
         try:
             with opener(prefix + asset['name']) as response:
                 row.update(updates.verify_package_stream(response, asset))
             row['status'] = 'verified'
         except HTTPError as exc:
             exc.close()
+            if retry and not attempt and exc.code in (408, 429, 500, 502, 503, 504):
+                continue
             row.update(status='request_error', http_status=exc.code)
         except (OSError, HTTPException) as exc:
+            if retry and not attempt:
+                continue
             row.update(status='request_error', error=type(exc).__name__)
         except updates.UpdateError:
             row['status'] = 'verification_failed'
-        results[kind] = row
-    return results
+        return row
+
+
+def verify_downloads(assets, opener, prefix):
+    return {kind: verify_download(asset, opener, prefix) for kind, asset in assets.items()}
 
 
 def verify_checksum_manifest(asset, assets, opener, prefix, *, exact):
@@ -319,6 +328,34 @@ def audit_channel(latest_url, target_url, opener, base, version, expected, *, do
                 opener, prefix, exact=updates.version_key(version) > updates.LEGACY_ATTACHMENTS_THROUGH)
         result['downloads'] = verify_downloads(target['assets'], opener, prefix)
     return result
+
+
+def verify_both_downloads(channels, version, base, nexus):
+    """Gate payload traffic on the paired release, tag and checksum file."""
+    public = channels['community']
+    if (summarize(channels, version)['result'] != 'both_current'
+            or public.get('public_tag', {}).get('status') != 'verified'
+            or any(channel.get('candidate_asset_differences') != [] for channel in channels.values())):
+        raise ValueError('Both current releases must match the reviewed candidates and public commit')
+    prefix = f'{updates.PROJECT}/releases/download/v{version}/'
+    target = public['requested']
+    aliases = target.get('installer_aliases', {})
+    public['published_checksum'] = verify_checksum_manifest(
+        target.get('checksum_manifest'), (*target['assets'].values(), *aliases.values()),
+        updates.open_github, prefix, exact=updates.version_key(version) > updates.LEGACY_ATTACHMENTS_THROUGH)
+    if public['published_checksum']['status'] != 'verified':
+        return
+    internal = channels['internal']
+    groups = [(public, 'downloads', target['assets'], updates.open_github, prefix),
+              (internal, 'downloads', internal['requested']['assets'], nexus, f'{base}/v{version}/')]
+    if target.get('declares_installer_aliases'):
+        groups.append((public, 'installer_alias_downloads', aliases, updates.open_github,
+                       f'{updates.PROJECT}/releases/latest/download/'))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        pending = [(channel, key, kind, pool.submit(verify_download, asset, opener, url, retry=True))
+                   for channel, key, assets, opener, url in groups for kind, asset in assets.items()]
+        for channel, key, kind, future in pending:
+            channel.setdefault(key, {})[kind] = future.result()
 
 
 def shared_modbus_differences(assets):
@@ -400,6 +437,18 @@ def summarize(channels, version):
 def read_candidate(path, version):
     raw = path.read_bytes()
     report = json.loads(raw)
+    # Reuse a publisher receipt for a later read-only audit, even when the
+    # publisher stopped after a write and the temporary directory is gone.
+    if 'candidate' in report:
+        candidate = report['candidate']
+        if (not isinstance(candidate, dict) or report.get('version') != version
+                or report.get('commit') != candidate.get('public_commit')):
+            raise ValueError('Release receipt does not match the requested version and commit')
+        expected = candidate.pop('sha256', None)
+        raw = (json.dumps(candidate, indent=2) + '\n').encode()
+        if sha256(raw).hexdigest() != expected:
+            raise ValueError('Release receipt candidate changed after verification')
+        report = candidate
     if report['schema'] != 1 or report['version'] != version:
         raise ValueError('Candidate report does not match the requested version')
     if report.get('application_matches') is not True:
@@ -432,6 +481,20 @@ def read_candidate(path, version):
     if shared_ubuntu_offline_differences(report['assets']):
         raise ValueError('Candidate report must contain complete Ubuntu offline kits with matching shared assets')
     pair = {'assets': report['assets'], 'public_commit': commit, 'sha256': sha256(raw).hexdigest()}
+    if 'github_workflow' in report:
+        workflow = report['github_workflow']
+        public = report['assets']['community']
+        if (not isinstance(workflow, dict) or workflow.get('commit') != commit
+                or workflow.get('tag') != 'v' + version or 'macos' not in report
+                or not set(OPTIONAL_COMPONENTS).issubset(public)
+                or not isinstance(workflow.get('asset_ids'), dict)
+                or workflow['asset_ids'].keys() != {CHECKSUM_MANIFEST, *(a['name'] for a in public.values())}):
+            raise ValueError('Invalid tagged workflow evidence')
+        ids = list(workflow['asset_ids'].values())
+        if (not all(type(v) is int and v > 0 for v in (*ids, workflow.get('release_id'), workflow.get('run_id')))
+                or len(set(ids)) != len(ids)):
+            raise ValueError('Invalid GitHub run, release or attachment identity')
+        pair['github_workflow'] = workflow
     if 'macos' in report:
         from tools.macos_payload import valid_asset, valid_digest
         mac = report['macos']
@@ -441,9 +504,10 @@ def read_candidate(path, version):
                 or not all(valid_digest(mac.get(k)) for k in ('dmg_source_sha256', 'menu_sha256', 'channel_sha256'))):
             raise ValueError('Invalid Mac disk image or verification record')
         payloads = mac.get('payload_sha256')
-        if (not isinstance(payloads, dict) or payloads.keys() != {'community', 'internal'}
+        local = {'internal'} if 'github_workflow' in report else {'community', 'internal'}
+        if (not isinstance(payloads, dict) or payloads.keys() != local
                 or not all(valid_digest(v) for v in payloads.values())
-                or len({images[0]['sha256'], images[1]['sha256'], *payloads.values()}) != 4):
+                or len({images[0]['sha256'], images[1]['sha256'], *payloads.values()}) != 2 + len(local)):
             raise ValueError('Expected distinct Mac installers and station payloads')
         pair['macos'] = mac
     if 'macos_internal' in report:
@@ -506,9 +570,14 @@ def main():
     parser.add_argument('--internal-config', required=True, type=Path,
                         help='internal installation resources containing the packaged update channel and CA')
     parser.add_argument('--candidates', type=Path, help='JSON output from check_release_editions.py')
-    parser.add_argument('--verify-downloads', action='store_true',
-                        help='read back GitHub attachments, SHA256SUMS.txt and any paired internal Mac files')
+    verification = parser.add_mutually_exclusive_group()
+    verification.add_argument('--verify-downloads', action='store_true',
+                              help='read back GitHub attachments, SHA256SUMS.txt and any paired internal Mac files')
+    verification.add_argument('--verify-both-downloads', action='store_true',
+                              help='verify both channels against --candidates, with up to four downloads at once')
     args = parser.parse_args()
+    if args.verify_both_downloads and not args.candidates:
+        parser.error('--verify-both-downloads requires --candidates')
     try:
         updates.version_key(args.version)
         candidate = read_candidate(args.candidates, args.version) if args.candidates is not None else {}
@@ -531,13 +600,17 @@ def main():
         failure = {'status': 'request_error', 'error': type(exc).__name__, 'stage': 'installed_config'}
         channels['internal'] = {'latest': failure, 'requested': failure}
     report = summarize(channels, args.version)
+    if args.verify_both_downloads and report['result'] == 'both_current':
+        verify_both_downloads(channels, args.version, base, opener)
+        report = summarize(channels, args.version)
     if 'macos_internal' in candidate and report['result'] == 'both_current':
-        mac = audit_macos(base, opener, args.version, candidate['macos_internal'], args.verify_downloads)
+        mac = audit_macos(base, opener, args.version, candidate['macos_internal'],
+                          args.verify_downloads or args.verify_both_downloads)
         report['macos_internal'] = mac
         if mac['status'] != 'verified':
             report['result'] = mac['status']
     report['compared_to_local_assets'] = args.candidates is not None
-    report['download_verification_requested'] = args.verify_downloads
+    report['download_verification_requested'] = args.verify_downloads or args.verify_both_downloads
     if candidate:
         report['paired_candidate'] = {key: candidate[key] for key in ('public_commit', 'sha256')}
     print(json.dumps(report, indent=2))

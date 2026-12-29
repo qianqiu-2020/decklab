@@ -249,8 +249,28 @@ def xterm_go_license_checkout(repository):
             'checkout_crlf_sha256': checkout_crlf_hash(raw, XTERM_GO_LICENSE)}
 
 
-def check_windows_profiles(repository, revision, directory, version):
-    """Check both Windows jobs' artifacts against one clean build of the public sources."""
+def windows_build_digests(directory, version, profile):
+    """Measure the EXE and separate desktop where they were built and installed."""
+    filename = {'complete': package_name('windows', version),
+                'station': component_name('windows-station', version)}[profile]
+    digest = release_file(directory / filename)['sha256']
+    if (directory / (filename + '.sha256')).read_text('ascii').strip().lower() != digest:
+        raise ValueError(f'Installer checksum mismatch for {profile}')
+    result = {'installer': digest}
+    if profile == 'station':
+        result['desktop'] = release_file(directory / component_name('windows-desktop', version))['sha256']
+    return result
+
+
+def check_windows_profiles(repository, revision, directory, version, *, build_digests=None):
+    """Compare both install receipts to the build outputs and one clean checkout."""
+    if build_digests is None:
+        build_digests = {p: windows_build_digests(directory, version, p) for p in ('complete', 'station')}
+    for profile, fields in (('complete', {'installer'}), ('station', {'installer', 'desktop'})):
+        hashes = build_digests.get(profile)
+        if (not isinstance(hashes, dict) or hashes.keys() != fields
+                or not all(re.fullmatch('[a-f0-9]{64}', str(value)) for value in hashes.values())):
+            raise ValueError(f'Missing or invalid installer checksums for {profile}')
     commit, sources = public_sources(repository, revision)
     browser = browser_source_files(sources)
     resources = public_windows_rows(sources)
@@ -258,13 +278,8 @@ def check_windows_profiles(repository, revision, directory, version):
     terminal = public_terminal_sources(repository, commit)
     visual = public_visual_runner(repository, commit)
     profiles = {}
-    for profile, filename, receipt in (
-        ('complete', package_name('windows', version), WINDOWS_COMPLETE_RECEIPT),
-        ('station', component_name('windows-station', version), STATION_RECEIPT),
-    ):
-        digest = release_file(directory / filename)['sha256']
-        if (directory / (filename + '.sha256')).read_text('ascii').strip().lower() != digest:
-            raise ValueError(f'Installer checksum mismatch for {profile}')
+    for profile, receipt in (('complete', WINDOWS_COMPLETE_RECEIPT), ('station', STATION_RECEIPT)):
+        digest = build_digests[profile]['installer']
         installed = check_windows_receipt(directory / receipt, version, digest, 'community',
                                           terminal_sources=terminal, station_registry=True,
                                           require_visual_runner=True, visual_sources=visual)
@@ -280,14 +295,13 @@ def check_windows_profiles(repository, revision, directory, version):
     for field in ('web_host_sha256', 'terminal_worker', WINDOWS_DESKTOP_SDK):
         if complete[field] != station[field]:
             raise ValueError(f'Windows profiles disagree on {field}')
-    desktop = directory / component_name('windows-desktop', version)
-    if station['desktop_sha256'] != release_file(desktop)['sha256']:
+    if station['desktop_sha256'] != build_digests['station']['desktop']:
         raise ValueError('Installed desktop differs from the separate archive')
 
 
 def inspect_candidate(directory, version, edition, public_center, *,
                       terminal_sources=None, windows_terminal_manifest=None, station_registry=False,
-                      visual_sources=None):
+                      visual_sources=None, install_scan=None):
     linux = directory / package_name('linux', version)
     windows = directory / package_name('windows', version)
     assets = {'linux': release_file(linux), 'windows': release_file(windows)}
@@ -299,11 +313,14 @@ def inspect_candidate(directory, version, edition, public_center, *,
     complete = inspect_linux_packages(linux, version, edition, collect_sources=True, native_sources=native,
                                       terminal_sources=terminal_sources, terminal_manifests=linux_workers,
                                       station_registry=station_registry, verify_flash_executor=verify_flash_executor,
-                                      visual_sources=visual_sources, embedded_titanx=embedded)
+                                      visual_sources=visual_sources, embedded_titanx=embedded, install_scan=install_scan)
     station = {}
     complete_name = WINDOWS_COMPLETE_RECEIPT
     complete_receipt = check_windows_receipt(directory / complete_name, version, assets['windows']['sha256'],
                                              edition, station_registry=station_registry, visual_sources=visual_sources)
+    if install_scan is not None:
+        install_scan['windows'] = complete_receipt['python_inventory']
+        install_scan['windows_upgrade'] = upgraded_windows(complete_receipt)
     complete_receipt_file = release_file(directory / complete_name)
     if 'embedded_titanx' in complete_receipt:
         if (edition != 'internal' or complete_receipt.get('titanx_worker') is not True
@@ -363,7 +380,7 @@ def inspect_shared_modbus(directories, version, *, required=False):
     return inspect_shared_driver(directories, version, MODBUS, required=required)
 
 
-def inspect_shared_driver(directories, version, driver, *, required=False):
+def inspect_shared_driver(directories, version, driver, *, required=False, community=None):
     paths = {edition: {platform: directory / archive_name(platform, version, driver=driver)
                        for platform in DRIVER_PLATFORMS}
              for edition, directory in directories.items()}
@@ -376,12 +393,14 @@ def inspect_shared_driver(directories, version, driver, *, required=False):
             descriptor = release_file(path)
             verify_archive(path, platform, driver=driver)
             assets[edition][platform.split('-')[0] + '-' + driver.command] = descriptor
-    if assets['community'] != assets['internal']:
+    expected = (assets['community'] if community is None else
+                {role: community[role] for role in assets['internal']})
+    if expected != assets['internal']:
         raise ValueError(f'Both editions must deliver the same independent {driver.label} driver archives')
     return assets
 
 
-def inspect_shared_ubuntu_offline(directories, version, candidates, *, required=False):
+def inspect_shared_ubuntu_offline(directories, version, candidates, *, required=False, community=None):
     from tools.ubuntu_offline import inspect_ubuntu_offline, offline_names
 
     names = offline_names(version)
@@ -393,10 +412,11 @@ def inspect_shared_ubuntu_offline(directories, version, candidates, *, required=
 
     assets = {edition: inspect_ubuntu_offline(directory, version, edition)['assets']
               for edition, directory in directories.items()}
-    if ('linux-hermes-image' in assets['community']) != ('linux-hermes-image' in assets['internal']):
+    expected = assets['community'] if community is None else community
+    if ('linux-hermes-image' in expected) != ('linux-hermes-image' in assets['internal']):
         raise ValueError('Both editions must use the same Ubuntu offline installation profile')
     for role in ('linux-offline-apt', 'linux-hermes-image'):
-        if assets['community'].get(role) != assets['internal'].get(role):
+        if expected.get(role) != assets['internal'].get(role):
             raise ValueError('Both editions must deliver the same Ubuntu offline asset: ' + role)
 
     package_roles = ('linux', 'linux-station', 'linux-desktop', 'linux-titanx')
@@ -477,8 +497,7 @@ def terminal_rows(candidates, sources, xterm_checkout=None):
     differences = []
     for platform in ('linux', 'windows'):
         workers = {}
-        for edition in ('community', 'internal'):
-            result = candidates[edition]
+        for edition, result in candidates.items():
             for profile in result['linux']:
                 manifest = (result.get('terminal_workers') or {}).get(platform, {}).get(profile)
                 check_worker_provenance(manifest, platform + '-amd64', sources)
@@ -488,7 +507,7 @@ def terminal_rows(candidates, sources, xterm_checkout=None):
                     raise ValueError('Missing installer hash for terminal worker in ' + edition + ' ' + asset)
                 workers[edition + '-' + profile] = {'installer_sha256': installer, 'files': manifest['sha256'],
                                                     'go_version': manifest['go_version']}
-        first = workers['community-complete']
+        first = workers['community-complete' if 'community' in candidates else 'internal-complete']
         for profile, row in workers.items():
             expected = first['files']
             if platform == 'windows' and xterm_checkout is not None:
@@ -556,6 +575,43 @@ def compare(version, candidates, commit, reference, public_native, terminal_sour
         workers = terminal_rows(candidates, terminal_sources, xterm_checkout)
         report['terminal_workers'] = workers
         report['application_matches'] = report['application_matches'] and not workers['different_payloads']
+    return report
+
+
+def check_internal_release(repository, commit, version, directory, config, community):
+    """Check private files here. Only the tagged job has the public installation files."""
+    from tools.check_macos_dmg import check_dmg, dmg_name
+    from tools.macos_payload import archive_name as mac_archive, inspect_channel
+    commit, reference = public_sources(repository, commit)
+    native, registry = public_native_gateway(repository, commit, with_build_mode=True)
+    terminal = public_terminal_sources(repository, commit)
+    visual = public_visual_runner(repository, commit)
+    scans = {}
+    private = inspect_candidate(directory, version, 'internal', community['center'],
+                                terminal_sources=terminal, station_registry=registry, visual_sources=visual,
+                                install_scan=scans)
+    if private['assets'].keys() != {'linux', 'windows', 'center'}:
+        raise ValueError('Keep test profiles separate from the full release')
+    directories, candidates = {'internal': directory}, {'internal': private}
+    for driver in (MODBUS, ESPHOME):
+        private['assets'].update(inspect_shared_driver(
+            directories, version, driver, required=True, community=community)['internal'])
+    offline = inspect_shared_ubuntu_offline(directories, version, candidates,
+                                            required='linux-offline-apt' in community, community=community)
+    private['assets'].update(offline.get('internal', {}))
+    report = compare(version, candidates, commit, reference, native, terminal)
+    source = public_macos_dmg_sources(repository, commit)
+    with TemporaryDirectory(prefix='decklab-private-mac-') as folder:
+        payload = Path(folder) / mac_archive(version)
+        image, menu = check_dmg(directory / dmg_name(version), payload, 'internal',
+                                source_sha256=source, extract_archive=True)
+        archive, channel, _ = inspect_channel(payload, version, config, reference, community=False)
+    private['assets']['darwin'] = image
+    report['macos'] = {'channel_sha256': channel, 'dmg_source_sha256': source, 'menu_sha256': menu,
+                       'payload_sha256': {'internal': archive['sha256']}}
+    report['assets']['community'] = community
+    report['visual_runner_sources'] = visual
+    report['native_installs'] = {'internal': scans}
     return report
 
 

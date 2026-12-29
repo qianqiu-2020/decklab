@@ -1,0 +1,76 @@
+name: Apple silicon installer
+on:
+  push:
+    branches: [main]
+    paths:
+      - tools/release_inputs/version.py
+      - .github/workflows/macos-installer.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/mcp-gateway/go.mod
+          cache-dependency-path: native/mcp-gateway/registry-slice.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/cache@v4
+        with:
+          key: mac-public-inputs-${{ hashFiles('tools/macos_community.py', 'tools/stage_platform_tools.py') }}
+          path: |
+            build/mac-cache
+            build/platform-tools
+      - name: Select public components matching this checkout
+        id: components
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          python tools/macos_community.py --cache build/mac-cache --output build/mac-inputs | tee -a "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/terminal-worker
+        if: steps.components.outputs.terminal == 'build'
+        with:
+          platform: darwin-arm64
+          output: build/mac-inputs/terminal-worker
+      - name: Build the changed desktop worker
+        if: steps.components.outputs.desktop == 'build'
+        run: |
+          python tools/build_desktop_worker.py --platform darwin-arm64 --sdk build/mac-inputs/sdk \
+            --output build/mac-inputs/desktop-worker
+      - uses: ./.github/actions/visual-runner
+        if: steps.components.outputs.visual == 'build'
+        with:
+          platform: darwin-arm64
+          output: build/mac-inputs/cases
+      - name: Build and verify the workstation and signed applications
+        run: |
+          set -euo pipefail
+          python tools/build_macos.py --complete --platform darwin-arm64 --output build/community \
+            --flash-components build/mac-inputs --terminal-worker build/mac-inputs/terminal-worker \
+            --desktop-worker build/mac-inputs/desktop-worker --case-components build/mac-inputs/cases
+          version=$(python -c 'from tools.release_inputs import __version__; print(__version__)')
+          archive="build/community/decklab-$version-macos-arm64-complete.zip"
+          ditto -x -k "$archive" build/verify
+          python -c 'from tools.check_macos_binaries import check_bundle; from pathlib import Path; check_bundle(Path("build/verify/DeckLab"))'
+          (cd build/verify/DeckLab && test "$(./decklab service verify)" = "$(shasum -a 256 bundle-manifest.json | cut -d' ' -f1)")
+          python tools/build_macos_dmg.py --archive "$archive" --edition community \
+            --sha256 "$(shasum -a 256 "$archive" | cut -d' ' -f1)" --output build/community
+      - uses: actions/upload-artifact@v4
+        with:
+          name: decklab-macos-arm64
+          path: build/community/decklab-*-macos-arm64.dmg
+          if-no-files-found: error
+          compression-level: 0

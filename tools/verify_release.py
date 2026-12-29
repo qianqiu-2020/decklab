@@ -329,7 +329,7 @@ def debian_feature_version(version):
 def inspect_linux_packages(package, version, edition, addon=None, *, collect_sources=False, native_sources=None,
                            terminal_sources=None, terminal_manifests=None, station_registry=PACKAGE_STATION_REGISTRY,
                            hermes_inputs=None, verify_flash_executor=False,
-                           require_visual_runner=False, visual_sources=None, embedded_titanx=None):
+                           require_visual_runner=False, visual_sources=None, embedded_titanx=None, install_scan=None):
     profile = 'station' if addon else 'complete'
     inspect_debian_metadata(package, 'decklab-station' if addon else 'decklab', version, edition)
     with tempfile.TemporaryDirectory(prefix='decklab-debian-inspection-') as temporary:
@@ -400,7 +400,10 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
             with tempfile.TemporaryDirectory(prefix='decklab-verify-control-') as folder:
                 control = Path(folder)
                 subprocess.run(['dpkg-deb', '--control', str(deb), str(control)], check=True)
-                _require_clean(inventory(root if index == 0 else code / desktop_dir, control=control), 1, 'Linux')
+                scan = inventory(root if index == 0 else code / desktop_dir, control=control)
+                _require_clean(scan, 1, 'Linux')
+                if install_scan is not None and not addon:
+                    install_scan['linux'] = scan
         check_linux_go_payload(root, (package, addon) if addon else (package,))
         inspect_platform_tools(code / 'platform-tools')
         gateway = verify_gateway(code / 'decklab-mcp-gateway', 'linux-amd64', root / 'usr/share/doc/decklab/mcp-gateway',
@@ -585,10 +588,18 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
 def inspect_release(directory, version, require_components=False, require_center=False, require_modbus_driver=False,
                     *, require_esphome_board_driver=False, terminal_sources=None,
                     windows_terminal_manifest=None, terminal_manifests=None, require_visual_runner=False,
-                    windows_receipt=None):
+                    windows_receipt=None, release_commit=None):
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('invalid package version')
     directory = Path(directory)
+    if release_commit:
+        from tools.check_release_editions import (public_sources, public_native_gateway, public_macos_dmg_sources,
+                                                   public_windows_rows)
+        commit, reference = public_sources(ROOT, release_commit)
+        if commit != release_commit or commit != subprocess.check_output(
+                ['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip():
+            raise ValueError('Expected the checked-out release commit')
+        expected_native = public_native_gateway(ROOT, commit)
     deb = f'decklab_{version}_amd64.deb'
     setup = f'decklab-{version}-windows-x64-setup.exe'
     # The CI installation receipt remains mandatory but is no longer an
@@ -618,9 +629,16 @@ def inspect_release(directory, version, require_components=False, require_center
             raise ValueError('Publish only the Mac DMG')
         with tempfile.TemporaryDirectory(prefix='decklab-mac-verify-') as folder:
             payload = Path(folder) / archive.name
-            check_dmg(image, payload, 'community', extract_archive=True)
-            check_archive(payload, None, community=True)
+            mac_source = public_macos_dmg_sources(ROOT, commit) if release_commit else None
+            check_dmg(image, payload, 'community', extract_archive=True, source_sha256=mac_source)
+            if release_commit:
+                from tools.macos_payload import inspect_channel
+                inspect_channel(payload, version, None, reference, community=True)
+            else:
+                check_archive(payload, None, community=True)
         extra_files.append(image.name)
+    elif release_commit:
+        raise ValueError('Tagged builds require the complete community Mac DMG')
     elif images or archive.exists() or archive.is_symlink():
         if (version_key(version) > LEGACY_ATTACHMENTS_THROUGH or not archive.is_file()
                 or images and images != [archive.with_suffix('.dmg')]):
@@ -677,8 +695,18 @@ def inspect_release(directory, version, require_components=False, require_center
 
     if terminal_sources is not None and terminal_manifests is None:
         terminal_manifests = {}
-    inspect_linux_packages(directory / deb, version, 'community', terminal_sources=terminal_sources,
-                           terminal_manifests=terminal_manifests, require_visual_runner=require_visual_runner)
+    native = {}
+    linux = inspect_linux_packages(directory / deb, version, 'community', terminal_sources=terminal_sources,
+                                   terminal_manifests=terminal_manifests, require_visual_runner=require_visual_runner,
+                                   collect_sources=bool(release_commit), native_sources=native if release_commit else None)
+    if release_commit:
+        if (linux != reference or native.get('complete') != expected_native
+                or report.get('native_gateway_sources_sha256') != expected_native
+                or report.get('station_resources') != public_windows_rows(reference)
+                or report.get('browser_source_files') != browser_source_files(reference)
+                or report.get('browser_sources_sha256') != browser_source_digest(reference)
+                or 'running_upgrade' not in report):
+            raise ValueError('Community installation receipts or payloads do not match the release commit')
     inspect_components(version, 'community', **component_dirs, windows_sdk_manifest=report.get(WINDOWS_DESKTOP_SDK),
                        terminal_sources=terminal_sources, windows_terminal_manifest=windows_terminal_manifest,
                        terminal_manifests=terminal_manifests,
@@ -701,6 +729,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path)
     parser.add_argument('--version', required=True)
+    parser.add_argument('--release-commit', help='verify all three installers here against the tagged commit')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--linux-package', action='store_true', help='verify just the supplied amd64 deb')
     mode.add_argument('--hermes-image', action='store_true', help='verify the shared offline Hermes image archive')
@@ -730,6 +759,10 @@ def main():
     parser.add_argument('--desktop-component', type=Path, help='verify a station deb together with its desktop addon')
     parser.add_argument('--edition', choices=('community', 'internal'), default='community')
     args = parser.parse_args()
+    if args.release_commit is not None and (
+            not re.fullmatch(r'[a-f0-9]{40}', args.release_commit)
+            or not (args.require_go_terminal and args.require_visual_runner and args.windows_receipt)):
+        parser.error('--release-commit needs the full commit, terminal, visual runner and Windows receipt')
     if args.require_visual_runner and (args.hermes_image or args.ubuntu_offline or args.windows_offline):
         parser.error('--require-visual-runner verifies the current station installer')
     if args.require_internal_flash and (not args.linux_package or args.edition != 'internal'):
@@ -789,7 +822,7 @@ def main():
                                  args.require_modbus_driver, require_esphome_board_driver=args.require_esphome_board_driver,
                                  terminal_sources=terminal_sources, windows_receipt=args.windows_receipt,
                                  windows_terminal_manifest=args.windows_terminal_manifest,
-                                 require_visual_runner=args.require_visual_runner)
+                                 require_visual_runner=args.require_visual_runner, release_commit=args.release_commit)
     except (ValueError, OSError, KeyError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         parser.exit(1, 'Release verification failed: %s\n' % error)
     print('Verified native Go release %s with %s bundle files' % (result['version'], result['bundle_files']))

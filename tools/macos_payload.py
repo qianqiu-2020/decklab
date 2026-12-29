@@ -93,9 +93,9 @@ def channel_fingerprint(archive, inventory, source):
         return sha256(b'\0'.join((marker, config, ca))).hexdigest()
 
 
-def community_package(archive, inventory):
+def community_package(archive, inventory, *, version=__version__):
     record = load_object(archive_file(archive, 'installation.json', MAX_MANIFEST))
-    if (record.get('version') != __version__ or record.get('platform') != PLATFORM
+    if (record.get('version') != version or record.get('platform') != PLATFORM
             or record.get('profile') != 'macos-complete' or record.get('offline_updates') is not True
             or record.get('titanx_worker') is not False
             or archive_file(archive, updates.EDITION_FILE, 128) != b'community\n'
@@ -155,25 +155,33 @@ def check_archive(path, source, *, community=False):
     return {'name': path.name, **asset}, identity
 
 
-def inspect_pair(directories, version, config, reference):
+def inspect_channel(archive, version, config, reference, *, community):
+    """Check an edition on its own builder, without requiring the other edition's archive."""
     if version != __version__:
         raise ValueError('Mac packages must be checked with the matching checkout')
-    channel = updates.packaged_update_channel(config)
-    if not channel:
+    channel = None if community else updates.packaged_update_channel(config)
+    if not community and not channel:
         raise ValueError('Missing internal update configuration')
-    source = channel['nexus_base']
+    asset, identity = check_archive(archive, None if community else channel['nexus_base'], community=community)
+    with ZipFile(archive) as bundle:
+        files = archive_inventory(bundle)['files']
+        if not community:
+            expected_ca = (config / updates.NEXUS_CA_FILE).read_bytes() if channel['nexus_ca'] else b''
+            ca = (archive_file(bundle, updates.NEXUS_CA_FILE, 128 << 10)
+                  if updates.NEXUS_CA_FILE in files else b'')
+            if ca != expected_ca:
+                raise ValueError('Mac and workstation update CA differ')
+    if any(files.get(name, {}).get('sha256') != digest for name, digest in reference.items()):
+        raise ValueError('Mac workstation resources differ from the reviewed public source')
+    return asset, identity, files
+
+
+def inspect_pair(directories, version, config, reference):
     assets, files = {}, {}
     for edition in ('community', 'internal'):
         archive = directories[edition] / archive_name(version)
-        assets[edition], identity = check_archive(archive, source, community=edition == 'community')
-        with ZipFile(archive) as bundle:
-            files[edition] = archive_inventory(bundle)['files']
-            if edition == 'internal':
-                expected_ca = (config / updates.NEXUS_CA_FILE).read_bytes() if channel['nexus_ca'] else b''
-                ca = (archive_file(bundle, updates.NEXUS_CA_FILE, 128 << 10)
-                      if updates.NEXUS_CA_FILE in files[edition] else b'')
-                if ca != expected_ca:
-                    raise ValueError('Mac and workstation update CA differ')
+        assets[edition], identity, files[edition] = inspect_channel(
+            archive, version, config, reference, community=edition == 'community')
     # Native executables and all shared resources must match. Never make an
     # exception for a whole directory, even if it usually carries private data.
     private = macos_cases.TEAM | macos_cases.WORKER | build_macos.PRIVATE_DEFAULTS
@@ -183,6 +191,4 @@ def inspect_pair(directories, version, config, reference):
         raise ValueError('Unexpected difference in macOS package files')
     if any(public[name] != team[name] for name in public.keys() - different):
         raise ValueError('Shared macOS package contents differ')
-    if any(public.get(name, {}).get('sha256') != digest for name, digest in reference.items()):
-        raise ValueError('Mac workstation resources differ from the reviewed public source')
     return assets, identity

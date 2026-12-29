@@ -12,27 +12,19 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: native/mcp-gateway/go.mod
-          cache: false
       - name: Validate version tag
         run: python3 tools/check_release_tag.py "$GITHUB_REF_NAME"
       - name: Download the exact commit's accepted packages
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ vars.DECKLAB_UBUNTU_OFFLINE_RUN_ID }}
         run: |
           set -euo pipefail
-          mkdir packages
           accepted_runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs" \
             -f head_sha="$GITHUB_SHA" -f branch=main -F per_page=50)
-          for target in ci.yml:decklab-linux-amd64 windows-installer.yml:decklab-windows; do
-            workflow=${target%%:*}
-            artifact=${target#*:}
+          declare -A runs
+          for workflow in ci.yml windows-installer.yml macos-installer.yml; do
             workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow" --jq .id)
             run_id=$(jq -r --argjson workflow "$workflow_id" --arg sha "$GITHUB_SHA" '
               first(.workflow_runs[] | select(.workflow_id == $workflow and .head_sha == $sha and
@@ -40,29 +32,38 @@ jobs:
                 (.event == "push" or .event == "workflow_dispatch")) | .id) // empty
             ' <<< "$accepted_runs")
             test -n "$run_id" || { echo "No accepted $workflow run for $GITHUB_SHA"; exit 1; }
-            gh run download "$run_id" --name "$artifact" --dir packages
+            runs[$workflow]=$run_id
           done
-      - name: Stage the approved Ubuntu offline kit
-        if: vars.DECKLAB_UBUNTU_OFFLINE_RUN_ID != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ vars.DECKLAB_UBUNTU_OFFLINE_RUN_ID }}
-        run: |
-          set -euo pipefail
-          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
-          workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ubuntu-offline-kit.yml" --jq .id)
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
-            jq -e --argjson workflow "$workflow_id" --arg sha "$GITHUB_SHA" '
-              .workflow_id == $workflow and .head_sha == $sha and .head_branch == "main" and
-              .event == "workflow_dispatch" and .conclusion == "success"
-            ' > /dev/null
-          gh run download "$RUN_ID" --name decklab-ubuntu-offline-jammy-amd64 --dir packages/.offline
-          prefix="decklab-${GITHUB_REF_NAME#v}-ubuntu-jammy-amd64"
-          for suffix in offline.json install.sh apt.tar.gz; do
-            file="packages/.offline/$prefix-$suffix"
-            test -f "$file" && test ! -L "$file"
-            mv -- "$file" packages/
-          done
+          if [[ -n "$RUN_ID" ]]; then
+            [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+            workflow_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ubuntu-offline-kit.yml" --jq .id)
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" |
+              jq -e --argjson workflow "$workflow_id" --arg sha "$GITHUB_SHA" '
+                .workflow_id == $workflow and .head_sha == $sha and .head_branch == "main" and
+                .event == "workflow_dispatch" and .conclusion == "success"
+              ' > /dev/null
+          fi
+          mkdir packages
+          gh run download "${runs[ci.yml]}" --name decklab-linux-amd64 --dir packages
+          gh run download "${runs[ci.yml]}" --name decklab-drivers --dir packages
+          gh run download "${runs[windows-installer.yml]}" --name decklab-windows --dir packages
+          gh run download "${runs[macos-installer.yml]}" --name decklab-macos-arm64 --dir packages
+          if [[ -n "$RUN_ID" ]]; then
+            gh run download "$RUN_ID" --name decklab-ubuntu-offline-jammy-amd64 --dir packages/.offline
+            prefix="decklab-${GITHUB_REF_NAME#v}-ubuntu-jammy-amd64"
+            for suffix in offline.json install.sh apt.tar.gz; do
+              file="packages/.offline/$prefix-$suffix"
+              test -f "$file" && test ! -L "$file"
+              mv -- "$file" packages/
+            done
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/mcp-gateway/go.mod
+          cache: false
       - name: Extract checked-out release notes
         run: python3 tools/release_notes.py release-notes.md
       - name: Build the standalone resource center from the tagged sources
@@ -78,8 +79,9 @@ jobs:
           version=${GITHUB_REF_NAME#v}
           linux=decklab_${version}_amd64.deb
           windows=decklab-${version}-windows-x64-setup.exe
+          mac=decklab-${version}-macos-arm64.dmg
           mkdir publish
-          assets=("$linux" "$windows" "decklab-center-${version}-linux-amd64.tar.gz"
+          assets=("$linux" "$windows" "$mac" "decklab-center-${version}-linux-amd64.tar.gz"
                   "decklab-modbus-driver-${version}-linux-amd64.tar.gz" "decklab-modbus-driver-${version}-windows-amd64.zip"
                   "decklab-esphome-board-driver-${version}-linux-amd64.tar.gz" "decklab-esphome-board-driver-${version}-windows-amd64.zip")
           if [[ -d packages/.offline ]]; then
@@ -91,13 +93,13 @@ jobs:
           done
           cd publish
           sha256sum "${assets[@]}" | LC_ALL=C sort -k2 > SHA256SUMS.txt
-          python3 ../tools/verify_release.py . --version "$version" --require-center \
+          python3 ../tools/verify_release.py . --version "$version" --release-commit "$GITHUB_SHA" --require-center \
             --windows-receipt ../packages/windows-install-verification.json \
             --require-modbus-driver --require-esphome-board-driver --require-go-terminal --require-visual-runner
           downloads="https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME"
           {
-            printf '## Install DeckLab\n\n[Windows x64](%s/%s) · [Ubuntu amd64](%s/%s)\n\n' \
-              "$downloads" "$windows" "$downloads" "$linux"
+            printf '## Install DeckLab\n\n[Windows x64](%s/%s) · [Ubuntu amd64](%s/%s) · [macOS Apple silicon](%s/%s)\n\n' \
+              "$downloads" "$windows" "$downloads" "$linux" "$downloads" "$mac"
             printf '[Resource center for Linux amd64](%s/decklab-center-%s-linux-amd64.tar.gz)\n\n' "$downloads" "$version"
             cat ../release-notes.md
           } > notes.md

@@ -119,7 +119,8 @@ jobs:
         with:
           go-version-file: native/mcp-gateway/go.mod
           cache-dependency-path: native/desktop-worker/go.mod
-      - name: Prepare reviewed complete-install inputs
+      - name: Fetch the bundled desktop SDK only if no standalone SDK is configured
+        if: vars.WINDOWS_DESKTOP_SDK_URL == '' && vars.WINDOWS_DESKTOP_SDK_SHA256 == '' && vars.WINDOWS_DESKTOP_SDK_MANIFEST_SHA256 == ''
         env:
           DECKLAB_COMPONENTS_URL: ${{ vars.COMPONENTS_WINDOWS_AMD64_URL || secrets.COMPONENTS_WINDOWS_AMD64_URL || env.DEFAULT_COMPONENTS_URL }}
           DECKLAB_COMPONENTS_SHA256: ${{ vars.COMPONENTS_WINDOWS_AMD64_SHA256 || secrets.COMPONENTS_WINDOWS_AMD64_SHA256 || env.DEFAULT_COMPONENTS_SHA256 }}
@@ -200,7 +201,7 @@ jobs:
       matrix:
         include:
           # Both builds generate a desktop ZIP. Only the station job installs
-          # it separately, so only that job supplies it to the combined bundle.
+          # it separately, so that job checks and publishes its digest.
           - profile: complete
             files: |
               dist/decklab-*-windows-x64-setup.exe
@@ -342,34 +343,39 @@ jobs:
         run: |
           $env:DECKLAB_TEST_NATIVE_GATEWAY = (Resolve-Path dist/decklab/decklab.exe).Path
           python -m unittest discover -s tests -p test_native_cli.py
+      - name: Identify the previous approved community installer
+        id: previous
+        if: matrix.profile == 'complete'
+        shell: bash
+        run: python tools/ci_windows_upgrade.py >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        if: matrix.profile == 'complete'
+        with:
+          key: windows-upgrade-${{ steps.previous.outputs.sha256 }}
+          path: build/upgrade-input
       - name: Verify install and upgrade preserve runtime data
         if: matrix.profile == 'complete'
         shell: pwsh
+        env:
+          PREVIOUS_VERSION: ${{ steps.previous.outputs.version }}
+          PREVIOUS_SHA256: ${{ steps.previous.outputs.sha256 }}
         run: |
           $python = Join-Path $env:pythonLocation 'python.exe'
-          $version = (Get-Content -Raw dist/decklab/package-version.txt).Trim()
-          $baseline = '1.19.193'
-          $expected = '8cb119a0bcc209ede60bab06c741ebb74dca5eb86ec16e16209ad62b289ed355'
-          if ([version]$version -gt [version]$baseline) {
-            $directory = Join-Path $env:RUNNER_TEMP ('decklab-upgrade-' + [guid]::NewGuid().ToString('N'))
-            New-Item -ItemType Directory -Path $directory | Out-Null
-            try {
-              $filename = "decklab-$baseline-windows-x64-setup.exe"
-              $previous = Join-Path $directory $filename
-              Invoke-WebRequest -Uri "https://github.com/qianqiu-2020/decklab/releases/download/v$baseline/$filename" -OutFile $previous
-              if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
-                throw "The $baseline community installer differs from the formal release receipt."
-              }
-              .\tools\test_windows_installer.ps1 -SkipRetirementFixture -BuildPython $python -PreviousSetup $previous
-              $upgrade = (Get-Content -Raw dist/windows-install-verification.json | ConvertFrom-Json).running_upgrade
-              if ($upgrade.previous_version -cne $baseline -or $upgrade.previous_setup_sha256 -cne $expected) {
-                throw "The upgrade receipt does not identify the approved $baseline installer."
-              }
-            } finally {
-              Remove-Item -LiteralPath $directory -Recurse -Force
-            }
-          } else {
-            .\tools\test_windows_installer.ps1 -SkipRetirementFixture -BuildPython $python
+          $baseline = $env:PREVIOUS_VERSION
+          $expected = $env:PREVIOUS_SHA256
+          $directory = New-Item -ItemType Directory -Force -Path build/upgrade-input
+          $filename = "decklab-$baseline-windows-x64-setup.exe"
+          $previous = Join-Path $directory.FullName $filename
+          if (!(Test-Path -LiteralPath $previous -PathType Leaf)) {
+            Invoke-WebRequest -Uri "https://github.com/qianqiu-2020/decklab/releases/download/v$baseline/$filename" -OutFile $previous
+          }
+          if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash.ToLowerInvariant() -cne $expected) {
+            throw "The $baseline community installer differs from the formal release receipt."
+          }
+          .\tools\test_windows_installer.ps1 -SkipRetirementFixture -BuildPython $python -PreviousSetup $previous
+          $upgrade = (Get-Content -Raw dist/windows-install-verification.json | ConvertFrom-Json).running_upgrade
+          if ($upgrade.previous_version -cne $baseline -or $upgrade.previous_setup_sha256 -cne $expected) {
+            throw "The upgrade receipt does not identify the approved $baseline installer."
           }
       - name: Smoke test packaged simulated boards
         if: matrix.profile == 'complete'
@@ -421,6 +427,8 @@ jobs:
           import sys
 
           sys.path.insert(0, str(Path.cwd()))
+          from tools.check_release_editions import windows_build_digests
+          from tools.release_inputs.version import __version__
           from tools.verify_release import release_file
 
           profile = os.environ['PROFILE']
@@ -432,10 +440,19 @@ jobs:
                   or installed['terminal_worker']['manifest_sha256'] != worker
                   or installed['desktop_runtime_manifest_sha256'] != os.environ['DECKLAB_REVIEWED_DESKTOP_MANIFEST']):
               raise ValueError(f'Installed {profile} differs from the reviewed build')
+          digests = windows_build_digests(Path('dist'), __version__, profile)
+          Path(f'dist/{profile}-digests.json').write_text(json.dumps(digests), encoding='ascii')
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-profile-${{ matrix.profile }}
-          retention-days: 3
+          name: windows-checks-${{ matrix.profile }}
+          overwrite: true
+          path: |
+            dist/windows*-install-verification.json
+            dist/${{ matrix.profile }}-digests.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.profile == 'complete' && 'decklab-windows' || 'decklab-windows-station' }}
           overwrite: true
           path: ${{ matrix.files }}
           compression-level: 0
@@ -455,12 +472,13 @@ jobs:
           node-version: '22'
       - uses: actions/download-artifact@v4
         with:
-          pattern: windows-profile-*
+          pattern: windows-checks-*
           merge-multiple: true
           path: dist
-      - name: Verify both installers and receipts against the same commit
+      - name: Match both installation receipts to their build digests and the same commit
         shell: python
         run: |
+          import json
           import os
           import sys
           from pathlib import Path
@@ -469,16 +487,6 @@ jobs:
           from tools.check_release_editions import check_windows_profiles
           from tools.release_inputs.version import __version__
 
-          check_windows_profiles(Path.cwd(), os.environ['GITHUB_SHA'], Path('dist'), __version__)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: decklab-windows
-          overwrite: true
-          path: |
-            dist/decklab-*-windows-x64-setup.exe
-            dist/decklab-*-windows-x64-setup.exe.sha256
-            dist/decklab-*-desktop-windows-amd64.zip
-            dist/windows-install-verification.json
-            dist/windows-station-install-verification.json
-          compression-level: 0
-          if-no-files-found: error
+          digests = {p: json.loads(Path(f'dist/{p}-digests.json').read_bytes()) for p in ('complete', 'station')}
+          check_windows_profiles(Path.cwd(), os.environ['GITHUB_SHA'], Path('dist'), __version__,
+                                 build_digests=digests)

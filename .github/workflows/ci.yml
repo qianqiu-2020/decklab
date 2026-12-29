@@ -88,17 +88,13 @@ jobs:
         env:
           DECKLAB_TEST_TERMINAL_WORKER: ${{ github.workspace }}/build/terminal-worker-linux/decklab-terminal-worker
           LC_ALL: C
-          # Complementary filters cover newly added tests too. Keep real PTY timing on both hosts.
-          CONNECTION_TESTS: '^Test(Batch|Slot|Identify|Alias|Hardware|ResolvedBoard|Serial|Collector|EEPROM|ManagedPort|USB|Terminal|Interactive|ChannelLease|Desktop|Remote)'
           GROUP: ${{ matrix.group }}
-        run: |
-          filter="-skip=$CONNECTION_TESTS"
-          if [ "$GROUP" = connections ]; then filter="-run=$CONNECTION_TESTS"; fi
-          go -C native/mcp-gateway test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod "$filter" ./...
+        run: python tools/ci_station.py "$GROUP"
   package_install:
     runs-on: ubuntu-22.04
     outputs:
-      checksums: ${{ steps.packages.outputs.checksums }}
+      complete: ${{ steps.packages.outputs.complete }}
+      station: ${{ steps.packages.outputs.station }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -171,8 +167,11 @@ jobs:
           python tools/verify_release.py dist/decklab_*_amd64.deb "${args[@]}"
           python tools/verify_release.py dist/decklab-station_*_amd64.deb "${args[@]}" --desktop-component dist/decklab-desktop_*_amd64.deb
           {
-            echo 'checksums<<EOF'
-            sha256sum dist/*.deb
+            echo 'complete<<EOF'
+            sha256sum dist/decklab_*_amd64.deb
+            echo EOF
+            echo 'station<<EOF'
+            sha256sum dist/decklab-station_*_amd64.deb dist/decklab-desktop_*_amd64.deb
             echo EOF
           } >> "$GITHUB_OUTPUT"
       - name: Exercise the packaged CLI, local station, archives and graphical case runner
@@ -197,8 +196,23 @@ jobs:
           name: decklab-linux-amd64
           overwrite: true
           if-no-files-found: error
+          path: dist/decklab_*_amd64.deb
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: decklab-linux-station-amd64
+          overwrite: true
+          if-no-files-found: error
           path: |
-            dist/*.deb
+            dist/decklab-station_*_amd64.deb
+            dist/decklab-desktop_*_amd64.deb
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: decklab-drivers
+          overwrite: true
+          if-no-files-found: error
+          path: |
             dist/decklab-modbus-driver-*-linux-amd64.tar.gz
             dist/decklab-modbus-driver-*-windows-amd64.zip
             dist/decklab-esphome-board-driver-*-linux-amd64.tar.gz
@@ -228,11 +242,11 @@ jobs:
         run: python tools/ci_ubuntu_network.py --repair --hosts archive.ubuntu.com security.ubuntu.com
       - uses: actions/download-artifact@v4
         with:
-          name: decklab-linux-amd64
+          name: ${{ matrix.profile == 'complete' && 'decklab-linux-amd64' || 'decklab-linux-station-amd64' }}
           path: dist
       - name: Install and exercise the verified packages in a fresh container
         env:
-          CHECKSUMS: ${{ needs.package_install.outputs.checksums }}
+          CHECKSUMS: ${{ needs.package_install.outputs[matrix.profile] }}
           PROFILE: ${{ matrix.profile }}
           UBUNTU: ${{ matrix.ubuntu }}
         run: |

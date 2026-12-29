@@ -340,7 +340,18 @@ DMG 将已验收的同渠道完整包 ZIP 原样封装进 `Install DeckLab.app`�
 
 在 Apple 芯片的 Mac 上原生构建，需 macOS 14 及以上、Xcode 命令行工具和 Python 3.9 及以上。构建脚本只使用 Python 标准库。先在与两份 ZIP 相同的源码提交中核对 `tools/build_macos_dmg.py`、`packaging/macos/gui/`、`static/decklab.png` 和 `packaging/flash-components/macos/manifest.json`。用 `xcrun --find swiftc` 和 `xcrun --find SetFile` 检查工具。
 
-将两份 ZIP 分别放入 `$PACKAGES/community` 和 `$PACKAGES/internal`，使用原文件名。设置 `VERSION` 为不带 `v` 的版本号，并从此前的 ZIP 验收记录取得两个小写 SHA-256。要单独试制社区版，在 `--output "$COMMUNITY"` 处结束命令，去掉行尾反斜杠。正式双渠道在同一条命令中构建，复用同一份已签名的菜单栏程序。
+GitHub 使用同一提交的 `decklab-macos-arm64` 产物生成社区版发布草稿。工作流按固定摘要从已发布的社区版取得 USB 组件、许可证和桌面运行库。终端、桌面和图形执行器的源码或工具链有变动时单独重建。更新 USB 组件时同步核对 `tools/macos_community.py` 的来源版本与摘要。
+
+内部版只需在 Mac 上准备本次内部版完整包 ZIP 和摘要，用相同提交中的 Swift 源码构建菜单栏程序与安装器。无需下载 GitHub 的 DMG。
+
+```sh
+python3 tools/build_macos_dmg.py --edition internal --output "$INTERNAL" \
+  --archive "$INTERNAL/decklab-$VERSION-macos-arm64-complete.zip" --sha256 "$INTERNAL_SHA256"
+```
+
+若本地已有同一提交且已核验的社区版 DMG，可另加 `--community-dmg "$COMMUNITY/decklab-$VERSION-macos-arm64.dmg" --community-sha256 "$COMMUNITY_DMG_SHA256"` 复用界面。需要在本地同时试制两份包时按下述方式构建。
+
+将两份 ZIP 分别放入 `$PACKAGES/community` 和 `$PACKAGES/internal`，使用原文件名。设置 `VERSION` 为不带 `v` 的版本号，并从此前的 ZIP 验收记录取得两个小写 SHA-256。要单独试制社区版，在 `--output "$COMMUNITY"` 处结束命令，去掉行尾反斜杠。此处的两份试制包共用同一份已签名的菜单栏程序。
 
 ```sh
 ZIP="decklab-${VERSION:?请指定版本}-macos-arm64-complete.zip"

@@ -1,4 +1,5 @@
 """Offline installer tests. CLT, hdiutil and 7-Zip responses are simulated."""
+from contextlib import nullcontext
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -188,6 +189,29 @@ class MacImageTests(unittest.TestCase):
         with patch.object(build, 'run', reject_signature), self.assertRaises(subprocess.CalledProcessError):
             build.verify_image(self.root / 'test.dmg', {})
         self.assertEqual(calls, ['verify', 'attach', '--verify', 'detach'])
+
+    def test_reuse_approved_community_gui_only(self):
+        image, _, _ = self.image()
+        contents = self.root / 'community' / build.INSTALLER / 'Contents'
+        scratch = self.root / 'private'
+        scratch.mkdir()
+        approved, source = build.digest(image), build.source_digest()
+        with patch.object(build, 'mounted_installer', return_value=nullcontext(contents)) as mount:
+            with self.assertRaises(ValueError):
+                build.reuse_gui(scratch, image, '0' * 64, VERSION, source)
+            mount.assert_not_called()
+            with self.assertRaises(ValueError):
+                build.reuse_gui(scratch, image, approved, VERSION, '0' * 64)
+            build.reuse_gui(scratch, image, approved, VERSION, source)
+            self.assertEqual({f.name for f in scratch.iterdir()}, {'Menu.zip', 'DeckLab.icns', 'DeckLabInstaller'})
+            self.assertEqual((scratch / 'Menu.zip').read_bytes(), self.menu.read_bytes())
+            (contents / 'Resources/Menu.zip').write_bytes(b'changed')
+            with self.assertRaises(ValueError):
+                build.reuse_gui(scratch, image, approved, VERSION, source)
+        image, _, _ = self.image('internal')
+        contents = self.root / 'internal' / build.INSTALLER / 'Contents'
+        with patch.object(build, 'mounted_installer', return_value=nullcontext(contents)), self.assertRaises(ValueError):
+            build.reuse_gui(scratch, image, build.digest(image), VERSION, source)
 
 
 if __name__ == '__main__':

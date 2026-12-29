@@ -5,18 +5,19 @@ Ubuntu amd64 使用完整 deb，Windows x64 使用 EXE，Apple 芯片 Mac 使用
 ## 选定本次发布提交
 
 1. 更新 `tools/release_inputs/version.py` 和 [CHANGELOG](../../CHANGELOG.md)。推送前运行 `python3 tools/check_release_tag.py "v$VERSION"`，核对版本、发布日期、发布说明和比较链接。按[贡献指南](../../CONTRIBUTING.md)完成检查，审核全部公开内容，安装推送检查钩子 `sh tools/install_hooks.sh`。
-2. 将经审核的提交合入 `main`，用 `git push github main` 快进更新。核对 Linux、Windows 和应用回归成功运行的提交号，记为 `CORE_COMMIT`。
-3. 两个渠道从该提交构建，在各自目录准备[候选成品与回执](#两个渠道同时更新时核对实际成品)，完成[发布验收](release-acceptance.md)。正式发布时由下述脚本创建或核对带注释的标签。已发布的标签不移动，修订使用新版本号。
+2. 将经审核的提交合入 `main`，用 `git push github main` 快进更新。核对 Linux、Windows、macOS 和应用回归成功运行的提交号，记为 `CORE_COMMIT`。
+3. 用同一提交构建内部版，完成[发布验收](release-acceptance.md)。核对各工作树后推送[注解标签](#构建与草稿)。GitHub 验收社区版并生成草稿，待标签工作流成功后进行[双渠道预检](#一键发布-github-和-nexus)。已发布的标签不移动，修订使用新版本号。
 
 日常改动可先在仓库根目录运行 `python3 tools/check_changes.py --list` 查看选中的检查，去掉 `--list` 后串行执行。默认比较当前工作区和 `HEAD`，包括已暂存和未跟踪的文件。用 `--base <提交>` 可一起检查已经提交的改动。它只覆盖直接改动的包和匹配的测试，跨包依赖和安装行为仍由完整回归验证。
 
-发布工作流要求同一提交在两个平台的全部任务通过。
+标签工作流先核对标签、三个平台的提交号和验收结果。配置了 Ubuntu 离线包时，同时核对对应任务。任何一项未通过就停止，不下载构建产物。
 
-- Linux 原生工位测试用同一条表达式分组，一组用 `-run`，另一组用 `-skip`，各组内串行执行。
-- Ubuntu 完整包和轻装包分别在独立目录构建，沿用发布压缩参数。三个容器任务下载同一次构建的包，先核对 SHA-256，再分别验证 Ubuntu 22.04、24.04 的完整安装和 22.04 的轻装版加桌面组件。
+- Linux 原生工位的 `connections` 任务只编译一次 `stationcore` 测试程序。串口、连接、测试计划和其余测试分四个进程并行，每组保留 15 分钟超时。新增测试自动落入首个匹配组或最后一组。`remaining` 任务只运行其他包和跨平台检查。
+- Ubuntu 完整包、轻装版加桌面组件、两种驱动分开归档。Ubuntu 22.04 和 24.04 的完整安装只下载完整 deb，22.04 的轻装版只下载工位与桌面组件。各任务核对相应的 SHA-256。
 - 浏览器回归按页面、模拟工位和配套服务分开。模拟工位组共用一次编译的 Go 程序，每场测试单独启动实例并隔离数据。
-- Windows 主程序和终端程序由 Linux 交叉编译。桌面组件和图形执行器在 Windows 上并行编译。完整版和轻装版核对同一组程序及清单后，分别打包、试装和卸载。完整版还要通过旧版升级。旧文件清理的模拟测试在 Windows 回归中单独执行一次。汇总任务核对两份安装回执、相同提交的源码、程序摘要和独立桌面包，验证通过后才生成 `decklab-windows`。
-- 两个平台按目标平台和锁定输入复用 Rust 依赖。每次重新构建图形用例执行器，核对程序、源码和许可证摘要。
+- Windows 桌面组件有独立 SDK 时只取该 SDK。完整版和轻装版在各自的构建机核对安装器与校验文件。汇总任务只接收安装回执和构建摘要，核对源码、程序和桌面组件。完整版用上一正式版安装器测试升级，缓存命中时仍核对正式记录中的摘要。标签工作流取 `decklab-windows` 中的完整包和回执。轻装版另存为 `decklab-windows-station`。
+- macOS 在版本文件或自身工作流变化时并行构建。若最终提交未触发它，在 `main` 手动运行 `macos-installer.yml`，核对提交一致。Apple 芯片运行器只取公开输入，只归档社区版 DMG。
+- Linux 和 Windows 按目标平台和锁定输入复用 Rust 依赖。每次重新构建图形用例执行器，核对程序、源码和许可证摘要。
 
 拉取请求有新提交时只取消该请求的旧检查，主分支和手动运行的任务继续执行。
 
@@ -24,31 +25,36 @@ Ubuntu amd64 使用完整 deb，Windows x64 使用 EXE，Apple 芯片 Mac 使用
 
 社区版发布到 GitHub Releases，内部版发布到 Nexus。公共代码只维护 `main`。内部构建从私有输入加入更新地址、资源中心、公开 CA 证书及选定组件，单独封存输入摘要。发布凭据和签名私钥留在受保护的流水线变量或密钥服务中。
 
-两边共用 `decklab-center-<版本>-linux-amd64.tar.gz`。用 `python3 tools/build_go_fleet_center.py <输出路径>` 生成。配对验收从公共提交重建 Go 中心，核对两边的 SHA-256。
+两边共用 `decklab-center-<版本>-linux-amd64.tar.gz`。GitHub 从标签构建中心。内部版用同一提交执行 `python3 tools/build_go_fleet_center.py <输出路径>`，发布机核对两边的大小和 SHA-256。
 
 ## 一键发布 GitHub 和 Nexus
 
-在发布机登录 GitHub CLI，并通过私有流水线变量或密钥服务设置 `NEXUS_BASIC_AUTH`。该变量是 Nexus 发布账号的 HTTP Basic 凭据，勿写入命令历史或提交。准备两个渠道的同版成品及安装回执，目录结构见[成品核对](#两个渠道同时更新时核对实际成品)。`--internal-config` 使用内部包的安装文件目录，脚本从中读取 Nexus 地址和信任证书。
+在发布机登录 GitHub CLI。通过私有流水线变量或密钥服务设置 `NEXUS_BASIC_AUTH`，勿把凭据写入命令历史或提交。`--internal-config` 指定提供 Nexus 地址和信任证书的内部版安装目录。
 
-```sh
-python3 tools/publish_release.py "$VERSION" --commit "$CORE_COMMIT" \
-  --community "$COMMUNITY_DIST" --internal "$INTERNAL_DIST" \
-  --internal-config /usr/lib/decklab --include-macos --receipt build/published-release.json --publish
+发布机只准备[内部版成品和回执](#两个渠道同时更新时核对实际成品)。社区版由 GitHub 检查，发布机只查询注解标签、同一提交的标签工作流、草稿与附件元数据。脚本核对附件上传者、时间、编号、大小和 SHA-256，并根据附件摘要重建 `SHA256SUMS.txt`，与 GitHub 给出的清单摘要比对。发布机无需下载 Actions 产物、草稿安装包或校验清单。
+
+```bash
+args=("$VERSION" --commit "$CORE_COMMIT" --internal "$INTERNAL_DIST" --internal-config /usr/lib/decklab)
+python3 tools/publish_release.py "${args[@]}" --receipt build/checked-release.json
+
+# 预检通过后发布，正式下载只验一次。
+python3 tools/publish_release.py "${args[@]}" --receipt build/published-release.json \
+  --publish --verify-both-downloads
 ```
 
-省略 `--publish` 只校验候选，回执中的 `candidates_verified` 表示可继续发布。校验包括两渠道成品、压缩大小差异、Windows 安装及升级回执、Linux 包内的依赖和文件。Windows 回执须记录同渠道上一受支持正式版安装器的版本与 SHA-256。两渠道进度不同时，分别以各自的正式发布记录为准。发现 Python 运行依赖或关键回执缺失时停止。
+省略 `--publish` 只校验候选。回执的 `candidates_verified` 表示预检通过，`candidate.github_workflow` 记录工作流、Release 和附件编号。两边各自核对程序与公共提交、Windows 安装和升级回执、Linux 实装文件及依赖。内部版在解包检查时记录 Linux 扫描结果，不重复解包。两渠道进度不同时，升级测试分别使用各自的上一正式版。
 
 内部完整包随附 TitanX 时，配对报告会记录该组件的文件摘要、原始大小、LZMA 压缩估算值及安装包摘要。Ubuntu 从 deb 解包后核对，Windows 从实装文件核对。压缩大小比较先扣除对应平台的组件估算值，再对其余内容执行相同的 15% 上限。缺少计量时按整包比较，安装包摘要不匹配时停止。
 
-正式执行时，工具核对提交已进入 GitHub 的 `main`，推送并回读注解标签，上传 Nexus 版本附件并核对 SHA-256，从同一提交的 `CHANGELOG.md` 生成并回读版本目录下的 `changelog.json`，再核对或创建 GitHub 草稿，公开并设为 Latest，最后更新 Nexus 的 `latest.json`。加 `--verify-github-downloads` 可从 GitHub 下载复核。检查回执中的版本、提交、附件和 `both_current` 结果。资源中心是否已部署另行确认。
+正式执行时，工具核对 GitHub 主线、标签、草稿和附件摘要，上传 Nexus 版本文件并核对 SHA-256，回读 `changelog.json`，再公开 GitHub 草稿并更新 Nexus 的 `latest.json`。检查回执中的版本、提交、附件和 `both_current` 结果。带 `--verify-both-downloads` 已执行正式下载核对，无需再单独运行一遍。资源中心是否部署另行确认。
 
 ### Apple 芯片 Mac
 
-两个渠道各提供一份 **`decklab-<版本>-macos-arm64.dmg`**，文件同名，分目录保存。先确认两个渠道的组件分发授权和签名状态。[在 Apple 芯片 Mac 上构建两个 DMG](../development/complete-build.md#构建-mac-图形安装器)，复用同一份菜单栏应用。工位 ZIP 是构建输入，留在构建机。
+两个渠道各提供一份 **`decklab-<版本>-macos-arm64.dmg`**。社区版随 GitHub 标签工作流验收。内部版从同一提交[在本地 Mac 独立构建](../development/complete-build.md#构建-mac-图形安装器)，无需取得社区版 DMG。工位 ZIP 只作构建输入。
 
-预检和正式发布都带 `--include-macos`。仅发布 Ubuntu 和 Windows 时省略此参数。单独运行 `check_release_editions.py` 时用 `--macos-config` 指向内部工位配置目录。发布主机需要支持 HFS+ 的 `7zz` 或 `7z`。工具会从 DMG 临时提取工位，核对公共提交、菜单栏应用、渠道、更新源和内嵌文件摘要。签名和实际安装另在 Mac 核实。
+默认包含 Mac。发布主机需要支持 HFS+ 的 `7zz` 或 `7z`，用来检查内部版 DMG 的菜单栏应用、资源、更新源和内嵌文件。签名和安装在 Mac 上另行验收。
 
-内部版与 Ubuntu、Windows 使用同一版本目录和更新清单。`packages.darwin` 和 `default_installers.darwin` 指向同一个 DMG。请在升级说明中提醒 1.19.215 和 1.19.216 用户[手动覆盖升级一次](macos-private-update.md)。发布后用 `check_published_editions.py --candidates` 指定配对报告，加 `--verify-downloads` 复核两个渠道的实际下载。
+内部版与 Ubuntu、Windows 使用同一版本目录和更新清单。`packages.darwin` 和 `default_installers.darwin` 指向同一个 DMG。请在升级说明中提醒 1.19.215 和 1.19.216 用户[手动覆盖升级一次](macos-private-update.md)。
 
 若中断，先查两端当前记录。用同一提交和成品重跑可复用已核对的附件。同名附件内容不同或渠道已指向更新版本时，先查明原因。
 
@@ -80,7 +86,7 @@ python3 tools/release_center.py rollback
 
 ## 构建与草稿
 
-只准备 GitHub 草稿时，在已核对的提交上执行以下命令。双渠道发布直接使用[发布脚本](#一键发布-github-和-nexus)。
+三个平台的构建与验收通过后推送一次标签。若已有同一提交的标签，直接核对原工作流和草稿。
 
 ```sh
 git tag -a "v$VERSION" "$CORE_COMMIT" -m "DeckLab $VERSION"
@@ -91,7 +97,7 @@ git push github "v$VERSION"
 
 `windows-install-verification.json` 是 Windows 安装和升级验收回执，留在构建产物中。用 `--windows-receipt` 指定与 EXE 摘要匹配的回执。下载附件和 `SHA256SUMS.txt` 都不列这份文件。
 
-若标签工作流已创建草稿，`--include-macos --publish` 会核对原草稿标题、说明和附件摘要，加入社区版 DMG，更新草稿的 `SHA256SUMS.txt` 和下载链接。每一步都要读回确认。中断后先查原草稿，工具能从已确认的步骤继续。发现内容不符时停止，保留人工修改，不覆盖已发布附件。需要单独验收时，下载草稿全部附件后执行以下检查。
+标签工作流在创建草稿前按 `--release-commit` 核验三平台成品，草稿包含社区版 DMG、校验清单和下载链接。草稿不全、附件被替换或工作流未成功时停止，检查原工作流，勿在本地补传或覆盖附件。仅在排查已有本地副本时使用下列命令，Windows 回执放在附件目录外。
 
 ```sh
 python3 tools/verify_release.py /path/to/draft-assets --version "$VERSION" \
@@ -121,7 +127,11 @@ python3 tools/verify_release.py /path/to/draft-assets --version "$VERSION" \
 
 ## 两个渠道同时更新时核对实际成品
 
-在社区版和内部版的候选目录中分别放入同版 Linux 完整包、Windows 完整安装器及其实装回执 `windows-install-verification.json`、资源中心，以及两平台的 Modbus 和 ESPHome 驱动。发布 Mac 时，在每个目录加入各自的 DMG，下方核对命令加 `--macos-config /usr/lib/decklab`。中心和驱动在两个目录逐字节一致。将调试包放在别处。
+内部版候选目录包含 Linux 完整包、Windows 完整安装器及其实装回执 `windows-install-verification.json`、Apple 芯片 DMG、资源中心和两平台的 Modbus、ESPHome 驱动。中心和驱动的大小及摘要须与 GitHub 草稿一致。将调试包放在别处。
+
+### 可选的本地双包对照
+
+手边已有两套成品且需要逐文件排查时，才给 `publish_release.py` 加 `--community "$COMMUNITY_DIST" --include-macos`，或独立运行下列命令。两套目录按相同结构准备。此方式还能直接比较两份 Mac 包中共用的二进制文件，常规发布只在各自环境核对提交与交付内容。
 
 `PUBLIC_SOURCE` 指向经审查的公共仓库根目录，`CORE_COMMIT` 固定公共提交。可重复传入 `--internal-build-record` 记录私有输入清单的文件名、大小和 SHA-256。配对报告仅保存在内部。
 
@@ -129,7 +139,7 @@ python3 tools/verify_release.py /path/to/draft-assets --version "$VERSION" \
 python3 tools/check_release_editions.py --version "$VERSION" \
   --public-source "$PUBLIC_SOURCE" --public-commit "$CORE_COMMIT" \
   --community "$COMMUNITY_DIST" --internal "$INTERNAL_DIST" \
-  --internal-build-record "$INTERNAL_INPUTS" \
+  --internal-build-record "$INTERNAL_INPUTS" --macos-config /usr/lib/decklab \
   --require-modbus-driver --require-esphome-board-driver --require-go-terminal \
   > build/paired-release.json
 ```
@@ -140,16 +150,16 @@ python3 tools/check_release_editions.py --version "$VERSION" \
 
 ### 发布后回读
 
-在有构建工具的主机执行下列只读检查。`--internal-config` 指向内部版的安装文件目录，提供更新地址和 CA。用配对报告核对两渠道的当前版本、附件名称、大小和 SHA-256，并验证 GitHub 注解标签指向原提交。
+如需单独复核，可用默认流程留下的预检或发布回执执行只读检查。本地双包对照可改用 `build/paired-release.json`。工具核对两渠道的当前版本、附件名称、大小和 SHA-256，并验证 GitHub 注解标签指向原提交。
 
 ```sh
 python3 tools/check_published_editions.py --version "$VERSION" \
-  --internal-config /usr/lib/decklab --candidates build/paired-release.json --verify-downloads
+  --internal-config /usr/lib/decklab --candidates build/published-release.json
 ```
 
 只有 `both_current` 返回退出码 0。若显示 `partially_published` 或 `published_not_current`，先查各渠道的正式记录和默认版本。其余错误见回执中的请求、标签或附件差异。
 
-`--verify-downloads` 从 GitHub 下载并复算附件摘要，同时核对 `SHA256SUMS.txt` 本身和各项记录。传入 `--candidates` 的正式验收须包含该文件。Nexus 按版本清单核对。省略下载参数只检查元数据。
+普通回读只查元数据。双渠道正式发布用 `--verify-both-downloads` 核对用户实际下载地址。先核对两渠道的版本、标签和配对报告，再读取 `SHA256SUMS.txt`。清单一致才并行下载正式附件，最多同时下载 4 份。发布时已经执行过的下载核对无需重复。原 `--verify-downloads` 仍按 GitHub 正式下载与 Nexus 元数据核对。
 
 ### Ubuntu 离线介质
 

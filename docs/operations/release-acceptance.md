@@ -14,6 +14,8 @@
 | 本地计时 | 同一次记录列出平台、两种构建模式的开始及结束时间、缓存范围和实际输出 |
 | 实板刷机 | 按本次变更选择三条主要路径或完整九项，标明实际覆盖的镜像和介质。相关功能保持一致时沿用已验收回执，可按需抽测 |
 
+同一提交的社区版已在 Windows 流水线完成安装、升级和卸载时，先核对完整包、上一版安装器与回执的摘要。三者相符即可沿用这几项，内网版仍按自己的上一版验收。安装器、托盘、快捷方式、证书或升级路径变更时，加测受影响的场景。旧版回退、跨渠道拦截和真实多屏交互分别记录，不能从常规安装回执推断。
+
 涉及工位核心重写或安装器提速时，比较同平台、同渠道两个版本各自默认提供的正式安装包。当前 Ubuntu 和 Windows 的默认入口均提供完整安装包。记录首装总下载量，以及从开始下载到网页和 MCP 各自首次读到实板同一条输出的时间。报告同时记录依赖是否预装、安装后占用及并发测试时的 CPU 和内存。轻量调试包的实测结果单独列出。[工位性能验收](../development/workstation-performance.md)
 
 安装和接口验收使用模拟设备，刷机回归使用获准的专用实板工位。按[开发流程](../../CONTRIBUTING.md)准备依赖，在隔离环境执行 `python3 tools/test_fleet_station.py` 和 `node tools/demo_smoke.js --fleet-only`，验证真实中心与模拟工位之间的注册、领用、终端操作和释放。普通演示须拒绝注册。
@@ -96,4 +98,4 @@ python3 tools/check_flash_release.py flash-regression.json --version "$VERSION" 
 
 审阅人核对板卡、镜像、启动和读回证据后填写 `reviewed_by`，并将通过的用例标为 `passed`。校验工具检查所选范围内的记录、任务回执、原包摘要关联和两个安装包的 SHA-256。发现失败或缺证据时，保留原记录并在复测后归档新回执。
 
-草稿发布前后使用 `tools/verify_release.py` 核对实际下载包。需要调查旧版本的实际出包记录时，可参考[历史验收记录](https://github.com/qianqiu-2020/decklab/blob/f0ffcbc/docs/RELEASE_ACCEPTANCE.md)。
+GitHub 标签工作流在创建草稿前用 `tools/verify_release.py` 验收社区版。发布机按[发布流程](release.md#一键发布-github-和-nexus)核对草稿元数据和内部版，正式发布后只做一次用户下载核对。需要调查旧版本的出包记录时，可参考[历史验收记录](https://github.com/qianqiu-2020/decklab/blob/f0ffcbc/docs/RELEASE_ACCEPTANCE.md)。

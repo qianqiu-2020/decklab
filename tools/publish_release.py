@@ -17,7 +17,10 @@ from urllib.parse import urlencode, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.release_inputs import updates
-from tools.check_published_editions import CHECKSUM_MANIFEST, read_candidate, read_public_tag
+from tools.check_published_editions import (CHECKSUM_MANIFEST, OPTIONAL_COMPONENTS, UBUNTU_KIT_KEYS,
+                                            read_candidate, read_public_tag)
+from tools.build_go_fleet_center import archive_name as center_archive_name
+from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
 from tools.release_notes import REFERENCE_LINK, extract
 from tools.check_native_install import check_release
 from tools.verify_release import release_file
@@ -34,11 +37,12 @@ def gh(*args, check=True):
     return subprocess.run(['gh', *args, '--repo', REPO], check=check, text=True, capture_output=True)
 
 
-def release_info(tag):
-    reply = subprocess.run(['gh', 'api', f'repos/{REPO}/releases/tags/{tag}'],
+def release_info(tag, release_id=None):
+    target = str(release_id) if release_id is not None else f'tags/{tag}'
+    reply = subprocess.run(['gh', 'api', f'repos/{REPO}/releases/{target}'],
                            text=True, capture_output=True)
     if reply.returncode:
-        if '(HTTP 404)' in reply.stderr:
+        if release_id is None and '(HTTP 404)' in reply.stderr:
             # GitHub's tag lookup only guarantees access to published releases.
             drafts = subprocess.check_output(
                 ['gh', 'api', '--paginate', '--slurp', f'repos/{REPO}/releases?per_page=100'], text=True)
@@ -55,6 +59,9 @@ def github_assets(release):
     actual = {}
     for item in release['assets']:
         name = item['name']
+        if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', name)
+                or type(item.get('size')) is not int or not 0 < item['size'] <= updates.MAX_PACKAGE):
+            raise ValueError('Invalid attachment name or size')
         if name in actual or item['state'] != 'uploaded':
             raise ValueError('GitHub release has duplicate or unfinished attachments')
         digest = item.get('digest')
@@ -64,18 +71,11 @@ def github_assets(release):
     return actual
 
 
-def verify_github_assets(release, expected, temporary, checksum):
+def verify_github_assets(release, expected, workflow=None):
     actual = github_assets(release)
-    actual_checksum = actual.get(CHECKSUM_MANIFEST)
-    if actual_checksum and actual_checksum != expected[CHECKSUM_MANIFEST]:
-        with TemporaryDirectory(dir=temporary) as directory:
-            gh('release', 'download', release['tag_name'], '--pattern', CHECKSUM_MANIFEST,
-               '--dir', directory)
-            downloaded = Path(directory) / CHECKSUM_MANIFEST
-            if (release_file(downloaded) != actual_checksum
-                    or sorted(downloaded.read_bytes().splitlines()) != sorted(checksum.read_bytes().splitlines())):
-                raise ValueError('GitHub SHA256SUMS lists different attachments')
-        expected = {**expected, CHECKSUM_MANIFEST: actual_checksum}
+    if workflow and (release['id'] != workflow['release_id'] or release['tag_name'] != workflow['tag']
+                     or {item['name']: item['id'] for item in release['assets']} != workflow['asset_ids']):
+        raise ValueError('GitHub release or attachments changed after workflow verification')
     if release['prerelease'] or actual != expected:
         differences = sorted(name for name in actual.keys() | expected.keys()
                              if actual.get(name) != expected.get(name))
@@ -101,57 +101,69 @@ def checksum_bytes(files):
     return ''.join(f'{row["sha256"]}  {name}\n' for name, row in sorted(files.items())).encode('ascii')
 
 
-def mac_draft_steps(release, tag, community, notes, expected):
-    """Recognize only the tag workflow's draft and our two intermediate states."""
-    if not release or not release['draft'] or 'darwin' not in community:
-        return ()
-    original = {kind: row for kind, row in community.items() if kind != 'darwin'}
-    body = (release.get('body') or '').replace('\r\n', '\n').rstrip()
-    if body != github_notes(tag, original, notes).rstrip():
-        return ()
-    if (not release.get('id') or release.get('name') != f'DeckLab {tag}' or release.get('tag_name') != tag
-            or release['prerelease']):
-        raise ValueError('Unexpected GitHub draft identity')
-    before = {row['name']: row for row in original.values()}
-    content = checksum_bytes(before)
-    before[CHECKSUM_MANIFEST] = dict(name=CHECKSUM_MANIFEST, size=len(content), sha256=sha256(content).hexdigest())
+def tagged_run(tag, commit):
+    runs = json.loads(subprocess.check_output([
+        'gh', 'api', '--method', 'GET', f'repos/{REPO}/actions/workflows/release.yml/runs',
+        '-f', 'head_sha=' + commit, '-f', 'event=push', '-F', 'per_page=50',
+    ], text=True))['workflow_runs']
+    matches = [run for run in runs if run.get('path') == '.github/workflows/release.yml'
+               and run.get('event') == 'push' and run.get('head_branch') == tag
+               and run.get('head_sha') == commit]
+    if (len(matches) != 1 or matches[0].get('status') != 'completed'
+            or matches[0].get('conclusion') != 'success'):
+        raise ValueError('Expected one successful tagged workflow for ' + tag + ' at ' + commit)
+    return matches[0]
+
+
+def verified_draft(version, commit, notes):
+    """Use the tagged job's GitHub metadata. Never fetch an Actions archive or a release file."""
+    tag = 'v' + version
+    run = tagged_run(tag, commit)
+    release = release_info(tag)
+    if (not release or (release.get('author') or {}).get('login') != 'github-actions[bot]'
+            or type(release.get('draft')) is not bool):
+        raise ValueError('Expected a release created by the tagged workflow')
     actual = github_assets(release)
-    if actual == before:
-        return ('image', 'checksum', 'notes')
-    mac = community['darwin']
-    if actual == {**before, mac['name']: mac}:
-        return ('checksum', 'notes')
-    if actual == expected:
-        return ('notes',)
-    raise ValueError('GitHub draft differs from the verified workflow assets. Check the draft before publishing.')
+    start, end = run['run_started_at'], run['updated_at']
+    for asset in release['assets']:
+        stamps = (start, asset['created_at'], asset['updated_at'], end)
+        if ((asset.get('uploader') or {}).get('login') != 'github-actions[bot]'
+                or not all(isinstance(value, str) and re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ', value)
+                           for value in stamps) or list(stamps) != sorted(stamps)):
+            raise ValueError('Attachment outside the verified tagged run: ' + asset['name'])
+    names = {role: updates.package_name(role, version) for role in ('linux', 'windows', 'darwin')}
+    names['center'] = center_archive_name(version)
+    names.update({role: updates.component_name(role, version) for role in OPTIONAL_COMPONENTS})
+    offline = offline_names(version)
+    if any(offline[role] in actual for role in UBUNTU_KIT_KEYS):
+        names.update({OFFLINE_ASSETS[role]: offline[role] for role in UBUNTU_KIT_KEYS})
+    if set(actual) != {*names.values(), CHECKSUM_MANIFEST}:
+        raise ValueError('Unexpected or missing GitHub release attachments')
+    public = {role: actual[name] for role, name in names.items()}
+    check_workflow_draft(release, tag, public, notes)
+    expected = {row['name']: row for row in public.values()}
+    data = checksum_bytes(expected)
+    expected[CHECKSUM_MANIFEST] = {'name': CHECKSUM_MANIFEST, 'size': len(data), 'sha256': sha256(data).hexdigest()}
+    verify_github_assets(release, expected)
+    if read_public_tag(version, commit, updates.open_github)['status'] != 'verified':
+        raise ValueError('The annotated GitHub tag does not match the requested commit')
+    return public, {'run_id': run['id'], 'release_id': release['id'], 'commit': commit, 'tag': tag,
+                    'asset_ids': {item['name']: item['id'] for item in release['assets']}}
 
 
-def complete_mac_draft(draft, tag, community, notes, expected, paths, notes_file):
-    steps = mac_draft_steps(draft, tag, community, notes, expected)
-    current = release_info(tag)
-    # Read the original draft before each write, including after a lost response.
-    # Only the exact generated checksum file may be replaced. Never retry a write.
-    while steps:
-        if (not current or current.get('id') != draft['id']
-                or mac_draft_steps(current, tag, community, notes, expected) != steps):
-            raise ValueError('GitHub draft changed or did not confirm the previous step')
-        if steps[0] == 'image':
-            gh('release', 'upload', tag, str(paths[community['darwin']['name']]), check=False)
-        elif steps[0] == 'checksum':
-            gh('release', 'upload', tag, str(paths[CHECKSUM_MANIFEST]), '--clobber', check=False)
-        else:
-            gh('release', 'edit', tag, '--notes-file', str(notes_file), check=False)
-        current = release_info(tag)
-        steps = steps[1:]
-    expected_notes = notes_file.read_text(encoding='utf-8').rstrip()
-    if (not current or current.get('id') != draft['id'] or not current['draft'] or current['prerelease']
-            or current.get('tag_name') != tag or current.get('name') != draft['name']
-            or (current.get('body') or '').replace('\r\n', '\n').rstrip() != expected_notes):
-        raise ValueError('GitHub did not confirm the updated draft')
-    return current
+def check_workflow_draft(release, tag, community, notes):
+    """The tagged workflow owns the public DMG, checksum list and release notes."""
+    if not release:
+        raise ValueError('Wait for the tagged workflow to create the GitHub draft including the Mac DMG')
+    if release.get('tag_name') != tag or release['prerelease']:
+        raise ValueError('Unexpected GitHub release identity')
+    if release['draft'] and (not release.get('id') or release.get('name') != f'DeckLab {tag}'
+                             or (release.get('body') or '').replace('\r\n', '\n').rstrip()
+                             != github_notes(tag, community, notes).rstrip()):
+        raise ValueError('Unexpected GitHub draft title or notes. Inspect the tagged workflow before publishing.')
 
 
-def ensure_tag(tag, commit):
+def ensure_tag(tag, commit, *, create=True):
     ref = f'refs/tags/{tag}'
     remote_main, _, _ = git('ls-remote', 'github', 'refs/heads/main').partition('\t')
     if not remote_main:
@@ -159,6 +171,8 @@ def ensure_tag(tag, commit):
     subprocess.run(['git', 'merge-base', '--is-ancestor', commit, remote_main], cwd=ROOT, check=True)
     remote_tag = git('ls-remote', 'github', ref)
     if not remote_tag:
+        if not create:
+            raise ValueError('The verified release tag is missing')
         if not git('tag', '--list', tag):
             git('tag', '-a', tag, commit, '-m', f'DeckLab {tag}')
         if git('cat-file', '-t', ref) != 'tag' or git('rev-parse', ref + '^{}') != commit:
@@ -314,7 +328,11 @@ def checked_assets(directory, assets):
 def publish(args, pair, commit, notes, history, temporary):
     tag = 'v' + args.version
     community, internal = (pair['assets'][edition] for edition in ('community', 'internal'))
-    checked_assets(args.community, community)
+    workflow = pair.get('github_workflow')
+    if args.community is not None:
+        checked_assets(args.community, community)
+    elif not workflow or workflow['commit'] != commit or 'darwin' not in community:
+        raise ValueError('Missing tagged workflow evidence')
     checked_assets(args.internal, internal)
     internal_data = internal_manifest(args.version, internal, notes)
     nexus = Nexus(args.internal_config)
@@ -328,17 +346,17 @@ def publish(args, pair, commit, notes, history, temporary):
     if len(notes) > updates.MAX_RELEASE_NOTES:
         raise ValueError('Release notes exceed the update dialog limit')
 
-    paths = {row['name']: args.community / row['name'] for row in community.values()}
     expected = {row['name']: row for row in community.values()}
     checksum = temporary / CHECKSUM_MANIFEST
     checksum.write_bytes(checksum_bytes(expected))
-    paths[CHECKSUM_MANIFEST] = checksum
     expected[CHECKSUM_MANIFEST] = release_file(checksum)
 
-    existing = release_info(tag)
-    add_mac = mac_draft_steps(existing, tag, community, notes, expected)
-    if existing and not add_mac:
-        verify_github_assets(existing, expected, temporary, checksum)
+    release_id = workflow['release_id'] if workflow else None
+    existing = release_info(tag, release_id)
+    if 'darwin' in community:
+        check_workflow_draft(existing, tag, community, notes)
+    if existing:
+        verify_github_assets(existing, expected, workflow)
 
     relative = tag + '/release.json'
     recorded, _ = nexus.read(relative)
@@ -357,7 +375,7 @@ def publish(args, pair, commit, notes, history, temporary):
         if (row['isLatest'] and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', row['tagName'])
                 and updates.version_key(row['tagName'][1:]) > updates.version_key(args.version)):
             raise ValueError('GitHub already points at a newer release')
-    ensure_tag(tag, commit)
+    ensure_tag(tag, commit, create=workflow is None)
     with ThreadPoolExecutor(max_workers=4) as pool:
         futures = [pool.submit(nexus.verify_asset, tag + '/' + row['name'], row,
                                args.internal / row['name']) for row in internal.values()]
@@ -367,25 +385,29 @@ def publish(args, pair, commit, notes, history, temporary):
     nexus.write_manifest(relative, internal_data, recorded, {'If-None-Match': '*'})
     print('Nexus versioned files and SHA-256 verified', flush=True)
 
-    if not existing or add_mac:
+    if not existing:
+        paths = [args.community / row['name'] for row in community.values()] + [checksum]
         notes_file = temporary / 'release-notes.md'
         notes_file.write_text(github_notes(tag, community, notes), encoding='utf-8')
-    if add_mac:
-        existing = complete_mac_draft(existing, tag, community, notes, expected, paths, notes_file)
-        verify_github_assets(existing, expected, temporary, checksum)
-    elif not existing:
         created = gh('release', 'create', tag, '--verify-tag', '--draft', '--title', f'DeckLab {tag}',
-                     '--notes-file', str(notes_file), *(str(path) for path in paths.values()), check=False)
+                     '--notes-file', str(notes_file), *map(str, paths), check=False)
         existing = release_info(tag)
         if not existing:
             raise ValueError('GitHub could not create the draft: ' + created.stderr.strip())
-        verify_github_assets(existing, expected, temporary, checksum)
+        verify_github_assets(existing, expected, workflow)
     if existing['draft']:
-        gh('release', 'edit', tag, '--draft=false', '--latest')
-    formal = release_info(tag)
+        if 'darwin' in community:
+            current = release_info(tag, release_id)
+            check_workflow_draft(current, tag, community, notes)
+            if current.get('id') != existing['id'] or not current['draft']:
+                raise ValueError('GitHub draft changed while staging the internal release')
+            verify_github_assets(current, expected, workflow)
+        # Read back the original release even if the write response is lost. Never repeat it.
+        gh('release', 'edit', tag, '--draft=false', '--latest', check=False)
+    formal = release_info(tag, release_id)
     if not formal or formal['draft']:
         raise ValueError('GitHub did not confirm the formal release')
-    verify_github_assets(formal, expected, temporary, checksum)
+    verify_github_assets(formal, expected, workflow)
     now, _ = nexus.read('latest.json')
     if now not in (latest, internal_data):
         raise ValueError('Nexus latest changed while publishing; the GitHub release is already public')
@@ -398,7 +420,8 @@ def publish(args, pair, commit, notes, history, temporary):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('version')
-    parser.add_argument('--community', required=True, type=Path)
+    parser.add_argument('--community', type=Path,
+                        help='optional existing local public files for offline pair comparison')
     parser.add_argument('--internal', required=True, type=Path)
     parser.add_argument('--internal-config', required=True, type=Path)
     parser.add_argument('--commit', default='HEAD')
@@ -406,9 +429,12 @@ def main():
     parser.add_argument('--xterm-go-source', type=Path)
     parser.add_argument('--include-macos', '--include-macos-dmg', action='store_true',
                         help='include the Apple silicon DMG in both release directories')
-    parser.add_argument('--verify-github-downloads', action='store_true')
+    verification = parser.add_mutually_exclusive_group()
+    verification.add_argument('--verify-github-downloads', action='store_true')
+    verification.add_argument('--verify-both-downloads', action='store_true',
+                              help='check the published downloads on both channels against this candidate')
     parser.add_argument('--receipt', required=True, type=Path, help='write the release and readback report here')
-    parser.add_argument('--publish', action='store_true', help='publish after checking both candidate directories')
+    parser.add_argument('--publish', action='store_true', help='publish after checking both channels')
     args = parser.parse_args()
     try:
         if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', args.version):
@@ -421,30 +447,45 @@ def main():
         with TemporaryDirectory(prefix='decklab-publish-') as directory:
             temporary = Path(directory)
             candidate = temporary / 'paired-release.json'
-            command = [sys.executable, 'tools/check_release_editions.py', '--version', args.version,
-                       '--public-source', str(ROOT), '--public-commit', commit,
-                       '--community', str(args.community.resolve()), '--internal', str(args.internal.resolve()),
-                       '--require-go-terminal', '--require-modbus-driver', '--require-esphome-board-driver']
-            if args.include_macos:
-                command += ['--macos-config', str(args.internal_config.resolve())]
-            if args.community_windows_checkout_crlf:
-                command.append('--community-windows-checkout-crlf')
-            if args.xterm_go_source:
-                command += ['--xterm-go-source', str(args.xterm_go_source.resolve())]
-            with candidate.open('w') as stream:
-                checked = subprocess.run(command, cwd=ROOT, stdout=stream)
-            if checked.returncode:
-                if candidate.stat().st_size:
-                    args.receipt.write_bytes(candidate.read_bytes())
-                    raise ValueError(f'Candidate verification failed. See {args.receipt}')
-                raise ValueError('Candidate verification did not finish. See the error above.')
+            if args.community is None:
+                if args.community_windows_checkout_crlf or args.xterm_go_source:
+                    parser.error('Local checkout options require --community')
+                from tools.check_release_editions import check_internal_release
+                public, workflow = verified_draft(args.version, commit, notes)
+                verified = check_internal_release(ROOT, commit, args.version, args.internal.resolve(),
+                                                  args.internal_config.resolve(), public)
+                native_installs = verified.pop('native_installs')
+                verified['github_workflow'] = workflow
+                candidate.write_bytes((json.dumps(verified, indent=2) + '\n').encode())
+            else:
+                command = [sys.executable, 'tools/check_release_editions.py', '--version', args.version,
+                           '--public-source', str(ROOT), '--public-commit', commit,
+                           '--community', str(args.community.resolve()), '--internal', str(args.internal.resolve()),
+                           '--require-go-terminal', '--require-modbus-driver', '--require-esphome-board-driver']
+                if args.include_macos:
+                    command += ['--macos-config', str(args.internal_config.resolve())]
+                if args.community_windows_checkout_crlf:
+                    command.append('--community-windows-checkout-crlf')
+                if args.xterm_go_source:
+                    command += ['--xterm-go-source', str(args.xterm_go_source.resolve())]
+                with candidate.open('w') as stream:
+                    checked = subprocess.run(command, cwd=ROOT, stdout=stream)
+                if checked.returncode:
+                    if candidate.stat().st_size:
+                        args.receipt.write_bytes(candidate.read_bytes())
+                        raise ValueError(f'Candidate verification failed. See {args.receipt}')
+                    raise ValueError('Candidate verification did not finish. See the error above.')
             pair = read_candidate(candidate, args.version)
             if args.include_macos and 'macos' not in pair:
                 raise ValueError('Candidate verification did not confirm both Mac disk images')
             check_compression_parity(pair)
             report = {'version': args.version, 'commit': commit, 'candidate': pair, 'result': 'candidates_verified',
                       'nexus_changelog_sha256': sha256(history).hexdigest()}
-            if updates.version_key(args.version) > (1, 19, 185):
+            if args.community is None:
+                # The release check already unpacked the deb and examined the installed files.
+                report['native_installs'] = native_installs
+                report['candidate'] = {**verified, 'sha256': pair['sha256']}
+            elif updates.version_key(args.version) > (1, 19, 185):
                 report['native_installs'] = {
                     edition: check_release(getattr(args, edition), pair['assets'][edition], args.version, edition, RECEIPT)
                     for edition in ('community', 'internal')
@@ -455,7 +496,9 @@ def main():
             report.update(publish(args, pair, commit, notes, history, temporary))
             command = [sys.executable, 'tools/check_published_editions.py', '--version', args.version,
                        '--internal-config', str(args.internal_config.resolve()), '--candidates', str(candidate)]
-            if args.verify_github_downloads:
+            if args.verify_both_downloads:
+                command.append('--verify-both-downloads')
+            elif args.verify_github_downloads:
                 command.append('--verify-downloads')
             audited = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
             report['readback'] = json.loads(audited.stdout)

@@ -11,6 +11,134 @@ from tools import publish_release as release
 
 
 class PublishReleaseTests(unittest.TestCase):
+    def workflow_release(self):
+        version, tag, commit = '1.19.224', 'v1.19.224', 'f' * 40
+        run = dict(path='.github/workflows/release.yml', id=41, head_branch=tag, head_sha=commit,
+                   status='completed', event='push', conclusion='success',
+                   run_started_at='2026-01-02T12:00:00Z', updated_at='2026-01-02T12:05:00Z')
+        names = {role: release.updates.package_name(role, version) for role in ('linux', 'windows', 'darwin')}
+        names['center'] = release.center_archive_name(version)
+        names.update({role: release.updates.component_name(role, version) for role in release.OPTIONAL_COMPONENTS})
+        public = {role: dict(name=name, size=len(name), sha256=sha256(name.encode()).hexdigest())
+                  for role, name in names.items()}
+        data = release.checksum_bytes({item['name']: item for item in public.values()})
+        rows = [*public.values(), dict(name=release.CHECKSUM_MANIFEST, size=len(data), sha256=sha256(data).hexdigest())]
+        bot = {'login': 'github-actions[bot]'}
+        draft = dict(id=9, tag_name=tag, name='DeckLab ' + tag, author=bot, draft=True, prerelease=False,
+                     body=release.github_notes(tag, public, 'notes'), html_url='https://example.test/release',
+                     assets=[dict(id=i, name=row['name'], state='uploaded', size=row['size'], uploader=bot,
+                                  created_at=run['run_started_at'], updated_at=run['updated_at'],
+                                  digest='sha256:' + row['sha256']) for i, row in enumerate(rows, 1)])
+        return version, commit, public, run, draft
+
+    def test_workflow_metadata_only_and_lost_publish_response(self):
+        version, commit, public, run, draft = self.workflow_release()
+        with (patch.object(release, 'release_info', return_value=draft) as lookup,
+              patch.object(release, 'read_public_tag', return_value={'status': 'verified'}),
+              patch('subprocess.check_output', return_value=json.dumps({'workflow_runs': [run]})) as query,
+              patch.object(release, 'gh') as github, TemporaryDirectory() as folder):
+            assets, proof = release.verified_draft(version, commit, 'notes')
+            self.assertEqual(assets, public)
+            self.assertEqual(proof['run_id'], run['id'])
+            query.assert_called_once()
+            self.assertIn('head_sha=' + commit, query.call_args.args[0])
+            self.assertIn('event=push', query.call_args.args[0])
+            github.assert_not_called()
+            root = Path(folder)
+            args = SimpleNamespace(version=version, community=None, internal=root, internal_config=root)
+            private = {}
+            for kind, row in public.items():
+                path = root / row['name']
+                path.write_bytes(b'MZ' + row['name'].encode())
+                private[kind] = release.release_file(path)
+            pair = dict(github_workflow=proof, assets=dict(community=assets, internal=private))
+            nexus = Mock()
+            nexus.read.return_value = None, {}
+            query.return_value = '[]'
+            with patch.object(release, 'Nexus', return_value=nexus), patch.object(release, 'ensure_tag') as ensure:
+                replacement = deepcopy(draft)
+                replacement['assets'][0]['id'] += 100
+                lookup.side_effect = [replacement]
+                with self.assertRaisesRegex(ValueError, 'attachments changed'):
+                    release.publish(args, pair, commit, 'notes', b'{}', root)
+                nexus.verify_asset.assert_not_called()
+                lookup.side_effect = [draft, draft, dict(draft, draft=False)]
+                github.return_value = SimpleNamespace(returncode=1)
+                release.publish(args, pair, commit, 'notes', b'{}', root)
+                ensure.assert_called_once_with('v' + version, commit, create=False)
+                github.assert_called_once_with('release', 'edit', 'v' + version, '--draft=false', '--latest', check=False)
+                lookup.assert_called_with('v' + version, draft['id'])
+
+    def test_workflow_preflight_only_needs_internal_files_and_preserves_audit_receipt(self):
+        version, commit, public, run, draft = self.workflow_release()
+        workflow = dict(run_id=run['id'], release_id=draft['id'], tag='v' + version, commit=commit,
+                        asset_ids={a['name']: a['id'] for a in draft['assets']})
+        private = dict(public, darwin=dict(public['darwin'], sha256='1' * 64))
+        mac = dict(channel_sha256='2' * 64, dmg_source_sha256='3' * 64,
+                   menu_sha256='4' * 64, payload_sha256={'internal': '5' * 64})
+        scans = {'internal': {'linux': {'installed': True}, 'windows': {'installed': True}}}
+        report = dict(schema=1, version=version, public_commit=commit, application_matches=True,
+                      assets=dict(community=public, internal=private), macos=mac, native_installs=scans)
+        with TemporaryDirectory() as folder:
+            receipt = Path(folder) / 'checked.json'
+            with (patch('sys.argv', ['publish_release.py', version, '--internal', folder,
+                                     '--internal-config', folder, '--receipt', str(receipt)]),
+                  patch.object(release, 'git', side_effect=[commit, f'## [{version}] - 2026-01-02\n\n- ok\n']),
+                  patch.object(release, 'extract', return_value='notes'),
+                  patch.object(release, 'verified_draft', return_value=(public, workflow)) as remote,
+                  patch('tools.check_release_editions.check_internal_release', return_value=report) as local,
+                  patch.object(release, 'check_release', side_effect=AssertionError('redundant unpack')),
+                  patch.object(release, 'publish') as publish):
+                self.assertEqual(release.main(), 0)
+                remote.assert_called_once_with(version, commit, 'notes')
+                local.assert_called_once_with(release.ROOT, commit, version, Path(folder).resolve(),
+                                              Path(folder).resolve(), public)
+                publish.assert_not_called()
+            saved = json.loads(receipt.read_bytes())
+            self.assertEqual(saved['result'], 'candidates_verified')
+            self.assertEqual(saved['native_installs'], scans)
+            self.assertEqual(release.read_candidate(receipt, version)['github_workflow'], workflow)
+            saved['candidate']['assets']['community']['linux']['size'] += 1
+            receipt.write_text(json.dumps(saved))
+            with self.assertRaisesRegex(ValueError, 'changed after verification'):
+                release.read_candidate(receipt, version)
+            for invalid in (dict(commit='0' * 40), dict(tag='v0.1.2'), dict(asset_ids={}), dict(run_id=True),
+                            dict(asset_ids=dict.fromkeys(workflow['asset_ids'], 1))):
+                with self.subTest(invalid=invalid):
+                    receipt.write_text(json.dumps(dict(report, github_workflow=dict(workflow, **invalid))))
+                    with self.assertRaises(ValueError):
+                        release.read_candidate(receipt, version)
+
+    def test_unverified_metadata_stops_without_fetching_files(self):
+        version, commit, _, run, draft = self.workflow_release()
+        with (patch.object(release, 'release_info', return_value=draft) as lookup,
+              patch.object(release, 'read_public_tag', return_value={'status': 'verified'}) as tag,
+              patch('subprocess.check_output') as query, patch.object(release, 'gh') as github):
+            def check():
+                release.verified_draft(version, commit, 'notes')
+
+            for invalid in ([], [run, run], [dict(run, head_branch='main')], [dict(run, head_sha='e' * 40)],
+                            [dict(run, conclusion='failure')], [dict(run, status='in_progress')],
+                            [dict(run, event='pull_request')], [dict(run, path='other.yml')]):
+                query.return_value = json.dumps({'workflow_runs': invalid})
+                with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'tagged workflow'):
+                    check()
+            lookup.assert_not_called()
+            query.return_value = json.dumps({'workflow_runs': [run]})
+            for change in (dict(size=0), dict(size=True), dict(digest=None), dict(digest='sha256:' + '0' * 64),
+                           dict(state='pending'), dict(updated_at='2026-01-02T12:05:01Z'),
+                           dict(created_at='2026-01-02T11:59:59Z'), dict(uploader={'login': 'other'})):
+                with self.subTest(change=change), patch.dict(draft['assets'][0], change), self.assertRaises(ValueError):
+                    check()
+            for changes in (dict(assets=draft['assets'][1:]), dict(assets=draft['assets'][:-1]),
+                            dict(assets=draft['assets'] * 2), dict(author=None), dict(body='changed')):
+                with patch.dict(draft, changes), self.assertRaises(ValueError):
+                    check()
+            tag.return_value = {'status': 'commit_mismatch'}
+            with self.assertRaisesRegex(ValueError, 'annotated'):
+                check()
+            github.assert_not_called()
+
     def test_one_dmg_per_channel_no_public_receipt_or_parallel_mac_channel(self):
         version = '1.2.4'
         image = release.updates.package_name('darwin', version)
@@ -35,24 +163,29 @@ class PublishReleaseTests(unittest.TestCase):
                 (getattr(args, edition) / 'decklab-1.2.4-macos-arm64-complete.zip').write_bytes(b'build input')
             nexus = Mock()
             nexus.read.return_value = None, {}
-            draft = dict(draft=True, prerelease=False, tag_name='v' + version, html_url='https://example.test',
-                         assets=[], body='')
-
-            def github(*command, **options):
-                if command[1] == 'create':
-                    notes = command.index('--notes-file') + 1
-                    draft['body'] = Path(command[notes]).read_text()
-                    for value in command[notes + 1:]:
-                        row = release.release_file(Path(value))
-                        draft['assets'].append(dict(name=row['name'], size=row['size'], state='uploaded',
-                                                    digest='sha256:' + row['sha256']))
-                elif command[1] == 'edit':
-                    draft['draft'] = False
-
-            with (patch.object(release, 'Nexus', return_value=nexus), patch.object(release, 'ensure_tag'),
-                  patch.object(release, 'release_info', side_effect=[None, draft, draft]),
-                  patch.object(release, 'gh', side_effect=github), patch('subprocess.check_output', return_value='[]')):
+            tag = 'v' + version
+            entries = {row['name']: row for row in public.values()}
+            checksums = release.checksum_bytes(entries)
+            entries[release.CHECKSUM_MANIFEST] = dict(name=release.CHECKSUM_MANIFEST, size=len(checksums),
+                                                     sha256=sha256(checksums).hexdigest())
+            draft = dict(id=7, name='DeckLab ' + tag, draft=True, prerelease=False, tag_name=tag,
+                         html_url='https://example.test', body=release.github_notes(tag, public, 'notes'),
+                         assets=[dict(name=name, size=row['size'], state='uploaded', digest='sha256:' + row['sha256'])
+                                 for name, row in entries.items()])
+            with (patch.object(release, 'Nexus', return_value=nexus), patch.object(release, 'ensure_tag') as ensure,
+                  patch.object(release, 'release_info') as lookup, patch.object(release, 'gh') as github,
+                  patch('subprocess.check_output', return_value='[]')):
+                for missing in (None, {**draft, 'assets': draft['assets'][:-2]}):
+                    lookup.return_value = missing
+                    with self.assertRaises(ValueError):
+                        release.publish(args, pair, 'e' * 40, 'notes', b'{}', root)
+                github.assert_not_called()
+                ensure.assert_not_called()
+                nexus.verify_asset.assert_not_called()
+                lookup.side_effect = [draft, deepcopy(draft), {**draft, 'draft': False}]
+                github.return_value = SimpleNamespace(returncode=1)  # write succeeded but its response was lost
                 release.publish(args, pair, 'e' * 40, 'notes', b'{}', root)
+                github.assert_called_once_with('release', 'edit', tag, '--draft=false', '--latest', check=False)
             self.assertIn('/' + image + ')', draft['body'])
             checksums = (root / release.CHECKSUM_MANIFEST).read_text()
             self.assertIn(public['darwin']['sha256'], checksums)
@@ -76,80 +209,53 @@ class PublishReleaseTests(unittest.TestCase):
     def test_tag_workflow_keeps_windows_evidence_outside_release_assets(self):
         workflow = (release.ROOT / '.github/workflows/release.yml').read_text()
         self.assertIn('--windows-receipt ../packages/' + release.RECEIPT, workflow)
+        self.assertIn('--release-commit "$GITHUB_SHA"', workflow)
         self.assertNotIn(release.RECEIPT, workflow.split('assets=(', 1)[1].split('for asset in', 1)[0])
         self.assertIn('sha256sum "${assets[@]}" | LC_ALL=C sort -k2', workflow)
         self.assertIn('"${assets[@]}" SHA256SUMS.txt', workflow)
 
-    def test_only_complete_the_generated_draft_after_each_confirmed_step(self):
-        tag, notes = 'v1.19.217', 'Test release\n'
-        with TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            paths, public = {}, {}
-            for kind in ('windows', 'linux', 'center', 'darwin'):
-                name = release.updates.package_name(kind, tag[1:]) or 'center.tar.gz'
-                paths[name] = root / name
-                paths[name].write_bytes(b'MZ' + kind.encode())
-                public[kind] = release.release_file(paths[name])
-            manifest = release.CHECKSUM_MANIFEST
-            image = public['darwin']['name']
-            expected = {row['name']: row for row in public.values()}
-            paths[manifest] = root / manifest
-            paths[manifest].write_bytes(release.checksum_bytes(expected))
-            expected[manifest] = release.release_file(paths[manifest])
-            notes_file = root / 'notes.md'
-            notes_file.write_text(release.github_notes(tag, public, notes))
-            simple = {key: row for key, row in public.items() if key != 'darwin'}
-            before = {row['name']: row for row in simple.values()}
-            original = release.checksum_bytes(before)
-            before[manifest] = dict(name=manifest, size=len(original), sha256=sha256(original).hexdigest())
+    def test_only_accept_the_workflow_draft_and_keep_private_assets_out(self):
+        tag, notes = 'v1.19.224', 'Test release\n'
+        public = {kind: {'name': release.updates.package_name(kind, tag[1:]) or 'center.tar.gz'}
+                  for kind in ('windows', 'linux', 'center', 'darwin')}
+        draft = dict(id=124, name='DeckLab ' + tag, draft=True, tag_name=tag, prerelease=False,
+                     body=release.github_notes(tag, public, notes))
+        release.check_workflow_draft(draft, tag, public, notes)
+        simple = {k: v for k, v in public.items() if k != 'darwin'}
+        for change in (dict(body='edited'), dict(id=None), dict(name='wrong'), dict(tag_name='v1.19.222'),
+                       dict(prerelease=True), dict(body=release.github_notes(tag, simple, notes))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                release.check_workflow_draft({**draft, **change}, tag, public, notes)
+        for digest in (None, 'f' * 64, 'sha256:' + '0' * 63):
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                release.github_assets({'assets': [dict(name='demo', state='uploaded', size=4, digest=digest)]})
 
-            def draft(files, body):
-                return dict(id=123, name='DeckLab ' + tag, tag_name=tag, draft=True, prerelease=False, body=body,
-                            assets=[dict(name=row['name'], size=row['size'], state='uploaded',
-                                         digest='sha256:' + row['sha256']) for row in files.values()])
-
-            body = release.github_notes(tag, simple, notes).replace('\n', '\r\n').rstrip()
-            phases = [draft(before, body), draft({**before, image: expected[image]}, body),
-                      draft(expected, body), draft(expected, notes_file.read_text())]
-            calls = [('release', 'upload', tag, str(paths[image])),
-                     ('release', 'upload', tag, str(paths[manifest]), '--clobber'),
-                     ('release', 'edit', tag, '--notes-file', str(notes_file))]
-
-            def complete(initial):
-                return release.complete_mac_draft(initial, tag, public, notes, expected, paths, notes_file)
-
-            # An upload can reach GitHub even if the CLI loses the reply.
-            for i in range(3):
-                with (patch.object(release, 'release_info', side_effect=phases[i:]),
-                      patch.object(release, 'gh', return_value=SimpleNamespace(returncode=1)) as gh):
-                    done = complete(phases[i])
-                    self.assertEqual([c.args for c in gh.call_args_list], calls[i:])
-                    release.verify_github_assets(done, expected, root, paths[manifest])
-
-            for change in (dict(body='edited'), dict(id=124), dict(draft=False), dict(prerelease=True)):
-                with (patch.object(release, 'release_info', return_value={**phases[1], **change}),
-                      patch.object(release, 'gh') as gh, self.assertRaises(ValueError)):
-                    complete(phases[1])
-                gh.assert_not_called()
-            for change in (dict(name='renamed'), dict(tag_name='v1.19.218'), dict(prerelease=True)):
-                with (patch.object(release, 'release_info', side_effect=[phases[2], {**phases[3], **change}]),
-                      patch.object(release, 'gh') as gh, self.assertRaisesRegex(ValueError, 'confirm')):
-                    complete(phases[2])
-                self.assertEqual([c.args for c in gh.call_args_list], calls[-1:])
-            for digest in (None, public['windows']['sha256'], 'sha256:' + '0' * 63):
-                altered = deepcopy(phases[0])
-                altered['assets'][0]['digest'] = digest
-                with self.assertRaisesRegex(ValueError, 'SHA-256'):
-                    release.mac_draft_steps(altered, tag, public, notes, expected)
-            for index in (0, -1):
-                altered = deepcopy(phases[0])
-                altered['assets'][index]['size'] += 1
-                with self.assertRaisesRegex(ValueError, 'differs from'):
-                    release.mac_draft_steps(altered, tag, public, notes, expected)
-            with (patch.object(release, 'release_info', return_value=phases[0]),
-                  patch.object(release, 'gh') as gh, self.assertRaisesRegex(ValueError, 'confirm')):
-                complete(phases[0])
-            self.assertEqual([c.args for c in gh.call_args_list], calls[:1])
+    def test_tag_picks_only_the_accepted_profiles_and_links_the_dmg(self):
+        workflows = release.ROOT / '.github/workflows'
+        mac = (workflows / 'macos-installer.yml').read_text()
+        self.assertIn('macos-arm64.dmg', mac.split('uses: actions/upload-artifact')[1])
+        self.assertNotIn('.zip', mac.split('uses: actions/upload-artifact')[1])
+        self.assertNotIn('--internal', mac)
+        tag = (workflows / 'release.yml').read_text()
+        self.assertIn('"${runs[macos-installer.yml]}" --name decklab-macos-arm64', tag)
+        self.assertLess(tag.index('runs[$workflow]=$run_id'), tag.index('gh run download'))
+        self.assertLess(tag.index('ubuntu-offline-kit.yml'), tag.index('gh run download'))
+        self.assertIn('.head_sha == $sha', tag)
+        self.assertIn('mac=decklab-${version}-macos-arm64.dmg', tag)
+        self.assertIn('"$mac"', tag.split('assets=(')[1].split('for asset in')[0])
+        self.assertIn('[macOS Apple silicon]', tag)
+        self.assertIn('--name decklab-drivers', tag)
+        linux = (workflows / 'ci.yml').read_text()
+        self.assertIn('needs.package_install.outputs[matrix.profile]', linux)
+        self.assertIn('name: decklab-drivers', linux)
+        windows = (workflows / 'windows-installer.yml').read_text()
+        self.assertIn("matrix.profile == 'complete' && 'decklab-windows' || 'decklab-windows-station'", windows)
+        self.assertNotIn('upload-artifact', windows.split('  collect:')[1])
+        self.assertIn('pattern: windows-checks-*', windows.split('  collect:')[1])
+        self.assertNotIn('decklab-windows', windows.split('  collect:')[1])
+        desktop = windows.split('  desktop:')[1].split('  visual:')[0]
+        for key in ('URL', 'SHA256', 'MANIFEST_SHA256'):
+            self.assertIn(f"vars.WINDOWS_DESKTOP_SDK_{key} == ''", desktop.split('run: python tools/fetch_install_components.py')[0])
 
     def test_versioned_changes_are_bounded_and_exclude_unreleased_content(self):
         body = '## [1.2.4] - 2026-01-02\n\n### Fixed\n\n- 示例\n\n## [1.2.3] - 2026-01-01\n\n- Earlier'
@@ -228,8 +334,8 @@ class PublishReleaseTests(unittest.TestCase):
     def test_github_refuses_missing_or_different_attachments(self):
         release_data = {'tag_name': 'v1.19.181', 'prerelease': False, 'assets': []}
         expected = {'package.deb': {'name': 'package.deb', 'size': 123, 'sha256': '1' * 64}}
-        with TemporaryDirectory() as directory, self.assertRaisesRegex(ValueError, 'package.deb'):
-            release.verify_github_assets(release_data, expected, Path(directory), Path('unused'))
+        with self.assertRaisesRegex(ValueError, 'package.deb'):
+            release.verify_github_assets(release_data, expected)
 
 
 if __name__ == '__main__':

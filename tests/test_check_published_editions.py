@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from tools.release_inputs import updates
+from tools.check_published_editions import verify_both_downloads, verify_download
 from tools.check_published_editions import audit_channel, audit_macos, main, read_candidate, read_release, summarize
 from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
 
@@ -399,6 +400,65 @@ class PublishedEditionTests(unittest.TestCase):
         evidence, result, _ = audit(HTTPError(urls[2], 403, 'denied', {}, io.BytesIO()))
         self.assertEqual(evidence['http_status'], 403)
         self.assertEqual(result, 'check_failed')
+
+    def test_pair_verifies_each_published_url_once_and_retries_only_the_transient_failure(self):
+        version = '1.19.224'
+        urls = {'community': f'{updates.PROJECT}/releases/download/v{version}/',
+                'internal': f'{self.base}/v{version}/'}
+        bodies, channels = {}, {}
+        for edition, prefix in urls.items():
+            assets = {}
+            for kind in ('windows', 'linux', 'darwin'):
+                name = updates.package_name(kind, version)
+                data = bodies[prefix + name] = (edition + name).encode()
+                assets[kind] = dict(name=name, size=len(data), sha256=hashlib.sha256(data).hexdigest())
+            release = dict(status='published', version=version, assets=assets)
+            channels[edition] = dict(latest=release, requested=release, latest_matches_versioned_assets=True,
+                                     candidate_asset_differences=[])
+        public = channels['community']
+        public['public_tag'] = dict(status='verified')
+        target = public['requested']
+        name = 'SHA256SUMS.txt'
+        manifest = urls['community'] + name
+        data = bodies[manifest] = ''.join(f"{a['sha256']}  {a['name']}\n" for a in target['assets'].values()).encode()
+        target['checksum_manifest'] = dict(name=name, size=len(data), sha256=hashlib.sha256(data).hexdigest())
+        retry = urls['internal'] + target['assets']['windows']['name']
+        seen = []
+
+        def get(url):
+            seen.append(url)
+            if url == retry and seen.count(url) == 1:
+                raise HTTPError(url, 503, 'busy', {}, io.BytesIO())
+            return io.BytesIO(bodies[url])
+
+        with patch.object(updates, 'open_github', get):
+            with patch.dict(public, candidate_asset_differences=['windows']), self.assertRaises(ValueError):
+                verify_both_downloads(channels, version, self.base, get)
+            self.assertEqual(seen, [])
+            with patch.dict(bodies, {manifest: b'invalid'}):
+                verify_both_downloads(channels, version, self.base, get)
+            self.assertEqual(seen, [manifest])
+            self.assertEqual(summarize(channels, version)['result'], 'download_verification_failed')
+            public.pop('published_checksum')
+            seen.clear()
+            verify_both_downloads(channels, version, self.base, get)
+        self.assertEqual(seen[0], manifest)
+        self.assertCountEqual(seen, [*bodies, retry])
+        self.assertEqual(summarize(channels, version)['result'], 'both_current')
+        self.assertEqual(channels['internal']['downloads']['windows']['attempts'], 2)
+        for state in channels.values():
+            self.assertEqual(set(state['downloads']), {'windows', 'linux', 'darwin'})
+
+    def test_bad_bytes_and_permanent_failures_are_not_retried(self):
+        item = dict(name='a.exe', size=2, sha256=hashlib.sha256(b'ok').hexdigest())
+        cases = ((io.BytesIO(b'no'), 'verification_failed', 1),
+                 (HTTPError('a.exe', 404, 'missing', {}, io.BytesIO()), 'request_error', 1),
+                 (TimeoutError(), 'request_error', 2))
+        for response, status, count in cases:
+            get = Mock(side_effect=[response] * count)
+            row = verify_download(item, get, '', retry=True)
+            self.assertEqual(row['status'], status)
+            self.assertEqual(get.call_count, count)
 
     def test_missing_download_fails_even_when_release_and_candidate_match(self):
         data = self.metadata()

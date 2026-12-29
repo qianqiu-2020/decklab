@@ -621,7 +621,12 @@ class ReleaseVerificationTests(unittest.TestCase):
                                                              terminal_sources=sources,
                                                              windows_receipt=None,
                                                              windows_terminal_manifest=manifest,
-                                                             require_visual_runner=True))
+                                                             require_visual_runner=True, release_commit=None))
+            with patch('sys.argv', [*common, '--release-commit', 'f' * 40, '--windows-receipt', 'installed.json']), \
+                    patch('tools.verify_release.inspect_release', return_value={'version': '1.19.117',
+                          'bundle_files': 1, 'web_runtime': 'go-v1'}) as release:
+                main()
+                self.assertEqual(release.call_args.kwargs['release_commit'], 'f' * 40)
             for extra in ([], ['--desktop-component', str(self.root / 'desktop.deb')]):
                 with self.subTest(args=extra), patch('sys.argv', [*common, '--linux-package', *extra]), \
                         patch('tools.verify_release.inspect_linux_packages') as package:

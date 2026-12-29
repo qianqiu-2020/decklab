@@ -5,6 +5,7 @@ Repeat --archive, --sha256, --edition and --output in the same order to build
 both editions together. Their menu app and station ZIP bytes are reused as-is.
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -213,7 +214,8 @@ def zip_menu(app, target):
             output.writestr(entry, file.read_bytes(), compress_type=ZIP_DEFLATED)
 
 
-def verify_image(image, payload):
+@contextmanager
+def mounted_installer(image):
     run('/usr/bin/hdiutil', 'verify', image)
     mount = Path(tempfile.mkdtemp(prefix='decklab-check-'))
     try:
@@ -221,19 +223,41 @@ def verify_image(image, payload):
         try:
             app = mount / INSTALLER
             run('/usr/bin/codesign', '--verify', '--strict', '--arch', 'arm64', app)
-            resources = app / 'Contents' / 'Resources'
-            if (digest(resources / 'DeckLab.zip') != payload['DeckLabArchiveSHA256']
-                    or digest(resources / 'Menu.zip') != payload['DeckLabMenuSHA256']):
-                raise ValueError('Mounted installer payload differs from the candidate')
-            with tempfile.TemporaryDirectory(prefix='decklab-menu-') as out:
-                run('/usr/bin/ditto', '-x', '-k', resources / 'Menu.zip', out)
-                run('/usr/bin/codesign', '--verify', '--strict', '--arch', 'arm64', Path(out) / MENU)
+            yield app / 'Contents'
         finally:
             run('/usr/bin/hdiutil', 'detach', mount)
     finally:
         # Never recursively delete a mount point, even on a failed detach.
         if mount.exists() and not mount.is_mount():
             mount.rmdir()
+
+
+def verify_image(image, payload):
+    with mounted_installer(image) as contents:
+        resources = contents / 'Resources'
+        if (digest(resources / 'DeckLab.zip') != payload['DeckLabArchiveSHA256']
+                or digest(resources / 'Menu.zip') != payload['DeckLabMenuSHA256']):
+            raise ValueError('Mounted installer payload differs from the candidate')
+        with tempfile.TemporaryDirectory(prefix='decklab-menu-') as out:
+            run('/usr/bin/ditto', '-x', '-k', resources / 'Menu.zip', out)
+            run('/usr/bin/codesign', '--verify', '--strict', '--arch', 'arm64', Path(out) / MENU)
+
+
+def reuse_gui(work, image, expected, version, source_hash):
+    """Use the accepted public GUI unchanged for the matching private installer."""
+    if (image.name != dmg_name(version) or not stat.S_ISREG(image.lstat().st_mode)
+            or image.stat().st_size > MAX_SIZE or digest(image) != expected):
+        raise ValueError('Expected the approved community disk image and SHA-256')
+    with mounted_installer(image) as contents:
+        info = plistlib.loads((contents / 'Info.plist').read_bytes())
+        resources = contents / 'Resources'
+        if (info.get('DeckLabEdition') != 'community' or info.get('CFBundleVersion') != version
+                or info.get('DeckLabSourceSHA256') != source_hash
+                or info.get('DeckLabMenuSHA256') != digest(resources / 'Menu.zip')):
+            raise ValueError('Community installer version, source or menu differs from the candidate')
+        for name in ('Menu.zip', 'DeckLab.icns'):
+            shutil.copyfile(resources / name, work / name)
+        shutil.copyfile(contents / 'MacOS/DeckLabInstaller', work / 'DeckLabInstaller')
 
 
 def build(work, version, archive, sha256, edition, output, manifest_hash, source_hash):
@@ -273,13 +297,18 @@ def main():
     parser.add_argument('--sha256', action='append', required=True, help='independently approved ZIP SHA-256')
     parser.add_argument('--edition', action='append', choices=('community', 'internal'), required=True)
     parser.add_argument('--output', action='append', type=Path, required=True, help='edition-specific output directory')
+    parser.add_argument('--community-dmg', type=Path, help='reuse the accepted GUI when building the internal DMG')
+    parser.add_argument('--community-sha256', help='approved SHA-256 of --community-dmg')
     args = parser.parse_args()
     if sys.platform != 'darwin' or platform.machine() != 'arm64':
         parser.error('Run this builder natively on an Apple silicon Mac')
     count = len(args.edition)
     if (len(set(args.edition)) != count or len({d.resolve() for d in args.output}) != count
-            or any(len(values) != count for values in vars(args).values())):
+            or len(args.archive) != count or len(args.sha256) != count or len(args.output) != count):
         parser.error('Specify one unique edition and output directory per archive and digest')
+    if (args.community_dmg is not None or args.community_sha256 is not None) and (
+            not args.community_dmg or not args.community_sha256 or args.edition != ['internal']):
+        parser.error('Use both community input options only for a single internal DMG')
     # DMG contents must also be readable by users other than the build owner.
     original_umask = os.umask(0o022)
     try:
@@ -291,10 +320,13 @@ def main():
             raise ValueError('Both editions must have the same version')
         with tempfile.TemporaryDirectory(prefix='decklab-dmg-') as directory:
             work = Path(directory)
-            compile_apps(work)
-            icon(work)
-            sign(work / MENU, work, app_info(version))
-            zip_menu(work / MENU, work / 'Menu.zip')
+            if args.community_dmg:
+                reuse_gui(work, args.community_dmg, args.community_sha256, version, source_hash)
+            else:
+                compile_apps(work)
+                icon(work)
+                sign(work / MENU, work, app_info(version))
+                zip_menu(work / MENU, work / 'Menu.zip')
             for options, (_, manifest_hash) in zip(inputs, identities):
                 result = build(work, version, *options, manifest_hash, source_hash)
                 print(json.dumps(result, sort_keys=True), flush=True)

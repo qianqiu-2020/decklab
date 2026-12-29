@@ -148,24 +148,23 @@ class FocusedChecks(unittest.TestCase):
             for extra in ('/registry-slice.sum', '/internal/removed/gone.go'):
                 expanded, _ = checks.plan(root, paths | {module + extra})
                 self.assertEqual(expanded[1:], [
-                    (*commands[1][:-1], flag + checks.CONNECTION_TESTS, './...')
-                    for flag in ('-skip=', '-run=')
+                    (checks.PYTHON, 'tools/ci_station.py', group)
+                    for group in ('connections', 'remaining')
                 ])
 
-    def test_station_core_keeps_both_ci_groups_and_the_original_timeout(self):
+    def test_only_station_core_is_split_and_keeps_the_original_timeout(self):
         commands, other = checks.plan(checks.ROOT, {
             'native/mcp-gateway/internal/stationcore/flash_cards.go',
             'native/mcp-gateway/internal/stationflash/media.go',
         })
         self.assertEqual(other, [])
+        base = ('go', '-C', 'native/mcp-gateway', 'test', '-p=1', *checks.STATION)
         self.assertEqual([c for c in commands if c[0] == 'go'], [
-            ('go', '-C', 'native/mcp-gateway', 'test', '-p=1', *checks.STATION,
-             flag + checks.CONNECTION_TESTS, './internal/stationcore', './internal/stationflash')
-            for flag in ('-skip=', '-run=')
+            (*base, '-skip=' + checks.CONNECTION_TESTS, './internal/stationcore'),
+            (*base, '-run=' + checks.CONNECTION_TESTS, './internal/stationcore'),
+            (*base, './internal/stationflash'),
         ])
         self.assertIn("-timeout=15m", checks.STATION)
-        self.assertIn("CONNECTION_TESTS: '" + checks.CONNECTION_TESTS + "'",
-                      (checks.ROOT / '.github/workflows/ci.yml').read_text())
 
     def test_frontend_and_packaging_are_deduplicated_and_unknown_paths_are_reported(self):
         commands, other = checks.plan(checks.ROOT, {
