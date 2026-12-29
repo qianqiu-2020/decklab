@@ -16,6 +16,8 @@
 
 同一提交的社区版已在 Windows 流水线完成安装、升级和卸载时，先核对完整包、上一版安装器与回执的摘要。三者相符即可沿用这几项，内网版仍按自己的上一版验收。安装器、托盘、快捷方式、证书或升级路径变更时，加测受影响的场景。旧版回退、跨渠道拦截和真实多屏交互分别记录，不能从常规安装回执推断。
 
+在干净的 Windows 测试机上，给 `tools/test_windows_installer.ps1` 同时传 `-PreviousSetup` 和 `-CheckRollback`，即可在同一次升级后用原安装器回退。另传 `-OppositeSetup` 可检查另一渠道的同版安装器能否被拦截，核对原程序和设置是否保留。分别查看回执的 `running_upgrade.rollback` 和 `running_upgrade.edition_conflict`。只有同一提交已覆盖且本渠道未改变的旧程序清理与快捷方式迁移场景，才可用 `-SkipRetirementFixture`、`-SkipShortcutFixture` 省去重复测试。
+
 涉及工位核心重写或安装器提速时，比较同平台、同渠道两个版本各自默认提供的正式安装包。当前 Ubuntu 和 Windows 的默认入口均提供完整安装包。记录首装总下载量，以及从开始下载到网页和 MCP 各自首次读到实板同一条输出的时间。报告同时记录依赖是否预装、安装后占用及并发测试时的 CPU 和内存。轻量调试包的实测结果单独列出。[工位性能验收](../development/workstation-performance.md)
 
 安装和接口验收使用模拟设备，刷机回归使用获准的专用实板工位。按[开发流程](../../CONTRIBUTING.md)准备依赖，在隔离环境执行 `python3 tools/test_fleet_station.py` 和 `node tools/demo_smoke.js --fleet-only`，验证真实中心与模拟工位之间的注册、领用、终端操作和释放。普通演示须拒绝注册。

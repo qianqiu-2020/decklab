@@ -1,3 +1,4 @@
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -60,6 +61,44 @@ class PrepareFrontendTests(unittest.TestCase):
             run.assert_not_called()
             self.assertTrue(kept.is_file())
             self.assertTrue((frontend / 'node_modules').is_symlink())
+
+    def test_pinned_browser_bundle_needs_exact_sources_and_assets_without_node(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            frontend = checkout(root)
+            app = root / 'static/app.js'
+            fleet = root / frontend_assets.FLEET_BUNDLE
+            for asset in (app, fleet):
+                asset.parent.mkdir(parents=True, exist_ok=True)
+                asset.write_bytes(b'compiled')
+            installed = frontend / 'node_modules'
+            for name in ('typescript/bin/tsc', 'esbuild/package.json', 'preact/package.json', '.package-lock.json'):
+                (installed / name).parent.mkdir(parents=True, exist_ok=True)
+                (installed / name).write_bytes(b'{}')
+            with patch.object(frontend_assets.shutil, 'which', return_value='tool'), \
+                    patch.object(frontend_assets.subprocess, 'run'):
+                frontend_assets.prepare_frontend(root)
+            installed.rename(root / 'unused')
+            receipt = frontend / '.build-state.json'
+            pin = sha256(receipt.read_bytes()).hexdigest()
+            with patch.dict(os.environ, DECKLAB_BUILD_FRONTEND_SHA256=pin), \
+                    patch.object(frontend_assets.subprocess, 'run') as run:
+                frontend_assets.prepare_frontend(root)
+                for path in (receipt, app, fleet, frontend / 'package-lock.json', frontend / 'src/main.ts'):
+                    original = path.read_bytes()
+                    path.write_bytes(original + b' ')
+                    with self.subTest(path=path.name), self.assertRaisesRegex(ValueError, 'pinned build'):
+                        frontend_assets.prepare_frontend(root)
+                    path.write_bytes(original)
+                extra = root / 'static/stale.js'
+                extra.touch()
+                with self.assertRaisesRegex(ValueError, 'pinned build'):
+                    frontend_assets.prepare_frontend(root)
+                extra.unlink()
+                fleet.unlink()
+                with self.assertRaisesRegex(ValueError, 'pinned build'):
+                    frontend_assets.prepare_frontend(root)
+                run.assert_not_called()
 
     def test_installs_locked_dependencies_into_its_own_node_modules(self):
         with TemporaryDirectory() as folder:

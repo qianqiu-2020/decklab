@@ -36,10 +36,29 @@ jobs:
       - name: Test installer compiler discovery
         shell: powershell
         run: .\tools\test_windows_compiler_discovery.ps1
+      - name: Test LAN firewall handling with simulated rules
+        shell: powershell
+        run: .\tools\test_windows_lan_firewall.ps1
       - name: Exercise installer rollback with synthetic file inventories
         shell: pwsh
         run: .\tools\test_windows_retirement.ps1
       - run: .\tools\test_windows_regressions.ps1
+  native_tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/mcp-gateway/go.mod
+          cache-dependency-path: native/mcp-gateway/registry-slice.sum
       - name: Compile the native terminal worker
         uses: ./.github/actions/terminal-worker
         with:
@@ -53,7 +72,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native desktop tests failed.' }
           go -C native/mcp-gateway test '-mod=readonly' ./...
           if ($LASTEXITCODE -ne 0) { throw 'Native gateway tests failed.' }
-          go -C native/mcp-gateway test '-mod=readonly' -tags decklab_registry_slice '-modfile=registry-slice.mod' ./internal/stationtask/ ./internal/stationowner/ ./internal/stationvisual/ ./internal/stationwindows/ ./internal/stationtray/ ./internal/stationexec/ ./internal/stationterm/ ./internal/stationupdate/ ./cmd/...
+          go -C native/mcp-gateway test '-mod=readonly' -tags decklab_registry_slice '-modfile=registry-slice.mod' ./internal/stationtask/ ./internal/stationowner/ ./internal/stationvisual/ ./internal/stationwindows/ ./internal/stationdb/ ./internal/stationtray/ ./internal/stationexec/ ./internal/stationterm/ ./internal/stationupdate/ ./cmd/...
   # The host and terminal use pure Go. Compile them while Windows builds the
   # desktop worker against its native C runtime and the reviewed SDK.
   native:
@@ -82,6 +101,17 @@ jobs:
           output: build/terminal-worker-windows
       - name: Cross-compile the Windows host, tray launcher and notices
         run: python tools/build_native_gateway.py --platform windows-amd64 --station-registry --output build/windows-host/decklab.exe
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Compile the shared browser assets for both installers
+        run: |
+          python tools/frontend_assets.py
+          mkdir -p build/windows-browser
+          cp --parents static/*.js native/fleet-center/ui/app.js build/windows-browser/
+          cp frontend/.build-state.json build/windows-browser/receipt.json
       - name: Record the compiled host and worker manifests before transfer
         id: compiled
         shell: bash
@@ -90,7 +120,7 @@ jobs:
             echo 'checksums<<EOF'
             sha256sum build/windows-host/decklab.exe build/windows-host/decklab-tray.exe \
               build/windows-host/third-party/mcp-gateway/inventory.json \
-              build/terminal-worker-windows/source.json
+              build/terminal-worker-windows/source.json build/windows-browser/receipt.json
             echo EOF
           } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
@@ -99,6 +129,7 @@ jobs:
           path: |
             build/windows-host
             build/terminal-worker-windows
+            build/windows-browser
           compression-level: 1
           retention-days: 3
           overwrite: true
@@ -258,13 +289,17 @@ jobs:
           sha256sum --strict --check <<< "$NATIVE_CHECKSUMS"
           sha256sum --strict --check <<< "$DESKTOP_CHECKSUM"
           sha256sum --strict --check <<< "$VISUAL_CHECKSUM"
+          cp build/windows-browser/static/*.js static/
+          cp build/windows-browser/native/fleet-center/ui/app.js native/fleet-center/ui/
+          cp build/windows-browser/receipt.json frontend/.build-state.json
+          echo "DECKLAB_BUILD_FRONTEND_SHA256=$(sha256sum frontend/.build-state.json | cut -d' ' -f1)" >> "$GITHUB_ENV"
       - name: Build the complete Windows installer
         if: matrix.profile == 'complete'
         shell: pwsh
         # The regression job runs the full source suite and compiler checks.
-        # Keep runtime checks and release compression on both installers.
+        # Both profiles run MCP and desktop checks on the installed binaries below.
         run: |
-          & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_windows.ps1 -UseCurrentPython -LocalFast -ValidateRuntime `
+          & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_windows.ps1 -UseCurrentPython -LocalFast -ValidateRuntime -DeferProtocolChecks `
             -NativeGateway build/windows-host/decklab.exe -DesktopWorker build/windows-desktop `
             -VisualRunner build/windows-visual -TerminalWorker build/terminal-worker-windows `
             -FlashComponents build/install-components/windows-amd64/manifest.json
@@ -409,7 +444,7 @@ jobs:
         if: matrix.profile == 'station'
         shell: pwsh
         run: |
-          & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_windows.ps1 -WithoutDesktop -UseCurrentPython -LocalFast -ValidateRuntime `
+          & powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build_windows.ps1 -WithoutDesktop -UseCurrentPython -LocalFast -ValidateRuntime -DeferProtocolChecks `
             -NativeGateway build/windows-host/decklab.exe -DesktopWorker build/windows-desktop `
             -VisualRunner build/windows-visual -TerminalWorker build/terminal-worker-windows `
             -FlashComponents build/install-components/windows-amd64/manifest.json

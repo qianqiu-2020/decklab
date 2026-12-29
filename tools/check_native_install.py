@@ -19,7 +19,7 @@ RUNTIME = re.compile(r'(?:lib)?(?:pythonw?|pypy)(?:[0-9_.]*[0-9])?[dtm]?(?:\.dll
 LAUNCH = re.compile(rb'''(?:^|[\s"'=/\\!;|&])(?:pythonw?|pypy)(?:[0-9]+(?:\.\d+)*)?(?:\.exe)?(?:\s|["';]|$)''', re.M | re.I)
 DYNAMIC = (rb'libpython\d[\d.]*[dtm]?\.so[\d.]*\x00',
            rb'py(?:thon\d+[dtm]?\.dll|_initialize(?:ex|fromconfig)?|run_simplestringflags)\x00')
-FOLD_LIMIT = 32 << 20
+FOLD_LIMIT = 8 << 20
 DEPENDENCY = re.compile(rb'(?mi)^(?:pre-)?depends:[^\n]*(?:\n[ \t][^\n]*)*')
 PYTHON_PACKAGE = re.compile(rb'(?i)\b(?:lib)?(?:python|pypy)\d*[\w.+-]*\b')
 ARCHIVE_LIMIT = 512 << 20
@@ -35,15 +35,25 @@ def _component(name):
 
 
 def _has_python_symbols(content):
-    # Both patterns end at a NUL. Folding ASCII once lets the regex engine
-    # search for literal prefixes instead of trying each offset in a binary.
-    if b'\0' not in content:
-        return False
-    if len(content) > FOLD_LIMIT:
-        # Avoid a second large buffer. A symbol can cross any chunk boundary.
-        return any(re.search(pattern, content, re.I) for pattern in DYNAMIC)
-    folded = content.lower()
-    return any(re.search(pattern, folded) for pattern in DYNAMIC)
+    # A match ends at its first NUL. Cut only there, so even an arbitrarily
+    # long version suffix is intact. Keep ASCII folding bounded on large hosts.
+    start = 0
+    while start < len(content):
+        end = content.rfind(b'\0', start, start + FOLD_LIMIT) + 1
+        if end:
+            folded = content[start:end].lower()
+            if any(re.search(pattern, folded) for pattern in DYNAMIC):
+                return True
+        else:
+            end = content.find(b'\0', start + FOLD_LIMIT) + 1
+            if not end:
+                return False
+            # One oversized string. Search in place without copying it.
+            segment = memoryview(content)[start:end]
+            if any(re.search(pattern, segment, re.I) for pattern in DYNAMIC):
+                return True
+        start = end
+    return False
 
 
 def _inspect(name, content, executable, budget, depth=0):

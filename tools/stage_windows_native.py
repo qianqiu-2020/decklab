@@ -151,11 +151,17 @@ def verify(bundle):
     return receipts
 
 
+def verify_staging(bundle):
+    """Bind the component and dependency checks to the exact files given to Inno Setup."""
+    bundle_manifest.verify(bundle)
+    return verify(bundle)
+
+
 def publish(bundle, destination):
     """Replace only a previous, intact staging tree in the same build directory."""
     if destination.name != 'decklab' or bundle.parent.resolve() != destination.parent.resolve():
         raise ValueError('Invalid Windows staging destination')
-    bundle_manifest.verify(bundle)
+    verify_staging(bundle)
     if not os.path.lexists(destination):
         bundle.rename(destination)
         return
@@ -201,6 +207,6 @@ if __name__ == '__main__':
     elif args.operation == 'finalize':
         finalize(args.bundle)
     elif args.operation == 'verify':
-        print(json.dumps(verify(args.bundle)['python_inventory']))
+        print(json.dumps(verify_staging(args.bundle)['python_inventory']))
     else:
         publish(args.bundle, args.destination)

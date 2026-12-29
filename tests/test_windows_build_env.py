@@ -13,6 +13,111 @@ SHELL = shutil.which('powershell') or shutil.which('pwsh')
 
 @unittest.skipUnless(SHELL, 'requires PowerShell')
 class BuildEnvironmentTests(unittest.TestCase):
+    def test_round_trip_requires_two_distinct_earlier_installers_when_checking_editions(self):
+        # Preflight only. Keep this independent of the account, Go and OpenSSL.
+        source = Path(__file__).resolve().parents[1] / 'tools'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'tools/release_inputs').mkdir(parents=True)
+            shutil.copyfile(source / 'test_windows_installer.ps1', root / 'tools/test_windows_installer.ps1')
+            (root / 'tools/release_inputs/version.py').write_text("__version__ = '1.2.3'\n")
+            wrapper = root / 'check.ps1'
+            wrapper.write_text(r'''
+$ErrorActionPreference = 'Stop'
+$env:OS = 'Windows_NT'
+function Get-Command { return 'dependency' }
+function Test-Path { param($LiteralPath, $PathType) return $LiteralPath -eq $PSCommandPath }
+function Start-Process { throw 'Preflight tried to run a program' }
+function Check([hashtable]$Options, [string]$Expected) {
+    try { & ./tools/test_windows_installer.ps1 -PreflightOnly -BuildPython $PSCommandPath @Options }
+    catch {
+        if ($Expected -and $_.Exception.Message.Contains($Expected)) { return }
+        throw
+    }
+    if ($Expected) { throw "Missed rejection: $Expected" }
+}
+$previous = 'decklab-1.2.2-windows-x64-setup.exe'
+$other = Join-Path 'other' $previous
+New-Item -ItemType Directory 'other' | Out-Null
+Set-Content -LiteralPath $previous -Value 'baseline'
+Copy-Item -LiteralPath $previous -Destination $other
+Check @{CheckRollback=$true} 'need a complete previous installer'
+Check @{SkipShortcutFixture=$true} 'need a complete previous installer'
+Check @{OppositeSetup=$other} 'need a complete previous installer'
+Check @{PreviousSetup=$previous; Station=$true} 'complete Windows installer'
+Check @{PreviousSetup=$previous; OppositeSetup=$other} 'opposite edition'
+Check @{PreviousSetup=$previous; OppositeSetup=$PSCommandPath} 'opposite edition'
+Set-Content -LiteralPath $other -Value 'another edition'
+Check @{PreviousSetup=$previous; OppositeSetup=$other; CheckRollback=$true} ''
+Check @{PreviousSetup=$previous} ''
+''', encoding='ascii')
+            result = subprocess.run([SHELL, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                                     '-File', str(wrapper)], cwd=root, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_internal_build_skips_source_suites_but_requires_station_defaults(self):
+        # Stop at the defaults writer. No SDK, installer or system changes are needed.
+        source = Path(__file__).resolve().parents[1] / 'tools'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tools = root / 'tools'
+            tools.mkdir()
+            for name in ('build_windows.ps1', 'windows_installer_compiler.ps1'):
+                shutil.copyfile(source / name, tools / name)
+            (root / 'native/mcp-gateway').mkdir(parents=True)
+            (root / 'ISCC.exe').touch()
+            (root / 'manifest.json').touch()
+            for test in ('compiler_discovery', 'regressions'):
+                (tools / f'test_windows_{test}.ps1').write_text(
+                    f"Add-Content trace.txt '{test}'\n", encoding='ascii')
+            wrapper = root / 'test.ps1'
+            wrapper.write_text(r'''
+param([string]$NexusUpdateBase, [switch]$LocalFast, [switch]$ValidateRuntime)
+$ErrorActionPreference = 'Stop'
+function Get-Command {
+    param($Name, $CommandType, $ErrorAction)
+    if ($Name -in @('py.exe','node.exe','npm.cmd','go.exe')) { return $Name }
+    Microsoft.PowerShell.Core\Get-Command @PSBoundParameters
+}
+function cmd.exe { $global:LASTEXITCODE = 0; 'go fixture' }
+function py.exe { $global:LASTEXITCODE = 0; 'Fake-Python' }
+function Fake-Python {
+    $global:LASTEXITCODE = 0
+    switch ($args[0]) {
+        'tools/check_public_docs.py' { Add-Content trace.txt 'docs' }
+        'tools/stage_windows_native.py' { Add-Content trace.txt ('stage ' + $args[6]) }
+        '-c' {
+            if ($args[1] -match '__version__') { '1.0.0' }
+            if ($args[1] -match 'write_packaged_defaults') {
+                Add-Content trace.txt ('require ' + $args[2])
+                throw 'fixture complete'
+            }
+        }
+        default { throw "Unexpected command $args" }
+    }
+}
+try {
+    & .\tools\build_windows.ps1 -Compiler ISCC.exe -DesktopWorker tools -TerminalWorker tools -FlashComponents manifest.json @PSBoundParameters
+    throw 'Missed defaults check'
+} catch { if ($_.Exception.Message -cne 'fixture complete') { throw } }
+''', encoding='ascii')
+            channel = ['-NexusUpdateBase', 'https://example.test/downloads']
+            for flags, expected in (
+                    ([], ['compiler_discovery', 'docs', 'regressions', 'stage community', 'require 0']),
+                    (['-LocalFast', '-ValidateRuntime'], ['stage community', 'require 0']),
+                    (channel, ['stage internal', 'require 1']),
+                    (channel + ['-ValidateRuntime'], ['stage internal', 'require 1']),
+                    (channel + ['-LocalFast'], ['stage internal', 'require 0'])):
+                with self.subTest(flags=flags):
+                    trace = root / 'trace.txt'
+                    trace.unlink(missing_ok=True)
+                    result = subprocess.run(
+                        [SHELL, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+                         '-File', str(wrapper), *flags], cwd=root, env=dict(os.environ, OS='Windows_NT'),
+                        capture_output=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(trace.read_text(encoding='ascii').splitlines(), expected)
+
     def test_community_build_rejects_visual_inputs_before_loading_them(self):
         script = Path(__file__).resolve().parents[1] / 'tools/build_windows.ps1'
         for argument in ('-VisualCases', '-VisualFixtures'):
@@ -40,8 +145,11 @@ foreach ($name in @('build_windows.ps1','build_windows_installer.ps1','test_wind
         encoded = base64.b64encode(script.encode('utf-16-le')).decode('ascii')
         subprocess.run([SHELL, '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], check=True, timeout=30)
         builder = (tools / 'build_windows_installer.ps1').read_text(encoding='utf-8')
-        self.assertLess(builder.index('bundle_manifest.py'), builder.index('stage_windows_native.py'))
-        self.assertLess(builder.index('stage_windows_native.py'), builder.index('& $Compiler /Q'))
+        entry = (tools / 'build_windows.ps1').read_text(encoding='utf-8')
+        self.assertNotIn('check_native_install.py', entry)
+        self.assertLess(entry.index('tools/bundle_manifest.py'), entry.index('-PublishTo $destination'))
+        for command in ('publish $bundle $PublishTo', 'verify $bundle'):
+            self.assertLess(builder.index('& $BuildPython $stage ' + command), builder.index('& $Compiler /Q'))
 
     def test_missing_desktop_sdk_does_not_touch_existing_staging(self):
         with tempfile.TemporaryDirectory() as directory:

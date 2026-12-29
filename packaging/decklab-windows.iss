@@ -76,7 +76,10 @@ OutputBaseFilename={#ArtifactBase}
 Compression=zip/1
 SolidCompression=no
 #else
-Compression=lzma2/ultra64
+; Keep both compressors busy even on the smaller station profile.
+Compression=lzma2/ultra
+LZMANumBlockThreads=2
+LZMABlockSize=65536
 SolidCompression=yes
 #endif
 WizardStyle=modern

@@ -12,6 +12,8 @@
 /tools/device_agent_worker.py text eol=lf
 /index.html text eol=lf
 /frontend/** text eol=lf
+/native/mcp-gateway/internal/desktopentry/open.* text eol=lf
+/examples/serial-drivers/*.json text eol=lf
 /static/*.css text eol=lf
 /static/*.sh text eol=lf
 /static/*.svg text eol=lf

@@ -57,13 +57,29 @@ def prepare_frontend(root=ROOT):
                 digest.update(path.relative_to(root).as_posix().encode() + b'\0')
                 digest.update(sha256(path.read_bytes()).digest())
         key = digest.hexdigest()
+        receipt = b''
         try:
-            state = json.loads(state_path.read_text(encoding='utf-8'))
+            receipt = state_path.read_bytes()
+            state = json.loads(receipt)
         except (FileNotFoundError, json.JSONDecodeError):
             state = {}
         if not isinstance(state, dict):
             state = {}
         lock_digest = sha256((frontend / 'package-lock.json').read_bytes()).hexdigest()
+        # An isolated builder can provide the exact receipt from the job that
+        # compiled these sources. Never infer this mode from files in a checkout.
+        pinned = os.environ.get('DECKLAB_BUILD_FRONTEND_SHA256')
+        if pinned is not None:
+            dependencies = state.get('dependencies')
+            assets = asset_digests(root)
+            if (sha256(receipt).hexdigest() != pinned or state.get('source') != key
+                    or not isinstance(dependencies, list) or len(dependencies) != 2
+                    or dependencies[0] != lock_digest or not dependencies[1]
+                    or FLEET_BUNDLE not in assets or 'static/app.js' not in assets
+                    or state.get('assets') != assets
+                    or any((root / path).is_symlink() for path in assets)):
+                raise ValueError('Prebuilt browser assets do not match the pinned build receipt and source')
+            return
         installed_lock = frontend / 'node_modules/.package-lock.json'
         if installed_lock.is_file() and all((frontend / 'node_modules' / name).is_file() for name in
                                            ('typescript/bin/tsc', 'esbuild/package.json', 'preact/package.json')):

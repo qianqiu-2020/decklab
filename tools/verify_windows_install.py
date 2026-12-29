@@ -1,5 +1,6 @@
 """Verify files extracted by the real Windows installer and record their checksums."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -57,7 +58,6 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
             or separate_titanx and (profile, edition) != ('station', 'internal')):
         raise ValueError('Expected the TitanX archive declared by the internal station installer')
     gateway = receipts['gateway']
-    component = installation / 'desktop-component'
     browser = browser_source_files({path.removeprefix('_internal/'): item['sha256']
                                     for path, item in manifest['files'].items() if path.startswith('_internal/')})
     report = {'schema': 1, 'profile': profile, 'platform': 'windows-amd64',
@@ -82,15 +82,28 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
         files = {name.removeprefix('titanx/') for name in manifest['files'] if name.startswith('titanx/')}
         if files != {EDGE}:
             validate_files(files)
-        report['embedded_titanx'] = measure_titanx(installation / 'titanx', files)
+    if flash_executor is not None:
+        report['flash_executor'] = flash_executor
+    # The embedded runtime is immutable. Its compression estimate can run
+    # alongside the probes, which never update an embedded TitanX directory.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        if bundled_titanx:
+            estimate = pool.submit(measure_titanx, installation / 'titanx', files)
+        inspect_runtime(installation, receipts, report, station_desktop, station_titanx)
+        if bundled_titanx:
+            report['embedded_titanx'] = estimate.result()
+    return report
+
+
+def inspect_runtime(installation, receipts, report, station_desktop, station_titanx):
+    source_root = Path(__file__).resolve().parents[1]
+    component = installation / 'desktop-component'
     runner = receipts['visual_runner']
     visual_tests = dict(os.environ, PYTHONPATH=str(source_root / 'tests'),
                         DECKLAB_TEST_VISUAL_RUNNER=str(installation.resolve() / visual_runner_binary('windows-amd64')))
     subprocess.run([sys.executable, '-B', '-m', 'unittest', 'test_device_agent.LightweightAgentTests'],
                    cwd=source_root, env=visual_tests, check=True, timeout=120)
     report['visual_runner'] = {**runner, 'simulated_case_passed': True}
-    if flash_executor is not None:
-        report['flash_executor'] = flash_executor
     report['native_visual_checks'] = check_pixel_executable(installation / 'decklab.exe')
 
     if station_desktop is not None:
@@ -102,7 +115,7 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
         report['desktop_sha256'] = digest
     try:
         if station_desktop is not None:
-            verify_desktop_component(component, edition)
+            verify_desktop_component(component, report['edition'])
         worker = (component if station_desktop is not None else installation) / stage_windows_native.WORKER
         report['desktop_worker'] = receipts.get('desktop_worker') or build_desktop_worker.verify(worker, 'windows-amd64')
         runtime = worker / RESOURCE_PATH
@@ -123,7 +136,6 @@ def inspect(installation, installer, staging, station_desktop=None, station_tita
     report['python_inventory'] = inventory(installation)
     if report['python_inventory']['findings']:
         raise ValueError('Python dependencies found following Windows component installation')
-    return report
 
 
 if __name__ == '__main__':

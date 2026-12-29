@@ -1,10 +1,14 @@
 #Requires -Version 5.1
 # Run on a clean Windows builder. Protocol checks use an isolated demo and loopback desktop peers.
 param([switch]$Station, [string]$ReceiptPath, [string]$PreviousSetup,
-    [string]$BundleDirectory, [switch]$PreflightOnly, [string]$BuildPython, [switch]$SkipRetirementFixture)
+    [string]$BundleDirectory, [switch]$PreflightOnly, [string]$BuildPython, [switch]$SkipRetirementFixture,
+    [switch]$SkipShortcutFixture, [switch]$CheckRollback, [string]$OppositeSetup)
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this test on Windows.' }
 if ($PreviousSetup -and $Station) { throw 'PreviousSetup needs a complete Windows installer.' }
+if (($CheckRollback -or $OppositeSetup -or $SkipShortcutFixture) -and !$PreviousSetup) {
+    throw 'The upgrade checks need a complete previous installer.'
+}
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{51AB737C-BCEF-4C09-98EE-47ACD6A2CBBA}_is1'
 if (Test-Path $key) { throw 'Use a clean test account; an existing decklab installation is registered.' }
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -17,6 +21,13 @@ if ($PreviousSetup) {
     if ((Split-Path -Leaf $PreviousSetup) -notmatch '^decklab-(\d+\.\d+\.\d+)-windows-x64-setup\.exe$' -or
         [version]$Matches[1] -ge [version]$version) { throw 'Pass a versioned installer for an earlier complete Windows release.' }
     $previousVersion = $Matches[1]
+    if ($OppositeSetup) {
+        $OppositeSetup = (Resolve-Path -LiteralPath $OppositeSetup).Path
+        if ((Split-Path -Leaf $OppositeSetup) -cne (Split-Path -Leaf $PreviousSetup) -or
+            (Get-FileHash -LiteralPath $OppositeSetup).Hash -eq (Get-FileHash -LiteralPath $PreviousSetup).Hash) {
+            throw 'Provide the opposite edition of the same previous release.'
+        }
+    }
 }
 $desktopLink = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'DeckLab.lnk'
 if (Test-Path -LiteralPath $desktopLink) { throw 'Use a clean test account; a DeckLab desktop shortcut already exists.' }
@@ -48,11 +59,38 @@ function Run-Setup([string[]]$Options, [string]$Installer = $setup) {
     if ($process.ExitCode -ne 0) { throw "Setup failed: $($process.ExitCode)" }
 }
 
+function Confirm-InstalledBundle([string]$ExpectedManifest) {
+    $manifest = Join-Path $target 'bundle-manifest.json'
+    if ((Get-FileHash -LiteralPath $manifest).Hash -ne $ExpectedManifest) { throw 'Installed inventory changed.' }
+    & $python -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from tools.bundle_manifest import verify; verify(sys.argv[2], installed=True)' $root $target
+    if ($LASTEXITCODE) { throw 'Installed files changed.' }
+}
+
+function Test-EditionConflict {
+    $inventory = (Get-FileHash -LiteralPath (Join-Path $target 'bundle-manifest.json')).Hash
+    $digest = (Get-FileHash -LiteralPath $OppositeSetup).Hash.ToLowerInvariant()
+    $log = Join-Path $target 'data\edition-conflict.log'
+    $options = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/MERGETASKS=!usbdriver',
+        '/LANG=english', ('/DIR="' + $target + '"'), ('/LOG="' + $log + '"'))
+    $process = Start-Process -FilePath $OppositeSetup -ArgumentList $options -Wait -PassThru
+    if ($process.ExitCode -eq 0 -or
+        !(Select-String -LiteralPath $log -SimpleMatch 'edition conflicts with this installer' -Quiet) -or
+        (Get-FileHash -LiteralPath $OppositeSetup).Hash -ne $digest) {
+        throw 'The previous installation did not reject the opposite edition as expected.'
+    }
+    Confirm-InstalledBundle $inventory
+    return @{setup_sha256 = $digest; exit_code = $process.ExitCode; files_preserved = $true}
+}
+
 function Test-RunningUpgrade([string]$BeforeVersion = $version) {
+    $startupEnabled = Test-Path -LiteralPath $startupLink
     $hostExe = Join-Path $target 'decklab.exe'
     $trayExe = Join-Path $target 'decklab-tray.exe'
     $gatewayExe = Join-Path $target 'decklab-mcp-gateway.exe'
     $stationReceipt = Join-Path $target 'data\station-processes.json'
+    if ($CheckRollback) {
+        $originalInventory = (Get-FileHash -LiteralPath (Join-Path $target 'bundle-manifest.json')).Hash
+    }
     Add-Type -Path (Join-Path $root 'packaging\windows-process-launch.cs')
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.Start()
@@ -258,12 +296,47 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
         Test-Https $version $running.web_pid
         if ((Get-FileHash -LiteralPath $stationCa).Hash -ne $caHash) { throw 'The issuer changed during the LAN restart.' }
         Stop-RunningHost $restarted
-        return @{
+        if ((Test-Path -LiteralPath $startupLink) -ne $startupEnabled) {
+            throw 'Automatic upgrade changed the previous user startup preference.'
+        }
+        $runtimeReport = & $python (Join-Path $root 'tools/check_native_install.py') $target
+        if ($LASTEXITCODE -ne 0) { throw 'Previous Python runtime remained in the upgraded installation.' }
+        $result = @{
             previous_version = $BeforeVersion; version = $version
+            startup_preference_preserved = $true
             https_same_port_before_and_after = $true; saved_tls_configuration_retained = $true
             verified_direct_and_proxy = $true; explicit_https_listen_address = $https.ContainsKey('HTTPS_LISTEN_ADDRESSES')
             https_restart_with_launch_bind = $true
+            python_inventory = ($runtimeReport | ConvertFrom-Json)
         }
+        # Keep this upgrade's data, issuer and independent proxy for the reverse trip.
+        if ($CheckRollback) {
+            Confirm-InstalledBundle (Get-FileHash -LiteralPath (Join-Path $bundle 'bundle-manifest.json')).Hash
+            $settingsHash = (Get-FileHash -LiteralPath $webSettings).Hash
+            if ((Get-FileHash -LiteralPath $PreviousSetup).Hash -ne $previousHash) { throw 'Baseline changed.' }
+            Run-Setup -Installer $PreviousSetup -Options $baselineOptions
+            Confirm-InstalledBundle $originalInventory
+            if ((Get-FileHash -LiteralPath $stationCa).Hash -ne $caHash -or
+                (Get-FileHash -LiteralPath $webSettings).Hash -ne $settingsHash -or
+                (Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'logs and configuration must survive') {
+                throw 'Rollback changed the saved installation data.'
+            }
+            $restored = Start-Process -FilePath $hostExe -WorkingDirectory $target -PassThru -ArgumentList @(
+                '--bind', $expectedBind, '--port', $port, '--no-browser')
+            $back = Get-RunningHost $running.supervisor_pid $BeforeVersion
+            if ($back.supervisor_pid -ne $restored.Id) { throw 'The previous host did not restart.' }
+            Test-Https $BeforeVersion $back.web_pid
+            $access = Invoke-RestMethod "$stationUrl/api/access" -Headers $ownerHeaders -TimeoutSec 5
+            $health = Invoke-RestMethod "$stationUrl/api/health" -Headers $ownerHeaders -TimeoutSec 5
+            if (!$access.admin_signed_in -or !$access.managed_auth -or !$health.ok -or
+                $health.version -cne $BeforeVersion -or $health.pid -ne $back.backend_pid) {
+                throw 'Previous login or collector did not recover.'
+            }
+            Stop-RunningHost $restored
+            $result.rollback = @{version = $BeforeVersion; verified_installed_files = $true
+                saved_login_tls_and_data = $true; verified_direct_and_proxy = $true; collector_verified = $true}
+        }
+        return $result
     } finally {
         $env:DECKLAB_TEST_HTTPS_PASSWORD = $previousPassword
         # A running station can still own the redirected log and the data locks.
@@ -367,6 +440,12 @@ try {
     $programFile = Join-Path $target 'README.md'
     Set-Content -LiteralPath $programFile -Value 'old program file' -Encoding ASCII
     # No /DIR: the second install must remember the directory from the first one.
+    $registered = Get-ItemProperty -LiteralPath $key
+    if (!$registered.InstallLocation -or $registered.InstallLocation.TrimEnd('\') -ne $target -or
+        ($registered.'Inno Setup: App Path' -and $registered.'Inno Setup: App Path'.TrimEnd('\') -ne $target) -or
+        ((Get-Item -LiteralPath $target -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Refusing automatic directory selection outside the temporary installation.'
+    }
     Run-Setup -Options @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=chinesesimplified', '/MERGETASKS=autostart')
     if ((Get-Content -LiteralPath $languageFile -Raw).Trim() -ne 'en') { throw 'Upgrade reset the existing UI language.' }
     if ((Get-ItemProperty $key).InstallLocation.TrimEnd('\') -ne $target) { throw 'Upgrade forgot the installation directory.' }
@@ -424,10 +503,12 @@ try {
             throw "Shortcut still references a program/default icon: $($shortcut.IconLocation)"
         }
     }
-    & (Join-Path $PSScriptRoot 'test_windows_shortcuts.ps1') -InstallDir $target -Reinstall {
-        param($tasks)
-        Run-Setup -Options @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=english',
-            ('/DIR="' + $target + '"'), "/MERGETASKS=$tasks")
+    if (!$SkipShortcutFixture) {
+        & (Join-Path $PSScriptRoot 'test_windows_shortcuts.ps1') -InstallDir $target -Reinstall {
+            param($tasks)
+            Run-Setup -Options @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=english',
+                ('/DIR="' + $target + '"'), "/MERGETASKS=$tasks")
+        }
     }
     $receipt = if ($Station) { 'windows-station-install-verification.json' } else { 'windows-install-verification.json' }
     $verification = if ($ReceiptPath) { $ReceiptPath } else { Join-Path (Join-Path $root 'dist') $receipt }
@@ -465,27 +546,27 @@ try {
             $expectedEdition = (Get-Content -LiteralPath $editionPath -Raw).Trim()
             $removed = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
             if ($removed.ExitCode -ne 0) { throw 'The candidate must uninstall before installing the prior baseline.' }
+            if (!(Test-Path -LiteralPath $sentinel)) { throw 'The candidate uninstall removed user data.' }
+            if (Test-Path -LiteralPath $desktopLink) { throw 'The candidate left a desktop shortcut.' }
             if (Test-Path -LiteralPath $startupLink) { throw 'The candidate left a startup shortcut.' }
             $previousHash = (Get-FileHash -LiteralPath $PreviousSetup).Hash.ToLowerInvariant()
-            Run-Setup -Installer $PreviousSetup -Options @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
+            $baselineOptions = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
                 '/SP-', '/MERGETASKS=!usbdriver', '/LANG=english', ('/DIR="' + $target + '"'))
+            Run-Setup -Installer $PreviousSetup -Options $baselineOptions
             if ((Get-Content -LiteralPath $editionPath -Raw).Trim() -ne $expectedEdition) {
                 throw 'The prior Windows installer is from a different release channel.'
             }
+            if ($OppositeSetup) { $conflict = Test-EditionConflict }
         }
         $upgrade = Test-RunningUpgrade $previousVersion
-        if ((Test-Path -LiteralPath $startupLink) -ne (!$PreviousSetup)) {
-            throw 'Automatic upgrade changed the previous user startup preference.'
-        }
+        if ($OppositeSetup) { $upgrade.edition_conflict = $conflict }
+        $upgrade.shortcut_migration_fixture = !$SkipShortcutFixture
         if ($previousHash) {
             if ((Get-FileHash -LiteralPath $PreviousSetup).Hash.ToLowerInvariant() -ne $previousHash) {
                 throw 'The prior Windows installer changed during the test.'
             }
             $upgrade.previous_setup_sha256 = $previousHash
         }
-        $runtimeReport = & $python (Join-Path $root 'tools/check_native_install.py') $target
-        if ($LASTEXITCODE -ne 0) { throw 'Previous Python runtime remained in the upgraded installation.' }
-        $upgrade.python_inventory = ($runtimeReport | ConvertFrom-Json)
         $record = Get-Content -LiteralPath $verification -Raw | ConvertFrom-Json
         $record | Add-Member -NotePropertyName running_upgrade -NotePropertyValue $upgrade
         $recordJson = $record | ConvertTo-Json -Depth 30

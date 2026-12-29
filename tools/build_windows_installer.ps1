@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-param([string]$Compiler, [switch]$LocalFast, [string]$BundleDirectory, [string]$BuildPython)
+param([string]$Compiler, [switch]$LocalFast, [string]$BundleDirectory, [string]$BuildPython, [string]$PublishTo)
 
 $ErrorActionPreference = 'Stop'
 if ($env:OS -ne 'Windows_NT') { throw 'Run this builder on Windows.' }
@@ -15,10 +15,16 @@ if (-not (Test-Path -LiteralPath $notices -PathType Leaf)) {
     throw 'Third-party inventory is missing. Rebuild with Build-decklab.cmd.'
 }
 if (-not $BuildPython) { $BuildPython = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source }
-& $BuildPython (Join-Path $PSScriptRoot 'bundle_manifest.py') $bundle --verify
-if ($LASTEXITCODE -ne 0) { throw 'Complete bundle changed or its manifest is missing. Rebuild with Build-decklab.cmd.' }
-& $BuildPython (Join-Path $PSScriptRoot 'stage_windows_native.py') verify $bundle
-if ($LASTEXITCODE -ne 0) { throw 'Windows host, worker or notice inventory validation failed.' }
+$stage = Join-Path $PSScriptRoot 'stage_windows_native.py'
+if ($PublishTo) {
+    & $BuildPython $stage publish $bundle $PublishTo
+    if ($LASTEXITCODE -ne 0) { throw 'Could not verify and publish the Windows staging directory.' }
+    $bundle = (Resolve-Path -LiteralPath $PublishTo).Path
+    $exe = Join-Path $bundle 'decklab.exe'
+} else {
+    & $BuildPython $stage verify $bundle
+    if ($LASTEXITCODE -ne 0) { throw 'Windows bundle or native inventory validation failed.' }
+}
 foreach ($obsolete in 'Start-decklab-Web.cmd','Start-decklab-Backend.cmd') {
     if (Test-Path -LiteralPath (Join-Path $bundle $obsolete)) { throw 'Obsolete node launcher. Rebuild the bundle.' }
 }

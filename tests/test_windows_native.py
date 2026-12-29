@@ -20,6 +20,16 @@ class WindowsInstallerDefaults(unittest.TestCase):
         source = (native.ROOT / 'packaging/decklab-windows.iss').read_text(encoding='utf-8-sig').casefold()
         cls.sections = dict(re.findall(r'(?ms)^\s*\[(\w+)\](.*?)(?=^\s*\[|\Z)', source))
 
+    def test_release_compression_is_independent_of_local_preview(self):
+        options = self.sections['setup'].split('#ifdef localfast', 1)[1].split('#endif', 1)[0]
+        preview, release = options.split('#else')
+        self.assertIn('compression=zip/1', preview)
+        self.assertNotIn('lzma', preview)
+        self.assertIn('compression=lzma2/ultra\n', release)
+        self.assertIn('lzmanumblockthreads=2', release)
+        self.assertIn('lzmablocksize=65536', release)
+        self.assertIn('solidcompression=yes', release)
+
     def test_first_install_guidance_follows_the_installer_language(self):
         messages = dict(re.findall(r'(?m)^([a-z]+\.\w+)=(.+)$', self.sections['custommessages']))
         for field in ('createshortcut', 'startonsignin', 'flashdrivertask', 'launchprotectedlan'):
@@ -342,13 +352,20 @@ class WindowsNativeTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         test_desktop_security.worker_command(host)
 
-    def test_publish_only_replaces_verified_previous_tree(self):
+    @patch.object(native, 'verify')
+    def test_publish_only_replaces_verified_previous_tree(self, verify):
         destination = self.root / 'decklab'
         self.put('decklab.exe')
         bundle_manifest.create(self.bundle)
         native.publish(self.bundle, destination)
+        verify.assert_called_once_with(self.bundle)
         self.put('decklab.exe', b'replacement')
         bundle_manifest.create(self.bundle)
+        verify.side_effect = ValueError('dependency')
+        with self.assertRaisesRegex(ValueError, 'dependency'):
+            native.publish(self.bundle, destination)
+        bundle_manifest.verify(destination)
+        verify.side_effect = None
         (destination / 'user.keep').write_bytes(b'keep')
         with self.assertRaises(ValueError):
             native.publish(self.bundle, destination)
@@ -361,6 +378,19 @@ class WindowsNativeTest(unittest.TestCase):
         native.publish(self.bundle, destination)
         self.assertEqual((destination / 'decklab.exe').read_bytes(), b'replacement')
         bundle_manifest.verify(destination)
+
+    @patch.object(native, 'verify')
+    def test_both_installer_entry_points_check_unchanged_inputs_before_native_checks(self, verify):
+        self.put('decklab.exe')
+        bundle_manifest.create(self.bundle)
+        self.assertIs(native.verify_staging(self.bundle), verify.return_value)
+        verify.assert_called_once_with(self.bundle)
+        self.put('decklab.exe', b'changed')
+        for operation in (native.verify_staging, lambda b: native.publish(b, self.root / 'decklab')):
+            with self.assertRaisesRegex(ValueError, 'bundle file content changed'):
+                operation(self.bundle)
+        verify.assert_called_once_with(self.bundle)
+        self.assertFalse((self.root / 'decklab').exists())
 
     def test_receipt_excludes_python_and_binds_notices(self):
         self.put('installation.json', b'{"profile":"station","titanx_component":true}')
