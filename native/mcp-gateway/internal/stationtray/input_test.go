@@ -28,3 +28,25 @@ func TestExplorerCallbacks(t *testing.T) {
 		}
 	}
 }
+
+func TestMenuExpandsIntoClickedMonitor(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		area rect
+		at   point
+		want uintptr
+	}{
+		{"monitor to the right and below", rect{0, 0, 1920, 1040}, point{1890, 1060}, 0x28},
+		{"left monitor", rect{-2560, -360, 0, 1030}, point{-32, 950}, 0x28},
+		{"above primary", rect{0, -1080, 1920, -40}, point{120, -20}, 0x20},
+		{"top taskbar", rect{1920, 60, 5760, 2160}, point{5720, 30}, 0x08},
+		{"left taskbar", rect{2000, 0, 4480, 1440}, point{1960, 90}, 0},
+		{"upper left monitor corner", rect{-1920, -1080, 0, 0}, point{-1, -1}, 0x28},
+	} {
+		// Explorer packs signed virtual-screen coordinates in the mouse event.
+		packed := uintptr(uint16(tc.at.x)) | uintptr(uint16(tc.at.y))<<16
+		if p := mousePoint(packed); p != tc.at || menuAlignment(p, tc.area) != tc.want {
+			t.Errorf("%s: at %v got flags %#x, want %#x", tc.name, p, menuAlignment(p, tc.area), tc.want)
+		}
+	}
+}

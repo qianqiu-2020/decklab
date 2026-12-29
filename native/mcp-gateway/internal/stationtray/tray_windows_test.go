@@ -50,3 +50,11 @@ func TestTrayDoesNotTreatWindowCloseOrStrayMessagesAsStationStop(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 }
+
+func TestMenuFindsPrimaryWorkArea(t *testing.T) {
+	// The primary screen contains (0,0), but the taskbar need not be below it.
+	work, ok := menuWorkArea(point{})
+	if !ok || work.left >= work.right || work.top >= work.bottom {
+		t.Fatalf("missing primary work area: %+v", work)
+	}
+}

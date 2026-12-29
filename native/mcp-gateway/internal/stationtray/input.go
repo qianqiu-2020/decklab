@@ -2,6 +2,27 @@ package stationtray
 
 const iconID = 1
 
+type point struct{ x, y int32 }
+type rect struct{ left, top, right, bottom int32 }
+
+func mousePoint(w uintptr) point {
+	return point{int32(int16(w)), int32(int16(w >> 16))}
+}
+
+// Open toward the larger part of this monitor's work area. The taskbar
+// itself can be outside the work area on any of its four sides.
+func menuAlignment(p point, work rect) uintptr {
+	const rightAlign, bottomAlign = 0x0008, 0x0020 // TPM_RIGHTALIGN, TPM_BOTTOMALIGN
+	var flags uintptr
+	if p.x-work.left > work.right-p.x {
+		flags |= rightAlign
+	}
+	if p.y-work.top > work.bottom-p.y {
+		flags |= bottomAlign
+	}
+	return flags
+}
+
 type iconAction uint8
 
 const (

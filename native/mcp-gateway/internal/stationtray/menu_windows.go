@@ -58,7 +58,7 @@ func (t *Tray) clearRightUp() {
 func (t *Tray) showContextMenu() {
 	// Legacy wParam is an icon ID. For keyboard invocation position the
 	// popup at the icon, even if the cursor is on a different monitor.
-	p := point{-1, -1}
+	var p point
 	if t.rightUp != nil {
 		p = *t.rightUp
 		t.clearRightUp()
@@ -70,13 +70,31 @@ func (t *Tray) showContextMenu() {
 			guid   windows.GUID
 		}{window: t.window, id: iconID}
 		key.size = uint32(unsafe.Sizeof(key))
-		var r struct{ left, top, right, bottom int32 }
+		var r rect
 		if hr, _, _ := windows.NewLazySystemDLL("shell32.dll").NewProc("Shell_NotifyIconGetRect").Call(
 			uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&r))); hr == 0 {
 			p = point{(r.left + r.right) / 2, (r.top + r.bottom) / 2}
+		} else if ok, _, _ := user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&p))); ok == 0 {
+			return
 		}
 	}
 	t.menu(p)
+}
+
+func menuWorkArea(p point) (rect, bool) {
+	const nearest = 2 // MONITOR_DEFAULTTONEAREST
+	// A single pixel selects the monitor at the original click, even if
+	// the pointer moved before the menu request reached the tray.
+	pixel := rect{p.x, p.y, p.x + 1, p.y + 1}
+	monitor, _, _ := user32.NewProc("MonitorFromRect").Call(uintptr(unsafe.Pointer(&pixel)), nearest)
+	var info struct {
+		size         uint32
+		screen, work rect
+		flags        uint32
+	}
+	info.size = uint32(unsafe.Sizeof(info))
+	ok, _, _ := user32.NewProc("GetMonitorInfoW").Call(monitor, uintptr(unsafe.Pointer(&info)))
+	return info.work, ok != 0
 }
 
 func (t *Tray) warning(msg string) {
@@ -143,12 +161,13 @@ func (t *Tray) menu(p point) {
 	add(dataFolder, "打开数据目录", s != nil)
 	appendMenu.Call(menu, 0x0800, 0, 0) // MF_SEPARATOR
 	add(stop, "停止工位并退出…", canStop(state))
-	if p.x == -1 && p.y == -1 {
-		user32.NewProc("GetCursorPos").Call(uintptr(unsafe.Pointer(&p)))
+	const returnCommand, noNotify, rightButton = 0x0100, 0x0080, 0x0002
+	flags := uintptr(returnCommand | noNotify | rightButton)
+	if work, ok := menuWorkArea(p); ok {
+		flags |= menuAlignment(p, work)
 	}
 	user32.NewProc("SetForegroundWindow").Call(t.window)
-	const returnCommand, noNotify, rightButton = 0x0100, 0x0080, 0x0002
-	action, _, _ := user32.NewProc("TrackPopupMenu").Call(menu, returnCommand|noNotify|rightButton, uintptr(p.x), uintptr(p.y), 0, t.window, 0)
+	action, _, _ := user32.NewProc("TrackPopupMenu").Call(menu, flags, uintptr(p.x), uintptr(p.y), 0, t.window, 0)
 	postMessage.Call(t.window, 0, 0, 0) // WM_NULL dismisses a tray popup after a click elsewhere.
 	t.notify(3, "")                     // NIM_SETFOCUS
 	// A popup can outlive a web restart or a move to a different data root.

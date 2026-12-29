@@ -40,8 +40,6 @@ type windowClass struct {
 	smallIcon                          uintptr
 }
 
-type point struct{ x, y int32 }
-
 type message struct {
 	window         uintptr
 	id             uint32
@@ -130,6 +128,15 @@ func (t *Tray) loop(name string, ready chan<- error) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	defer close(t.done)
+	// Keep Explorer's click, the icon and the popup in the same screen
+	// coordinates on mixed-DPI desktops. Only change the tray's UI thread.
+	setDPI := user32.NewProc("SetThreadDpiAwarenessContext")
+	if setDPI.Find() == nil {
+		const perMonitorV2 = ^uintptr(3) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+		if previous, _, _ := setDPI.Call(perMonitorV2); previous != 0 {
+			defer setDPI.Call(previous)
+		}
+	}
 	var mod windows.Handle
 	if err := windows.GetModuleHandleEx(windows.GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, nil, &mod); err != nil {
 		ready <- err
@@ -213,7 +220,8 @@ func (t *Tray) handle(win uintptr, id uint32, w, l uintptr) uintptr {
 			// Version 4 supplies signed screen coordinates on mouse events.
 			// Give the paired menu request priority; a release on its own
 			// must still work. WM_TIMER is dispatched after queued input.
-			t.rightUp = &point{int32(int16(w)), int32(int16(w >> 16))}
+			p := mousePoint(w)
+			t.rightUp = &p
 			if id, _, _ := user32.NewProc("SetTimer").Call(t.window, menuTimer, 80, 0); id == 0 {
 				t.showContextMenu()
 			}
