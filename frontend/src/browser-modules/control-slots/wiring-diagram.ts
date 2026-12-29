@@ -13,7 +13,7 @@ type Lead = {wire: keyof typeof wireColors; at: Point; pin: string; position?: n
 type ControlLead = Lead & {position:number};
 type Port = {at: Point; pin: string; slot?: number};
 
-const boards: Record<WiringBoard, string> = {
+export const wiringBoards: Record<WiringBoard, string> = {
   pico: 'K3 Pico-ITX',
   com260: 'K3 CoM260 Kit',
   'muse-pi-pro': musePiPro,
@@ -143,6 +143,23 @@ function J14Key() {
       h('p', null, '左端 PWR_BTN 算第 1 根。图中数字按位置数，查手册请核对信号名。')));
 }
 
+// Share the exact crop, orientation and pin positions with the live terminal.
+export function SerialWiring({board, mode = 'serial'}: {board: WiringBoard; mode?: WiringMode}) {
+  const serial = serialPhotos[board];
+  const serialLeads: Lead[] = board === 'com260' && mode === 'reset'
+    ? [j14Lead('black', 2, 'GND → 转串口 GND'), ...serial.leads.slice(1)]
+    : serial.leads;
+  return h(Fragment, null,
+    h(WiringPhoto, {photo:serial, leads:serialLeads, serial:true}),
+    h('div', null, h('h3', null, 'USB 转串口线 · 只接三根'),
+      board === 'muse-pi-pro' && h('p', null, '只看 J24 靠板边的外排。从图右侧螺丝孔往左数，前两根留空，从第 3 根开始连续接三根。'),
+      board === 'com260' && h(J14Key, null),
+      board === 'com260' && mode === 'serial' && h('p', null, '若第 6 根已接复位控制线，串口 GND 改接第 2 根。'),
+      h(serialLeads[0]?.position ? 'ul' : 'ol', {className:'wiring-pin-list'},
+        serialLeads.map(({wire, pin}) => h('li', {key:wire}, pin))),
+      h('p', {className:'wiring-polarity'}, '按转接器上的信号名接，不按线色接。VCC 留空并单独绝缘。')));
+}
+
 function ControlList({board, leads}: {board: WiringBoard; leads: ControlLead[]}) {
   return h('ul', {className:'wiring-pin-list wiring-pad-list'}, leads.map(({wire, pin, position}) =>
     h('li', {key:wire},
@@ -216,10 +233,6 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
   const {rack, installed, index, current, bay, board, mode, page, photos, previousBay, nextBay} = illustration(state);
   const power = mode === 'power';
   const leads = controlLeads(board, power);
-  const serial = serialPhotos[board];
-  const serialLeads: Lead[] = board === 'com260' && mode === 'reset'
-    ? [j14Lead('black', 2, 'GND → 转串口 GND'), ...serial.leads.slice(1)]
-    : serial.leads;
   const flash = flashPhotos[board];
   // A board-only swap keeps the planned socket. A different control mode
   // needs the generic pinout until the user updates the rack assignment.
@@ -239,7 +252,7 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
       h('label', {className:'ft-field'}, '接线图板型',
         h('select', {id:'wiring-diagram-board', value:board, onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) =>
           actions.guideDiagram(event.currentTarget.value as WiringBoard, mode)},
-        Object.entries(boards).map(([value, name]) => h('option', {key:value, value}, name)))),
+        Object.entries(wiringBoards).map(([value, name]) => h('option', {key:value, value}, name)))),
       h('label', {className:'ft-field'}, '接线方式',
         h('select', {id:'wiring-diagram-slot', value:slotValues[mode], 'aria-describedby':'wiring-slot-guide wiring-diagram-slot-help',
           onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) =>
@@ -260,7 +273,7 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
     current ? h('div', {className:'wiring-bay-sequence'},
       h('div', {className:'wiring-strip'},
         h('strong', {'aria-live':'polite'}, (index+1)+' / '+installed.length+' · ', layerNames[current.layer],
-          ' · '+boards[board]+' · ', mode === 'serial' ? '只接日志串口' : power ? '电源键' : '复位键'),
+          ' · '+wiringBoards[board]+' · ', mode === 'serial' ? '只接日志串口' : power ? '电源键' : '复位键'),
         h('div', {className:'station-tools', role:'group', 'aria-label':'按层接线'},
           h('button', {type:'button', disabled:!previousBay, onClick:() => actions.guideBay(previousBay.layer, true)}, '上一层'),
           h('button', {type:'button', disabled:!nextBay, onClick:() => actions.guideBay(nextBay.layer, true)}, '下一层'),
@@ -284,7 +297,7 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
           : board === 'muse-pi-pro' ? h(WiringPhoto, {photo:flash})
           : h('img', {src:'/static/wiring/u4f-rack.jpg', alt:'装好四块开发板与底部控制板的 U4-F 机架'}),
         h('div', null,
-          h('h3', null, boards[board]),
+          h('h3', null, wiringBoards[board]),
           mode !== 'serial' && h(BoardPrep, {board, power}),
           h('p', null, '先断电拔线，平放通用托盘，左前弹扣朝自己。从正上方放入板卡。'),
           h('p', null, trayPlacement[board]),
@@ -296,14 +309,7 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
           h('p', null, trayDownload()),
           h('a', {href:'/static/wiring/u4f-lite-assembly.jpg', target:'_blank', rel:'noopener noreferrer'}, '轻量版十步装配图'),
           ' · ', h('a', {href:'/static/wiring/u4f-assembly.jpg', target:'_blank', rel:'noopener noreferrer'}, '查看原版十步装配图'))) :
-      page === 'uart' ? h(Fragment, null,
-        h(WiringPhoto, {photo:serial, leads:serialLeads, serial:true}),
-        h('div', null, h('h3', null, 'USB 转串口线 · 只接三根'),
-          board === 'muse-pi-pro' && h('p', null, '只看 J24 靠板边的外排。从图右侧螺丝孔往左数，前两根留空，从第 3 根开始连续接三根。'),
-          board === 'com260' && h(J14Key, null),
-          h(serialLeads[0]?.position ? 'ul' : 'ol', {className:'wiring-pin-list'},
-            serialLeads.map(({wire, pin}) => h('li', {key:wire}, pin))),
-          h('p', {className:'wiring-polarity'}, '按转接器上的信号名接，不按线色接。VCC 留空并单独绝缘。'))) :
+      page === 'uart' ? h(SerialWiring, {board, mode}) :
       page === 'controller' ? h(Fragment, null,
         h(WiringPhoto, {photo:controllerPhoto, ports:physicalSlots}),
         h('div', null,
@@ -317,7 +323,7 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
           : '使用支持数据传输的 USB-C 线，开发板另行供电。'))) :
       h(Fragment, null,
         h(ControlGuide, {board, leads, slot:socket ? String(socket.slot) : power ? '0' : '1–3'}),
-        h('div', null, h('h3', null, boards[board]), h(BoardPrep, {board, power}),
+        h('div', null, h('h3', null, wiringBoards[board]), h(BoardPrep, {board, power}),
           board === 'com260' && h(J14Key, null)),
         h('div', {className:'wiring-pad-photo'},
           board !== 'com260' && h('p', null, board === 'pico'

@@ -2549,6 +2549,80 @@ test('hourly serial probe failures remain visible on device cards until recovery
   assert.ok(card.textContent.includes('在线'));
 });
 
+test('UART silence shows the selected model wiring without any probe and clears on actual bytes', async () => {
+  const h = harness({sse:true});
+  const device = {key:'A', label:'A', serial:'SN-A', connection_id:'one', alive:true, state:'online',
+    info:{model:'SpacemiT K1 MUSE-Pi-Pro'}, serial_health:{wiring_hint:'no-output',wiring_off:0}};
+  h.take('/api/devices').resolve({devices:[device]}); await drain();
+  h.select('A');
+  const host = h.get('d-serial-wiring'), stream = h.streams.at(-1);
+  const refresh = async board => {
+    h.intervals.find(i => i.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices:[board]}); await drain();
+  };
+  const all = n => [n, ...(n.children || []).flatMap(all)];
+  assert.equal(host.textContent,'');
+  stream.emit({...readResponse('A',''),alive:true}); await drain();
+  assert.match(host.textContent,/尚未收到数据/);
+  assert.match(host.textContent,/已供电/);
+  assert.match(host.textContent,/TX → 转串口 RX.*RX → 转串口 TX/);
+  assert.match(host.textContent,/GND/);
+  assert.ok(all(host).some(n => n.tagName === 'img' && /muse/i.test(n.getAttribute('src'))));
+  assert.doesNotMatch(host.textContent,/接反/);
+  stream.emit({...readResponse('A','boot'),alive:true}); await drain();
+  assert.equal(host.textContent,'');
+  await refresh(device);
+  assert.equal(host.textContent,'','stale silence must not reappear');
+  await refresh({...device,serial_health:{wiring_hint:'no-response',wiring_off:4}});
+  assert.match(host.textContent,/转串口 TX → 板端 RX/);
+  assert.match(host.textContent,/请勿重复发送/);
+  all(host).find(n => n.tagName === 'button' && n.textContent === '×').click(); await drain();
+  await refresh({...device,serial_health:{wiring_hint:'no-response',wiring_off:4}});
+  assert.equal(host.textContent,'');
+  await refresh({...device,serial_health:{wiring_hint:'reset-silent',wiring_off:4}});
+  assert.match(host.textContent,/可能是 TX\/RX 接反/);
+  stream.emit({...readResponse('A',' ok',7),alive:true}); await drain();
+  assert.equal(host.textContent,'');
+  assert.equal(h.requests.some(r=>/\/(?:input|probe|task-start|write)\b/.test(r.url)),false);
+});
+
+test('UART advice never guesses a pinout or follows stale, busy or disconnected terminals', async () => {
+  const h = harness({sse:true});
+  const device = {key:'A', label:'K3 Pico-ITX', serial:'SN-A', connection_id:'one', alive:true, state:'online',
+    serial_health:{wiring_hint:'no-output',wiring_off:0}};
+  h.take('/api/devices').resolve({devices:[device]}); await drain();
+  h.select('A');
+  const host = h.get('d-serial-wiring'), stream = h.streams.at(-1);
+  const all = n => [n, ...(n.children || []).flatMap(all)];
+  const refresh = async changes => {
+    h.intervals.find(i => i.delay === 3000).fn();
+    h.take('/api/devices').resolve({devices:[{...device,...changes}]}); await drain();
+  };
+  stream.emit({...readResponse('A',''),alive:true}); await drain();
+  assert.match(host.textContent,/板端 TX → 转串口 RX/);
+  assert.ok(!all(host).some(n => n.tagName === 'img'));
+  all(host).find(n => n.tagName === 'button' && n.textContent === 'K3 Pico-ITX').click(); await drain();
+  assert.ok(all(host).some(n => n.tagName === 'img' && /pico/.test(n.getAttribute('src'))));
+  for (const changes of [{busy:true},{serial_conflict:{process:'other'}},{capture_paused:true},
+    {flash_connected:true},{registry_degraded:true},{serial_health:{wiring_hint:'other',wiring_off:0}},{serial_health:{}}]) {
+    await refresh(changes);
+    assert.equal(host.textContent,'',JSON.stringify(changes));
+  }
+  await refresh({serial_health:{wiring_hint:'garbled',wiring_off:2}});
+  assert.equal(host.textContent,'');
+  h.streams.at(-1).emit({...readResponse('A','??'),alive:true}); await drain();
+  assert.match(host.textContent,/波特率和 GND/);
+  assert.doesNotMatch(host.textContent,/接反/);
+  await refresh({serial_health:{}});
+  assert.equal(host.textContent,'');
+  await refresh({serial_health:{wiring_hint:'reset-silent',wiring_off:2}});
+  assert.match(host.textContent,/接反/);
+  await refresh({connection_id:'two'});
+  assert.equal(host.textContent,'');
+  stream.emit({...readResponse('A',''),alive:true}); await drain();
+  assert.equal(host.textContent,'');
+});
+
 test('serial silence is distinct from capture liveness and clears with new data or a new connection', async () => {
   const h = harness();
   const device = {key:'A', label:'A', serial:'SN-A', connection_id:'one', alive:true, state:'online',

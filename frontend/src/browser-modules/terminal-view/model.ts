@@ -7,15 +7,7 @@ export interface Geometry {cols: number; rows: number}
 interface Cell {width: number; height: number}
 type Owner = TerminalInputLease;
 interface Gap {from: number; to: number}
-interface Board {
-  registry_degraded?: boolean;
-  serial?: string;
-  connection_id?: string;
-  by_path?: string;
-  last_path?: string;
-  input_owner?: Owner | null;
-  channel_owners?: ChannelOwners;
-}
+type Board = Partial<import('../device-directory/model').Board>;
 interface Session {
   kind?: Kind;
   actor?: string;
@@ -39,6 +31,7 @@ interface TerminalState {
   error?: string;
 }
 export interface Payload {
+  serial_conflict?: Board['serial_conflict'];
   registry_degraded?: boolean;
   key?: string;
   sid?: string;

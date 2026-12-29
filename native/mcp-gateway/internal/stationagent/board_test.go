@@ -18,7 +18,7 @@ func TestSerialWaitWarningInAgentStatus(t *testing.T) {
 		}
 		return Object{"devices": []Object{{"key": b.Key, "connection_id": b.ConnectionID, "alive": true,
 			"serial_conflict": Object{"kind": "reader", "pid": 123, "process": "local"},
-			"serial_health":   Object{"no_rx_since": 10, "last_success": 5}}}}, nil
+			"serial_health":   Object{"no_rx_since": 10, "last_success": 5, "wiring_hint": "no-response", "wiring_off": 400}}}}, nil
 	}
 	row, err := b.Call(t.Context(), "get_device_status", nil)
 	if c := obj(row["serial_conflict"]); len(c) != 1 || c["kind"] != "reader" {

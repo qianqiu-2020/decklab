@@ -822,6 +822,8 @@ Windows 只有 COM 名时，默认 `port_addressable=false`。管理员明确启
 
 串口的 `alive=true` 表示工位仍在采集。若 `list_devices`、`read_terminal` 或 `device_status` 中有 `serial_health.no_rx_since`，该连接自一条超时的串口命令发出后还没有收到数据。请查主机串口和 USB 连接，并用 `get_task` 核对原任务。即使 `compact=true`，也能在 `result.serial_receipt.wait_rx_bytes` 看到从开始写出这一条命令到超时的接收字节数。0 表示没有数据，缺少字段表示没有这项统计。收到字节也可能只是回显，不能据此判断执行结果或重发命令。
 
+`serial_health.wiring_hint` 提供本次连接的被动提示。接入后无数据为 `no-output`，复位获确认后仍无数据为 `reset-silent`，此前有输出、发命令后无回传为 `no-response`，持续乱码为 `garbled`。先核对供电、日志串口、TX/RX 交叉接线、GND 和波特率。仅凭提示不能确认接反，也不要自动重发命令或复位。
+
 `send_input` 成功只代表服务收到了输入，不代表命令执行完成。它适合 Buildroot、BusyBox、
 U-Boot、RTOS 以及自定义终端；服务不会给这些终端添加 shell 语法。
 `execute_command` 的命令帧需要 POSIX shell 和可用 SSH 配置，缺少 IP 时可能先探测。

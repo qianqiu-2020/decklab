@@ -10,6 +10,8 @@ const root = path.resolve(__dirname, '..');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-browser-'));
 const archivePreviewOwner = process.argv.includes('--archive-preview-only');
 const serialIdentify = process.argv.includes('--serial-identify-only');
+const wiringHint = process.argv.includes('--uart-wiring-only');
+let wiringData = '';
 const serialInputs = [];
 const posts = [], errors = [];
 const identifyPosts = [], identifyReplies = [];
@@ -77,6 +79,8 @@ const fixtures = [
   info: ['milkv2', 'milkv'].includes(d.key) ? { serial: d.serial, reported_serial: '0123456789ABCDEF',
     serial_source: d.key === 'milkv' ? 'boot-marker' : 'soc-sysfs', identity_status: 'provisional' } : {} }));
 if (commandHistory) commandHistory.attach(fixtures[0]);
+if (wiringHint) Object.assign(fixtures[0], {bytes:0, info:{model:'SpacemiT K1 MUSE-Pi-Pro'},
+  serial_health:{wiring_hint:'no-output', wiring_off:0}});
 // Use the same simulated case owner and board as the native demo replay tests.
 if (agentReplayOnly) Object.assign(fixtures[0], {key:'demo-k3',serial:'DEMO-002',label:'Pico-ITX',connection_id:'test-demo-k3'});
 if (serialIdentify) Object.assign(fixtures[1], {key:'pending-com', label:'Bench A', serial:'', by_path:'COM17', management_mode:'board',
@@ -312,6 +316,11 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/api/session') {
     const key = u.searchParams.get('key'), sid = u.searchParams.get('sid');
     const board = fixtures.find(item => item.key === key);
+    if (wiringHint && board === fixtures[0]) {
+      const data = Buffer.from(wiringData);
+      return json({key, sid, alive:true, dev:board.dev, off:data.length,
+        data_b64:data.subarray(Number(u.searchParams.get('off')) || 0).toString('base64')});
+    }
     const chunk = u.searchParams.get('off') === '0' ? serialPayload ||
       'root@bianbu:~# \x1b[6n\x1b[?6n\x1b[c\x1b]11;?\x07'.repeat(15)
       + Array.from({length:80},(_,i)=>'\r\nserial line '+i).join('')
@@ -387,11 +396,11 @@ const server = http.createServer((req, res) => {
   const route = u.pathname === '/' ? '/index.html' : u.pathname;
   const file = path.join(root, route);
   // Like the application, serve bundled assets as index.html adds modules.
-  if ((route !== '/index.html' && !/^\/(?:static|vendor)\/(?:[\w-]+\/)*[\w.-]+\.(?:js|css|svg|png)$/.test(route))
+  if ((route !== '/index.html' && !/^\/(?:static|vendor)\/(?:[\w-]+\/)*[\w.-]+\.(?:js|css|svg|png|jpg)$/.test(route))
       || !fs.statSync(file, {throwIfNoEntry:false})?.isFile()) {
     res.statusCode=404; res.end(); return;
   }
-  res.setHeader('Content-Type', route.endsWith('.js') ? 'application/javascript' : route.endsWith('.css') ? 'text/css' : route.endsWith('.svg') ? 'image/svg+xml' : route.endsWith('.png') ? 'image/png' : 'text/html');
+  res.setHeader('Content-Type', route.endsWith('.js') ? 'application/javascript' : route.endsWith('.css') ? 'text/css' : route.endsWith('.svg') ? 'image/svg+xml' : route.endsWith('.png') ? 'image/png' : route.endsWith('.jpg') ? 'image/jpeg' : 'text/html');
   res.end(fs.readFileSync(file));
 });
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -420,6 +429,34 @@ let chrome, ws;
   }
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (wiringHint) {
+    const host = 'document.getElementById("d-serial-wiring")';
+    const wait = async expression => {
+      for (let n=0; n<100; n++) {
+        if (await evaluate(expression)) return;
+        await delay(60);
+      }
+      throw new Error('UART check timed out: '+expression);
+    };
+    await evaluate('document.querySelector(\'[data-key="musepi2"]\').click()');
+    await wait(host+'.innerText.includes("尚未收到数据")');
+    for (const [name, src, width, height] of [['MUSE','muse-pi-pro',1440,900],['CoM260','com260',1100,770],['Pico','pico',396,840]]) {
+      await rpc('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
+      await evaluate('Array.from('+host+'.querySelectorAll("button")).find(b=>b.textContent.includes('+JSON.stringify(name)+')).click()');
+      await wait(host+'.querySelector("img[src*='+src+']")?.naturalWidth > 0');
+      await delay(100);
+      assert.ok(await evaluate(`(()=>{const a=${host}.querySelector("section"), b=a.getBoundingClientRect();
+        return b.width>200 && b.height>60 && b.left>=0 && b.right<=innerWidth+1 && a.scrollWidth<=a.clientWidth+1;})()`));
+      const {data} = await rpc('Page.captureScreenshot',{format:'png'});
+      fs.writeFileSync(path.join(out,'uart-'+name+'.png'),Buffer.from(data,'base64'));
+    }
+    wiringData = 'U-Boot ready\r\n';
+    await wait(host+'.childElementCount === 0');
+    assert.deepEqual(posts, []);
+    assert.deepEqual(errors, []);
+    console.log('UART wiring: three board diagrams, no intervention, automatic dismissal on RX.');
+    return;
+  }
   if (serialIdentify) {
     await require('./browser_serial_identify')({evaluate, rpc, out, identifyPosts, identifyReplies, hardwarePosts, serialInputs});
     assert.deepEqual(errors, []);

@@ -67,7 +67,8 @@ export interface Board {
   flash_last_seen?: number;
   last_health_check?: number;
   serial_conflict?: import('./serial-conflict').SerialConflict;
-  serial_health?: {status?: string; reason?: string; last_attempt?: number; last_success?: number; no_rx_since?: number};
+  serial_health?: {status?: string; reason?: string; last_attempt?: number; last_success?: number;
+    no_rx_since?: number; wiring_hint?: string; wiring_off?: number};
   rescue_note?: string;
   log_error?: string;
   usb_wiring?: UsbWiring;

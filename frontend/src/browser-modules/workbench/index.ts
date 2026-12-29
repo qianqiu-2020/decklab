@@ -269,11 +269,15 @@ function startWorkbench(browser: Window) {
       else access.devicesReady();
       controlSlots.setDegraded(deviceDirectory.degraded());
       wiringEntry.devices(boards, deviceDirectory.degraded(), serverTime, warnings);
+      terminalView.wiringAvailable(!deviceDirectory.degraded());
       serialIdentify.refresh();
       batchInput.refresh();
       ssh.check();
     },
-    devicesUnavailable:() => wiringEntry.unavailable(),
+    devicesUnavailable() {
+      wiringEntry.unavailable();
+      terminalView.wiringAvailable(false);
+    },
     getView: function () { return terminalView.current; },
     isCurrent: function (ctx) { return isCurrent(ctx); },
     open: select, followArchive: function (view, board) {

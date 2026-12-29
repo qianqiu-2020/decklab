@@ -50,9 +50,24 @@ func copySerialWarning(out, row Object) {
 	if kind := str(obj(row, "serial_conflict"), "kind"); kind != "" {
 		out["serial_conflict"] = Object{"kind": kind}
 	}
-	if since := obj(row, "serial_health")["no_rx_since"]; since != nil && row["alive"] == true {
-		out["serial_health"] = Object{"no_rx_since": since}
+	if health := SerialWarnings(row); len(health) > 0 {
+		out["serial_health"] = health
 	}
+}
+
+// SerialWarnings only exposes current observations, never the status probe
+// history or the display cursor used to dismiss an out-of-date Web hint.
+func SerialWarnings(row Object) Object {
+	if row["alive"] != true {
+		return nil
+	}
+	h := obj(row, "serial_health")
+	warnings := fields(h, []string{"no_rx_since"})
+	switch h["wiring_hint"] {
+	case "no-output", "reset-silent", "no-response", "garbled":
+		warnings["wiring_hint"] = h["wiring_hint"]
+	}
+	return warnings
 }
 
 func compactDevice(row Object) Object {

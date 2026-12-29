@@ -11,6 +11,7 @@ import {grubHistory, hasGrubTitle, rememberGrubMenu, writeFirmware} from './seri
 import {bindTerminalScrolling} from './scroll';
 import {createSessionClient} from './session-client';
 import {install as installTerminalPolicy} from './terminal-policy';
+import {serialWiring} from './wiring';
 
 const browser = window;
 const global = browser as typeof browser & {
@@ -29,6 +30,7 @@ function TerminalSurface({attach}: {attach(host: HTMLDivElement | null): void}) 
 function create(options: Options) {
   var $ = options.byId, fetch = options.fetch;
   const host = $('d-term'), sizeNotice = $('d-size-status'), loadingNotice = $('d-loading-status');
+  const wiring = serialWiring($('d-serial-wiring'), options.board);
   mount(h('button', {type:'button', class:'icon-button', 'aria-label':'关闭终端提示', title:'关闭终端提示',
     onClick:() => showTerminalStatus('')}, '×'), $('terminal-notice-close'));
   let view: View | null = null;
@@ -92,6 +94,7 @@ function create(options: Options) {
   function stopStream() {
     stopReading?.();
     stopReading = undefined;
+    wiring.stop();
   }
 
   // The replacement has its own connection ID. Preserve this terminal's
@@ -744,7 +747,7 @@ function create(options: Options) {
 
   function startStream(ctx: View) {
     if (!isCurrent(ctx) || ctx.serialReplaced) return;
-    stopReading?.();
+    stopStream();
     stopReading = startTerminalOutput<Payload>(ctx, {
       browser: global, fetch, clientId: global.DeckLabUI.clientId,
       isCurrent: () => isCurrent(ctx),
@@ -753,6 +756,7 @@ function create(options: Options) {
           options.updateInputOwner?.(ctx, packet.input_owner);
         }
         updateTerminalState(ctx, packet, true);
+        wiring.packet(ctx, packet);
       },
       receiveOutput(packet) {
         showPort(ctx, packet);
@@ -762,12 +766,16 @@ function create(options: Options) {
       showLoading(message) {
         if (loadingNotice && (message || loadingNotice.firstChild)) showTerminalStatus(message, loadingNotice);
       },
-      showStatus: showTerminalStatus,
+      showStatus(message) {
+        if (message) wiring.stop();
+        return showTerminalStatus(message);
+      },
     });
   }
 
   return {
     get current() { return view; },
+    wiringAvailable(available: boolean) { wiring.directory(view, available); },
     get fontSize() { return layout.fontSize; },
     fontSizes: layout.fontSizes,
     isCurrent: isCurrent, create: createView, dispose: disposeView,

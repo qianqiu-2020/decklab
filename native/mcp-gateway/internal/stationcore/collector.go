@@ -192,6 +192,7 @@ type attachment struct {
 	retryAt              time.Time
 	readFailedAt         time.Time // read only after done closes
 	roundTrip            serialRoundTrip
+	uart                 uartObservation
 	captures             *captureHistory
 	rescueNote           atomic.Pointer[string]
 	verifiedSSH          atomic.Pointer[verifiedSSHLink]
@@ -367,10 +368,12 @@ func (a *attachment) consume(data []byte) {
 	off := a.stream.cursor() + int64(len(data))
 	a.display.observe(data, off, len(a.stream.bytes))
 	if p := a.private; p != nil {
+		a.uart.resetSample()
 		p.receive(a, data, off)
 		a.stream.append(data)
 		return
 	}
+	a.uart.observe(data)
 	a.screen.Feed(data, off, true)
 	a.banners.observe(data)
 	if a.controller != nil {

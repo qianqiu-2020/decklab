@@ -333,6 +333,7 @@ func (j *job) runCheckedHardware(slotCheck checkControl) error {
 	if h.action == "flash" {
 		defer j.endStorageWrite()
 	}
+	var before int64
 	event := func(name string) error {
 		receipt := child(state, "control")
 		switch name {
@@ -359,6 +360,9 @@ func (j *job) runCheckedHardware(slotCheck checkControl) error {
 			}
 			if e := j.change("issue", nil, ""); e != nil {
 				return e
+			}
+			if v.live() {
+				before = v.a.bytes.Load()
 			}
 			return j.stage("sending-board-control")
 		case "written":
@@ -396,5 +400,11 @@ func (j *job) runCheckedHardware(slotCheck checkControl) error {
 	}
 	maps.Copy(state, result)
 	state["ok"], state["action"] = true, h.action
-	return j.change("complete", state, "")
+	if err := j.change("complete", state, ""); err != nil {
+		return err
+	}
+	if v.live() && v.controlKey() != "" && state["control_result"] == "acknowledged" {
+		v.a.uart.action.Store(&uartAction{kind: h.action, at: epoch(), rx: before})
+	}
+	return nil
 }

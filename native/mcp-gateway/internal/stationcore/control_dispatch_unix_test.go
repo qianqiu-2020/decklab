@@ -171,11 +171,15 @@ func TestHardwareDispatch(t *testing.T) {
 			if receipt["state"] != want || receipt["outcome"] != outcome || count.Load() != press {
 				t.Errorf("%s/%s %v, presses %d, expected %s/%s %d", text(receipt, "state"), text(receipt, "outcome"), receipt["error"], count.Load(), want, outcome, press)
 			}
+			op := f.a.uart.action.Load()
+			if (op != nil) != (outcome == "acknowledged" && name != "offline") || op != nil && op.kind != "reset" {
+				t.Errorf("reset wiring evidence for %s/%s: %+v", name, outcome, op)
+			}
 			if name == "silent" && child(receipt, "result", "control")["transport"] != "home-assistant" {
 				t.Fatal("fallback not recorded")
 			}
 			again := child(f.call(t, "task-start", args, 202), "task")
-			if again["id"] != id {
+			if again["id"] != id || f.a.uart.action.Load() != op {
 				t.Fatal("not idempotent")
 			}
 			args["kind"] = "hardware-power-off"

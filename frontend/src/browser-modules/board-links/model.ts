@@ -19,6 +19,7 @@ export interface Wire {
 export type UsbWiring = Partial<Record<WireKind, Wire>>;
 
 export interface DeviceInfo {
+  model?: string;
   serial?: string;
   serial_source?: string;
   identity_status?: string;

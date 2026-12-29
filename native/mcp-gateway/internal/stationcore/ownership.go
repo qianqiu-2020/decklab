@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -442,6 +443,7 @@ func (s *Station) control(r request, v view) (object, error) {
 		return object{"code": "input-audit-unavailable"}, problem(503, "input audit unavailable; nothing was sent")
 	}
 	a.preventProbe()
+	var before int64
 	n, e := a.device.Write(ctx, []byte(data), stationuart.WriteGuards{BeforeOpen: func(c context.Context) error {
 		if err := guard(c); err != nil {
 			return err
@@ -453,6 +455,7 @@ func (s *Station) control(r request, v view) (object, error) {
 		}
 		if off == 0 {
 			a.dispatch.Lock()
+			before = a.bytes.Load()
 			a.display.inputPending = true
 			a.display.submission.begin(data, r.owner && r.actor == "web" && r.share == "" && r.member == nil)
 			a.dispatch.Unlock()
@@ -496,6 +499,12 @@ func (s *Station) control(r request, v view) (object, error) {
 		if e != nil {
 			return object{"written": n, "code": "input-audit-unconfirmed", "outcome": "unknown"}, problem(503, "input audit unconfirmed; inspect the original terminal")
 		}
+	}
+	// On an unidentified port there is no command history. Only count a
+	// complete line in this write, never the probe key or a partial keystroke.
+	wholeLine := audit == nil && (strings.HasSuffix(data, "\n") || strings.HasSuffix(data, "\r")) && strings.TrimSpace(data) != ""
+	if n > 0 && n == len(data) && (changed || wholeLine) {
+		a.uart.action.Store(&uartAction{kind: "command", at: epoch(), rx: before})
 	}
 	return object{"written": n, "dev": a.port.Device, "error": "", "commands_changed": changed}, nil
 }

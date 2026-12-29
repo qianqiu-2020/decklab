@@ -1133,6 +1133,16 @@ with zero bytes, the optional `serial_health.no_rx_since` on devices and live
 serial pages records when the host began sending it (Unix seconds). The next
 byte or a new attachment clears that notice. The original receipt and the
 independent active check are unchanged. Silence alone triggers no new probe.
+
+The device directory may add `serial_health.wiring_hint` and the current
+byte offset `wiring_off`. `no-output` follows 10 seconds without RX since
+attachment. `reset-silent` follows an acknowledged reset and 10 seconds
+without RX. `no-response` follows a silent command on a previously readable
+line. `garbled` indicates repeated invalid characters or unexpected control
+codes. These hints never establish physical wiring, change the command
+receipt or trigger input. Discard stale silence hints when the connection
+or terminal offset changes.
+
 Internal setup, probe and transfer echoes are hidden
 from managed screens and serial archives; raw session cursors remain available
 for protocol clients.

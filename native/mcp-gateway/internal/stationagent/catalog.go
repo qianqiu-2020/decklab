@@ -30,7 +30,7 @@ func catalog(o TurnOptions, visual bool) []Object {
 	}
 	if !visual {
 		add("list_devices", "List device availability in this DeckLab instance.", nil)
-		add("get_device_status", "Read cached identity, OS and capture status. online does not prove serial I/O. Check serial_conflict before serial input. serial_health.no_rx_since means no input since a timed-out command. Do not resend it.", nil)
+		add("get_device_status", "Read cached identity, OS and capture status. online does not prove serial I/O. Check serial_conflict before serial input. serial_health.no_rx_since indicates silence since a timed-out command. Optional serial_health.wiring_hint is a passive observation. It cannot prove TX/RX reversal. Do not resend a command on this basis.", nil)
 		add("read_serial", "Read the latest 4096 bytes of serial output explicitly shared for this turn. Snapshots may omit intervening output.", nil)
 	}
 	if d != nil && d.Mode != "none" {

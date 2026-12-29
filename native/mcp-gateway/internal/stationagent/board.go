@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationapi"
 )
 
 // Board pins every action to one attachment, retaining only observed terminal
@@ -119,8 +121,8 @@ func (b *Board) Call(ctx context.Context, name string, args Object) (Object, err
 		if kind := str(obj(board["serial_conflict"])["kind"]); kind != "" {
 			out["serial_conflict"] = Object{"kind": kind}
 		}
-		if since := obj(board["serial_health"])["no_rx_since"]; since != nil {
-			out["serial_health"] = Object{"no_rx_since": since}
+		if warnings := stationapi.SerialWarnings(board); len(warnings) > 0 {
+			out["serial_health"] = warnings
 		}
 		for _, k := range []string{"os_id", "model", "sshd", "identity_status"} {
 			if s, ok := obj(board["info"])[k].(string); ok {

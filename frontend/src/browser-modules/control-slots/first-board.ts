@@ -89,6 +89,7 @@ function Help({connected}:{connected:boolean}) {
     h('summary', null, connected ? '打开串口后没有输出？' : '找不到串口？'),
     h('ul', null,
       h('li', null, '确认板卡已供电，线接在日志串口（UART / Debug）。刷机口或仅充电的线可能没有串口。'),
+      connected && h('li', null, '板端 TX → 转串口 RX　板端 RX → 转串口 TX　GND ↔ GND'),
       h('li', null, connected
         ? '板卡空闲时可能没有新输出。先看历史日志，或在下次正常开机时查看启动信息。'
         : '在 macOS 上检查 /dev/cu.*，在 Windows 设备管理器中查看 COM 端口，在 Linux 上检查 /dev/ttyUSB* 和 /dev/ttyACM*。'),

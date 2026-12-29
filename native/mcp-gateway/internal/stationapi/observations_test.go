@@ -216,6 +216,29 @@ func TestSerialWaitWarningInCurrentDeviceStatus(t *testing.T) {
 	}
 }
 
+func TestWiringObservationDoesNotExposeTerminalCursor(t *testing.T) {
+	for _, kind := range []string{"no-output", "reset-silent", "no-response", "garbled", "unknown", ""} {
+		health := Object{"status": "ok", "last_success": 1, "wiring_hint": kind, "wiring_off": 5200}
+		row := Object{"key": "a", "connection_id": "one", "alive": true, "serial_health": health}
+		a := Attachment{Key: "a", Connection: "one", Row: row}
+		status, err := a.ObservationStatus(Object{"include_status": true, "connection_id": "one"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range []Object{compactDevice(row), status} {
+			view := obj(entry, "serial_health")
+			want := kind != "" && kind != "unknown"
+			if has(entry, "serial_health") != want || want && (len(view) != 1 || view["wiring_hint"] != kind) {
+				t.Fatal("invalid advisory field", entry)
+			}
+		}
+		row["alive"] = false
+		if has(compactDevice(row), "serial_health") {
+			t.Fatal("stale wiring hint for offline port")
+		}
+	}
+}
+
 func TestOptionalDeviceStatusUsesTheSelectedConnection(t *testing.T) {
 	row := Object{"key": "b", "serial": "selected", "alive": true, "connection_id": "one", "recent_output": "omit"}
 	a, err := Select(Object{"devices": []any{row}, "registry_degraded": true}, "b")

@@ -312,6 +312,9 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 			}
 			s.managementLinks(v, r)
 		}
+		if !degraded && v.live() {
+			v.a.addWiringHint(r)
+		}
 		if owner && !restricted && v.a != nil && v.b == nil && !v.byPort() && v.live() {
 			if hint := s.candidate(v, rows, history); hint != nil {
 				r["port_candidate"] = hint
@@ -331,6 +334,8 @@ func (s *Station) inventory(ctx context.Context, owner, restricted bool) object 
 	if degraded {
 		for _, d := range devices {
 			demoteProof(d)
+			delete(child(d, "serial_health"), "wiring_hint")
+			delete(child(d, "serial_health"), "wiring_off")
 			delete(d, "runtime_observation")
 			d["registry_degraded"], d["input_owner"], d["operation"] = true, nil, nil
 			delete(d, "channel_owners")
