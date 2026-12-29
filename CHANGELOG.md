@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [1.19.224] - 2026-12-30
+
+### Added
+
+- [镜像商店](docs/modules/image-store.md)在组织镜像的「版本」「Daily」旁增加「定制」。选择 K1 或 K3 后可浏览 `custom/` 下的镜像和子目录，按系统、变体或文件名筛选，重新打开时回到上次浏览的位置。
+
+### Changed
+
+- [TitanX 用例和测试计划](docs/modules/titanx-integration.md)支持独立的 Debian 项目。新建用例时按平台要求选择所属项目和类型。单项和整组计划按实际板型核对芯片、个人设备、用例顺序和轮数，兼容原有项目和旧版接口。
+- [Debian 测试模板](docs/modules/case-plans.md)使用迁移后的用例。预检、执行和报告分开显示用例所属项目与实板芯片，板型无法确认时在创建计划前提示。
+- 社区版的三个安装包均由 GitHub 工作流构建和验收。发布机直接核对草稿附件和摘要，减少重复传输。
+
 ## [1.19.223] - 2026-12-29
 
 ### Changed
@@ -1584,7 +1596,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.223...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.224...HEAD
+[1.19.224]: https://github.com/qianqiu-2020/decklab/compare/v1.19.223...v1.19.224
 [1.19.223]: https://github.com/qianqiu-2020/decklab/compare/v1.19.222...v1.19.223
 [1.19.222]: https://github.com/qianqiu-2020/decklab/compare/v1.19.221...v1.19.222
 [1.19.221]: https://github.com/qianqiu-2020/decklab/compare/v1.19.220...v1.19.221
