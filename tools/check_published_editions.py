@@ -585,20 +585,24 @@ def main():
         parser.exit(2, f'Invalid input: {exc}\n')
     candidates = candidate.get('assets', {})
     github_tag = updates.LATEST.rsplit('/', 1)[0] + '/tags/v' + args.version
-    channels = {'community': audit_channel(updates.LATEST, github_tag, updates.open_github, None,
-                                           args.version, candidates.get('community'), downloads=args.verify_downloads,
-                                           public_commit=candidate.get('public_commit'))}
-    try:
-        channel = updates.packaged_update_channel(args.internal_config)
-        if not channel:
-            raise ValueError('Expected internal installation configuration')
-        base = channel['nexus_base']
-        opener = partial(updates.open_nexus, base=base, config_root=args.internal_config)
-        channels['internal'] = audit_channel(base + '/latest.json', f'{base}/v{args.version}/release.json',
-                                             opener, base, args.version, candidates.get('internal'))
-    except (OSError, ValueError) as exc:
-        failure = {'status': 'request_error', 'error': type(exc).__name__, 'stage': 'installed_config'}
-        channels['internal'] = {'latest': failure, 'requested': failure}
+    # Each channel has its own opener and trust configuration. Wait for both
+    # independent metadata checks before starting any paired downloads.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        public = pool.submit(audit_channel, updates.LATEST, github_tag, updates.open_github, None,
+                             args.version, candidates.get('community'), downloads=args.verify_downloads,
+                             public_commit=candidate.get('public_commit'))
+        try:
+            channel = updates.packaged_update_channel(args.internal_config)
+            if not channel:
+                raise ValueError('Expected internal installation configuration')
+            base = channel['nexus_base']
+            opener = partial(updates.open_nexus, base=base, config_root=args.internal_config)
+            internal = audit_channel(base + '/latest.json', f'{base}/v{args.version}/release.json',
+                                     opener, base, args.version, candidates.get('internal'))
+        except (OSError, ValueError) as exc:
+            failure = {'status': 'request_error', 'error': type(exc).__name__, 'stage': 'installed_config'}
+            internal = {'latest': failure, 'requested': failure}
+        channels = {'community': public.result(), 'internal': internal}
     report = summarize(channels, args.version)
     if args.verify_both_downloads and report['result'] == 'both_current':
         verify_both_downloads(channels, args.version, base, opener)

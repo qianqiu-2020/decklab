@@ -23,6 +23,7 @@ from tools.build_go_fleet_center import archive_name as center_archive_name
 from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
 from tools.release_notes import REFERENCE_LINK, extract
 from tools.check_native_install import check_release
+from tools.sync_release_mirror import sync_release
 from tools.verify_release import release_file
 
 REPO = urlsplit(updates.PROJECT).path.strip('/')
@@ -37,22 +38,70 @@ def gh(*args, check=True):
     return subprocess.run(['gh', *args, '--repo', REPO], check=check, text=True, capture_output=True)
 
 
+def github_metadata(*args, missing_ok=False):
+    """Retry short-lived transport failures only on read-only lookups."""
+    for delay in (0, 1, 3):
+        if delay:
+            time.sleep(delay)
+        try:
+            return json.loads(subprocess.check_output(['gh', *args], text=True, stderr=subprocess.PIPE))
+        except subprocess.CalledProcessError as error:
+            detail = (error.stderr or '').strip()
+            if missing_ok and '(HTTP 404)' in detail:
+                return None
+            if delay == 3 or not re.search(r'\bEOF\b|connection reset by peer|i/o timeout|HTTP 50[234]\b', detail):
+                raise ValueError('GitHub metadata lookup failed: ' + detail) from error
+
+
 def release_info(tag, release_id=None):
     target = str(release_id) if release_id is not None else f'tags/{tag}'
-    reply = subprocess.run(['gh', 'api', f'repos/{REPO}/releases/{target}'],
-                           text=True, capture_output=True)
-    if reply.returncode:
-        if release_id is None and '(HTTP 404)' in reply.stderr:
-            # GitHub's tag lookup only guarantees access to published releases.
-            drafts = subprocess.check_output(
-                ['gh', 'api', '--paginate', '--slurp', f'repos/{REPO}/releases?per_page=100'], text=True)
-            matches = [release for page in json.loads(drafts) for release in page
-                       if release['tag_name'] == tag]
-            if len(matches) > 1:
-                raise ValueError('GitHub has more than one release for ' + tag)
-            return next(iter(matches), None)
-        raise ValueError('GitHub release lookup failed: ' + reply.stderr.strip())
-    return json.loads(reply.stdout)
+    reply = github_metadata('api', f'repos/{REPO}/releases/{target}', missing_ok=release_id is None)
+    if reply is None and release_id is None:
+        # The REST tag route can omit drafts. Keep duplicate detection across
+        # every page without retrieving old notes and attachment inventories.
+        owner, project = REPO.split('/')
+        query = '''query($owner:String!, $project:String!, $endCursor:String) {
+            repository(owner:$owner, name:$project) {
+                releases(first:100, after:$endCursor) {
+                    nodes {tagName databaseId}
+                    pageInfo {hasNextPage endCursor}
+                }
+            }
+        }'''
+        pages = github_metadata('api', 'graphql', '--paginate', '--slurp', '-f', 'owner=' + owner,
+                                '-f', 'project=' + project, '-f', 'query=' + query)
+        if not pages or any(page.get('errors') for page in pages):
+            raise ValueError('Incomplete GitHub release list')
+        releases = [page['data']['repository']['releases'] for page in pages]
+        if releases[-1]['pageInfo']['hasNextPage']:
+            raise ValueError('Incomplete GitHub release list')
+        matches = [row['databaseId'] for page in releases for row in page['nodes'] if row['tagName'] == tag]
+        if len(matches) > 1:
+            raise ValueError('GitHub has more than one release for ' + tag)
+        if not matches:
+            return None
+        if type(matches[0]) is not int or matches[0] <= 0:
+            raise ValueError('Missing GitHub draft identifier')
+        return release_info(tag, matches[0])
+    if not isinstance(reply, dict) or reply.get('tag_name') != tag or (
+            release_id is not None and reply.get('id') != release_id):
+        raise ValueError('GitHub release lookup returned a different release')
+    return reply
+
+
+def check_latest_version(version):
+    # The current release need not be among the most recent 100 tags.
+    owner, project = REPO.split('/')
+    query = """query($owner:String!, $name:String!) {
+        repository(owner:$owner, name:$name) { latestRelease { tagName } }
+    }"""
+    data = github_metadata('api', 'graphql', '-f', 'owner=' + owner, '-f', 'name=' + project, '-f', 'query=' + query)
+    latest = data['data']['repository']['latestRelease']
+    if latest is None:
+        return
+    tag = latest['tagName']
+    if re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag) and updates.version_key(tag[1:]) > updates.version_key(version):
+        raise ValueError('GitHub already points at a newer release')
 
 
 def github_assets(release):
@@ -102,10 +151,8 @@ def checksum_bytes(files):
 
 
 def tagged_run(tag, commit):
-    runs = json.loads(subprocess.check_output([
-        'gh', 'api', '--method', 'GET', f'repos/{REPO}/actions/workflows/release.yml/runs',
-        '-f', 'head_sha=' + commit, '-f', 'event=push', '-F', 'per_page=50',
-    ], text=True))['workflow_runs']
+    runs = github_metadata('api', '--method', 'GET', f'repos/{REPO}/actions/workflows/release.yml/runs',
+                           '-f', 'head_sha=' + commit, '-f', 'event=push', '-F', 'per_page=50')['workflow_runs']
     matches = [run for run in runs if run.get('path') == '.github/workflows/release.yml'
                and run.get('event') == 'push' and run.get('head_branch') == tag
                and run.get('head_sha') == commit]
@@ -119,7 +166,10 @@ def verified_draft(version, commit, notes):
     """Use the tagged job's GitHub metadata. Never fetch an Actions archive or a release file."""
     tag = 'v' + version
     run = tagged_run(tag, commit)
-    release = release_info(tag)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        proof = pool.submit(read_public_tag, version, commit, updates.open_github)
+        release = release_info(tag)
+        annotation = proof.result()
     if (not release or (release.get('author') or {}).get('login') != 'github-actions[bot]'
             or type(release.get('draft')) is not bool):
         raise ValueError('Expected a release created by the tagged workflow')
@@ -145,9 +195,10 @@ def verified_draft(version, commit, notes):
     data = checksum_bytes(expected)
     expected[CHECKSUM_MANIFEST] = {'name': CHECKSUM_MANIFEST, 'size': len(data), 'sha256': sha256(data).hexdigest()}
     verify_github_assets(release, expected)
-    if read_public_tag(version, commit, updates.open_github)['status'] != 'verified':
+    if annotation['status'] != 'verified':
         raise ValueError('The annotated GitHub tag does not match the requested commit')
     return public, {'run_id': run['id'], 'release_id': release['id'], 'commit': commit, 'tag': tag,
+                    'tag_object': annotation['tag_object'],
                     'asset_ids': {item['name']: item['id'] for item in release['assets']}}
 
 
@@ -163,21 +214,28 @@ def check_workflow_draft(release, tag, community, notes):
         raise ValueError('Unexpected GitHub draft title or notes. Inspect the tagged workflow before publishing.')
 
 
-def ensure_tag(tag, commit, *, create=True):
+def ensure_tag(tag, commit, *, create=True, verified_object=None):
     ref = f'refs/tags/{tag}'
-    remote_main, _, _ = git('ls-remote', 'github', 'refs/heads/main').partition('\t')
+    rows = git('ls-remote', 'github', 'refs/heads/main', ref)
+    remote = {name: sha for sha, name in (row.split('\t') for row in rows.splitlines())}
+    remote_main = remote.get('refs/heads/main')
     if not remote_main:
         raise ValueError('GitHub main has not been pushed')
     subprocess.run(['git', 'merge-base', '--is-ancestor', commit, remote_main], cwd=ROOT, check=True)
-    remote_tag = git('ls-remote', 'github', ref)
-    if not remote_tag:
+    if verified_object:
+        # The draft check read both annotated tag records. A matching object
+        # still identifies that commit, without another pair of API requests.
+        if remote.get(ref) != verified_object:
+            raise ValueError('The annotated release tag changed after checking the draft')
+        return
+    if ref not in remote:
         if not create:
             raise ValueError('The verified release tag is missing')
         if not git('tag', '--list', tag):
             git('tag', '-a', tag, commit, '-m', f'DeckLab {tag}')
         if git('cat-file', '-t', ref) != 'tag' or git('rev-parse', ref + '^{}') != commit:
             raise ValueError('Local release tag does not identify the verified commit')
-        git('push', 'github', ref)
+        git('-c', 'push.followTags=false', 'push', 'github', ref)
     for attempt in range(5):
         evidence = read_public_tag(tag[1:], commit, updates.open_github)
         if evidence['status'] != 'not_found' or attempt == 4:
@@ -368,14 +426,11 @@ def publish(args, pair, commit, notes, history, temporary):
     recorded_history, _ = nexus.read(history_path)
     if recorded_history is not None and recorded_history != history:
         raise ValueError('Nexus already has a different versioned changelog')
-    current_public = subprocess.check_output(
-        ['gh', 'release', 'list', '--repo', REPO, '--limit', '100',
-         '--json', 'tagName,isLatest'], text=True)
-    for row in json.loads(current_public):
-        if (row['isLatest'] and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', row['tagName'])
-                and updates.version_key(row['tagName'][1:]) > updates.version_key(args.version)):
-            raise ValueError('GitHub already points at a newer release')
-    ensure_tag(tag, commit, create=workflow is None)
+    check_latest_version(args.version)
+    if workflow:
+        ensure_tag(tag, commit, create=False, verified_object=workflow['tag_object'])
+    else:
+        ensure_tag(tag, commit)
     with ThreadPoolExecutor(max_workers=4) as pool:
         futures = [pool.submit(nexus.verify_asset, tag + '/' + row['name'], row,
                                args.internal / row['name']) for row in internal.values()]
@@ -415,6 +470,50 @@ def publish(args, pair, commit, notes, history, temporary):
                  {'If-None-Match': '*'} if latest is None else None)
     nexus.write_manifest('latest.json', internal_data, now, condition)
     return {'github': formal['html_url'], 'nexus_manifest_sha256': sha256(internal_data).hexdigest()}
+
+
+def readback(command, version):
+    """Allow an older latest pointer or a cached 404 to clear without repeating any writes."""
+    for delay in (0, 2, 5, 10, 20, 30):
+        if delay:
+            time.sleep(delay)
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+        if not result.returncode or not result.stdout or '--verify-downloads' in command:
+            break
+        report = json.loads(result.stdout)
+        if report['result'] not in ('partially_published', 'published_not_current'):
+            break
+        # The paired verifier cannot start downloads in either state. Never wait
+        # through an unrelated publication, a bad digest or an invalid response.
+        channels = report['channels'].values()
+        if any(c['requested']['status'] not in ('published', 'not_found')
+               or c['latest']['status'] not in ('published', 'not_found')
+               or (c['latest']['status'] == 'published'
+                   and updates.version_key(c['latest']['version']) > updates.version_key(version))
+               or 'downloads' in c for c in channels):
+            break
+    return result
+
+
+def record_publication(receipt, report, audited):
+    audit = json.loads(audited.stdout)
+    report.update(readback=audit, result=audit['result'])
+    receipt.write_text(json.dumps(report, indent=2) + '\n')
+    print(report['result'])
+    if audited.returncode or audit['result'] != 'both_current':
+        return audited.returncode or 1
+    # Preserve the successful two-channel receipt even if the optional mirror is unavailable.
+    try:
+        mirror = sync_release(report)
+    except (OSError, TypeError, ValueError) as exc:
+        report['mirror'] = {'status': 'unconfirmed'}
+        receipt.write_text(json.dumps(report, indent=2) + '\n')
+        raise ValueError(f'Both channels published. {exc}. Retry only tools/sync_release_mirror.py {receipt}') from exc
+    if mirror:
+        report['mirror'] = mirror
+        receipt.write_text(json.dumps(report, indent=2) + '\n')
+        print('Release mirror', mirror['status'])
+    return 0
 
 
 def main():
@@ -500,12 +599,8 @@ def main():
                 command.append('--verify-both-downloads')
             elif args.verify_github_downloads:
                 command.append('--verify-downloads')
-            audited = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
-            report['readback'] = json.loads(audited.stdout)
-            report['result'] = report['readback']['result']
-            args.receipt.write_text(json.dumps(report, indent=2) + '\n')
-            print(report['result'])
-            return audited.returncode
+            audited = readback(command, args.version)
+            return record_publication(args.receipt, report, audited)
     except (OSError, KeyError, ValueError, updates.UpdateError, http.client.HTTPException,
             subprocess.CalledProcessError) as error:
         if isinstance(error, subprocess.CalledProcessError):

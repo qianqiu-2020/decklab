@@ -713,7 +713,9 @@ class PublishedEditionTests(unittest.TestCase):
               patch('tools.check_published_editions.audit_channel', return_value=state) as audit,
               redirect_stdout(io.StringIO())):
             self.assertEqual(main(), 0)
-        github, nexus = audit.call_args_list
+        self.assertEqual(audit.call_count, 2)
+        by_base = {call.args[3]: call for call in audit.call_args_list}
+        github, nexus = by_base[None], by_base[self.base]
         self.assertTrue(github.kwargs['downloads'])
         self.assertFalse(nexus.kwargs.get('downloads', False))
 

@@ -2,7 +2,10 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
+import shutil
+import subprocess
 from tempfile import TemporaryDirectory
+from textwrap import dedent
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -11,6 +14,115 @@ from tools import publish_release as release
 
 
 class PublishReleaseTests(unittest.TestCase):
+    def test_retry_only_transient_metadata_failures(self):
+        broken = release.subprocess.CalledProcessError(1, 'gh', stderr='gh: unexpected EOF')
+        denied = release.subprocess.CalledProcessError(1, 'gh', stderr='gh: denied (HTTP 403)')
+        row = dict(id=8, tag_name='v1.2.3')
+        with (patch.object(release.subprocess, 'check_output', side_effect=[broken, json.dumps(row), denied]) as get,
+              patch.object(release.time, 'sleep') as pause):
+            self.assertEqual(release.release_info('v1.2.3'), row)
+            with self.assertRaisesRegex(ValueError, '403'):
+                release.release_info('v1.2.3')
+            self.assertEqual(get.call_count, 3)
+            pause.assert_called_once_with(1)
+        with (patch.object(release.subprocess, 'check_output', side_effect=broken) as get,
+              patch.object(release.time, 'sleep')):
+            with self.assertRaisesRegex(ValueError, 'EOF'):
+                release.tagged_run('v1.2.3', 'a' * 40)
+            self.assertEqual(get.call_count, 3)
+
+    def test_preflight_queries_the_actual_latest_tag_only(self):
+        with patch.object(release, 'github_metadata') as fetch:
+            for current in (None, {'tagName': 'v1.2.3'}, {'tagName': 'v1.2.4'}):
+                fetch.return_value = {'data': {'repository': {'latestRelease': current}}}
+                release.check_latest_version('1.2.4')
+            self.assertEqual(fetch.call_args.args[:2], ('api', 'graphql'))
+            self.assertIn('latestRelease { tagName }', fetch.call_args.args[-1])
+            self.assertNotIn('assets', fetch.call_args.args[-1])
+            fetch.return_value = {'data': {'repository': {'latestRelease': {'tagName': 'v1.2.10'}}}}
+            with self.assertRaisesRegex(ValueError, 'already points'):
+                release.check_latest_version('1.2.4')
+
+    def test_lookup_draft_fetches_only_its_own_attachment_list(self):
+        tag = 'v1.2.3'
+        row = dict(id=8, tag_name=tag, draft=True)
+        missing = release.subprocess.CalledProcessError(1, 'gh', stderr='not found (HTTP 404)')
+
+        def page(name, more=False):
+            entries = dict(nodes=[dict(databaseId=8, tagName=name)], pageInfo=dict(hasNextPage=more))
+            return dict(data=dict(repository=dict(releases=entries)))
+
+        pages = [page('v1.2.2', True), page(tag)]
+        with patch.object(release.subprocess, 'check_output',
+                          side_effect=[missing, json.dumps(pages), json.dumps(row)]) as query:
+            self.assertEqual(release.release_info(tag), row)
+            lookup = query.call_args_list[1].args[0]
+            self.assertIn('--paginate', lookup)
+            self.assertIn('nodes {tagName databaseId}', lookup[-1])
+            self.assertNotIn('assets', lookup[-1])
+            self.assertTrue(query.call_args.args[0][-1].endswith('/releases/8'))
+        for result in ([], [page(tag, True)], [page(tag, True), page(tag)], [{'errors': ['unavailable']}]):
+            with patch.object(release.subprocess, 'check_output', side_effect=[missing, json.dumps(result)]):
+                with self.assertRaises(ValueError):
+                    release.release_info(tag)
+        with patch.object(release.subprocess, 'check_output', side_effect=[missing, json.dumps([page('old')])]):
+            self.assertIsNone(release.release_info(tag))
+        for changed in (dict(row, tag_name='v1.0.0'), dict(row, id=7)):
+            with patch.object(release.subprocess, 'check_output', return_value=json.dumps(changed)):
+                with self.assertRaisesRegex(ValueError, 'different release'):
+                    release.release_info(tag, 8)
+
+    def test_wait_only_for_release_metadata_without_repeating_downloads(self):
+        version = '1.2.3'
+        current = dict(status='published', version=version)
+        missing = dict(status='not_found')
+        old = dict(status='published', version='1.2.2')
+        stale = dict(result='partially_published', channels={
+            'internal': dict(requested=current, latest=current),
+            'community': dict(requested=missing, latest=old)})
+        lag = deepcopy(stale)
+        lag['result'] = 'published_not_current'
+        lag['channels']['community']['requested'] = current
+        good = SimpleNamespace(returncode=0, stdout='{}')
+
+        def result(state):
+            return SimpleNamespace(returncode=1, stdout=json.dumps(state))
+
+        cmd = ['audit', '--verify-both-downloads']
+        with (patch.object(release.subprocess, 'run', side_effect=[result(stale), result(lag), good]) as run,
+              patch.object(release.time, 'sleep') as wait):
+            self.assertIs(release.readback(cmd, version), good)
+            self.assertEqual(wait.call_count, 2)
+            self.assertEqual([call.args[0] for call in run.call_args_list], [cmd, cmd, cmd])
+        newer = deepcopy(lag)
+        newer['channels']['community']['latest']['version'] = '1.2.4'
+        fetched = deepcopy(stale)
+        fetched['channels']['internal']['downloads'] = {}
+        for state, command in [(newer, cmd), (fetched, cmd), (stale, ['audit', '--verify-downloads']),
+                               (dict(stale, result='artifact_mismatch'), cmd),
+                               (dict(stale, result='download_verification_failed'), cmd)]:
+            with (patch.object(release.subprocess, 'run', return_value=result(state)) as run,
+                  patch.object(release.time, 'sleep') as wait):
+                self.assertEqual(release.readback(command, version).returncode, 1)
+                run.assert_called_once()
+                wait.assert_not_called()
+
+    def test_existing_annotated_tag_and_main_use_one_git_query(self):
+        commit = 'd' * 40
+        tag = 'v1.2.3'
+        refs = f'{commit}\trefs/heads/main\n{"c"*40}\trefs/tags/{tag}'
+        with (patch.object(release, 'git', return_value=refs) as git,
+              patch.object(release.subprocess, 'run'),
+              patch.object(release, 'read_public_tag', return_value={'status': 'verified'}) as lookup):
+            release.ensure_tag(tag, commit, create=False)
+            git.assert_called_once_with('ls-remote', 'github', 'refs/heads/main', 'refs/tags/' + tag)
+            lookup.assert_called_once()
+            lookup.reset_mock()
+            release.ensure_tag(tag, commit, create=False, verified_object='c' * 40)
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                release.ensure_tag(tag, commit, create=False, verified_object='a' * 40)
+            lookup.assert_not_called()
+
     def workflow_release(self):
         version, tag, commit = '1.19.224', 'v1.19.224', 'f' * 40
         run = dict(path='.github/workflows/release.yml', id=41, head_branch=tag, head_sha=commit,
@@ -34,7 +146,7 @@ class PublishReleaseTests(unittest.TestCase):
     def test_workflow_metadata_only_and_lost_publish_response(self):
         version, commit, public, run, draft = self.workflow_release()
         with (patch.object(release, 'release_info', return_value=draft) as lookup,
-              patch.object(release, 'read_public_tag', return_value={'status': 'verified'}),
+              patch.object(release, 'read_public_tag', return_value={'status': 'verified', 'tag_object': 'b' * 40}),
               patch('subprocess.check_output', return_value=json.dumps({'workflow_runs': [run]})) as query,
               patch.object(release, 'gh') as github, TemporaryDirectory() as folder):
             assets, proof = release.verified_draft(version, commit, 'notes')
@@ -54,7 +166,7 @@ class PublishReleaseTests(unittest.TestCase):
             pair = dict(github_workflow=proof, assets=dict(community=assets, internal=private))
             nexus = Mock()
             nexus.read.return_value = None, {}
-            query.return_value = '[]'
+            query.return_value = '{"data":{"repository":{"latestRelease":null}}}'
             with patch.object(release, 'Nexus', return_value=nexus), patch.object(release, 'ensure_tag') as ensure:
                 replacement = deepcopy(draft)
                 replacement['assets'][0]['id'] += 100
@@ -65,7 +177,7 @@ class PublishReleaseTests(unittest.TestCase):
                 lookup.side_effect = [draft, draft, dict(draft, draft=False)]
                 github.return_value = SimpleNamespace(returncode=1)
                 release.publish(args, pair, commit, 'notes', b'{}', root)
-                ensure.assert_called_once_with('v' + version, commit, create=False)
+                ensure.assert_called_once_with('v' + version, commit, create=False, verified_object='b' * 40)
                 github.assert_called_once_with('release', 'edit', 'v' + version, '--draft=false', '--latest', check=False)
                 lookup.assert_called_with('v' + version, draft['id'])
 
@@ -174,7 +286,7 @@ class PublishReleaseTests(unittest.TestCase):
                                  for name, row in entries.items()])
             with (patch.object(release, 'Nexus', return_value=nexus), patch.object(release, 'ensure_tag') as ensure,
                   patch.object(release, 'release_info') as lookup, patch.object(release, 'gh') as github,
-                  patch('subprocess.check_output', return_value='[]')):
+                  patch('subprocess.check_output', return_value='{"data":{"repository":{"latestRelease":null}}}')):
                 for missing in (None, {**draft, 'assets': draft['assets'][:-2]}):
                     lookup.return_value = missing
                     with self.assertRaises(ValueError):
@@ -248,6 +360,13 @@ class PublishReleaseTests(unittest.TestCase):
         linux = (workflows / 'ci.yml').read_text()
         self.assertIn('needs.package_install.outputs[matrix.profile]', linux)
         self.assertIn('name: decklab-drivers', linux)
+        self.assertIn('name: decklab-center\n', linux.split('  native_regression:')[0])
+        self.assertIn('name: decklab-center-check\n', linux.split('  test:\n')[1].split('  browser:\n')[0])
+        self.assertEqual(tag.count('gh run download "${runs[ci.yml]}"'), 1)
+        self.assertIn('--name decklab-center --name decklab-center-check', tag)
+        self.assertNotIn('tools/build_go_fleet_center.py', tag)
+        self.assertIn('--center-receipt ../packages/center-verification.json', tag)
+        self.assertNotIn('center-verification.json', tag.split('assets=(')[1].split('for asset in')[0])
         windows = (workflows / 'windows-installer.yml').read_text()
         self.assertIn("matrix.profile == 'complete' && 'decklab-windows' || 'decklab-windows-station'", windows)
         self.assertNotIn('upload-artifact', windows.split('  collect:')[1])
@@ -256,6 +375,38 @@ class PublishReleaseTests(unittest.TestCase):
         desktop = windows.split('  desktop:')[1].split('  visual:')[0]
         for key in ('URL', 'SHA256', 'MANIFEST_SHA256'):
             self.assertIn(f"vars.WINDOWS_DESKTOP_SDK_{key} == ''", desktop.split('run: python tools/fetch_install_components.py')[0])
+
+    @unittest.skipUnless(shutil.which('bash'), 'GitHub release runner uses Bash')
+    def test_tag_joins_downloads_and_rejects_failures_and_collisions(self):
+        workflow = (release.ROOT / '.github/workflows/release.yml').read_text()
+        step = dedent(workflow[workflow.index('          mkdir packages artifacts'):
+                               workflow.index('      - uses: actions/setup-node')])
+        fixture = r'''
+set -eu
+declare -A runs=([ci.yml]=1 [windows-installer.yml]=2 [macos-installer.yml]=3)
+RUN_ID=
+gh() {
+    local run=$3 dir=${!#}
+    mkdir -p "$dir"
+    case "$run" in
+        1) for name in linux drivers center center-check; do
+               mkdir "$dir/decklab-$name"
+               touch "$dir/decklab-$name/$name"
+           done ;;
+        2) [[ "$case" != failure ]] || return 1
+           if [[ "$case" == collision ]]; then touch "$dir/linux"; else touch "$dir/windows"; fi ;;
+        3) touch "$dir/mac" ;;
+        *) return 2 ;;
+    esac
+}
+'''
+        for case in ('ok', 'failure', 'collision'):
+            with self.subTest(case=case), TemporaryDirectory() as root:
+                result = subprocess.run(['bash', '-c', f'case={case}\n' + fixture + step], cwd=root)
+                self.assertEqual(result.returncode == 0, case == 'ok')
+                if case == 'ok':
+                    self.assertEqual({p.name for p in (Path(root) / 'packages').iterdir()},
+                                     {'linux', 'drivers', 'center', 'center-check', 'windows', 'mac'})
 
     def test_versioned_changes_are_bounded_and_exclude_unreleased_content(self):
         body = '## [1.2.4] - 2026-01-02\n\n### Fixed\n\n- 示例\n\n## [1.2.3] - 2026-01-01\n\n- Earlier'

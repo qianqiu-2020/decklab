@@ -1,5 +1,6 @@
 """Check both editions' release candidates and compare their shipped application code offline."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
 from pathlib import Path, PurePosixPath
@@ -582,14 +583,27 @@ def check_internal_release(repository, commit, version, directory, config, commu
     """Check private files here. Only the tagged job has the public installation files."""
     from tools.check_macos_dmg import check_dmg, dmg_name
     from tools.macos_payload import archive_name as mac_archive, inspect_channel
-    commit, reference = public_sources(repository, commit)
-    native, registry = public_native_gateway(repository, commit, with_build_mode=True)
-    terminal = public_terminal_sources(repository, commit)
-    visual = public_visual_runner(repository, commit)
-    scans = {}
-    private = inspect_candidate(directory, version, 'internal', community['center'],
-                                terminal_sources=terminal, station_registry=registry, visual_sources=visual,
-                                install_scan=scans)
+    if not re.fullmatch('[a-f0-9]{40}', commit):
+        raise ValueError('Expected a pinned public commit')
+    # Only the installed-source comparisons need the browser build. The DMG
+    # and native packages can be inspected in separate temporary directories.
+    with (TemporaryDirectory(prefix='decklab-private-mac-') as folder,
+          ThreadPoolExecutor(max_workers=2) as pool):
+        browser = pool.submit(public_sources, repository, commit)
+        native, registry = public_native_gateway(repository, commit, with_build_mode=True)
+        terminal = public_terminal_sources(repository, commit)
+        visual = public_visual_runner(repository, commit)
+        scans = {}
+        packages = pool.submit(inspect_candidate, directory, version, 'internal', community['center'],
+                               terminal_sources=terminal, station_registry=registry, visual_sources=visual,
+                               install_scan=scans)
+        source = public_macos_dmg_sources(repository, commit)
+        payload = Path(folder) / mac_archive(version)
+        image, menu = check_dmg(directory / dmg_name(version), payload, 'internal',
+                                source_sha256=source, extract_archive=True)
+        _, reference = browser.result()
+        archive, channel, _ = inspect_channel(payload, version, config, reference, community=False)
+        private = packages.result()
     if private['assets'].keys() != {'linux', 'windows', 'center'}:
         raise ValueError('Keep test profiles separate from the full release')
     directories, candidates = {'internal': directory}, {'internal': private}
@@ -600,12 +614,6 @@ def check_internal_release(repository, commit, version, directory, config, commu
                                             required='linux-offline-apt' in community, community=community)
     private['assets'].update(offline.get('internal', {}))
     report = compare(version, candidates, commit, reference, native, terminal)
-    source = public_macos_dmg_sources(repository, commit)
-    with TemporaryDirectory(prefix='decklab-private-mac-') as folder:
-        payload = Path(folder) / mac_archive(version)
-        image, menu = check_dmg(directory / dmg_name(version), payload, 'internal',
-                                source_sha256=source, extract_archive=True)
-        archive, channel, _ = inspect_channel(payload, version, config, reference, community=False)
     private['assets']['darwin'] = image
     report['macos'] = {'channel_sha256': channel, 'dmg_source_sha256': source, 'menu_sha256': menu,
                        'payload_sha256': {'internal': archive['sha256']}}

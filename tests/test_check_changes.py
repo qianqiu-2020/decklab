@@ -68,6 +68,8 @@ class FocusedChecks(unittest.TestCase):
     def test_release_channels_and_installer_inputs_select_their_shared_checks(self):
         for name, suites in (
                 ('.github/workflows/release.yml', {'test_publish_release.py', 'test_verify_release.py'}),
+                ('tools/build_local_release.py', {'test_verify_release.py', 'test_windows_native.py'}),
+                ('tools/verify_windows_install.py', {'test_verify_release.py', 'test_windows_native.py'}),
                 ('tools/release_inputs/updates.py', {'test_native_release.py', 'test_check_published_editions.py'}),
                 ('tools/release_inputs/station_ca.py', {'test_station_ca.py', 'test_package.py', 'test_macos.py',
                                                        'test_verify_release.py', 'test_windows_native.py'}),
@@ -165,6 +167,12 @@ class FocusedChecks(unittest.TestCase):
             (*base, './internal/stationflash'),
         ])
         self.assertIn("-timeout=15m", checks.STATION)
+
+    def test_checkout_rules_cover_cross_platform_builds(self):
+        commands, unknown = checks.plan(checks.ROOT, {'.gitattributes'})
+        self.assertEqual(unknown, [])
+        for suite in ('test_frontend_assets.py', 'test_windows_build_env.py', 'test_windows_native.py'):
+            self.assertTrue(any(suite in command for command in commands))
 
     def test_frontend_and_packaging_are_deduplicated_and_unknown_paths_are_reported(self):
         commands, other = checks.plan(checks.ROOT, {

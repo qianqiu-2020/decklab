@@ -88,6 +88,8 @@ def plan(root, paths):
             suites.update(('test_macos.py', 'test_macos_payload.py'))
         elif name == 'native/mcp-gateway/internal/stationweb/login.html':
             modules.setdefault(module, set()).add('./internal/stationweb')
+        elif name == '.gitattributes':
+            suites.update(('test_frontend_assets.py', 'test_windows_build_env.py', 'test_windows_native.py'))
         elif name.startswith('native/mcp-gateway/internal/desktopentry/open.'):
             modules.setdefault(module, set()).add('./internal/stationweb')
             web.add('frontend')
@@ -140,7 +142,8 @@ def plan(root, paths):
             if name.startswith('packaging/flash-components/macos/'):
                 suites.add('test_macos.py')
                 modules.setdefault('native/macusb', set()).add('.')
-        elif name in ('tools/build_windows.ps1', 'packaging/windows-station-ca.ps1'):
+        elif name in ('tools/build_windows.ps1', 'tools/build_windows_installer.ps1',
+                      'tools/stage_windows_native.py', 'packaging/windows-station-ca.ps1'):
             suites.update(('test_station_ca.py', 'test_windows_build_env.py', 'test_windows_native.py'))
         elif name in ('packaging/decklab-windows.iss', 'packaging/windows-shortcuts.iss',
                       'tools/test_windows_installer.ps1', 'tools/test_windows_shortcuts.ps1'):
@@ -166,6 +169,10 @@ def plan(root, paths):
                 suites.update(suite for tests in MAC_BUILD_TESTS.values() for suite in tests)
         elif name == 'tools/check_native_install.py':
             suites.add('test_native_install.py')
+        elif name in ('tools/build_local_release.py', 'tools/verify_windows_install.py'):
+            suites.update(('test_verify_release.py', 'test_windows_native.py'))
+        elif name in ('tools/publish_release.py', 'tools/check_published_editions.py', 'tools/sync_release_mirror.py'):
+            suites.update(('test_publish_release.py', 'test_sync_release_mirror.py', 'test_check_published_editions.py'))
         elif name.startswith('tools/') and path.suffix == '.py':
             suite = 'test_' + path.name
             if (root / 'tests' / suite).is_file():
