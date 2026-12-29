@@ -9,7 +9,9 @@ from tools import ci_station as ci
 class StationRegression(unittest.TestCase):
     def test_first_matching_group_runs_each_case_once(self):
         for test, expected in (
-            ('TestCLIVirtualPort', 'virtual-port'),
+            ('TestCLIVirtualPort', 'exclusive'),
+            ('TestSlotLifecycle', 'exclusive'),
+            ('TestSlotLifecycleExtended', 'identity'),
             ('TestSerialVerifiedInput', 'verified-input'),
             ('TestSerialCommandWithFile', 'serial-file'),
             ('TestSerialTurnsUnverifiedStdin', 'transfers'),
@@ -51,7 +53,7 @@ class StationRegression(unittest.TestCase):
         self.assertIn('-c', build)
         self.assertEqual(build[-1], './internal/stationcore')
         self.assertEqual(len(groups), 1 + ci.WORKERS)
-        self.assertIn('-test.run=^TestCLIVirtualPort', groups[0])
+        self.assertIn('-test.run=^TestCLIVirtualPort|^TestSlotLifecycle$', groups[0])
         for group in groups[1:]:
             self.assertIn('^TestCLIVirtualPort', group[-1].removeprefix('-test.skip=').split('|'))
         for group in groups:

@@ -22,7 +22,7 @@ def groups():
     # example or fuzz seed, including new ones.
     previous = []
     for name, pattern in (
-        ('virtual-port', '^TestCLIVirtualPort'),
+        ('exclusive', '^TestCLIVirtualPort|^TestSlotLifecycle$'),
         ('serial-file', '^Test(Serial(Command|TurnsCommand)|Desktop)'),
         ('verified-input', '^Test(SerialVerified|K1|Fastboot|Disk)'),
         ('transfers', '^Test(Flash|ReleasePersonal|IndependentSerial|'
@@ -64,8 +64,10 @@ def core():
 
         # The virtual-port test checks that a released /dev/pts entry
         # disappears. Other fixtures can immediately reuse its number.
-        virtual_port, *parallel = groups()
-        codes = [run(virtual_port)]
+        # Slot lifecycle polls a durable receipt with a four-second limit.
+        # Keep it clear of parallel registry and serial fixture load.
+        exclusive, *parallel = groups()
+        codes = [run(exclusive)]
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
             codes.extend(pool.map(run, parallel))
         return int(any(codes))
