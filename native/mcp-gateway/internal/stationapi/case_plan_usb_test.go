@@ -54,9 +54,20 @@ func TestPlanUSBReceipts(t *testing.T) {
 		{"boot", "team-login", "interrupted"}, {"wrong-frame", "team-setup", "interrupted"}, {"cleanup", "team-login", "interrupted"},
 		{"denied", "team-setup", "blocked"}, {"old-worker", "team-setup", "blocked"}, {"old-collector", "team-setup", "blocked"},
 		{"no-login", "team-login", "blocked"}, {"missing-desktop", "team-setup", "blocked"},
+		{"Debian-K1", "team-setup", "completed"}, {"Debian-K3", "team-login", "completed"},
+		{"Debian-slot", "team-login", "interrupted"}, {"Debian-chip", "team-setup", "interrupted"},
+		{"Debian-no-slot", "team-setup", "blocked"}, {"Debian-lost", "team-setup", "completed"},
 	} {
 		t.Run(test.mode, func(t *testing.T) {
 			step := usbPlanStep(test.stage)
+			board, chip := recipeBoard, ""
+			if strings.HasPrefix(test.mode, "Debian-") {
+				chip = "K1"
+				if test.mode == "Debian-K3" {
+					chip = "K3"
+				}
+				board = releaseBoardFixture(chip)
+			}
 			plan := CasePlan{Name: "Desktop", Steps: []CaseStep{step}}
 			login := strings.Repeat("c", 64)
 			var receipt Object
@@ -69,6 +80,10 @@ func TestPlanUSBReceipts(t *testing.T) {
 				}
 				switch r.URL.Path {
 				case "/api/devices":
+					if chip != "" {
+						send(Object{"devices": []Object{board.Row}})
+						return
+					}
 					recipeDirectory(w, "link")
 				case "/api/input-owner":
 					send(Object{"ok": true, "input_owner": nil})
@@ -80,6 +95,13 @@ func TestPlanUSBReceipts(t *testing.T) {
 					send(Object{"revision": login, "can_start_login": test.mode != "no-login"})
 				case "/api/team-test-cases":
 					item := Object{"id": 22, "name": "Desktop", "code": step.CaseCode, "personal": true, "target": "desktop", "execution_mode": "ai_visual", "visual_sha256": step.VisualSHA, "runnable": true, "reviewed": true, "review_status": 2, "desktop_access": "allowed", "desktop_usb_available": true}
+					if chip != "" {
+						item["project"], item["projects_explicit"] = "Debian", true
+						item["projects"] = []Object{{"code": "Debian", "board_models": []string{"K1-MUSE-Pi-Pro", "K3-Pico-ITX"}}}
+						if test.mode != "Debian-no-slot" {
+							item["device_code"] = "slot3"
+						}
+					}
 					if test.mode == "denied" {
 						item["desktop_access"] = "disabled"
 					}
@@ -110,6 +132,9 @@ func TestPlanUSBReceipts(t *testing.T) {
 					receipt = pick(body, "stage", "run_id", "case_id", "case_code", "revision", "camera_test_card", "visual_sha256", "desktop_transport")
 					receipt["board"] = Object{"key": "demo", "serial": "board", "connection_id": "link"}
 					receipt["lease_released"], receipt["desktop_cleanup_confirmed"] = true, true
+					if chip != "" {
+						receipt["chip"], receipt["project"], receipt["device_code"] = chip, "Debian", "slot3"
+					}
 					receipt["state"], receipt["team_verdict"] = "completed", "PASS"
 					receipt["desktop_connection"] = Object{"transport": "usb", "provider": "rdp", "boot_id": boot, "debug": "fixture-token"}
 					if step.LoginRequired() {
@@ -133,7 +158,11 @@ func TestPlanUSBReceipts(t *testing.T) {
 					case "failed-open", "failed-login":
 						delete(receipt, "desktop_connection")
 						receipt["state"], receipt["team_verdict"], receipt["error"] = "failed", "INCONCLUSIVE", "连接失败"
-					case "lost-start":
+					case "Debian-slot":
+						receipt["device_code"] = "other"
+					case "Debian-chip":
+						receipt["chip"] = "K3"
+					case "lost-start", "Debian-lost":
 						w.WriteHeader(503)
 						send(Object{})
 						return
@@ -144,7 +173,7 @@ func TestPlanUSBReceipts(t *testing.T) {
 					w.WriteHeader(404)
 				}
 			}), true, "test")
-			review, e := client.ReviewPlan(t.Context(), recipeBoard, plan)
+			review, e := client.ReviewPlan(t.Context(), board, plan)
 			if test.want == "blocked" {
 				if e == nil || posts != 0 {
 					t.Fatal("unsafe preview")
@@ -154,8 +183,18 @@ func TestPlanUSBReceipts(t *testing.T) {
 			if e != nil || review.Items[0]["desktop_transport"] != "usb" || posts != 0 {
 				t.Fatal("invalid preview", e)
 			}
-			final := runFixturePlan(t, client, plan, 0)
+			final := runFixturePlanOn(t, client, board, plan, 0)
 			report := list(final, "report")[0].(Object)
+			if chip != "" {
+				for _, item := range []Object{review.Items[0], report} {
+					if item["chip"] != chip || item["project"] != "Debian" || item["device_code"] != "slot3" || has(item, "release_check") {
+						t.Error("lost reviewed Debian board or used cross-project exception")
+					}
+				}
+				if test.mode == "Debian-lost" && reads != 1 {
+					t.Error("missing recovery by original ID")
+				}
+			}
 			if posts != 1 || reads > 1 || test.mode == "lost-start" && reads != 1 || final["state"] != test.want || report["desktop_transport"] != "usb" {
 				t.Fatal("wrong status or repeated", final["state"], final["message"], posts, reads)
 			}

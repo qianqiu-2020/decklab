@@ -123,6 +123,9 @@ func (s *Session) readPlanTeam(ctx context.Context, a Attachment, step CaseStep)
 	if project == "" && step.Kind == "titanx" {
 		project = str(item, "project")
 	}
+	if err := stationcases.CheckProjectBoard(item, str(obj(a.Row, "info"), "model")); err != nil {
+		return nil, err
+	}
 	if item["projects_explicit"] == false && stationcases.RequiresDebian(item, project) {
 		return nil, errors.New("Debian 用例需要已评审的显式项目归属")
 	}
@@ -389,6 +392,17 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 			summary["target"], summary["stage"] = "desktop", step.Stage
 			if step.Stage == "team-setup" && str(profile, "id") != "" {
 				summary["setup_profile"] = profile["id"]
+			}
+			// A Debian project name alone does not identify the physical chip.
+			// Keep the slot in the reviewed rows and compare the worker's own
+			// observation without invoking the legacy K1/K3 sharing exception.
+			if row["project"] == "Debian" {
+				device := str(row, "device_code")
+				if device == "" || releaseDevice != "" && releaseDevice != device {
+					return r, fmt.Errorf("第 %d 步，请核对 Debian 图形用例的个人设备", i+1)
+				}
+				releaseDevice = device
+				summary["chip"], summary["device_code"] = stationcases.BoardChip(model), device
 			}
 			if strings.HasPrefix(step.Stage, "team-") && stationcases.VisualNeedsBinding(stationcases.BoardChip(model), row) {
 				id, e := shared.member(a, step, row)

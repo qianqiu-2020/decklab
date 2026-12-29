@@ -16,12 +16,13 @@ import (
 // definitions so a station without release inputs remains usable as before.
 type ReleaseIndex struct {
 	// Optional bundled pins, never read from user-supplied plan JSON.
-	batch   []ReleaseReference
-	setup   []visualPin
-	login   map[string]visualPin
-	ID      string         `json:"id"`
-	Version int            `json:"version"`
-	Checks  []ReleaseCheck `json:"checks"`
+	batch        []ReleaseReference
+	setup        []visualPin
+	login        map[string]visualPin
+	debianGroups map[string]bool
+	ID           string         `json:"id"`
+	Version      int            `json:"version"`
+	Checks       []ReleaseCheck `json:"checks"`
 }
 
 type ReleaseCheck struct {

@@ -31,6 +31,8 @@ type Plan struct {
 	Rounds                             int
 	Batch                              *BatchPlan
 	release                            *releaseScript
+	boardModel                         string
+	requestedChip                      string // Only set if this draft explicitly selected a platform chip.
 }
 
 func Terminal(status int) bool { return status == 2 || status == -2 || status == -3 }

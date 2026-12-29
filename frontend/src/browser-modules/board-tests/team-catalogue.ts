@@ -39,6 +39,7 @@ export interface Entry extends Environment {
   review_status?: number | null;
   projects?: {code:string; name:string}[];
   projects_explicit?: boolean;
+  project_error?: string;
   project?: string;
 }
 
@@ -267,6 +268,7 @@ function Execution({data, blocked, bind, run, add, prepareLocal, target, hostPre
     return h(Fragment, null, h('p', null, '此板尚未关联 TitanX 工位，可查看用例。'),
       bind && h('button', {type:'button', onClick:bind}, '接入当前板卡'));
   }
+  if (data.case.project_error) return h('p',{role:'alert'},data.case.project_error);
   const inherited = data.case.projects_explicit === false;
   if (inherited && data.case.required_system === 'debian') {
     return h('p', {role:'alert'}, '此用例尚未指定适用项目。请先在 TitanX 将它归入对应的 Debian 项目并完成评审。');
@@ -309,7 +311,7 @@ function Execution({data, blocked, bind, run, add, prepareLocal, target, hostPre
   if (hostPreview && !('content' in hostPreview)) blocked = true;
   if (choices) blocked ||= choices.checking || !choices.selected.size;
   const {project} = data.case;
-  const projects = data.case.projects?.filter(p => !inherited || !['Debian-K1','Debian-K3'].includes(p.code));
+  const projects = data.case.projects?.filter(p => !inherited || !['Debian','Debian-K1','Debian-K3'].includes(p.code));
   if (projects && !projects.length) return h('p', null, '没有可用的适用项目，请在 TitanX 核对项目设置。');
   return h('form', {class:'team-run-actions',
     onSubmit:(event: import('preact').TargetedSubmitEvent<HTMLFormElement>) => {

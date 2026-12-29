@@ -29,12 +29,15 @@ var loginGroups = []loginGroup{
 
 // The ten-step case has no local GUI alias. Its only local dependency is
 // the protected sign-in profile. Never add it to the general release index.
+// Only the legacy K3 project uses the cross-chip exception below.
 var pinyinReference = ReleaseReference{ID: "4931", Code: "OS_DEBIAN_FCITX_0001", SHA: "500a22725e84bbc306efb20a2e4af30edf2c65e11af6df799550a66c47509a7a", Target: "desktop"}
+var debianPinyin = ReleaseReference{ID: "4990", Code: "DEBIAN_OS_DEBIAN_FCITX_0001", SHA: "ea7666cfa6073c6a6d5fc775eb9e91eef6bd9bc90a618558ce4b61529a5e0c83", Target: "desktop"}
 
 // IsPinyin identifies only the reviewed ten-step definition, even when
 // another desktop case references the same input method.
 func IsPinyin(id, code, sha string) bool {
-	return id == PinyinCheck && code == pinyinReference.Code && sha == pinyinReference.SHA
+	return id == PinyinCheck && code == pinyinReference.Code && sha == pinyinReference.SHA ||
+		id == "TX-"+debianPinyin.ID && code == debianPinyin.Code && sha == debianPinyin.SHA
 }
 
 func approvedLogin(doc object, groups []loginGroup) map[string]visualPin {

@@ -8,6 +8,7 @@ import (
 
 	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/teamrounds"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Link only to the configured site, never to a URL supplied by a case or
@@ -37,8 +38,8 @@ func (plan Plan) validPersonalRounds() bool {
 
 // A plan always names exactly one personal device. An empty deviceCodes
 // array would authorize the scheduler to pick another board.
-func (p *Platform) Create(ctx context.Context, plan Plan) (int64, error) {
-	if !slotPattern.MatchString(plan.Code) || !plan.validPersonalRounds() {
+func (p *Platform) Create(ctx context.Context, plan *Plan) (int64, error) {
+	if plan == nil || !slotPattern.MatchString(plan.Code) || !plan.validPersonalRounds() || plan.Project == "Debian" && debianModel(plan.boardModel) == "" {
 		return 0, badPlan
 	}
 	cases := []object{{"caseCode": plan.CaseCode, "times": plan.Rounds}}
@@ -62,7 +63,23 @@ func (p *Platform) Create(ctx context.Context, plan Plan) (int64, error) {
 		}
 		args["project"] = plan.Project
 	}
-	row, e := p.tool(ctx, "createTestPlan", args)
+	var row object
+	e := p.withMCPSession(ctx, func(session *mcp.ClientSession) error {
+		chip, err := plan.draftChip(ctx, session)
+		if err != nil {
+			return err
+		}
+		if chip != "" {
+			args["chip"] = chip
+		}
+		plan.requestedChip = chip
+		value, err := callInSession(ctx, session, "createTestPlan", args)
+		if err != nil {
+			return err
+		}
+		row, _ = value.(object)
+		return nil
+	})
 	if e != nil {
 		return 0, e
 	}
@@ -107,11 +124,18 @@ func (plan Plan) overviewCases(row object, count int) ([]object, error) {
 	if plan.Project != "" && cfg["projectCode"] != plan.Project {
 		return nil, &Error{409, "TitanX 计划项目与本次选择不一致，请核对原计划"}
 	}
+	if plan.boardModel != "" {
+		if plan.requestedChip != "" && cfg["chip"] != plan.requestedChip ||
+			cfg["chip"] != nil && cfg["chip"] != "" && cfg["chip"] != "SPACEMIT-"+BoardChip(plan.boardModel) ||
+			cfg["boardModel"] != nil && cfg["boardModel"] != "" && cfg["boardModel"] != debianModel(plan.boardModel) {
+			return nil, &Error{409, "TitanX 计划的芯片或板型与本次设备不一致，请核对原计划"}
+		}
+	}
 	devices, _ := cfg["deviceCodes"].([]any)
 	cases, e := objects(row["cases"])
 	if e != nil || number(row["taskId"]) != plan.ID || row["taskName"] != plan.Name ||
 		len(devices) != 1 || devices[0] != plan.Code || number(row["caseTotal"]) != int64(count) || len(cases) != count ||
-		!caseOnlyConfig(cfg) || !caseOnlyConfig(row) ||
+		!caseOnlyConfig(cfg) || !caseOnlyConfig(row) || cfg["scheduleMode"] != nil && cfg["scheduleMode"] != "指定设备" ||
 		cfg["restartDeviceBeforeTest"] != false || cfg["autoCommitBug"] != false {
 		return nil, badPlan
 	}

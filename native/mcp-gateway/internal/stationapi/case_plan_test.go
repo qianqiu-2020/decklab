@@ -28,18 +28,23 @@ func planChild(m Object, n int) Object {
 
 func runFixturePlan(t *testing.T, s *Session, plan CasePlan, stop int) Object {
 	t.Helper()
+	return runFixturePlanOn(t, s, recipeBoard, plan, stop)
+}
+
+func runFixturePlanOn(t *testing.T, s *Session, board Attachment, plan CasePlan, stop int) Object {
+	t.Helper()
 	plan, groups, e := s.ExpandPlan(t.Context(), plan)
 	if e != nil {
 		t.Fatal(e)
 	}
-	reviewed, e := s.ReviewPlan(t.Context(), recipeBoard, plan)
+	reviewed, e := s.ReviewPlan(t.Context(), board, plan)
 	if e != nil {
 		t.Fatal(e)
 	}
 	reviewed.LinkMixed(groups)
 	var final Object
 	calls := 0
-	s.ExecutePlan(recipeBoard, "dddddddddddddddddddddddd", plan, reviewed, func(data Object) (bool, error) {
+	s.ExecutePlan(board, "dddddddddddddddddddddddd", plan, reviewed, func(data Object) (bool, error) {
 		calls++
 		b, _ := json.Marshal(data)
 		final, _ = Decode(b)

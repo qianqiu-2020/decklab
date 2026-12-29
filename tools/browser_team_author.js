@@ -809,6 +809,17 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
     [after.uuid,after.uuid]);
   await evaluate("press('← 返回用例库')");
   await ready("!!q('.team-run-actions select')",'back to the selected case');
+  await evaluate("authorFixture.options.single_project=true;q('#team-new').click();q('#case-start-team').click()");
+  await ready("q('#team-author [name=project]')?.required && q('#team-author [name=case_type]')?.required",
+    'single project and case type are required');
+  await evaluate("fill('#team-author [name=project]','dev')");
+  await ready("q('#team-author [name=project]').value==='dev'",'first project selected');
+  await evaluate("fill('#team-author [name=project]','test')");
+  assert.deepEqual(await evaluate(`[q('#team-author [name=project]').value,!!q('.ta-chosen'),
+    q('#team-author').textContent.includes('创建后不可更改'),authorFixture.writes.length]`),
+    ['test',false,true,3],'switching the single selection does not submit a definition');
+  await evaluate("press('← 返回用例库');delete authorFixture.options.single_project");
+  await ready("!!q('#team-new')",'legacy project editor');
   await evaluate("authorFixture.slow=true;q('#team-new').click();q('#case-start-team').click()");
   await ready('!!authorFixture.finish','old options in flight');
   await evaluate(`press('← 返回用例库');authorFixture.slow=false;q('#team-new').click();q('#case-start-team').click()`);

@@ -123,7 +123,8 @@ func bindTeamEnvironment(stage string, definition Object, steps, catalogue []Obj
 	}
 	// The reviewed digest includes the case code, instructions and expected
 	// result. Neither a team field nor a similarly named local case opts in.
-	if (stage == "team-login-desktop" || stage == "team-desktop") && definition["visual_sha256"] == "0dbfb5f3af37bb71c6004a96644926022d4c275d58d5c0e58a248341fc50dc6e" {
+	if (stage == "team-login-desktop" || stage == "team-desktop") && (definition["visual_sha256"] == "0dbfb5f3af37bb71c6004a96644926022d4c275d58d5c0e58a248341fc50dc6e" ||
+		definition["visual_sha256"] == "4d8ff553ff2ce44b9bbee46b666c056821757af231bbd82bed894753deaa75ac") {
 		source := rows(definition["steps"])
 		if ref != "GUI-20" || len(steps) != 1 || len(source) != 1 || profile["desktop"] != "interact" || camera || profile["fixture"] != "release-video.mp4" ||
 			source[0]["command"] != profile["steps"] || source[0]["expected"] != profile["assertion"] {
@@ -131,8 +132,10 @@ func bindTeamEnvironment(stage string, definition Object, steps, catalogue []Obj
 		}
 		steps[0][stationagent.VideoComparison] = true
 	}
-	if (stage == "team-login-desktop" || stage == "team-desktop") && integer(definition["id"]) == 4951 &&
-		definition["code"] == "OS_DESKTOP_VISUAL_0017" && definition["visual_sha256"] == "3289d8b336dbef640b574109ac55abdded668ac3c214dbc095a55c7379fb093c" {
+	if (stage == "team-login-desktop" || stage == "team-desktop") && (integer(definition["id"]) == 4951 &&
+		definition["code"] == "OS_DESKTOP_VISUAL_0017" && definition["visual_sha256"] == "3289d8b336dbef640b574109ac55abdded668ac3c214dbc095a55c7379fb093c" ||
+		integer(definition["id"]) == 4978 && definition["code"] == "DEBIAN_OS_DESKTOP_VISUAL_0017" &&
+			definition["visual_sha256"] == "9de58a2937894685eecbd0ef02f7c224baf6e23c667ffbecbe59b3526d9e9ed5") {
 		source := rows(definition["steps"])
 		inputs, _ := profile["required_inputs"].([]any)
 		if ref != "GUI-21" || len(steps) != 1 || len(source) != 1 || profile["desktop"] != "interact" || camera || profile["fixture"] != "release-tone.ogg" ||
@@ -141,7 +144,8 @@ func bindTeamEnvironment(stage string, definition Object, steps, catalogue []Obj
 		}
 		steps[0][stationagent.MusicComparison] = true
 	}
-	if stage == "team-login-desktop" && definition["visual_sha256"] == "1c2ce0f8624a637bd1d3a07479f40ab5d17ce5b97f7ffcfbd496385559fcba7b" {
+	if stage == "team-login-desktop" && (definition["visual_sha256"] == "1c2ce0f8624a637bd1d3a07479f40ab5d17ce5b97f7ffcfbd496385559fcba7b" ||
+		definition["visual_sha256"] == "66eebe29f008a90e2036e5d47815e5960cfc83831a95b1fac9777bfbed958613") {
 		source := rows(definition["steps"])
 		inputs, _ := profile["required_inputs"].([]any)
 		if len(steps) != 1 || len(source) != 1 || profile["desktop"] != "interact" || camera || str(profile, "fixture") != "" ||
@@ -155,9 +159,11 @@ func bindTeamEnvironment(stage string, definition Object, steps, catalogue []Obj
 		var kind string
 		var required []any
 		switch str(definition, "visual_sha256") {
-		case "5481eb59a8a5615d2593a9a227200c49346106198c718a4a2445f439a7a7b771":
+		case "5481eb59a8a5615d2593a9a227200c49346106198c718a4a2445f439a7a7b771",
+			"6fba2eb9f7a0b4b24368d7a305958e7e0ce7f253cf67c9d91f9d2bec132a5d73":
 			kind, required = stationagent.SetupMenu, []any{"click_desktop", "press_desktop_key"}
-		case "2d8da378cce28ae187438ddc19e3329fb43ea92ee9c313616dc4d854f9540b9e":
+		case "2d8da378cce28ae187438ddc19e3329fb43ea92ee9c313616dc4d854f9540b9e",
+			"beaae73234e208683ae86ee28090d692f9c14f79c8896741bfd1553a36a0e0be":
 			kind, required = stationagent.SetupLanguage, []any{"click_desktop", "type_desktop_text", "click_desktop"}
 		}
 		if kind != "" {

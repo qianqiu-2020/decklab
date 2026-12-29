@@ -9,26 +9,46 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// Only a missing method indicates a pre-discovery server. Permission
+// failures and timeouts must never cause a second, broader query.
+func projectToolProperties(ctx context.Context, session *mcp.ClientSession, tool string) (object, error) {
+	props, err := toolProperties(ctx, session, tool)
+	var rpcErr *jsonrpc.Error
+	if errors.As(err, &rpcErr) && rpcErr.Code == jsonrpc.CodeMethodNotFound {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	field, ok := props["project"]
+	if !ok {
+		return props, nil
+	}
+	param, _ := field.(object)
+	if _, plural := props["projects"]; param["type"] != "string" || plural {
+		return nil, invalid
+	}
+	return props, nil
+}
+
+func projectParameter(ctx context.Context, session *mcp.ClientSession, tool string) (bool, error) {
+	props, err := projectToolProperties(ctx, session, tool)
+	return props["project"] != nil, err
+}
+
 // Older servers list all cases and do not implement the project parameter.
 // Negotiate it inside the same read-only session, before requesting any page.
 // Never infer support from an error string or silently widen a selected scope.
 func (p *Platform) listPersonalCases(ctx context.Context, page int64, name, requested, chip string) (object, error) {
 	var result object
 	err := p.withMCPSession(ctx, func(session *mcp.ClientSession) error {
-		props, err := toolProperties(ctx, session, "listCases")
-		// Only a missing method indicates a pre-discovery server. Permission
-		// failures and timeouts must never cause a second, broader query.
-		var rpcErr *jsonrpc.Error
-		if err != nil && !(errors.As(err, &rpcErr) && rpcErr.Code == jsonrpc.CodeMethodNotFound) {
+		scoped, err := projectParameter(ctx, session, "listCases")
+		if err != nil {
 			return err
 		}
 		args := object{"pageNo": page, "pageSize": 20, "caseName": name}
 		var projects []object
-		if declaration, present := props["project"]; present {
-			param, _ := declaration.(object)
-			if param["type"] != "string" {
-				return invalid
-			}
+		if scoped {
 			raw, err := callInSession(ctx, session, "listProjects", object{})
 			if err == unexpectedToolResult {
 				return &Error{502, "无法读取 TitanX 项目，请检查工位接入中的个人密钥和项目查询权限"}

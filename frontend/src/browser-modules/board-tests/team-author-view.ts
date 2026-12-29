@@ -89,23 +89,26 @@ function NewCase({a,actions}:Panel) {
       h(DefinitionFields,{a,actions})),
     h('aside',null,
       h('h3',null,'用例归属'),
-      h('label',null,'编号前缀',h('small',null,'TitanX 自动追加序号'),
+      h('label',null,'编号前缀',h('small',null,o.single_project ? 'TitanX 自动加项目名和序号' : 'TitanX 自动追加序号'),
         h('input',{name:'code_prefix',value:d.code_prefix,maxLength:95,required:true,pattern:'[a-zA-Z0-9_\\-]+',
           placeholder:'如 OS_UI',title:'字母、数字、下划线或短横线',onInput:e => { d.code_prefix = e.currentTarget.value; }})),
       h('div',{class:'ta-pair'},select('level','层级',o.levels),select('domain','功能域',o.domains),
         select('module','一级模块',Object.keys(o.modules)),select('submodule','二级模块',o.modules[d.module] || [])),
-      h('label',null,'适用项目',h('small',null,'可多选'),
-        h('select',{name:'project',value:'',onChange:(e:import('preact').TargetedEvent<HTMLSelectElement>) => {
+      h('label',null,o.single_project ? '所属项目' : '适用项目',h('small',null,o.single_project ? '创建后不可更改' : '可多选'),
+        h('select',{name:'project',required:o.single_project, value:o.single_project ? d.projects[0] || '' : '',onChange:(e:import('preact').TargetedEvent<HTMLSelectElement>) => {
           const value = e.currentTarget.value;
-          if (value && !d.projects.includes(value)) d.projects.push(value);
+          if (o.single_project) d.projects = value ? [value] : [];
+          else if (value && !d.projects.includes(value)) d.projects.push(value);
           actions.paint();
-        }},h('option',{value:''},d.projects.length ? '再选一个项目' : '请选择适用项目'),
-        o.projects.map(p => h('option',{key:p.code,value:p.code,disabled:d.projects.includes(p.code),
+        }},h('option',{value:''},!o.single_project && d.projects.length ? '再选一个项目' : '请选择适用项目'),
+        o.projects.map(p => h('option',{key:p.code,value:p.code,disabled:!o.single_project && d.projects.includes(p.code),
           'data-i18n-ignore':''},p.name + ' · ' + p.code)))),
       h('p',{class:'ta-hint'},'发版计划可能按项目自动选例。Debian 专用用例请选择对应的 Debian 项目。'),
-      d.projects.length > 0 && h('div',{class:'ta-chosen'},d.projects.map(p => h('button',{type:'button',key:p,
+      !o.single_project && d.projects.length > 0 && h('div',{class:'ta-chosen'},d.projects.map(p => h('button',{type:'button',key:p,
         'aria-label':'移除 ' + p,onClick:() => { d.projects = d.projects.filter(code => code !== p); actions.paint(); }},
         h('span',{'data-i18n-ignore':''},o.projects.find(row => row.code === p)?.name || p),icon('close')))),
+      o.single_project ? h('div',{class:'ta-pair'},
+        select('case_type','用例类型',o.case_types),select('priority','优先级',o.priorities,true)) :
       h('details',null,h('summary',null,'用例类型与优先级'),h('div',{class:'ta-pair'},
         select('case_type','类型',o.case_types,true),select('priority','优先级',o.priorities,true)))));
 }

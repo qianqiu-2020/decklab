@@ -236,7 +236,7 @@ func TestPersonalPlanAndLog(t *testing.T) {
 	if plan.Project != "P2" || plan.CheckProject(detail) != nil || (Plan{Project: "P1"}).CheckProject(detail) != nil {
 		t.Fatal("missing exact model default or explicit project choice")
 	}
-	plan.ID, e = p.Create(ctx, plan)
+	plan.ID, e = p.Create(ctx, &plan)
 	if e != nil || plan.ID != 91 {
 		t.Fatal(e)
 	}
@@ -536,7 +536,7 @@ func TestPersonalBoundaries(t *testing.T) {
 		t.Run(reply, func(t *testing.T) {
 			var count atomic.Int32
 			p := personalFixture(t, func(string, object) any { count.Add(1); return reply })
-			_, e := p.Create(t.Context(), Plan{Name: "sample", Code: personalCode, CaseCode: "TC-1", Rounds: 1})
+			_, e := p.Create(t.Context(), &Plan{Name: "sample", Code: personalCode, CaseCode: "TC-1", Rounds: 1})
 			if e == nil || strings.Contains(e.Error(), "hidden") || strings.Contains(e.Error(), p.token) || count.Load() != 1 || reply == "denied" && !strings.Contains(e.Error(), "401") {
 				t.Fatal(e, count.Load())
 			}

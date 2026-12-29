@@ -49,6 +49,10 @@ func (p *Platform) updateDefinition(ctx context.Context, d object) (object, erro
 		pre = str(item["prerequisite"])
 	}
 	projects, _ := args["projects"].([]string)
+	project := str(item["project"])
+	if project != "" {
+		projects = []string{project}
+	}
 	visual := item["execution_mode"] == "ai_visual"
 	if old := str(item["prerequisite"]); old != pre {
 		if err := p.checkDefinitionScope(code, old, projects, visual); err != nil {
@@ -68,7 +72,7 @@ func (p *Platform) updateDefinition(ctx context.Context, d object) (object, erro
 	if pre != "" {
 		args["testPreCondition"] = pre
 	}
-	result, err := p.authorWriter().tool(ctx, "updateCase", args)
+	result, err := p.writeDefinition(ctx, "updateCase", args, project != "")
 	if err != nil {
 		return nil, err
 	}
@@ -96,10 +100,13 @@ func replacementDefinition(raw, item object) (object, error) {
 	blocked := &Error{409, "无法完整保留原用例的标签、项目、步骤或其他信息，请在 TitanX 修改"}
 	main := raw["caseInfo"].(object)
 	labels, _ := raw["caseLabels"].(object)
-	if main["hasDraft"] != false || labels["projects"] == nil || len(item["device_labels"].([]string)) != 0 ||
+	// On single-project servers, omitting the firmware, environment and
+	// remark fields preserves them. Never send an editable project.
+	single := str(item["project"]) != ""
+	if main["hasDraft"] != false || !single && labels["projects"] == nil || len(item["device_labels"].([]string)) != 0 ||
 		main["testPreCondition"] != nil && main["testPreCondition"] != item["prerequisite"] ||
-		main["dependsOnSpecialFirmware"] != nil && main["dependsOnSpecialFirmware"] != false ||
-		main["remark"] != nil && main["remark"] != "" || main["testEnvDesc"] != nil && main["testEnvDesc"] != "" ||
+		!single && (main["dependsOnSpecialFirmware"] != nil && main["dependsOnSpecialFirmware"] != false ||
+			main["remark"] != nil && main["remark"] != "" || main["testEnvDesc"] != nil && main["testEnvDesc"] != "") ||
 		item["execution_mode"] != "script" && item["execution_mode"] != "ai_visual" {
 		return nil, blocked
 	}

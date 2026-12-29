@@ -209,16 +209,22 @@ func TestK1VerifiedDesktopReceipt(t *testing.T) {
 }
 
 func TestPinyinReceiptRequiresEveryBusinessStep(t *testing.T) {
+	for _, id := range []string{PinyinCheck, "TX-" + debianPinyin.ID} {
+		t.Run(id, func(t *testing.T) { checkPinyinReceipts(t, id) })
+	}
+}
+
+func checkPinyinReceipts(t *testing.T, caseID string) {
 	for _, login := range []bool{false, true} {
 		var cases, results []object
-		d := object{"stage": "team-desktop"}
+		d := object{"stage": "team-desktop", "case_id": caseID}
 		if login {
 			d["stage"] = "team-login-desktop"
 			cases = append(cases, object{"session": "login", "login_action": "sign-in", "id": signIn})
 			results = append(results, object{"id": signIn, "verdict": "PASS"})
 		}
 		for i := 1; i <= 10; i++ {
-			id := fmt.Sprintf("%s-%d", PinyinCheck, i)
+			id := fmt.Sprintf("%s-%d", caseID, i)
 			cases = append(cases, object{"id": id, "session": "desktop"})
 			results = append(results, object{"id": id, "verdict": "PASS", "pinyin_input_confirmed": true})
 		}
@@ -226,6 +232,13 @@ func TestPinyinReceiptRequiresEveryBusinessStep(t *testing.T) {
 		if !PinyinReceipts(d) {
 			t.Fatal("full receipt rejected")
 		}
+		for _, wrong := range []string{"", PinyinCheck, "TX-" + debianPinyin.ID, "TX-1"} {
+			d["case_id"] = wrong
+			if wrong != caseID && PinyinReceipts(d) {
+				t.Fatal("accepted results for another case", wrong)
+			}
+		}
+		d["case_id"] = caseID
 		for i, row := range results {
 			if login && i == 0 {
 				row["verdict"] = "FAIL"
@@ -251,6 +264,19 @@ func TestPinyinReceiptRequiresEveryBusinessStep(t *testing.T) {
 		results[3], results[4] = results[4], results[3]
 		if PinyinReceipts(d) {
 			t.Fatal("accepted reordered steps")
+		}
+	}
+}
+
+func TestPinyinReferenceProjectMigration(t *testing.T) {
+	for _, current := range []ReleaseReference{pinyinReference, debianPinyin} {
+		for _, code := range []ReleaseReference{pinyinReference, debianPinyin} {
+			for _, digest := range []ReleaseReference{pinyinReference, debianPinyin} {
+				want := current.ID == code.ID && current.ID == digest.ID
+				if IsPinyin("TX-"+current.ID, code.Code, digest.SHA) != want {
+					t.Fatalf("unexpected match for ID %s, code %s, digest of %s", current.ID, code.Code, digest.ID)
+				}
+			}
 		}
 	}
 }

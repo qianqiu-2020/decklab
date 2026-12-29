@@ -3,11 +3,44 @@
 package stationvisual
 
 import (
+	"fmt"
 	"maps"
 	"testing"
 
 	"decklab/mcp-gateway/internal/stationagent"
 )
+
+func TestDebianPinyinSummaryUsesOriginalRunNumbers(t *testing.T) {
+	def := Object{"id": 4990, "code": "DEBIAN_OS_DEBIAN_FCITX_0001", "visual_sha256": "ea7666cfa6073c6a6d5fc775eb9e91eef6bd9bc90a618558ce4b61529a5e0c83"}
+	for _, stage := range []string{"team-login-desktop", "team-desktop"} {
+		var cases, results []Object
+		if stage == "team-login-desktop" {
+			cases = append(cases, Object{"session": "login", "login_action": "sign-in", "id": "GUI-25"})
+			results = append(results, Object{"id": "GUI-25", "verdict": "PASS"})
+		}
+		business := len(cases)
+		for i := 1; i <= 10; i++ {
+			id := fmt.Sprintf("TX-4990-%d", i)
+			cases = append(cases, Object{"id": id, "session": "desktop"})
+			results = append(results, Object{"id": id, "verdict": "PASS", "pinyin_input_confirmed": true})
+		}
+		if err := bindTeamEnvironment(stage, def, cases[business:], nil, false); err != nil || cases[business]["pinyin_step"] != 1 {
+			t.Fatal("migrated input definition", err)
+		}
+		run := Object{"case_id": "TX-4990", "visual_sha256": def["visual_sha256"], "team_case": def,
+			"stage": stage, "cases": cases, "results": results, "desktop_cleanup_confirmed": true, "lease_released": true}
+		w := execution{registration: &registration{record: run}}
+		w.summarizeTeam()
+		if w.record["pinyin_input_confirmed"] != true || w.record["team_verdict"] != "PASS" {
+			t.Fatal(stage, "full receipt rejected")
+		}
+		cases[business]["id"], results[business]["id"] = "TX-4931-1", "TX-4931-1"
+		w.summarizeTeam()
+		if w.record["pinyin_input_confirmed"] != false || w.record["team_verdict"] != "INCONCLUSIVE" {
+			t.Fatal(stage, "mixed history accepted")
+		}
+	}
+}
 
 func TestPinyinReviewedTeamScope(t *testing.T) {
 	approved := Object{"id": 4931, "code": "OS_DEBIAN_FCITX_0001", "visual_sha256": "500a22725e84bbc306efb20a2e4af30edf2c65e11af6df799550a66c47509a7a"}

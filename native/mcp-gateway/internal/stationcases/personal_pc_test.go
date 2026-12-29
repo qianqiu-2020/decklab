@@ -11,7 +11,7 @@ import (
 func TestPublishedPCScriptFromPlatform(t *testing.T) {
 	const script = "#!/bin/sh\n# @case.target pc\necho ok\n"
 	d := PCDispatch{Job: "91_1", Ref: strconv.FormatInt(remoteCase, 10), Code: "TC-1", Round: 1, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(script)))}
-	for _, mode := range []string{"web", "effective", "ineffective", "different project", "other version", "delayed", "round-500", "round-1000", "round-1001", "too-many", "unbound", "offline", "unsupported", "different owner", "ended", "unreviewed", "unfinished", "visual", "modified", "board script", "other job board", "wrong case", "wrong ref", "finished job", "next round", "cancelled", "duplicate job"} {
+	for _, mode := range []string{"web", "scoped", "wrong plan project", "missing project", "effective", "ineffective", "different project", "other version", "delayed", "round-500", "round-1000", "round-1001", "too-many", "unbound", "offline", "unsupported", "different owner", "ended", "unreviewed", "unfinished", "visual", "modified", "board script", "other job board", "wrong case", "wrong ref", "finished job", "next round", "cancelled", "duplicate job"} {
 		t.Run(mode, func(t *testing.T) {
 			d := d
 			switch mode {
@@ -23,7 +23,11 @@ func TestPublishedPCScriptFromPlatform(t *testing.T) {
 				d.Round = 1001
 			}
 			var reads atomic.Int32
-			p := personalFixture(t, func(name string, args object) any {
+			var schema func(string) object
+			if mode == "scoped" || mode == "wrong plan project" || mode == "missing project" {
+				schema = currentProjectTools
+			}
+			p := personalFixtureCatalog(t, func(name string, args object) any {
 				switch name {
 				case "listPersonalDevices":
 					b := object{"deviceCode": personalCode, "boardSn": "SAMPLE", "online": mode != "offline", "state": "busy"}
@@ -35,6 +39,9 @@ func TestPublishedPCScriptFromPlatform(t *testing.T) {
 					}
 					return []object{b}
 				case "listTestPlans":
+					if schema != nil && args["project"] != "P" || schema == nil && args["project"] != nil {
+						t.Error("plan scope", args)
+					}
 					if args["mineOnly"] != true || number(args["status"]) != 1 {
 						t.Error("unscoped plan lookup")
 					}
@@ -55,7 +62,7 @@ func TestPublishedPCScriptFromPlatform(t *testing.T) {
 						c["executionMode"] = "ai_visual"
 					}
 					switch mode {
-					case "effective", "other version":
+					case "effective", "other version", "scoped", "wrong plan project":
 						c["reviewStatus"] = 0
 						fallthrough
 					case "ineffective", "different project":
@@ -88,6 +95,12 @@ func TestPublishedPCScriptFromPlatform(t *testing.T) {
 					n := reads.Add(1)
 					row := exampleOverview(1)
 					row["taskName"] = "User plan"
+					if mode == "scoped" {
+						row["config"] = object{"projectCode": "P"}
+					}
+					if mode == "wrong plan project" {
+						row["config"] = object{"projectCode": "Other"}
+					}
 					j := row["jobs"].([]object)[0]
 					j["status"] = 1
 					c := j["cases"].([]object)[0]
@@ -124,13 +137,13 @@ func TestPublishedPCScriptFromPlatform(t *testing.T) {
 					t.Error("unexpected MCP write or tool", name)
 					return nil
 				}
-			})
+			}, schema)
 			m, err := p.LocalPersonalMapping(authorWorkbench(t, p), "SAMPLE")
 			if err != nil {
 				t.Fatal(err)
 			}
 			s, err := p.PublishedPCScript(t.Context(), m, d)
-			if mode == "web" || mode == "effective" || mode == "delayed" || mode == "round-500" || mode == "round-1000" {
+			if mode == "web" || mode == "scoped" || mode == "effective" || mode == "delayed" || mode == "round-500" || mode == "round-1000" {
 				if err != nil || s != script || mode == "delayed" && reads.Load() != 2 {
 					t.Fatal("valid web plan", err, reads.Load())
 				}

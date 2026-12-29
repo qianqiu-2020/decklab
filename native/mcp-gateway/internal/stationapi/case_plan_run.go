@@ -672,6 +672,10 @@ func (r *planRun) visual(step CaseStep) error {
 		return r.rejected(a, e)
 	}
 	for {
+		if r.row["project"] == "Debian" && (data["project"] != "Debian" || data["chip"] != r.row["chip"] ||
+			data["device_code"] != r.row["device_code"] || data["visual_sha256"] != step.VisualSHA) {
+			return r.unknown(a)
+		}
 		if shared {
 			index, ok := number64(data, "plan_step")
 			if !ok || data["plan_task_id"] != r.id || index != int64(r.done+1) || data["release_check"] != r.row["release_check"] ||

@@ -238,7 +238,7 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 	if initial {
 		return w.createInitialUser(ctx)
 	}
-	requiresDebian := obj(w.record, "team_case")["required_system"] == "debian"
+	requiresDebian := w.record["project"] == "Debian" || obj(w.record, "team_case")["required_system"] == "debian"
 	if !w.teamSequence() {
 		for _, c := range cases {
 			requiresDebian = requiresDebian || c["required_system"] == "debian"
@@ -253,7 +253,12 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 			return err
 		}
 		req := stationcases.CaseEnvironment{Debian: true, GNOME: true}
-		if w.record["chip"] == "K1" {
+		if w.record["project"] == "Debian" {
+			if err := req.BindDebianModel(str(w.board, "model")); err != nil {
+				w.record["desktop_cleanup_confirmed"] = true
+				return problem(409, err.Error())
+			}
+		} else if w.record["chip"] == "K1" {
 			req.Chip, req.Release = "K1", true
 		}
 		evidence, err := req.Check(output)

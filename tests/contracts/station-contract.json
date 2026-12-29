@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "54caac5b3e6f7d05712801d31e3c21b920f91fdec307becc93d2ed840d1672a7",
+ "catalog_sha256": "c0864b3ec43769078a7f8a9614d5d9eff183bd1db84a5487ab390b935f045382",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -2023,7 +2023,7 @@
       "code_prefix": {
        "type": "string",
        "pattern": "^[A-Za-z0-9_-]{1,95}$",
-       "description": "TitanX appends the sequence number."
+       "description": "Provide only the case prefix. TitanX adds the sequence number and, on single-project servers, the project prefix."
       },
       "name": {
        "type": "string",
@@ -2086,7 +2086,7 @@
         "minLength": 1
        },
        "uniqueItems": true,
-       "description": "Project codes or unambiguous project names from options."
+       "description": "Project codes or unambiguous names from options. If single_project is true, supply exactly one project and case_type. Ownership cannot be edited. Use Debian for dedicated Debian cases when available."
       },
       "execution_mode": {
        "type": "string",

@@ -372,6 +372,10 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	}
 	if team {
 		record["team_case"], record["visual_sha256"] = definition, definition["visual_sha256"]
+		if teamItem["project"] == "Debian" {
+			record["project"], record["chip"] = "Debian", stationcases.BoardChip(str(board, "model"))
+			record["device_code"] = teamItem["device_code"]
+		}
 		record["title"] = titles[stage] + " · " + str(definition, "name")
 	}
 	if app != "" {

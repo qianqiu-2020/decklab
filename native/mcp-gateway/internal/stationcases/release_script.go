@@ -115,6 +115,9 @@ func (c ReleaseCheck) Project(chip string, item object) (string, error) {
 		}
 		return "K3", nil
 	}
+	if dedicated && codes["Debian"] && len(codes) == 1 {
+		return "Debian", nil
+	}
 	if dedicated && codes["Debian-"+chip] {
 		return "Debian-" + chip, nil
 	}

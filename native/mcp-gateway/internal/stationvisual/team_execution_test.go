@@ -15,6 +15,40 @@ import (
 	"decklab/mcp-gateway/internal/stationcases"
 )
 
+func TestDebianTeamVisualReceipt(t *testing.T) {
+	for _, tc := range []struct{ chip, model, modelName string }{
+		{"K1", "spacemit k1-x MUSE-Pi-Pro board", "K1-MUSE-Pi-Pro"},
+		{"K3", "SpacemiT K3 Pico-ITX", "K3-Pico-ITX"},
+	} {
+		t.Run(tc.chip, func(t *testing.T) {
+			s := fixture(t, Object{"id": "GUI-01", "session": "setup", "desktop": "observe", "title": "首次设置", "steps": "查看屏幕", "assertion": "欢迎页可见"})
+			req, detail := visualTeamFixture(t, s)
+			board, item := testBoard(), obj(detail, "case")
+			board["model"] = tc.model
+			item["project"], item["projects_explicit"] = "Debian", true
+			item["projects"] = []Object{{"code": "Debian", "board_models": []string{tc.modelName}}}
+			item["prerequisite"] = "DeckLab GUI-01 · 首次设置"
+			hash := stationcases.VisualDigest(str(item, "code"), str(item, "name"), str(item, "prerequisite"), rows(item["steps"]))
+			item["visual_sha256"], req["stage"], req["visual_sha256"] = hash, "team-setup", hash
+			caller := Caller{Principal: "web"}
+			if err := checkVisualLink(caller, board, req, item, nil); err == nil {
+				t.Fatal("missing personal device accepted")
+			}
+			item["device_code"] = "slot3"
+			bind := func(context.Context) (*Backend, error) { return nil, problem(503, "校验离线回执") }
+			load := func(context.Context) (*Model, error) { return &Model{Name: "test"}, nil }
+			team := func(int64) (Object, error) { return detail, nil }
+			if _, e := s.StartWithTeam(req, caller, board, bind, load, team); e != nil {
+				t.Fatal(e)
+			}
+			run := completion(t, s, str(req, "run_id"))
+			if run["state"] != "failed" || run["project"] != "Debian" || run["chip"] != tc.chip || run["device_code"] != "slot3" || run["visual_sha256"] != hash || has(run, "release_check") {
+				t.Error("lost physical device or used a cross-project exception")
+			}
+		})
+	}
+}
+
 func TestTeamSetupFailedOpen(t *testing.T) {
 	for _, tc := range []struct {
 		name             string

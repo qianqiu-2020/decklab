@@ -1,6 +1,7 @@
 import type {Template} from './team-case-template';
 
 export interface Options {
+  single_project?: boolean;
   levels: string[]; domains: string[]; modules: Record<string, string[]>;
   case_types: string[]; priorities: string[]; projects: {code:string; name:string}[];
   library_url: string; verification_url: string;

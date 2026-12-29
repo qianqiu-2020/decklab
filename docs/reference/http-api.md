@@ -346,38 +346,42 @@ The template never installs test tools, selects a disk or starts a task.
 titles and modes for the editor. Use the [template reference](../modules/mcp.md#生成-debian-自测草稿)
 for phase selection.
 
+The `Debian` project supports multiple chips. Check the approved board model
+against the project's current list. For graphical cases compare `project`,
+`chip` and the personal `device_code` in preview, parent and child receipts.
+Only a K1 graphical case using the legacy K3 project carries `release_check`.
+
 When the catalogue reports `debian_release_k1_setup=true`, a K1 MUSE-Pi-Pro
-may use the approved setup cases explicitly assigned only to K3. Request
+may use approved Debian setup cases or a legacy K3 setup group. Request
 `chip:"K1"`, `suite:"setup"` and `desktop_transport:"usb"`. Select
 `checks:["GUI-01"]` to observe the first screen or explicitly select
 `checks:["GUI-01","GUI-02","GUI-03","GUI-17"]` to include interaction.
 Check the personal mapping, desktop access, case definitions and the Debian
-ADB check. Each shared visual preview row identifies the K1 chip, the K3
-project, the same `device_code` and its own `release_check`. Check the
+ADB check. Check the
 actual USB boot ID, environment, cleanup and lease release on the original
 child runs. An older worker cannot execute this cross-project selection.
 
 The catalogue reports `debian_release_k1_login`, `debian_release_k1_desktop`
 and `debian_release_k1_pinyin` independently. Only explicit true permits
-checking that group on the same K1 board with the K3-only project. Each
+checking that group on the same K1 board. Each
 group needs a separate plan, one dedicated account, Debian GNOME, no
 existing graphical user session and verified USB. Use the
 [exact group order](../modules/mcp.md#生成-debian-自测草稿) in `checks`
 for `login` or `desktop`. Pinyin uses the `check` template without
 `checks` or `desktop_transport`. Append one USB `team-login-desktop`
-visual step for the reviewed ten-step `TX-4931` definition. Repeat any
+visual step for the reviewed ten-step `TX-4990` definition. Repeat any
 candidate verification unchanged after it. Preview the final draft and
 check each handoff and original step before starting. Inspect the original
 child run IDs, actual sessions and separate cleanup and release receipts.
 
 On either chip, selecting the reviewed Pinyin case requires
 `pinyin_input_supported=true` from `GET /api/visual-case-catalog`.
-This flag is independent of K1 project reuse. K3 previews retain their
-original fields. Read the original run with `GET /api/visual-case-run`.
+This flag is independent of K1 group eligibility. Historical `TX-4931`
+receipts retain their original identifiers and digests. Read the original run with `GET /api/visual-case-run`.
 Check `pinyin_input_confirmed=true` on the run and each of the ten passing
-business results in order, from `TX-4931-1` through `TX-4931-10`.
+business results in order, from `TX-4990-1` through `TX-4990-10`.
 Verify sign-in separately. The same confirmation is present in the
-corresponding replay result. For K1 cross-project login, desktop and
+corresponding replay result. For K1 login, desktop and
 Pinyin, and K3 Pinyin, match the child run's `released_lease.serial`
 with the original board. Compare its `id` and `generation` with `lease`
 and require `lease_released=true`. Keep older receipts unchanged.

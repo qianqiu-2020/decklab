@@ -322,6 +322,10 @@ export function createTeamAuthor({dialog,host,allowed,boardScope,request,changed
           void work('正在保存用例…',() => send('update',data));
       } else if (a.tab === 'new') {
         const data = caseInput(a.draft);
+        if (a.options?.single_project && (a.draft.projects.length !== 1 || !a.draft.case_type)) {
+          a.warning='请选择一个所属项目并填写用例类型。';
+          draw();return;
+        }
         if (a.options?.projects.length && !a.draft.projects.length) {
           a.warning='请选择适用项目，避免用例进入其他系统的发版计划。';
           draw();return;

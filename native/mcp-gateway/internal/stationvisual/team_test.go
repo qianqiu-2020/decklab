@@ -309,7 +309,9 @@ func TestOnlyReviewedSetupComparison(t *testing.T) {
 		inputs         []any
 	}{
 		{"GUI-03", "5481eb59a8a5615d2593a9a227200c49346106198c718a4a2445f439a7a7b771", "menu", []any{"click_desktop", "press_desktop_key"}},
+		{"GUI-03", "6fba2eb9f7a0b4b24368d7a305958e7e0ce7f253cf67c9d91f9d2bec132a5d73", "menu", []any{"click_desktop", "press_desktop_key"}},
 		{"GUI-17", "2d8da378cce28ae187438ddc19e3329fb43ea92ee9c313616dc4d854f9540b9e", "language", []any{"click_desktop", "type_desktop_text", "click_desktop"}},
+		{"GUI-17", "beaae73234e208683ae86ee28090d692f9c14f79c8896741bfd1553a36a0e0be", "language", []any{"click_desktop", "type_desktop_text", "click_desktop"}},
 	} {
 		// teamSteps has already verified the digest. Recheck the independent
 		// local environment here without installing a real catalogue.

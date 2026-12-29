@@ -5,7 +5,7 @@ import type {BoardCaption} from './library-view';
 import {ChoiceList, Steps, icon, revealChoice} from './case-components';
 import {InputEditor, InputSummary, inputDraft, inputPolicy, type InputDraft} from './visual-input';
 import * as visualLogin from './visual-login';
-import {pinyin, pinyinReference, pinyinUnavailable} from './pinyin';
+import {isPinyin, pinyinReference, pinyinUnavailable} from './pinyin';
 import * as visualRuns from './visual-runs';
 import * as teamCatalogue from './team-catalogue';
 import {taskError} from '../tasks/client';
@@ -238,7 +238,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
   function missingPinyin() {
     const team = teamChoice();
     return !!team && pinyinReference('TX-' + team.id, team.visual_sha256) &&
-      (team.code !== pinyin.code || visualCatalog?.pinyin_input_supported !== true);
+      (!isPinyin('TX-' + team.id, team.code, team.visual_sha256) || visualCatalog?.pinyin_input_supported !== true);
   }
   function canLaunchVisual() {
     const cases = visualSelection();

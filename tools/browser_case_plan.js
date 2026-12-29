@@ -66,7 +66,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
               const stage=c.mode==='desktop'?'team-login-desktop':'team-'+c.mode;
               const step=steps.push({kind:'visual',stage,desktop_transport:'usb',case_id:'TX-'+(31+group.indexOf(c)),
                 case_code:'CASE_'+c.id,visual_sha256:'a'.repeat(64),catalogue_revision:'c'.repeat(64)});
-              return {...c,step,project:'K3'};
+              return {...c,step,project:f.groupProject||'K3'};
             });
             if (selected.length) verify();
             if (f.swapSetup) selected.reverse();
@@ -81,8 +81,8 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
           if (local) {
             steps.push({kind:'visual',stage:'login-desktop',desktop_transport:'usb',case_id:row.id,catalogue_revision:'c'.repeat(64)});
           } else {
-            row.project=template.chip;row.requires='memtester';
-            steps.push({kind:'titanx',case_id:'21',case_code:'MEMORY',project:template.chip,rounds:1,board_script_sha256:'b'.repeat(64)});
+            row.project=f.smokeProject||template.chip;row.requires='memtester';
+            steps.push({kind:'titanx',case_id:'21',case_code:'MEMORY',project:row.project,rounds:1,board_script_sha256:'b'.repeat(64)});
           }
           verify();
           if (f.corruptVerify) steps.at(-1).channels=['ssh'];
@@ -95,10 +95,13 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
           f.visualPlan=plan;
           const steps=plan.steps.map((s,i)=>{
             if (s.kind!=='visual') return s;
-            const release_check=s.case_id==='TX-4931'?s.case_id:s.case_code.slice(5);
-            const info={...s,code:s.case_id==='TX-4931'?'OS_DEBIAN_FCITX_0001':s.case_code,personal:true,target:'desktop',project:'K3',
+            const release_check=s.case_id==='TX-4990'?s.case_id:s.case_code.slice(5);
+            const project=s.case_id==='TX-4990' && f.changedPinyin?.project || f.groupProject || 'K3';
+            const info={...s,code:s.case_id==='TX-4990'?'DEBIAN_OS_DEBIAN_FCITX_0001':s.case_code,personal:true,target:'desktop',
+              project,
               required_system:'debian',required_desktop:'gnome',execution_mode:'ai_visual',
-              ...(serial==='DEMO-001' && {chip:'K1',device_code:'example:3',release_check})};
+              ...(project==='Debian' ? (serial==='DEMO-001' ? {chip:'K1',device_code:'example:3'} : {chip:'K3',device_code:'example:2'}) :
+                serial==='DEMO-001' && {chip:'K1',device_code:'example:3',release_check})};
             if (plan.steps[i+1]?.kind==='visual' && s.stage!=='team-setup')
               info.session_handoff=s.stage==='team-login'?(release_check==='GUI-27'?'verify-empty':'logout'):'lock';
             return info;
@@ -178,7 +181,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
         if (!t) return response({error:'原任务不可读'},404);
         if (f.pinyinParent && t===f.tasks[1]) {
           const {step,marker,override}=f.pinyinParent;
-          const report=[{...step,step:1,case_code:'OS_DEBIAN_FCITX_0001',state:'completed',name:marker,
+          const report=[{...step,step:1,case_code:'DEBIAN_OS_DEBIAN_FCITX_0001',state:'completed',name:marker,
             pinyin_input_confirmed:true,...override}];
           return response({task:{...t,state:'completed',progress:{done:1,total:1},
             result:{case_name:marker,case_plan:{name:marker,steps:[step]},report}}});
@@ -214,15 +217,15 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
         ...(f.autoLogin && {test_user:'bianbu',initial_user_supported:true}),
         cases:[{id:'window',title:names.visual,session:'desktop'},
           ...(f.autoLogin ? [{id:'GUI-25',title:'正常登录',session:'login',login_action:'sign-in'}] : [])]});
-      if (path==='/api/team-test-cases' && query.view==='detail' && query.id==='4931') {
-        if (init?.body || query.serial!==(f.pinyinSerial || 'DEMO-001') || !query.connection_id || !query.key || query.case_code!=='OS_DEBIAN_FCITX_0001')
+      if (path==='/api/team-test-cases' && query.view==='detail' && query.id==='4990') {
+        if (init?.body || query.serial!==(f.pinyinSerial || 'DEMO-001') || !query.connection_id || !query.key || query.case_code!=='DEBIAN_OS_DEBIAN_FCITX_0001')
           f.unexpected.push('unbound Pinyin lookup');
-        return response({configured:true,mapped:true,case:{id:4931,code:'OS_DEBIAN_FCITX_0001',name:'拼音输入',target:'desktop',
+        return response({configured:true,mapped:true,case:{id:4990,code:'DEBIAN_OS_DEBIAN_FCITX_0001',name:'拼音输入',target:'desktop',
           project:'K3',projects:[{code:'K3'}],projects_explicit:true,device_code:query.serial==='DEMO-001'?'example:3':'example:2',device_state:'idle',
           personal:true,required_system:'debian',required_desktop:'gnome',review_status:2,reviewed:true,runnable:true,
           desktop_access:'allowed',desktop_usb_available:true,execution_mode:'ai_visual',prerequisite:'测试环境',
           steps:Array.from({length:10},()=>({command:'模拟步骤',expected:'模拟预期'})),
-          visual_sha256:'500a22725e84bbc306efb20a2e4af30edf2c65e11af6df799550a66c47509a7a',...f.changedPinyin}});
+          visual_sha256:'ea7666cfa6073c6a6d5fc775eb9e91eef6bd9bc90a618558ce4b61529a5e0c83',...f.changedPinyin}});
       }
       if (path==='/api/team-test-cases') return response({configured:true,personal:true,plans:[],cases:[],total:0,page:1,page_size:20});
       if (path==='/api/task-start') { f.unexpected.push(path);return response({error:'unexpected'},400); }
@@ -339,8 +342,18 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
     await fieldValue('测试阶段',suite);
   };
   const hasChoice=choice=>run(value=>!!document.querySelector('#case-plan-editor option[value="'+value+'"]'),choice);
+  await openRelease('smoke');
+  await fieldValue('检查范围','SYS-09');
+  await evaluate("planFixture.smokeProject='Debian'");
+  await press('生成计划草稿');
+  await waitText(root,'生成的步骤与所选条件不一致');
+  await evaluate("planFixture.smokeProject='K3'");
+  await press('生成计划草稿');
+  await waitText(root,'发版清单 · 已选 1 项');
+  assert.equal(await evaluate('planFixture.templates.at(-1).chip'),'K1');
+  await evaluate("planFixture.smokeProject=null");
   await evaluate("Object.assign(planFixture,{login:'true',desktop:1,pinyin:false,input:true})");
-  for (const [suite,key] of [['login','login-all'],['desktop','desktop-all'],['check','TX-4931']]){
+  for (const [suite,key] of [['login','login-all'],['desktop','desktop-all'],['check','TX-4990']]){
     await openRelease(suite);
     assert.equal(await hasChoice(key),false);
     await press('关闭');
@@ -352,7 +365,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
     await fieldValue('测试阶段','desktop');
     assert.equal(await hasChoice('desktop-all'),false);
     await fieldValue('测试阶段','check');
-    assert.equal(await hasChoice('TX-4931'),false);
+    assert.equal(await hasChoice('TX-4990'),false);
     await press('关闭');
     await run(k=>{planFixture[k]=false;},flag);
   }
@@ -369,7 +382,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   ]){
     await run(s=>{planFixture.login=s==='login';planFixture.desktop=s==='desktop';},suite);
     await openRelease(suite);
-    await waitText(root,'K1 复用 K3 项目时请选择完整检查');
+    await waitText(root,'选择完整检查前，请连接 USB 并退出已有图形会话。');
     assert.equal(await evaluate("[...document.querySelectorAll('#case-plan-editor button')].find(b=>b.textContent==='生成计划草稿').disabled"),true);
     await fieldValue('桌面通路','default');
     assert.equal(await hasChoice(suite+'-all'),false);
@@ -400,15 +413,15 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   for (const input of [null,false,'true']) {
     await run(value=>{planFixture.pinyin=true;planFixture.input=value;},input);
     await openRelease('check');
-    assert.equal(await hasChoice('TX-4931'),false);
+    assert.equal(await hasChoice('TX-4990'),false);
     await fieldValue('芯片与板载存储','K3');
-    assert.equal(await hasChoice('TX-4931'),false);
+    assert.equal(await hasChoice('TX-4990'),false);
     await fieldValue('芯片与板载存储','K1');
     await press('关闭');
   }
   await evaluate('planFixture.input=true');
   await openRelease('check');
-  await fieldValue('检查范围','TX-4931');
+  await fieldValue('检查范围','TX-4990');
   await waitText(root,'10 步拼音检查');
   for (const bad of [{projects_explicit:false},{projects:[{code:'K1'},{code:'K3'}]},
     {desktop_usb_available:false},{visual_sha256:'1'.repeat(64)},{steps:[]}]){
@@ -433,17 +446,17 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   }
   await expectPreview({device_code:'example:4'});
   await expectPreview({chip:'K3'});
-  await expectPreview(null,'K1 · example:3 · TX-4931');
+  await expectPreview(null,'K1 · example:3 · TX-4990');
   const pinyinSteps=await evaluate('planFixture.visualPlan.steps');
   assert.deepEqual(pinyinSteps.map(s=>s.kind),['check','shell','visual','shell']);
   assert.deepEqual(pinyinSteps[1],pinyinSteps[3]);
-  assert.equal(pinyinSteps[2].case_id,'TX-4931');
+  assert.equal(pinyinSteps[2].case_id,'TX-4990');
   assert.equal(pinyinSteps[2].desktop_transport,'usb');
   await size(390);await snapshot('k1-pinyin-mobile');await size(1480);
   // No additional verifier requested. Reopening a draft without template
   // metadata must still reject a mismatched visual handoff.
   await openRelease('check');
-  await fieldValue('检查范围','TX-4931');
+  await fieldValue('检查范围','TX-4990');
   await fieldValue('候选核版','');
   await press('生成计划草稿');
   await waitText(root,'系统检查和清单外拼音专项');
@@ -451,9 +464,29 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   await press('＋ 新建计划');
   await click(root+' .plan-item');
   await expectPreview({session_handoff:'lock'});
-  await expectPreview(null,'K1 · example:3 · TX-4931');
+  await expectPreview(null,'K1 · example:3 · TX-4990');
   assert.deepEqual(await evaluate('planFixture.visualPlan.steps.map(s=>s.kind)'),['check','visual']);
   await press('删除当前草稿');
+  // The dedicated project uses the station's own chip and slot. Only
+  // the old cross-project K1 path carries a release_check.
+  await evaluate("planFixture.changedPinyin={project:'Debian',projects:[{code:'Debian'}]}");
+  await openRelease('check');
+  await fieldValue('检查范围','TX-4990');
+  await press('生成计划草稿');
+  await waitText(root,'系统检查和清单外拼音专项');
+  await expectPreview({release_check:'TX-4990'});
+  await expectPreview({device_code:'example:4'});
+  await expectPreview({chip:'K3'});
+  await expectPreview(null,'K1 · example:3');
+  await evaluate("Object.assign(planFixture,{changedPinyin:null,groupProject:'Debian',login:true})");
+  await openRelease('login');
+  await fieldValue('检查范围','login-all');
+  await press('生成计划草稿');
+  await waitText(root,'发版清单 · 已选 4 项');
+  await expectPreview({device_code:'example:4'});
+  await expectPreview({chip:'K3'});
+  await expectPreview(null,'K1 · example:3');
+  await evaluate('planFixture.groupProject=null');
   // K3 keeps its own project and can still request a single login case.
   await press('＋ 新建计划');
   await selectDemo('DEMO-002');
@@ -464,17 +497,42 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   await waitText(root,'发版清单 · 已选 1 项');
   assert.deepEqual(await evaluate('planFixture.templates.at(-1).checks'),['GUI-25']);
   await expectPreview(null,'所属项目 K3');
+  await evaluate("planFixture.groupProject='Debian'");
+  await openRelease('login');
+  await fieldValue('检查范围','GUI-25');
+  await press('生成计划草稿');
+  await waitText(root,'发版清单 · 已选 1 项');
+  await expectPreview({project:'K3'});
+  await expectPreview({chip:null});
+  await expectPreview({device_code:''});
+  await expectPreview(null,'所属项目 Debian');
+  await evaluate("planFixture.groupProject=null");
+  // The same project may own both chip families. A reloaded legacy
+  // preview cannot stand in for the selected Debian project.
+  await evaluate("Object.assign(planFixture,{pinyinSerial:'DEMO-002',changedPinyin:{project:'Debian',projects:[{code:'Debian'}]}})");
+  await openRelease('check');
+  await fieldValue('检查范围','TX-4990');
+  await press('生成计划草稿');
+  await waitText(root,'系统检查和清单外拼音专项');
+  assert.ok(await evaluate("document.querySelector('#case-plan-editor .plan-step-config').textContent.includes('K3 · example:2 · Debian · TX-4990')"));
+  await expectPreview({project:'K3'});
+  await expectPreview({chip:'K1'});
+  await expectPreview({device_code:'example:3'});
+  await expectPreview({chip:null,device_code:null});
+  await expectPreview(null,'所属项目 Debian');
+  await evaluate('planFixture.changedPinyin=null');
   // K3 uses the ordinary project. Explicit selection still requires the
   // input capability, independently of any K1 sharing flag.
   await evaluate("Object.assign(planFixture,{pinyin:false,pinyinSerial:'DEMO-002'})");
   await openRelease('check');
-  await fieldValue('检查范围','TX-4931');
+  await fieldValue('检查范围','TX-4990');
   await press('生成计划草稿');
   await waitText(root,'系统检查和清单外拼音专项');
-  assert.ok(await evaluate("document.querySelector('#case-plan-editor .plan-step-config').textContent.includes('K3 · example:2 · K3 · TX-4931')"));
+  assert.ok(await evaluate("document.querySelector('#case-plan-editor .plan-step-config').textContent.includes('K3 · example:2 · K3 · TX-4990')"));
   await expectPreview({chip:'K1'});
   await expectPreview({project:'K1'});
   await expectPreview({personal:false});
+  await expectPreview({case_id:'TX-4931',code:'OS_DEBIAN_FCITX_0001',visual_sha256:'500a22725e84bbc306efb20a2e4af30edf2c65e11af6df799550a66c47509a7a'});
   await expectPreview(null,'所属项目 K3');
   assert.deepEqual(await evaluate('planFixture.visualPlan.steps.map(s=>s.kind)'),['check','visual']);
   // A hand-written K3 step can omit case_code. Keep the exact draft,
@@ -499,7 +557,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   await press('计划 JSON');
   assert.deepEqual(await evaluate("JSON.parse(document.querySelector('#case-plan-editor textarea').value)"),manual);
   await selectDemo('DEMO-001');
-  await expectPreview({chip:'K1',release_check:'TX-4931',device_code:'example:3'});
+  await expectPreview({chip:'K1',release_check:'TX-4990',device_code:'example:3'});
   assert.deepEqual(await evaluate('planFixture.start'),[]);
   await evaluate('planFixture.autoLogin=true');
   await press('＋ 新建计划');
@@ -674,7 +732,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   // Reopening the original task must not use current capabilities, infer a
   // missing code or label a different step's input as confirmed.
   const receipts=[{}, {case_code:null}, {case_code:'OTHER'}, {step:2}, {case_id:'TX-1'},
-    {visual_sha256:'2'.repeat(64)}, {state:'failed'}, {chip:'K1',release_check:'TX-4931'}, {pinyin_input_confirmed:'true'}];
+    {visual_sha256:'2'.repeat(64)}, {state:'failed'}, {chip:'K1',release_check:'TX-4990'}, {pinyin_input_confirmed:'true'}];
   for (const [index,override] of receipts.entries()) {
     const marker='历史回执 '+index;
     await run(o=>{planFixture.pinyinParent=o;},{step:manualStep,marker,override});

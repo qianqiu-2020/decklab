@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -100,24 +102,85 @@ func (r planReader) assignedBoards(paths Workbench, serial string) (bool, error)
 	return len(expected) != len(r.boards), nil
 }
 
-func (r planReader) page(out object, page, id int64, running bool) error {
+// Project-scoped servers have no all-projects query. Divide the existing
+// page budget between enabled projects in stable code order. A page still
+// reads at most ten overviews. An exact plan ID bypasses discovery entirely.
+func (r planReader) historyRows(page int64, running bool) ([]object, bool, error) {
+	scoped, err := projectParameter(r.ctx, r.session, "listTestPlans")
+	if err != nil {
+		return nil, false, err
+	}
+	codes := []string{""}
+	if scoped {
+		raw, err := callInSession(r.ctx, r.session, "listProjects", object{})
+		if err != nil {
+			return nil, false, err
+		}
+		projects, err := enabledProjects(raw)
+		if err != nil || len(projects) == 0 {
+			return nil, false, invalid
+		}
+		codes = nil
+		for _, project := range projects {
+			codes = append(codes, str(project["code"]))
+		}
+		slices.Sort(codes)
+	}
+	// Each project uses a fixed upstream page size so advancing a page
+	// cannot repeat or skip rows. With many projects, split one round over
+	// several pages and retain the earlier projects' more flags.
+	windows := int64((len(codes) + planPageSize - 1) / planPageSize)
+	start := int((page-1)%windows) * planPageSize
+	end := min(start+planPageSize, len(codes))
+	more := end < len(codes)
+	part := (page-1)/windows + 1
+	size := int64(max(1, planPageSize/len(codes)))
 	var rows []object
-	if id > 0 {
-		rows = []object{{"taskId": id}}
-	} else {
-		args := object{"pageNo": page, "pageSize": planPageSize}
+	for i, code := range codes[:end] {
+		if i < start && more {
+			continue
+		}
+		args := object{"pageNo": part, "pageSize": size}
+		if code != "" {
+			args["project"] = code
+		}
 		if running {
 			args["status"] = 1
 		}
 		data, err := r.read("listTestPlans", args)
 		if err != nil {
+			return nil, false, err
+		}
+		items, err := objects(data["list"])
+		if err != nil || int64(len(items)) > size || number(data["total"]) < int64(len(items)) || data["pageNo"] != nil && number(data["pageNo"]) != part {
+			return nil, false, invalid
+		}
+		if i >= start {
+			for _, row := range items {
+				row["_project"] = code
+			}
+			rows = append(rows, items...)
+		}
+		more = more || part*size < number(data["total"])
+	}
+	if scoped {
+		slices.SortStableFunc(rows, func(a, b object) int { return strings.Compare(str(b["createTime"]), str(a["createTime"])) })
+	}
+	return rows, more, nil
+}
+
+func (r planReader) page(out object, page, id int64, running bool) error {
+	var rows []object
+	if id > 0 {
+		rows = []object{{"taskId": id}}
+	} else {
+		var more bool
+		var err error
+		rows, more, err = r.historyRows(page, running)
+		if err != nil {
 			return err
 		}
-		rows, err = objects(data["list"])
-		if err != nil || len(rows) > planPageSize || number(data["total"]) < int64(len(rows)) || data["pageNo"] != nil && number(data["pageNo"]) != page {
-			return invalid
-		}
-		out["has_more"] = page*planPageSize < number(data["total"])
+		out["has_more"] = more
 	}
 	plans := []object{}
 	seen := map[int64]bool{}
@@ -133,7 +196,7 @@ func (r planReader) page(out object, page, id int64, running bool) error {
 			return invalid
 		}
 		seen[tid] = true
-		summary, err := r.summary(tid)
+		summary, err := r.summary(tid, str(row["_project"]))
 		if err != nil {
 			if id > 0 {
 				return err
@@ -183,7 +246,7 @@ func readPlanJobs(tid int64, page func(int64) (object, error)) (object, []object
 	}
 }
 
-func (r planReader) summary(tid int64) (object, error) {
+func (r planReader) summary(tid int64, project string) (object, error) {
 	key := strconv.FormatInt(tid, 10)
 	detail, jobs, err := readPlanJobs(tid, func(page int64) (object, error) {
 		return r.read("getTaskOverview", object{"taskId": tid, "pageNo": page, "pageSize": 100})
@@ -192,6 +255,9 @@ func (r planReader) summary(tid int64) (object, error) {
 		return nil, err
 	}
 	config, _ := detail["config"].(object)
+	if project != "" && config["projectCode"] != project {
+		return nil, invalid
+	}
 	assigned := []object{}
 	seen := map[string]bool{}
 	for _, job := range jobs {

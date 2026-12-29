@@ -103,6 +103,51 @@ func TestReleaseParentChecksChildEvidence(t *testing.T) {
 	}
 }
 
+func TestDebianProjectReleaseTemplateAndReview(t *testing.T) {
+	idx := releaseFixture()
+	s, items := releaseScriptFixture(t, idx, func(c stationcases.ReleaseCheck, ref *stationcases.ReleaseReference) []string {
+		if c.ID == "RBT-01" {
+			return []string{"Debian"}
+		}
+		return []string{"K3"}
+	})
+	for _, id := range []string{"4", "5"} {
+		items[id]["projects"] = []Object{{"code": "Debian", "board_models": []string{"K1-MUSE-Pi-Pro", "K3-Pico-ITX"}}}
+	}
+	for _, tc := range []struct{ chip, id, medium string }{{"K1", "4", "emmc"}, {"K3", "5", "ufs"}} {
+		a := releaseBoardFixture(tc.chip)
+		opts := Object{"id": idx.ID, "chip": tc.chip, "suite": "release"}
+		reply, err := s.ReleaseTemplate(t.Context(), a, opts, idx, strings.Repeat("e", 64))
+		if err != nil {
+			t.Fatal(tc.chip, err)
+		}
+		plan, err := ParseCasePlan(reply["plan"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		review, err := s.ReviewPlanWithIndex(t.Context(), a, plan, idx)
+		if err != nil || len(review.Items) != 6 {
+			t.Fatal(tc.chip, err)
+		}
+		for i, want := range []string{"K3", "K3", "K3", "Debian", "K3"} {
+			row := review.Items[i+1]
+			if row["chip"] != tc.chip || row["project"] != want || plan.Steps[i+1].Project != want {
+				t.Fatal(tc, row)
+			}
+		}
+		if plan.Steps[4].CaseID != tc.id || review.Items[4]["required_medium"] != tc.medium {
+			t.Fatal(tc, review.Items[4])
+		}
+		item := items[tc.id]
+		projects := item["projects"]
+		item["projects"] = []Object{{"code": "Debian", "board_models": []string{"K3-CoM260"}}}
+		if _, err = s.ReviewPlanWithIndex(t.Context(), a, plan, idx); err == nil {
+			t.Fatal("accepted a board removed from the project")
+		}
+		item["projects"] = projects
+	}
+}
+
 func TestReleaseScriptTemplateAndReview(t *testing.T) {
 	idx := releaseFixture()
 	s, items := releaseScriptFixture(t, idx, singleProjects)

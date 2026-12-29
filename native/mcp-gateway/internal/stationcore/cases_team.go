@@ -157,6 +157,9 @@ func (s *Station) teamCatalogue(r request) (object, error) {
 		item := child(out, "case")
 		if item["projects"] != nil {
 			item["project"] = p.DefaultProject(r.ctx, m, item)
+			if err := stationcases.CheckProjectBoard(item, model); err != nil {
+				item["runnable"], item["project_error"] = false, err.Error()
+			}
 		}
 		if item != nil && m != nil {
 			item["device_code"], item["device_state"] = m.Code, m.DeviceState
@@ -302,6 +305,9 @@ func (c *teamCase) check(ctx context.Context, j *job, result object) error {
 	d, e := j.s.findADB(ctx, j.target, false, nil)
 	if e != nil || d.Serial != j.target.serial() || stationusb.ValidPath(d.Port) && !d.Generation.Known() || !j.s.config.ADB.Verify(d) {
 		return problem(409, "无法确认团队任务当前的板卡 USB 接线")
+	}
+	if d.Model != "" && !c.plan.MatchesProjectBoard(d.Model) {
+		return problem(409, "当前板型与已核对的 Debian 项目板型不符")
 	}
 	if c.environment.Release {
 		if d.Model != "" && (!stationcases.ReleaseBoard(d.Model, c.environment.Chip) ||
@@ -611,7 +617,7 @@ func (c *teamCase) execute(j *job, progress *teamProgress, finish *stationtask.T
 	}
 	progress.report("creating-team-plan", 0)
 	var e error
-	plan.ID, e = p.Create(j.ctx, *plan)
+	plan.ID, e = p.Create(j.ctx, plan)
 	if e != nil {
 		return e
 	}

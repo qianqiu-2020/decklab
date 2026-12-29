@@ -140,6 +140,12 @@ func requiredMedia(profile string) string {
 // PinyinReceipts only counts the ten ordered business results. The local
 // dedicated login uses a different executor and never counts as a keystroke.
 func PinyinReceipts(run object) bool {
+	// The callers verify the reviewed code and digest. All ten result IDs
+	// must use the exact case number on that same run, including old runs.
+	caseID := str(run["case_id"])
+	if caseID != PinyinCheck && caseID != "TX-"+debianPinyin.ID {
+		return false
+	}
 	cases, ce := visualObjects(run["cases"])
 	results, re := visualObjects(run["results"])
 	if ce != nil || re != nil || len(results) != len(cases) {
@@ -157,7 +163,7 @@ func PinyinReceipts(run object) bool {
 	}
 	for i, c := range cases {
 		r := results[i]
-		if c["id"] != fmt.Sprintf("%s-%d", PinyinCheck, i+1) || c["session"] != "desktop" || r["id"] != c["id"] ||
+		if c["id"] != fmt.Sprintf("%s-%d", caseID, i+1) || c["session"] != "desktop" || r["id"] != c["id"] ||
 			r["verdict"] != "PASS" || r["input_unconfirmed"] == true || r["pinyin_input_confirmed"] != true {
 			return false
 		}

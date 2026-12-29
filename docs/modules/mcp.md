@@ -61,7 +61,7 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 旧版签发的「仅编写团队用例」和「单板调试」授权仍按原范围和到期时间生效，可在 AI 授权列表提前撤销。临时调试授权只能在指定板上操作，已确认的上位机脚本仍须匹配授权时的摘要。修改本授权新建的用例时，`creation_request_id` 传创建请求的编号。
 
 1. 调用 `get_team_test_case_authoring(view="options")` 读取当前分类、一级模块下的子模块和项目。让 AI 根据需求拟定名称、前置条件、成对的执行步骤和预期结果。用 `list_team_test_cases` 查找是否已有同名用例。
-2. 确认内容后调用 `create_team_test_case`，传 `code_prefix`、`name`、`level`、`domain`、`module`、`submodule`、`execution_mode`、`steps` 和新的 `request_id`。每步填 `command` 与 `expected`。可传 `projects` 项目标识列表。图形用例填 `ai_visual` 并写明 `prerequisite`，板端和上位机脚本均填 `script`。保存返回的 `case_code`。`effective=true` 表示定义已直接生效，`false` 表示还需评审。旧版可能没有此字段，按编号查询实际状态。
+2. 确认内容后调用 `create_team_test_case`，传 `code_prefix`、`name`、`level`、`domain`、`module`、`submodule`、`execution_mode`、`steps` 和新的 `request_id`。每步填 `command` 与 `expected`。若选项中有 `single_project=true`，还要传 `case_type` 和只含一个项目代码的 `projects` 列表，例如 `["Debian"]`。工位按平台接口传入所属项目，TitanX 自动为编号加项目前缀。旧版仍可按原方式选多个项目。图形用例填 `ai_visual` 并写明 `prerequisite`，板端和上位机脚本均填 `script`。保存返回的 `case_code`。`effective=true` 表示定义已直接生效，`false` 表示还需评审。旧版可能没有此字段，按编号查询实际状态。
 3. 调用 `get_team_test_case_authoring(view="case", case_code=用例编号)`。核对当前版本 `case`、草稿 `draft` 和 `revision`。单板调试时用 `has_draft` 判断有无草稿。当前版本的 `review_status=2` 且没有草稿时跳过评审。图形用例可直接运行，脚本用例继续第 4 步。有草稿时以草稿为评审对象。
    - **自评**只在 `self_review.available=true` 时可用。当前 TitanX 账号必须拥有用例评审权限，并负责这条用例及其草稿。展示评审内容、结论和意见，由用户确认后调用 `self_review_team_test_case`，传 `case_code`、原 `revision`、`decision` 和新的 `request_id`。`pass` 通过并应用草稿，`reject` 不通过并保留草稿。意见 `comment` 最多 256 个 UTF-16 代码单元，不通过时必填。
    - **送审**先读 `view="reviewers"`。确认通知对象后调用 `submit_team_test_case_review`，传 `case_code`、原 `revision`、`review_name`、`reviewers` 和新请求编号。已送审的用例由指定评审人在 TitanX 投票。
@@ -133,15 +133,17 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 响应中的 `plan` 是普通计划草稿，先查 `coverage.selected` 和 `coverage.excluded` 再预检。生成草稿没有执行许可。核对专用项目时，只有 `get_team_test_case` 返回 `projects_explicit=true` 才能按显式标签选择。详情、预检和步骤报告中的 `required_system`、`required_desktop` 表示执行要求，实测环境及是否执行需另查原任务回执。中断后查最初的请求，不能拿新模板代替原计划。
 
-K1 MUSE-Pi-Pro 复用 K3 项目的首次设置用例，需设备视图明确返回 `debian_release_k1_setup=true`。这仅表示工位支持核对，仍需本人设备映射、唯一显式 K3 项目、评审、原摘要和 USB 桌面许可。旧版缺字段或返回假时，只走原项目。
+`Debian` 项目可同时覆盖 K1 和 K3。首次设置、登录、桌面和拼音均按当前板型核对。预检、父任务和原图形子运行中的 `project=Debian`、实际 `chip`、个人设备 `device_code` 和定义摘要须一致。旧版 K1 借用 K3 项目的图形用例保留 `project=K3` 并额外核对原 `release_check`。已归入 `Debian` 的图形用例不带这个字段。
+
+K1 MUSE-Pi-Pro 的首次设置要求设备视图明确返回 `debian_release_k1_setup=true`，还需核对本人设备映射、唯一显式项目、评审、原摘要和 USB 桌面许可。
 
 ```json
 {"id":"debian-release","chip":"K1","suite":"setup","desktop_transport":"usb","checks":["GUI-01"]}
 ```
 
-上面是只观察首屏的 `template`。交互前须明确选择完整的 `["GUI-01","GUI-02","GUI-03","GUI-17"]`。保留 Debian 单系统 ADB 检查。有候选核版时保留原脚本。逐项核对预检里的 `chip=K1`、`project=K3`、同一 `device_code` 和原 `release_check`。按原 `run_id` 查 `get_visual_case_run`，用 `plan_task_id` 和 `plan_step` 对回父计划。`environment.observed` 应证实 K1、Debian 和 GNOME，`desktop_connection` 应为同一启动的 USB。用业务步骤和帧编号核对原图、输入与恢复画面。桌面清理和预约归还分别核对。
+上面是只观察首屏的 `template`。交互前须明确选择完整的 `["GUI-01","GUI-02","GUI-03","GUI-17"]`。保留 Debian 单系统 ADB 检查。有候选核版时保留原脚本。逐项核对预检中的芯片、所属项目和同一设备。按原 `run_id` 查 `get_visual_case_run`，用 `plan_task_id` 和 `plan_step` 对回父计划。`environment.observed` 应证实 K1、Debian 和 GNOME，`desktop_connection` 应为同一启动的 USB。用业务步骤和帧编号核对原图、输入与恢复画面。桌面清理和预约归还分别核对。
 
-K1 MUSE-Pi-Pro 复用 K3 的登录、桌面、拼音用例时，分别在个人设备视图和 `list_visual_cases` 核对下表中的能力。对应字段都须为布尔真。每次只选一组，保留 `chip="K1"` 和 `desktop_transport="usb"`。核对唯一显式 K3 项目、原个人设备和专用账号的运行许可。开始前不能已有图形用户会话。旧版缺字段或字段为假时不启用相应复用。
+K1 MUSE-Pi-Pro 选择登录、桌面、拼音用例时，分别在个人设备视图和 `list_visual_cases` 核对下表中的能力。对应字段都须为布尔真。每次只选一组，保留 `chip="K1"` 和 `desktop_transport="usb"`。核对相应用例的唯一显式项目、原个人设备和专用账号的运行许可。开始前不能已有图形用户会话。旧版缺字段或字段为假时不启用相应复用。
 
 | 能力 | `suite` | 原顺序 |
 | --- | --- | --- |
@@ -149,15 +151,15 @@ K1 MUSE-Pi-Pro 复用 K3 的登录、桌面、拼音用例时，分别在个人�
 | `debian_release_k1_desktop` | `desktop` | `checks=["GUI-05","GUI-06","GUI-08","GUI-09","GUI-10","GUI-11","GUI-16","GUI-13","GUI-15","GUI-18","GUI-19","GUI-20","GUI-21","GUI-12"]` |
 | `debian_release_k1_pinyin` | `check` | 仅核对系统和可选的候选版本，另按下文追加一个图形步骤 |
 
-K1 和 K3 新选拼音专项时，`list_visual_cases` 还须返回 `pinyin_input_supported=true`。此字段只在图形目录中声明，不能用它推断 K1 的跨项目能力。K3 沿用原项目和原预检字段。
+K1 和 K3 新选拼音专项时，`list_visual_cases` 还须返回 `pinyin_input_supported=true`。此字段只在图形目录中声明，不能用它推断 K1 的组能力。旧版 `TX-4931` 按历史编号、编码和摘要查原报告，不能直接替换成新编号执行。
 
-拼音专项的 `check` 模板不传 `checks` 或 `desktop_transport`。先用 `get_team_test_case` 核对原编号 4931、编码 `OS_DEBIAN_FCITX_0001`、完整十步和已评审摘要。向草稿追加一个 `kind="visual"` 步骤，填原 `case_id="TX-4931"`、`case_code`、`visual_sha256`、当前 `catalogue_revision`、`stage="team-login-desktop"` 和 `desktop_transport="usb"`。若有候选核版，在末尾重复原核版步骤。K1 跨项目时不得单独启动图形运行或替换专用登录步骤。
+拼音专项的 `check` 模板不传 `checks` 或 `desktop_transport`。先用 `get_team_test_case` 核对原编号 4990、编码 `DEBIAN_OS_DEBIAN_FCITX_0001`、完整十步和已评审摘要。向草稿追加一个 `kind="visual"` 步骤，填原 `case_id="TX-4990"`、`case_code`、`visual_sha256`、当前 `catalogue_revision`、`stage="team-login-desktop"` 和 `desktop_transport="usb"`。若有候选核版，在末尾重复原核版步骤。K1 跨项目时不得单独启动图形运行或替换专用登录步骤。
 
-按原编号读取 `get_visual_case_run`。拼音专项须核对顶层 `pinyin_input_confirmed=true`，以及 `results` 中按顺序排列的 `TX-4931-1` 至 `TX-4931-10` 各自的 `pinyin_input_confirmed=true` 和 `verdict="PASS"`。内置登录另核对，不计入十步。用 `get_visual_case_replay` 核对各步原回放的 `result`，旧记录保留原状，不因缺字段重发。
+按原编号读取 `get_visual_case_run`。拼音专项须核对顶层 `pinyin_input_confirmed=true`，以及 `results` 中按顺序排列的 `TX-4990-1` 至 `TX-4990-10` 各自的 `pinyin_input_confirmed=true` 和 `verdict="PASS"`。内置登录另核对，不计入十步。用 `get_visual_case_replay` 核对各步原回放的 `result`，旧记录保留原状，不因缺字段重发。
 
-K1 跨项目登录、桌面、拼音和 K3 拼音均须在子运行中核对 `lease_released=true`、`released_lease.serial` 为原板号，以及 `released_lease.id` 和 `released_lease.generation` 与同一条记录中的 `lease` 一致。K3 原登录和桌面保留旧回执格式。
+K1 登录、桌面、拼音和 K3 拼音均须在子运行中核对 `lease_released=true`、`released_lease.serial` 为原板号，以及 `released_lease.id` 和 `released_lease.generation` 与同一条记录中的 `lease` 一致。保留旧版回执的原始字段。
 
-预检和原任务逐步核对实板 K1、项目 K3、原检查编号、同一设备和各项摘要。登录组前三次交接依次为 `verify-empty`、`logout`、`logout`。桌面组前 13 次为 `lock`，下次须恢复原会话。最后一步和拼音专项均无后续交接。按原运行号检查同次启动、实际 USB、每步判定和截图。确认交接、桌面清理和预约归还，失联时只查原号。
+预检和原任务逐步核对实板芯片、所属项目、用例编号、同一设备和各项摘要。登录组前三次交接依次为 `verify-empty`、`logout`、`logout`。桌面组前 13 次为 `lock`，下次须恢复原会话。最后一步和拼音专项均无后续交接。按原运行号检查同次启动、实际 USB、每步判定和截图。确认交接、桌面清理和预约归还，失联时只查原号。
 
 统计轮次前还可从上述设备视图读取 `team_round_status_only`。仅当其为布尔真时可对 `get_team_test_round` 分页使用 `status_only=true`。逐轮核对页级或行级的 `job_id` 和 `task_case_id`，缺失或冲突时保留为未确认。精简页不包含完整命令证据，仍须按原编号核实需要的退出码和日志。
 
@@ -197,14 +199,14 @@ K1 跨项目登录、桌面、拼音和 K3 拼音均须在子运行中核对 `le
 3. 调用 `get_team_test_round` 时传工位子任务的 `task_id`、该项的正整数 `task_case_id` 和 `round_number`。分页、精简状态和日志续读均保持相同的用例记录号。单用例任务省略 `task_case_id`。未取得编号时查原任务，不按数组下标猜测编号。
 
 `list_tasks(category="cases")` 按页检索工位回执。`list_team_test_cases(view="plans")` 可查平台直接派发的计划。
-指定 `device` 和 `connection_id` 时只取该板。可加 `status="running"` 或单独用 `plan_id` 查询。
+指定 `device` 和 `connection_id` 时只取该板。可加 `status="running"` 或单独用 `plan_id` 查询。新版 TitanX 按项目分页，工位合并当前启用项目的结果。按原计划号查询时仍直接核对原任务。
 对于个人板端脚本，可以在 `run_team_test_case` 中传入 `board_script_sha256` 指定核对过的版本。
 从目录保存原始 `case_code`。在 `get_team_test_case`、`run_team_test_case`、`start_visual_case_run` 的团队用例或计划的相应步骤中，将其和用例 ID 一起传入可避免依赖前一次目录查询。两者不一致时拒绝执行。
 该参数只适用于板端脚本，不能授权在工位运行脚本。
 
 ### 在板卡上运行 TitanX 团队用例
 
-个人接入下先检查详情的 `case.projects`。有多个适用项目且未返回默认 `case.project` 时，选定其中的 `code` 作为 `run_team_test_case` 的 `project` 参数。旧版平台未返回项目列表时省略该参数。
+个人接入下先检查详情的 `case.projects`。有多个适用项目且未返回默认 `case.project` 时，选定其中的 `code` 作为 `run_team_test_case` 的 `project` 参数。旧版平台未返回项目列表时省略该参数。若详情明确返回 `project="Debian"`，请使用该项目代码。用例的 `projects` 列表会列出项目支持的 `board_models`，运行前工位还会核对当前连接的实板型号。
 
 运行已有上位机用例时，以目标板的 `get_team_test_case` 为准。`case.effective=true` 表示当前主版本已生效，评审状态可以是 0、1、2 或 3。`effective=false` 时停止。旧版没有该字段时要求 `review_status=2`。工位在执行前重新查询，不接受调用方指定生效状态。创建或修改回执中的 `effective` 只描述那次改动，草稿不能用来执行。
 

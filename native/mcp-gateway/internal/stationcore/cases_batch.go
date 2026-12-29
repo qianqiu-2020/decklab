@@ -150,6 +150,9 @@ func (c *teamCase) prepareBatch(ctx context.Context, j *job) error {
 			}
 			c.environment.Chip = e.Chip
 		}
+		if err := s.plan.BindProjectBoard(s.item, model, &c.environment); err != nil {
+			return err
+		}
 		c.environment.Release = c.environment.Release || e.Release
 		members = append(members, s.plan)
 	}

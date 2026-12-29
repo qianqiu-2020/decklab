@@ -236,7 +236,7 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
             info && s.kind==='visual' && (info.desktop_transport || info.desktop_connection?.transport) &&
               h('p',null,desktopEvidence(info.desktop_transport,info.desktop_connection)),
             s.kind==='pc' && info?.exit_code!=null && h('p',null,'上位机退出码 ',info.exit_code),
-            s.kind==='visual' && info?.chip && h('p',null,info.chip,' · ',info.device_code,' · ',info.release_check),
+            s.kind==='visual' && info?.chip && h('p',null,[info.chip,info.device_code,info.release_check].filter(Boolean).join(' · ')),
             pinyinStep(s) && info?.pinyin_input_confirmed!==undefined &&
               h('p',null,pinyinLabel(info.pinyin_input_confirmed===true && info.step===i+1 && info.state==='completed' &&
                 matchesPinyin(s,info,info.case_code))),

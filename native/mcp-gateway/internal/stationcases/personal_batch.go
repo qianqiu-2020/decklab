@@ -29,7 +29,7 @@ func (plan Plan) batchMatches(recovering bool) bool {
 	}
 	for i, s := range b.Members {
 		m := b.Cases[i]
-		if s.Batch != nil || s.Code != plan.Code || s.Project != plan.Project || m.ID != s.CaseID || m.Code != s.CaseCode ||
+		if s.Batch != nil || s.Code != plan.Code || s.Project != plan.Project || s.boardModel != plan.boardModel || m.ID != s.CaseID || m.Code != s.CaseCode ||
 			s.VisualSHA256 != "" || m.SHA != s.ScriptSHA256 || m.Total != s.Rounds {
 			return false
 		}
@@ -45,7 +45,7 @@ func NewBatch(members []Plan) (Plan, error) {
 	for _, s := range members {
 		b.Cases = append(b.Cases, teamrounds.Member{Pin: teamrounds.Pin{ID: s.CaseID, Code: s.CaseCode, SHA: s.ScriptSHA256, Target: "board", Project: s.Project, Total: s.Rounds}})
 	}
-	p := Plan{Batch: b, Code: members[0].Code, Project: members[0].Project, Rounds: b.Cases.Total()}
+	p := Plan{Batch: b, boardModel: members[0].boardModel, Code: members[0].Code, Project: members[0].Project, Rounds: b.Cases.Total()}
 	if !p.batchMatches(false) {
 		return Plan{}, badPlan
 	}

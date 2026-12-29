@@ -479,19 +479,19 @@ export function createPlans(o:Options) {
           form.usb && ['login','desktop'].includes(form.suite)) && h('p',{class:'log-note'},
           '要沿用首用户，请在本板的图形执行记录中打开建号记录，选择“沿用此用户”。'),
         form.suite==='local-desktop' && h('p',null,'本机补充检查仅使用 USB 桌面。'),
-        setup && h('p',null,'K1 可通过 USB 使用 K3 项目的首屏观察或完整四项。完整检查会操作辅助功能菜单和语言搜索框。'),
-        interactive && h('p',null,'K1 复用 K3 项目时请选择完整检查。请连接 USB，开始前退出已有图形会话。'),
-        extra && form.check===pinyin.id && h('p',null,'系统检查后用专用账号登录，再按原顺序执行 K3 项目的 10 步拼音检查。'),
+        setup && h('p',null,'K1 通过 USB 可只观察首屏，也可检查完整四项。完整检查会操作辅助功能菜单和语言搜索框。'),
+        interactive && h('p',null,'选择完整检查前，请连接 USB 并退出已有图形会话。'),
+        extra && form.check===pinyin.id && h('p',null,'系统检查后用专用账号登录，再按原顺序执行 10 步拼音检查。'),
         !form.verify && h('p',{class:'plan-warn'},'未选核版脚本，无法核对具体候选镜像、固件和包清单。'),
         selected.length!==1 && h('small',null,'请先选择一块已识别板卡。'),
         entry('生成计划草稿',()=>void generateTemplate(),selected.length!==1 || !form.chip || !!interactive && !form.check || !!binding?.use && !binding.id,'pri')));
   }
-  function coveragePanel({coverage:c,pinyinDevice,chip}:TemplateDraft) {
+  function coveragePanel({coverage:c,pinyinDevice,pinyinProject,chip}:TemplateDraft) {
     const names=new Map(checks.map(x=>[x.id,x.title]));
     return h('details',{class:'plan-step-config'},
       h('summary',null,pinyinDevice?'系统检查和清单外拼音专项':['发版清单 · 已选 ',c.selected.length,' 项 / ',c.catalogue_count,' 项'],
         ' · ',c.verify_case?'含候选核版脚本':'未选候选核版脚本'),
-      pinyinDevice && h('div',null,chip,' · ',pinyinDevice,' · K3 · ',pinyin.id),
+      pinyinDevice && h('div',null,chip,' · ',pinyinDevice,' · ',pinyinProject,' · ',pinyin.id),
       h('p',null,'以下为生成时的选项，执行结果以任务回执为准。'),
       c.selected.map(row=>h('div',{key:row.id},'第 ',row.step,' 步 · ',row.title,row.project && ' · '+row.project,
         row.requires && h('span',{class:'plan-warn'},' · 需提前准备 ',row.requires))),
@@ -662,7 +662,7 @@ export function createPlans(o:Options) {
             info.session_handoff && !preview.steps[i-1]?.session_handoff && h('small',null,'连续登录开始前须退出已有图形用户会话。'),
             info.code && h('small',null,'用例编号 ',info.code),
             info.project && h('small',null,'所属项目 ',info.project),
-            s.kind==='visual' && info.chip && h('small',null,info.chip,' · ',info.device_code,' · ',info.release_check),
+            s.kind==='visual' && info.chip && h('small',null,[info.chip,info.device_code,info.release_check].filter(Boolean).join(' · ')),
             s.kind==='titanx' && s.script_sha256 && h('small',{class:'plan-warn'},'脚本将在上位机运行，可以访问执行器账号的文件。'),
             (s.script_sha256||info.script_sha256||s.visual_sha256||s.catalogue_revision) && h('small',null,'SHA-256 ',s.script_sha256 || info.script_sha256 || s.visual_sha256 || s.catalogue_revision),
             [info.image,info.firmware].map((file,k)=>file && h('small',{key:k},k?'固件 ':'系统 ',file.name,' · SHA-256 ',file.sha256)),

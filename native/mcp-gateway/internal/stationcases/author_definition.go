@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 var (
@@ -44,6 +46,15 @@ func (p *Platform) authorDefinition(ctx context.Context, action string, d object
 		}
 		projects, err := p.personalPlanProjects(ctx)
 		if err != nil {
+			return nil, err
+		}
+		if err := p.withMCPSession(ctx, func(session *mcp.ClientSession) error {
+			single, err := projectParameter(ctx, session, "createCase")
+			if single {
+				out["single_project"] = true
+			}
+			return err
+		}); err != nil {
 			return nil, err
 		}
 		out["projects"] = projects
@@ -236,6 +247,7 @@ func (p *Platform) snapshotFields(ctx context.Context, code string, data object,
 		return nil, &Error{409, "无法核对该用例的启用项目，请检查项目目录"}
 	}
 	item["projects"] = []string{str(projects[0]["name"])}
+	item["project"] = projects[0]["code"]
 	return item, nil
 }
 
@@ -378,7 +390,7 @@ func (p *Platform) createDefinition(ctx context.Context, d object) (object, erro
 	if err := p.checkDefinitionScope(prefix, pre, projects, mode == "ai_visual"); err != nil {
 		return nil, err
 	}
-	result, err := p.authorWriter().tool(ctx, "createCase", args)
+	result, err := p.writeDefinition(ctx, "createCase", args, false)
 	if err != nil {
 		return nil, err
 	}
@@ -386,8 +398,7 @@ func (p *Platform) createDefinition(ctx context.Context, d object) (object, erro
 		return nil, &Error{409, "TitanX 未接受用例，请核对创建权限、标签和用例内容"}
 	}
 	code := str(result["caseCode"])
-	seq, match := strings.CutPrefix(code, prefix+"_")
-	if result["success"] != true || number(result["caseId"]) < 1 || !match || len(code) > 100 || !definitionSeq.MatchString(seq) {
+	if result["success"] != true || number(result["caseId"]) < 1 || len(code) > 100 || !allocatedCode(code, prefix, str(args["project"])) {
 		return nil, invalid
 	}
 	// A committed definition can be effective immediately. Older servers

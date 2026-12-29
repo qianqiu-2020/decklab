@@ -25,6 +25,12 @@ func (c *teamCase) bindPlan(j *job) error {
 			return err
 		}
 	}
+	if c.plan.Project == "Debian" {
+		if j.target.b == nil {
+			return problem(409, "无法核对 Debian 项目的实板型号")
+		}
+		return c.plan.BindProjectBoard(c.item, text(j.target.b.info, "model"), &c.environment)
+	}
 	if !c.environment.Release && j.target.b != nil && stationcases.OtherChip(c.plan.Project, stationcases.BoardChip(text(j.target.b.info, "model"))) {
 		return problem(409, "项目与当前板卡芯片不符，未核对到适用的发版步骤")
 	}

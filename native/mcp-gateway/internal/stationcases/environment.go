@@ -10,11 +10,13 @@ import (
 // DebianDefinition recognizes the reserved namespace and the station's
 // explicit GUI profile marker. A case title alone never changes execution.
 func DebianDefinition(code, pre string) bool {
-	code = strings.ToUpper(code)
+	code = strings.TrimPrefix(strings.ToUpper(code), "DEBIAN_")
 	return code == "OS_DEBIAN" || strings.HasPrefix(code, "OS_DEBIAN_") || (code == "OS_DESKTOP_VISUAL" || strings.HasPrefix(code, "OS_DESKTOP_VISUAL_")) && VisualProfile(pre) != ""
 }
 
-func debianProject(code string) bool { return code == "Debian-K1" || code == "Debian-K3" }
+func debianProject(code string) bool {
+	return code == "Debian" || code == "Debian-K1" || code == "Debian-K3"
+}
 
 // RequiresDebian uses the resolved catalogue profile as well as legacy
 // identifiers. Admission and the last check before start use the same rule.
@@ -33,19 +35,20 @@ func (p *Platform) checkDefinitionScope(code, pre string, projects []string, vis
 		return err
 	}
 	if env.Debian && !onlyDebianProjects(projects) {
-		return &Error{409, "Debian 专用用例只能选择已启用的 Debian-K1 或 Debian-K3 项目，避免被其他系统的计划自动选中"}
+		return &Error{409, "Debian 专用用例请选择已启用的 Debian 项目（兼容 Debian-K1、Debian-K3），避免被其他系统的计划自动选中"}
 	}
 	return nil
 }
 
 type CaseEnvironment struct {
-	BatchModel string
-	Debian     bool
-	GNOME      bool
-	Chip       string
-	MemoryTool bool
-	Release    bool
-	Medium     string
+	BatchModel   string
+	projectModel string
+	Debian       bool
+	GNOME        bool
+	Chip         string
+	MemoryTool   bool
+	Release      bool
+	Medium       string
 }
 
 // A missing index is a supported legacy installation. Never drop checks
@@ -84,6 +87,10 @@ func (idx *ReleaseIndex) Environment(code, pre, project string, visual bool) (Ca
 					continue
 				}
 				env.Debian = true
+				if c.Both == nil && project == "Debian" {
+					env.Chip = family
+					continue
+				}
 				if c.Both == nil && project != "" && project != family && project != "Debian-"+family {
 					return env, &Error{409, "此发版用例与所选项目的芯片不匹配"}
 				}
@@ -94,7 +101,7 @@ func (idx *ReleaseIndex) Environment(code, pre, project string, visual bool) (Ca
 		return env, nil
 	}
 	env.GNOME = visual
-	if project != "" {
+	if project != "" && project != "Debian" {
 		env.Chip = strings.TrimPrefix(project, "Debian-")
 		if env.Chip != "K1" && env.Chip != "K3" {
 			return env, &Error{409, "无法核对 Debian 用例的适用芯片"}
@@ -126,7 +133,7 @@ func (e CaseEnvironment) Check(raw string) (object, error) {
 	}
 	evidence := object{"debian": lines[0] == "debian", "gnome": lines[1] == "gnome"}
 	if e.Chip != "" {
-		if BoardChip(lines[2]) != e.Chip || e.Release && !ReleaseBoard(lines[2], e.Chip) ||
+		if BoardChip(lines[2]) != e.Chip || e.projectModel != "" && debianModel(lines[2]) != e.projectModel || e.Release && !ReleaseBoard(lines[2], e.Chip) ||
 			e.BatchModel != "" && !SameBatchModel(e.BatchModel, lines[2]) {
 			return nil, &Error{409, "实读板卡型号与所选项目的芯片不符或无法确认"}
 		}

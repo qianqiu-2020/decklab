@@ -21,7 +21,12 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     const pinyin = {...visual, id:4931, code:'OS_DEBIAN_FCITX_0001', name:'拼音专项', projects_explicit:true,
       project:'K3', projects:[{code:'K3'}], visual_sha256:'500a22725e84bbc306efb20a2e4af30edf2c65e11af6df799550a66c47509a7a',
       steps:Array.from({length:10},()=>({command:'模拟操作',expected:'检查输入'}))};
-    const pinyinDefinition = () => fixture.noCode ? {...pinyin,code:undefined} : pinyin;
+    const migrated = {...pinyin,id:4990,code:'DEBIAN_OS_DEBIAN_FCITX_0001',project:'Debian',projects:[{code:'Debian'}],
+      visual_sha256:'ea7666cfa6073c6a6d5fc775eb9e91eef6bd9bc90a618558ce4b61529a5e0c83'};
+    const pinyinDefinition = () => {
+      const item=fixture.pinyin===4990 ? migrated : pinyin;
+      return fixture.noCode ? {...item,code:undefined} : item;
+    };
     const login = {id:'SIGN-IN',session:'login',title:'登录桌面',login_action:'sign-in'};
     let local;
     const task = {id:'team-fixture', kind:'team-plan', state:'completed', progress:{total:2},
@@ -82,7 +87,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
           if (fixture.detailError) return Promise.resolve(Response.json({
             error:fixture.detailError === 409 ? '当前板卡连接已变化' : '权限已变化'}, {status:fixture.detailError}));
           if (fixture.offline) return Promise.resolve(Response.json({configured:false}));
-          if (fixture.pinyin && params.id === '4931') return Promise.resolve(Response.json({
+          if (fixture.pinyin && params.id === String(fixture.pinyin)) return Promise.resolve(Response.json({
             mapped:true, case:pinyinDefinition()}));
           if ((fixture.visual || scoped) && params.id === '1')
             return Promise.resolve(Response.json({mapped:true, case:{...visual,...fixture.override}}));
@@ -495,16 +500,17 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
   await until(() => evaluate(`localNode('status').textContent.includes('团队用例版本已变化')`), 'stale reference');
   // A direct selection of the pinned definition needs a true marker too.
   // Reading the catalogue never starts another test.
-  for (const [input,noCode,worker] of [[null,false],['true',false],[true,true],[true,false,false],[true,false]]) {
+  for (const [id,input,noCode,worker] of [[4990,null,false],[4990,'true',false],[4990,true,true],
+    [4990,true,false,false],[4990,true,false],[4931,true,true],[4931,true,false]]) {
     const blocked=input!==true || noCode;
     await evaluate(`teamFixture.worker=${worker}`);
-    await evaluate(`teamFixture.pinyin=true;teamFixture.noCode=${noCode};teamFixture.input=${JSON.stringify(input)};teamNode('tab').click();teamSearch('拼音')`);
+    await evaluate(`teamFixture.pinyin=${id};teamFixture.noCode=${noCode};teamFixture.input=${JSON.stringify(input)};teamNode('tab').click();teamSearch('拼音')`);
     await until(() => evaluate(`teamNode('list').textContent.includes('拼音专项')`), 'Pinyin selection');
     await evaluate(`teamNode('list').querySelector('button').click()`);
     await until(() => evaluate(`teamNode('detail').textContent.includes('检查输入') && teamNode('local-visual')?.checkVisibility()`),
       'reviewed Pinyin definition, input='+input+', code omitted='+noCode);
     await evaluate(`teamNode('local-visual').click()`);
-    await until(() => evaluate(`localNode('case').value==='TX-4931' && localNode('login-first')?.checkVisibility()`),
+    await until(() => evaluate(`localNode('case').value==='TX-${id}' && localNode('login-first')?.checkVisibility()`),
       'read Pinyin catalogue');
     assert.equal(await evaluate(`localNode('run').disabled`),blocked || worker===false);
     assert.equal(await evaluate(`localNode('launch').textContent.includes('此工位尚未安装桌面组件')`),worker===false);

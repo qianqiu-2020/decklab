@@ -266,10 +266,9 @@ func (s *Service) PlanCatalogue(withRelease bool) (Object, error) {
 		c["media_test_user"] = TestUser
 	}
 	c["debian_release_template"] = index != nil
-	c["debian_release_k1_setup"] = index.HasK1Setup()
 	c["pinyin_input_supported"] = true
-	for _, suite := range []string{"login", "desktop", "pinyin"} {
-		c["debian_release_k1_"+suite] = index.HasK1Group(suite)
+	for _, suite := range []string{"setup", "login", "desktop", "pinyin"} {
+		c["debian_release_k1_"+suite] = index.SupportsK1Visual(suite)
 	}
 	if withRelease && index != nil {
 		checks := make([]Object, 0, len(index.Checks))

@@ -2,6 +2,7 @@ package stationcases
 
 import (
 	"context"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"strings"
 	"time"
 
@@ -36,7 +37,36 @@ func (p *Platform) PublishedPCScript(ctx context.Context, m *Mapping, d PCDispat
 	if _, supplied := board["capabilities"]; supplied && !p.personalPCShell(ctx, board) {
 		return "", &Error{409, "TitanX 个人设备未开放上位机脚本"}
 	}
-	plans, err := p.tool(ctx, "listTestPlans", object{"mineOnly": true, "status": 1, "pageNo": 1, "pageSize": 100})
+	result, err := p.tool(ctx, "getCase", object{"caseCode": d.Code})
+	if err != nil {
+		return "", err
+	}
+	active, _ := result["caseInfo"].(object)
+	if active["caseCode"] != d.Code || number(active["caseId"]) <= 0 {
+		return "", badPlan
+	}
+	item := object{"reviewed": number(active["reviewStatus"]) == 2}
+	if err = p.personalPlanLabels(ctx, result, item); err != nil {
+		return "", err
+	}
+	var plans object
+	var project string
+	err = p.withMCPSession(ctx, func(session *mcp.ClientSession) error {
+		scoped, err := projectParameter(ctx, session, "listTestPlans")
+		if err != nil {
+			return err
+		}
+		args := object{"mineOnly": true, "status": 1, "pageNo": 1, "pageSize": 100}
+		if scoped {
+			project = str(item["project"])
+			if item["projects_explicit"] != true || !ValidProjectCode(project) {
+				return badPlan
+			}
+			args["project"] = project
+		}
+		plans, err = (planReader{Platform: p, ctx: ctx, session: session}).read("listTestPlans", args)
+		return err
+	})
 	if err != nil {
 		return "", err
 	}
@@ -56,18 +86,6 @@ func (p *Platform) PublishedPCScript(ctx context.Context, m *Mapping, d PCDispat
 	if name == "" {
 		return "", &Error{403, "当前 TitanX 账号没有这个运行中的测试计划"}
 	}
-	result, err := p.tool(ctx, "getCase", object{"caseCode": d.Code})
-	if err != nil {
-		return "", err
-	}
-	active, _ := result["caseInfo"].(object)
-	if active["caseCode"] != d.Code || number(active["caseId"]) <= 0 {
-		return "", badPlan
-	}
-	item := object{"reviewed": number(active["reviewStatus"]) == 2}
-	if err = p.personalPlanLabels(ctx, result, item); err != nil {
-		return "", err
-	}
 	available, err := p.pcVersion(ctx, result, item)
 	if err != nil {
 		return "", err
@@ -79,7 +97,7 @@ func (p *Platform) PublishedPCScript(ctx context.Context, m *Mapping, d PCDispat
 	if err != nil {
 		return "", err
 	}
-	if err = p.checkPCRound(ctx, m.Code, name, d); err != nil {
+	if err = p.checkPCRound(ctx, m.Code, name, project, d); err != nil {
 		return "", err
 	}
 	return script, nil
@@ -87,11 +105,15 @@ func (p *Platform) PublishedPCScript(ctx context.Context, m *Mapping, d PCDispat
 
 // The scheduler can send the command before the round-start record is
 // visible. Only poll the read-only overview, never retry the dispatch.
-func (p *Platform) checkPCRound(ctx context.Context, device, name string, d PCDispatch) error {
+func (p *Platform) checkPCRound(ctx context.Context, device, name, project string, d PCDispatch) error {
 	for attempt := 0; ; attempt++ {
 		row, err := p.tool(ctx, "getTaskOverview", object{"taskId": d.PlanID(), "pageSize": 100})
 		if err != nil {
 			return err
+		}
+		config, _ := row["config"].(object)
+		if project != "" && config["projectCode"] != project {
+			return badPlan
 		}
 		jobs, err := objects(row["jobs"])
 		if err != nil || number(row["taskId"]) != d.PlanID() || row["taskName"] != name || number(row["status"]) != 1 ||

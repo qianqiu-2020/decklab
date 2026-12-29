@@ -47,7 +47,7 @@ func TestPersonalLongPlanSizeAndDeadline(t *testing.T) {
 				t.Error("unexpected request", name)
 				return nil
 			})
-			id, err := p.Create(t.Context(), plan)
+			id, err := p.Create(t.Context(), &plan)
 			if n > 1000 {
 				if err == nil || created.Load() != 0 {
 					t.Fatal("out-of-scope plan submitted")
@@ -77,7 +77,7 @@ func TestPersonalLongPlanSizeAndDeadline(t *testing.T) {
 			}
 			if n > 100 {
 				plan.ScriptSHA256, plan.VisualSHA256 = "", strings.Repeat("b", 64)
-				if _, err := p.Create(t.Context(), plan); err == nil || created.Load() != 1 {
+				if _, err := p.Create(t.Context(), &plan); err == nil || created.Load() != 1 {
 					t.Fatal("long visual plan submitted")
 				}
 

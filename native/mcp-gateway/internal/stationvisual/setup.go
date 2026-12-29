@@ -7,6 +7,12 @@ import "decklab/mcp-gateway/internal/stationcases"
 // Eligibility is re-evaluated on the fresh, effective definition. The
 // reference comes from the plan context, never from the request body.
 func checkVisualLink(caller Caller, board, payload, item, catalogue Object) error {
+	if err := stationcases.CheckProjectBoard(item, str(board, "model")); err != nil {
+		return err
+	}
+	if item["project"] == "Debian" && str(item, "device_code") == "" {
+		return problem(409, "请核对 Debian 图形用例的个人设备")
+	}
 	q := caller.Sequence
 	if q == nil || q.Release == nil {
 		if payload["stage"] != "team-setup" && stationcases.VisualNeedsBinding(stationcases.BoardChip(str(board, "model")), item) {

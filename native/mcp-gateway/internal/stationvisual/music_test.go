@@ -19,13 +19,18 @@ func TestMusicDefinitionScope(t *testing.T) {
 	profile := Object{"id": "GUI-21", "session": "desktop", "desktop": "interact", "fixture": "release-tone.ogg", "steps": "play", "assertion": "advanced", "required_inputs": []any{"click_desktop"}}
 	def := Object{"id": int64(4951), "code": "OS_DESKTOP_VISUAL_0017", "prerequisite": "DeckLab GUI-21 · Desktop", "steps": []Object{{"command": "play", "expected": "advanced"}},
 		"visual_sha256": "3289d8b336dbef640b574109ac55abdded668ac3c214dbc095a55c7379fb093c"}
-	for _, tc := range []string{"login", "desktop", "id", "code", "digest", "custom", "another-profile", "observe", "no-click", "modified", "expected", "other-media", "camera", "multiple"} {
+	for _, tc := range []string{"login", "desktop", "debian", "mixed", "id", "code", "digest", "custom", "another-profile", "observe", "no-click", "modified", "expected", "other-media", "camera", "multiple"} {
 		t.Run(tc, func(t *testing.T) {
 			c, p, stage := maps.Clone(def), maps.Clone(profile), "team-login-desktop"
 			steps := []Object{{}}
 			// Untrusted metadata cannot opt a different case into comparisons.
 			c["music_comparison"], p["music_comparison"] = true, true
 			switch tc {
+			case "debian", "mixed":
+				c["id"], c["code"] = int64(4978), "DEBIAN_OS_DESKTOP_VISUAL_0017"
+				if tc == "debian" {
+					c["visual_sha256"] = "9de58a2937894685eecbd0ef02f7c224baf6e23c667ffbecbe59b3526d9e9ed5"
+				}
 			case "desktop":
 				stage = "team-desktop"
 			case "id":
@@ -52,8 +57,8 @@ func TestMusicDefinitionScope(t *testing.T) {
 				steps = append(steps, Object{})
 			}
 			err := bindTeamEnvironment(stage, c, steps, []Object{p}, tc == "camera")
-			approved := tc == "login" || tc == "desktop"
-			other := tc == "id" || tc == "code" || tc == "digest"
+			approved := tc == "login" || tc == "desktop" || tc == "debian"
+			other := tc == "mixed" || tc == "id" || tc == "code" || tc == "digest"
 			if (err == nil) != (approved || other) || (playbackKind(steps[0]) == "music_comparison") != approved {
 				t.Fatal("unexpected comparison scope", err, steps)
 			}

@@ -39,7 +39,7 @@ export interface TemplateResponse extends Target {
   coverage:{catalogue_count:number;verify_case:boolean;excluded:Record<string,string[]>;
     selected:{id:string;title:string;step:number;project?:string;requires?:string}[]};
 }
-export interface TemplateDraft extends TemplateResponse {pinyinDevice?:string}
+export interface TemplateDraft extends TemplateResponse {pinyinDevice?:string;pinyinProject?:string}
 
 // Only explicit, ordered selections may cross projects. The server checks
 // these against the installed catalogue and the current team definitions.
@@ -66,16 +66,17 @@ export function withPinyin(plan:Plan,revision:string,data:Details) {
   const c=data.case;
   if (data.configured!==true || data.mapped!==true || c?.personal!==true || c.reviewed!==true ||
       c.runnable!==true || !Array.isArray(c.steps) || !reviewedVisual(c) ||
-      !isPinyin('TX-'+c.id,c.code,c.visual_sha256) || c.steps.length!==10 ||
-      c.projects_explicit!==true || !Array.isArray(c.projects) || c.projects.length!==1 || c.projects[0]?.code!=='K3' || c.project!=='K3' ||
+      'TX-'+c.id!==pinyin.id || !isPinyin('TX-'+c.id,c.code,c.visual_sha256) || c.steps.length!==10 ||
+      c.projects_explicit!==true || !Array.isArray(c.projects) || c.projects.length!==1 || c.projects[0]?.code!==c.project ||
+      c.project!=='K3' && c.project!=='Debian' ||
       c.device_state!=='idle' || !c.device_code?.trim() || c.desktop_usb_available!==true ||
       c.required_system!=='debian' || c.required_desktop!=='gnome' || !/^[a-f0-9]{64}$/.test(revision))
-    throw new Error('请核对拼音专项的原用例、K3 项目、个人设备和 USB 桌面授权。');
+    throw new Error('请核对拼音专项的原用例、所属项目、个人设备和 USB 桌面授权。');
   const steps=[...plan.steps];
   steps.push({kind:'visual',stage:'team-login-desktop',case_id:pinyin.id,case_code:c.code,
     visual_sha256:c.visual_sha256,catalogue_revision:revision,desktop_transport:'usb'});
   if (plan.steps[1]) steps.push({...plan.steps[1]});
-  return {plan:readPlan({name:plan.name+' · 拼音专项',steps}),pinyinDevice:c.device_code};
+  return {plan:readPlan({name:plan.name+' · 拼音专项',steps}),pinyinDevice:c.device_code,pinyinProject:c.project};
 }
 
 export function releaseRequest(f:TemplateForm,cases:Case[],cat?:ReleaseCatalogue) {
@@ -130,6 +131,10 @@ export function checkedTemplate(result:TemplateResponse,board:Target,request:Ret
   for (const r of selected) {
     const s=plan.steps[r.step-1];
     if (all.get(r.id)!==r.title || !s || !s.case_id) throw invalid;
+    // The shared smoke and RTC definitions stay with K3. Reboot always
+    // uses the selected chip's own eMMC or UFS definition.
+    const sharedScript=request.chip==='K1' && r.project==='K3' && s.kind==='titanx' &&
+      (s.script_sha256 ? r.id==='PWR-02' : ['SYS-08','SYS-09','SYS-11'].includes(r.id));
     if (graphical(request.suite)) {
       const local=request.suite==='local-desktop';
       const stage=local ? 'login-desktop' : request.suite==='desktop' ? 'team-login-desktop' : 'team-'+request.suite;
@@ -141,9 +146,9 @@ export function checkedTemplate(result:TemplateResponse,board:Target,request:Ret
       if (s.script_sha256) {
         if (!aging(request.suite) || s.rounds!==request.rounds || s.board_script_sha256) throw invalid;
         verify();
-      } else if (!s.board_script_sha256 || s.rounds!==1 || s.project!==request.chip) throw invalid;
+      } else if (!s.board_script_sha256 || s.rounds!==1 || s.project!==request.chip && !sharedScript) throw invalid;
     }
-    if (!shared && r.project && ![request.chip,'Debian-'+request.chip].includes(r.project) ||
+    if (!shared && !sharedScript && r.project && ![request.chip,'Debian','Debian-'+request.chip].includes(r.project) ||
         r.step!==++next || r.id==='SYS-09' && r.requires!=='memtester') throw invalid;
     if (s.script_sha256) verify();
     all.delete(r.id);
@@ -161,7 +166,22 @@ export function checkedTemplate(result:TemplateResponse,board:Target,request:Ret
 // after a saved draft is reopened without the template response.
 export function confirmedVisual(template:TemplateDraft|undefined,plan:Plan,preview:Preview,cat?:ReleaseCatalogue) {
   const rows=(preview.expanded_steps||plan.steps).flatMap((step,i)=>step.kind==='visual' ? [{step,info:preview.steps[i]}] : []);
+  if (template && graphical(template.suite) && template.suite!=='local-desktop') {
+    if (!sameBoard(template,preview) || rows.length!==template.coverage.selected.length ||
+        rows.some(({step,info},i)=>info?.project!==template.coverage.selected[i].project ||
+          info?.case_id!==step.case_id || info?.code!==step.case_code || info?.visual_sha256!==step.visual_sha256)) return false;
+  }
+  // Debian owns cases for both chips. The station returns the physical
+  // chip and personal slot even when no legacy cross-project check runs.
+  let chip=template?.chip,deviceCode=template?.pinyinDevice;
   for (const {step,info} of rows) {
+    if (info?.project==='Debian') {
+      if ((info.chip!=='K1' && info.chip!=='K3') || (chip && info.chip!==chip) ||
+          typeof info.device_code!=='string' || !info.device_code.trim() || (deviceCode && info.device_code!==deviceCode) ||
+          info.personal!==true || info.release_check!==undefined) return false;
+      chip=info.chip;
+      deviceCode=info.device_code;
+    }
     if (!pinyinStep(step)) continue;
     if (!matchesPinyin(step,info,info?.code) || cat?.pinyin_input_supported!==true || cat.revision!==step.catalogue_revision ||
         info?.chip==='K1' && info.project==='K3' && cat.debian_release_k1_pinyin!==true) return false;
@@ -170,11 +190,11 @@ export function confirmedVisual(template:TemplateDraft|undefined,plan:Plan,previ
     if (rows.length!==1 || !sameBoard(template,preview) || !hasPinyin(template,cat)) return false;
     const {step,info}=rows[0];
     if (!isPinyin(step.case_id,step.case_code,step.visual_sha256) || step.stage!=='team-login-desktop' ||
-        step.desktop_transport!=='usb' || info?.project!=='K3' || info.kind!=='visual' || info.stage!==step.stage ||
+        step.desktop_transport!=='usb' || (info?.project!==template.pinyinProject || !['Debian','K3'].includes(info?.project || '')) || info.kind!=='visual' || info.stage!==step.stage ||
         info.desktop_transport!=='usb' || info.target!=='desktop' || info.execution_mode!=='ai_visual' || info.personal!==true ||
         !isPinyin(info.case_id,info.code,info.visual_sha256) || info.session_handoff!==undefined ||
         info.required_system!=='debian' || info.required_desktop!=='gnome') return false;
-    // Original K3 previews don't carry the cross-project fields.
+    if (template.pinyinProject==='Debian') return true;
     if (template.chip==='K3') return info.chip===undefined && info.release_check===undefined && info.device_code===undefined;
   }
   const expected=template?.chip==='K1' && (!!template.pinyinDevice || template.coverage.selected.some(r=>r.project==='K3'));

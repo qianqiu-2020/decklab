@@ -43,8 +43,37 @@ func CatalogueIndex(doc object, profiles []object, root string) (*ReleaseIndex, 
 	if e == nil && reflect.DeepEqual(bundle, doc) {
 		idx.setup = approvedSetup(doc, setupApproval)
 		idx.login = approvedLogin(doc, loginGroups)
+		idx.debianGroups = debianVisualGroups(doc)
 	}
 	return idx, nil
+}
+
+// Copies in the Debian project have new IDs, codes and definition hashes.
+// Advertise the verified groups without extending K3's cross-project pins.
+func debianVisualGroups(doc object) map[string]bool {
+	supported := map[string]bool{
+		"setup": len(approvedSetup(doc, "646c0b27a348c8dba8bf78d29742137589725c02279941ad6c019d8c160c8bc4")) == 4,
+	}
+	// Pinyin has no release-plan rows. It uses the unchanged sign-in
+	// profile and the separate ten-step check in IsPinyin.
+	approvals := map[string]string{
+		"login":   "ddd619a572930b4f53315f28b755e26595d94b1afca621ce71d4fbf6ffee7f4b",
+		"desktop": "7b40eae7f29965d0ff9e4e3a6d5d73799f8cdd2b78cc56975b1ec16883400df9",
+	}
+	for _, g := range loginGroups {
+		if approval, ok := approvals[g.suite]; ok {
+			g.approval = approval
+			supported[g.suite] = len(approvedLogin(doc, []loginGroup{g})) == len(g.order)
+		}
+	}
+	return supported
+}
+
+func (idx *ReleaseIndex) SupportsK1Visual(suite string) bool {
+	if idx == nil {
+		return false
+	}
+	return idx.debianGroups[suite] || suite == "setup" && idx.HasK1Setup() || idx.HasK1Group(suite)
 }
 
 func approvedSetup(doc object, approval string) []visualPin {
@@ -104,7 +133,7 @@ func VisualNeedsBinding(chip string, item object) bool {
 		return true
 	}
 	for _, p := range options {
-		if p["code"] == chip || p["code"] == "Debian-"+chip {
+		if p["code"] == "Debian" && (chip == "K1" || chip == "K3") || p["code"] == chip || p["code"] == "Debian-"+chip {
 			return false
 		}
 	}

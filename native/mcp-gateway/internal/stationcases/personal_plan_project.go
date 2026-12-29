@@ -57,7 +57,11 @@ func enabledProjects(raw any) ([]object, error) {
 			return nil, invalid
 		}
 		seen[code] = true
-		out = append(out, object{"code": code, "name": name})
+		option := object{"code": code, "name": name}
+		if code == "Debian" {
+			option["board_models"] = debianModels(row)
+		}
+		out = append(out, option)
 	}
 	return out, nil
 }
@@ -106,6 +110,12 @@ func (p *Platform) personalPlanLabels(ctx context.Context, data, item object) er
 			}
 		}
 		explicit = explicit && matches == 1
+	}
+	if single && one == "通用" && !plural {
+		// Generic cases can be planned, but the label is never an explicit
+		// project binding for a dedicated Debian run.
+		explicit = false
+		single = false
 	}
 	if single {
 		code, err := uniqueProjectCode(projects, str(one))
@@ -158,13 +168,31 @@ func (p *Platform) DefaultProject(ctx context.Context, m *Mapping, item object) 
 	}
 	var match object
 	for _, model := range models {
-		if strings.TrimSpace(str(model["model"])) != m.model {
+		name := str(model["model"])
+		if name == "" {
+			name = str(model["name"])
+		}
+		if strings.TrimSpace(name) != m.model {
 			continue
 		}
 		if match != nil {
 			return ""
 		}
 		match = model
+	}
+	// A multi-chip project can share the model with the chip project.
+	// Without an explicit project mapping, only the exact chip project
+	// can be suggested for a generic case, never the Debian project.
+	if match != nil && match["projectCode"] == nil && match["projectName"] == nil && !RequiresDebian(item, "") {
+		chip, ok := strings.CutPrefix(str(match["chip"]), "SPACEMIT-")
+		if ok && (chip == "K1" || chip == "K3") && strings.HasPrefix(m.model, chip+"-") {
+			for _, option := range options {
+				if option["code"] == chip {
+					return chip
+				}
+			}
+		}
+		return ""
 	}
 	if item["projects_explicit"] == true && (match["projectCode"] == "K1" || match["projectCode"] == "K3") && RequiresDebian(item, "") {
 		for _, option := range options {
@@ -189,11 +217,11 @@ func (plan Plan) CheckProject(item object) error {
 			return err
 		}
 	}
-	projects, required := item["projects"].([]object)
-	if !required && plan.Project == "" {
+	projects, err := visualObjects(item["projects"])
+	if item["projects"] == nil && plan.Project == "" {
 		return nil
 	}
-	if !required {
+	if err != nil {
 		return &Error{409, "当前 TitanX 接入不支持指定项目，请重新查看用例详情"}
 	}
 	if len(projects) == 0 {
@@ -207,6 +235,9 @@ func (plan Plan) CheckProject(item object) error {
 	}
 	for _, project := range projects {
 		if project["code"] == plan.Project {
+			if plan.Project == "Debian" && (item["project"] != plan.Project || plan.boardModel != "" && CheckProjectBoard(item, plan.boardModel) != nil) {
+				return &Error{409, "Debian 所属项目或板型范围已变化，请重新核对用例"}
+			}
 			return nil
 		}
 	}

@@ -140,7 +140,7 @@ module.exports = async function initialUser({board,reopen,evaluate,rpc,until,sav
     await waitText(root,'芯片与板载存储');
     await fieldValue('芯片与板载存储','K3');
     await fieldValue('测试阶段',suite);
-    if (suite==='check') await fieldValue('检查范围','TX-4931');
+    if (suite==='check') await fieldValue('检查范围','TX-4990');
     await waitText(root,'沿用本板刚创建的首用户');
     assert.ok(await evaluate('document.querySelector("#case-plan-editor .plan-step-config .plan-board input")?.checked'));
     assert.ok(!await evaluate('Array.from(document.querySelectorAll("#case-plan-editor select option")).some(o=>/TX-\\d+|GUI-\\d+/.test(o.textContent))'));
