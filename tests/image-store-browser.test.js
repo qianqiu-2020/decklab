@@ -13,7 +13,9 @@ const directory = (name, prefix) => ({name, path: prefix + name + '/', kind:'dir
 const image = name => ({name,kind:'package',url:'https://images.example.test/'+name,size:2048});
 const tree = {
   '':[directory('k3','')],
-  'k3/':[directory('version','k3/'),directory('daily','k3/')],
+  'k3/':[directory('version','k3/'),directory('daily','k3/'),directory('custom','k3/')],
+  'k3/custom/':[directory('boards','k3/custom/'),image('Bianbu-Desktop-K3.zip'),image('openEuler-K3.tar.gz'),image('factory.zip')],
+  'k3/custom/boards/':[image('sample-board.tar.gz')],
   'k3/version/':[directory('bianbu','k3/version/'),directory('debian','k3/version/')],
   'k3/version/bianbu/':['v4.0rc2', 'v4.0.8', 'v4.0rc11', 'v4.0.10', 'v4.0'].map(name => directory(name, 'k3/version/bianbu/')),
   'k3/version/bianbu/v4.0.10/':[image('Bianbu-LXQt-K3-v4.0.10.tar.gz'),image('Bianbu-LXQt-UEFI-K3-v4.0.10.tar.gz'),image('Bianbu-Minimal-K3-v4.0.10.tar.gz'),image('unsupported.img.gz')],
@@ -79,8 +81,23 @@ let chrome,ws;
     ['v4.0.10 · 最新', 'v4.0.8', 'v4.0', 'v4.0rc11', 'v4.0rc2']);
   assert.equal(await evaluate('document.querySelector("#is-source").value'), 'internal');
   assert.equal(await evaluate('document.querySelector("#is-source option").value'), 'internal');
+  assert.ok(!visited.includes('k3/custom/'));
+  await click('is-channel','定制');
+  await until('!document.querySelector("#is-refresh").disabled && document.querySelector("#is-list").textContent.includes("factory.zip")');
+  assert.equal(await evaluate('document.querySelector("#is-version-label")'),null);
+  assert.equal(await evaluate('document.querySelector("#is-search").placeholder'),'搜索当前目录');
+  assert.ok(!visited.includes('k3/custom/boards/'));
+  const output=path.join(root,'build','image-store-ui');fs.mkdirSync(output,{recursive:true});
+  async function screenshot(name){const result=await rpc('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(output,name),Buffer.from(result.data,'base64'));}
+  await screenshot('custom.png');
+  await click('is-list','boards/');
+  await until('document.querySelector("#is-list").textContent.includes("sample-board.tar.gz")');
+  await rpc('Page.reload');
+  await until('window.fixtureReady && document.querySelector("#is-list").textContent.includes("sample-board.tar.gz")');
+  assert.equal(await evaluate('document.querySelector("#is-path select").value'),'k3/custom/boards/');
   await evaluate('document.querySelector("#is-source").value="public";document.querySelector("#is-source").dispatchEvent(new Event("change"))');
   await until('!document.getElementById("is-refresh").disabled && document.getElementById("is-list").textContent.includes("v4.0.10")');
+  assert.equal(await evaluate('document.querySelector("#is-channel").textContent.includes("定制")'),false);
   assert.equal(await evaluate('document.getElementById("is-list").textContent.includes("unsupported.img")'),false);
   assert.ok(!visited.includes('k3/version/bianbu/v4.0.8/'));
   assert.ok(!visited.includes('k3/daily/20261116/'));
@@ -94,8 +111,6 @@ let chrome,ws;
   assert.equal(await evaluate('document.getElementById("is-list").textContent.includes("LXQt")'),false);
   assert.equal(await evaluate('document.activeElement === window.chosenVariant && window.chosenVariant.getAttribute("aria-pressed") === "true"'),true);
   await click('is-variants','全部变体');
-  const output=path.join(root,'build','image-store-ui');fs.mkdirSync(output,{recursive:true});
-  async function screenshot(name){const result=await rpc('Page.captureScreenshot',{format:'png'});fs.writeFileSync(path.join(output,name),Buffer.from(result.data,'base64'));}
   await screenshot('desktop.png');
   await click('is-channel','Daily');
   await until('!document.getElementById("is-refresh").disabled && document.getElementById("is-list").textContent.includes("20261117")');

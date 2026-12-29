@@ -1,6 +1,7 @@
 import type {TaskSummary} from './downloads';
 
 export type Source = 'public' | 'internal' | 'local';
+export type Channel = 'version' | 'daily' | 'custom';
 export type Chip = 'k1' | 'k3';
 export type LibraryField = 'chip' | 'os' | 'variant';
 export interface FastbootDirectory {
@@ -55,7 +56,7 @@ export interface SavedView {
   path?: string;
   platform?: Chip;
   os?: string;
-  channel?: 'version' | 'daily';
+  channel?: Channel;
   version?: string;
   variant?: string;
   folders?: Record<string, string>;
@@ -67,9 +68,9 @@ export interface Choice {id: string; name: string}
 export interface ReleaseGroup extends Choice {path?: string; paths?: string[]; files?: CatalogImage[]}
 export interface FolderChoice {base: string; options: Choice[]; value: string}
 
-export const osNames: Record<string, string> = {bianbu:'Bianbu', debian:'Debian', ubuntu:'Ubuntu', buildroot:'Buildroot', openharmony:'OpenHarmony'};
+export const osNames: Record<string, string> = {bianbu:'Bianbu', debian:'Debian', ubuntu:'Ubuntu', buildroot:'Buildroot', openharmony:'OpenHarmony', openeuler:'openEuler'};
 export function osId(value: string) {
-  var match = String(value).toLowerCase().match(/(?:^|[\/_-])(bianbu|debian|ubuntu|buildroot|openharmony)/);
+  var match = String(value).toLowerCase().match(/(?:^|[\/_-])(bianbu|debian|ubuntu|buildroot|openharmony|openeuler)/);
   return match ? match[1] : 'other';
 }
 export function details(item: StoreImage) {

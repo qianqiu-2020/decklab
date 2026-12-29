@@ -7,7 +7,7 @@ import {browseCatalog, type CatalogUpdate} from './catalog';
 import {deletionMessage, imageDeleted, type ImageDeleteReceipt} from './deletion';
 import {History, Progress, lookupDownload, submit, taskName, UnconfirmedDownload,
   type DownloadIntent, type ProgressRow as DownloadRow} from './downloads';
-import {debianCompanion, details, filterLibrary, firmwareItem, isSource, libraryChoices, packageFile, supported, type CatalogPage, type Chip,
+import {debianCompanion, details, filterLibrary, firmwareItem, isSource, libraryChoices, packageFile, supported, type CatalogPage, type Channel, type Chip,
   type Choice, type DownloadResult, type FastbootDirectory, type FolderChoice, type ImageLibrary, type ImageTask, type LibraryField,
   type Picker, type SavedView, type ScrollPosition, type Source, type StoreImage} from './model';
 
@@ -40,7 +40,7 @@ function create(options: Options) {
   const firmwareSelections = new Map<string, boolean>();
   let pairingRows: StoreImage[] = [], downloaded = new Map<string, string>();
   let picker: Picker = {}, selectionSession = 0;
-  let platform: Chip = 'k3', operatingSystem = '', channel: 'version' | 'daily' = 'version', version = '', variant = '';
+  let platform: Chip = 'k3', operatingSystem = '', channel: Channel = 'version', version = '', variant = '';
   let libraryFilters: NonNullable<SavedView['library']> = {};
   let libraryOptions = libraryChoices([]);
   let osChoices: Choice[] = [], channels: Choice[] = [], versions: Choice[] = [], variantChoices: Choice[] = [];
@@ -83,14 +83,31 @@ function create(options: Options) {
     },
     setSearch(value) { search = value; editFilters(); },
     refresh() { void load(true); void loadTaskHistory(); },
-    setPlatform(chip) { platform = chip; path = ''; version = ''; operatingSystem = ''; void load(); },
-    setOS(value) {
-      operatingSystem = value; version = ''; variant = ''; folderChoices = Object.create(null); void load();
+    setPlatform(chip) {
+      if (channel === 'custom') { search = ''; variant = ''; folderChoices = Object.create(null); }
+      platform = chip; path = ''; version = ''; operatingSystem = ''; void load();
     },
-    setChannel(value) { channel = value; version = ''; folderChoices = Object.create(null); void load(); },
+    setOS(value) {
+      operatingSystem = value; version = ''; variant = '';
+      if (channel !== 'custom') folderChoices = Object.create(null);
+      void load();
+    },
+    setChannel(value) {
+      if (value === 'custom') operatingSystem = '';
+      if (channel === 'custom' || value === 'custom') { search = ''; variant = ''; }
+      channel = value; version = ''; folderChoices = Object.create(null); void load();
+    },
     setVersion(value) { version = value; folderChoices = Object.create(null); void load(); },
     setVariant(value) { variant = value; draw(); },
-    setFolder(base, value) { folderChoices[base] = value; void load(); },
+    setFolder(base, value) {
+      if (channel === 'custom') {
+        search = ''; variant = ''; operatingSystem = '';
+        for (const key of Object.keys(folderChoices)) {
+          if (key.startsWith(base + '/')) delete folderChoices[key];
+        }
+      }
+      folderChoices[base] = value; void load();
+    },
     setPath(value) { path = value; void load(); },
     setLibraryFilter(field, value) { libraryFilters[field] = value; editFilters(); },
     setHistoryOpen(open) {
@@ -164,8 +181,9 @@ function create(options: Options) {
         const directoryPath = item.path || '';
         if (guided) {
           // Keep OS/date/variant controls while changing the selected branch.
-          folderChoices[directoryPath.split('/').slice(0, -2).join('/')] = directoryPath;
-        } else path = directoryPath;
+          return actions.setFolder(directoryPath.split('/').slice(0, -2).join('/'), directoryPath);
+        }
+        path = directoryPath;
         load();
       })));
   }
@@ -305,6 +323,7 @@ function create(options: Options) {
     entries = update.entries ?? entries;
   }
   function changeSource(chosen: Source) {
+    if (channel === 'custom') { channel = 'version'; operatingSystem = ''; search = ''; variant = ''; }
     source = chosen; path = ''; version = ''; folderChoices = Object.create(null);
     restoreScroll = null;
     directories = new Map();
@@ -479,15 +498,18 @@ function create(options: Options) {
       platform = picker.chip;
       path = '';
     }
-    operatingSystem = saved.os || ''; channel = saved.channel === 'daily' ? 'daily' : 'version';
-    version = sameSource && saved.version || ''; variant = saved.variant || '';
+    const changedCustom = saved.channel === 'custom' && (!sameSource || platform !== saved.platform);
+    operatingSystem = changedCustom ? '' : saved.os || '';
+    channel = sameSource && source === 'internal' && saved.channel === 'custom' ? 'custom'
+      : saved.channel === 'daily' ? 'daily' : 'version';
+    version = sameSource && saved.version || ''; variant = changedCustom ? '' : saved.variant || '';
     libraryFilters = Object.assign({}, saved.library);
-    folderChoices = Object.assign(Object.create(null), sameSource && saved.folders);
+    folderChoices = Object.assign(Object.create(null), sameSource && !changedCustom && saved.folders);
     ++historyRevision;
     historyOpen = false;
     taskHistory = null;
-    search = saved.search || '';
-    restoreScroll = sameSource && saved.scroll || {};
+    search = changedCustom ? '' : saved.search || '';
+    restoreScroll = sameSource && !changedCustom && saved.scroll || {};
     if (!dialog.open) dialog.showModal();
     void load();
   }

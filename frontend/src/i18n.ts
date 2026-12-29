@@ -1250,7 +1250,7 @@
     '分区容量': 'Partition capacity', '写入量': 'Bytes to write', '写入版本': 'Version to write',
     '整体预览进度': 'Overall preview progress', '预计剩余': 'Estimated remaining', '初步估算剩余': 'Initial estimated remaining', '秒': 'seconds', '分钟': 'minutes',
     '等待': 'Waiting', '进行中': 'In progress', '完成': 'Complete', '无需执行': 'Not needed', '未完成': 'Incomplete',
-    '搜索当前版本': 'Search current version', '内容目录': 'Contents', '当前目录': 'Current folder', '当前版本': 'Current version',
+    '定制': 'Custom', '搜索当前版本': 'Search current version', '内容目录': 'Contents', '当前目录': 'Current folder', '当前版本': 'Current version',
     '不支持此镜像格式': 'This image format is unsupported',
     '极速刷写': 'Fast flash', '普通刷机': 'Standard flash', 'URL 极速刷机': 'Flash directly from URL',
     '刷机与启动': 'Flash and boot', '刷新 USB 列表': 'Refresh USB list', '系统盘选项': 'System disk options',

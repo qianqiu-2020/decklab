@@ -1,7 +1,6 @@
-import {details, newest, osId, osNames, supported, type CatalogImage, type CatalogPage,
+import {details, newest, osId, osNames, supported, type CatalogImage, type CatalogPage, type Channel,
   type Choice, type Chip, type FolderChoice, type Picker, type ReleaseGroup, type Source, type StoreImage} from './model';
 
-type Channel = 'version' | 'daily';
 interface CatalogOptions {
   source: Source;
   platform: Chip;
@@ -31,12 +30,29 @@ export interface CatalogUpdate {
 }
 
 export async function browseCatalog(options: CatalogOptions): Promise<CatalogUpdate | undefined> {
-  const {directory, isCurrent:valid, publish, source:current, platform, picker, folderChoices, catalogItem, force} = options;
+  const {directory, isCurrent:valid, publish, source:current, platform, force} = options;
   let {operatingSystem, channel, version} = options;
   var board = await directory(current, platform + '/', force);
   if (!valid()) return;
   var versionRoot = board.entries.find(function (row) { return row.kind === 'directory' && row.name === 'version'; });
   var dailyRoot = board.entries.find(function (row) { return row.kind === 'directory' && row.name === 'daily'; });
+  const customRoot = current === 'internal' && board.entries.find(row => row.kind === 'directory' && row.name === 'custom');
+  const channels: {id: Channel; name: string}[] = [];
+  if (versionRoot) channels.push({id:'version',name:'版本'});
+  if (dailyRoot) channels.push({id:'daily',name:'Daily'});
+  // Custom packages mix systems and arbitrary names. Do not infer a latest
+  // release, or read the version and daily indexes when reopening a folder.
+  async function browseCustom(root: CatalogImage) {
+    publish({guided:true, channel:'custom', channels, version:''});
+    const page = await directory(current, root.path, force);
+    if (!valid()) return;
+    return browseFolders(options, page.entries, 'custom', operatingSystem);
+  }
+  if (customRoot) {
+    channels.push({id:'custom',name:'定制'});
+    if (channel === 'custom' || channels.length === 1) return browseCustom(customRoot);
+    publish({guided:true, channels});
+  }
   var indexes = await Promise.all([versionRoot ? directory(current, versionRoot.path, force) : {entries:[]},
     dailyRoot ? directory(current, dailyRoot.path, force) : {entries:[]}]);
   if (!valid()) return;
@@ -49,15 +65,15 @@ export async function browseCatalog(options: CatalogOptions): Promise<CatalogUpd
     .concat(dailyFiles.filter(function (row) { return row.kind !== 'directory' && supported(row); }).map(function (row) { return details(row).os; }));
   families = Array.from(new Set(families)).sort();
   if (!families.length) {
+    if (customRoot) return browseCustom(customRoot);
     // Unconventional administrator layouts stay browsable through the same API.
     return {guided:false, path:platform + '/', entries:board.entries};
   }
   if (!families.includes(operatingSystem)) operatingSystem = families.includes('bianbu') ? 'bianbu' : families[0];
   const osChoices = families.map(id => ({id,name:osNames[id] || '其他系统'}));
-  const availableChannels: {id: 'version' | 'daily'; name: string}[] = [];
   var releaseRoots = releases.filter(function (row) { return row.kind === 'directory' && osId(row.name) === operatingSystem; });
-  if (releaseRoots.length || releases.some(function (row) { return details(row).os === operatingSystem; })) availableChannels.push({id:'version',name:'版本'});
-  if (dailyRoot) availableChannels.push({id:'daily',name:'Daily'});
+  const availableChannels = channels.filter(row => row.id !== 'version' || releaseRoots.length ||
+    releases.some(entry => entry.kind !== 'directory' && details(entry).os === operatingSystem));
   if (!availableChannels.some(row => row.id === channel)) channel = availableChannels[0]?.id || 'version';
   publish({guided:true, operatingSystem, osChoices, channel, channels:availableChannels});
   let groups: ReleaseGroup[] = [], direct: CatalogImage[] = [];
@@ -127,21 +143,29 @@ export async function browseCatalog(options: CatalogOptions): Promise<CatalogUpd
     }); });
   }
   if (!valid()) return;
+  return browseFolders(options, rows, channel, operatingSystem);
+}
+
+async function browseFolders(options: CatalogOptions, rows: CatalogImage[], channel: Channel,
+  operatingSystem: string): Promise<CatalogUpdate | undefined> {
+  const {directory, isCurrent:valid, publish, source:current, picker, folderChoices, catalogItem, force} = options;
+  const custom = channel === 'custom';
   const levels: FolderChoice[] = [];
-  var branchFiles = rows.filter(function (row) { return row.kind !== 'directory'; });
+  let branchFiles = custom ? [] : rows.filter(row => row.kind !== 'directory');
   // Traverse only the selected branch, never recursively crawl old versions/days.
-  for (var depth = 0; depth < 4; depth++) {
+  const depthLimit = custom ? Object.keys(folderChoices).length + 1 : 4;
+  for (var depth = 0; depth < depthLimit; depth++) {
     var children = rows.filter(function (row) { return row.kind === 'directory'; }).sort(newest);
     if (!children.length) break;
-    var hasFiles = rows.some(function (row) { return row.kind !== 'directory' && catalogItem(row); });
+    var showCurrent = custom || rows.some(function (row) { return row.kind !== 'directory' && catalogItem(row); });
     var base = children[0].path.split('/').slice(0, -2).join('/');
     var selectedPath = folderChoices[base];
-    if (!children.some(function (row) { return row.path === selectedPath; })) selectedPath = hasFiles ? '' : children[0].path;
+    if (!children.some(function (row) { return row.path === selectedPath; })) selectedPath = showCurrent ? '' : children[0].path;
     var choices = children.map(function (row) { return {id:row.path,name:row.name}; });
-    if (hasFiles) choices.unshift({id:'',name:'当前目录'});
+    if (showCurrent) choices.unshift({id:'',name:'当前目录'});
     levels.push({base:base, options:choices, value:selectedPath});
     publish({levels:levels.slice()});
-    if (!picker.firmwareOnly && !picker.fileOnly && !picker.ramBoot && operatingSystem === 'debian') {
+    if (!custom && !picker.firmwareOnly && !picker.fileOnly && !picker.ramBoot && operatingSystem === 'debian') {
       var firmwarePages = await Promise.all(children.filter(function (row) {
         return /^firmware$/i.test(row.name) && row.path !== selectedPath;
       }).map(function (row) {
@@ -155,7 +179,15 @@ export async function browseCatalog(options: CatalogOptions): Promise<CatalogUpd
     if (!selectedPath) break;
     rows = (await directory(current, selectedPath, force)).entries;
     if (!valid()) return;
-    branchFiles = branchFiles.concat(rows.filter(function (row) { return row.kind !== 'directory'; }));
+    if (!custom) branchFiles = branchFiles.concat(rows.filter(row => row.kind !== 'directory'));
+  }
+  if (custom) {
+    const families = [...new Set(rows.filter(row => row.kind !== 'directory' && catalogItem(row))
+      .map(row => details(row).os))].sort();
+    if (!families.includes(operatingSystem)) operatingSystem = '';
+    const osChoices = [{id:'',name:'全部系统'}, ...families.map(id => ({id,name:osNames[id] || '其他系统'}))];
+    const entries = rows.filter(row => row.kind === 'directory' || !operatingSystem || details(row).os === operatingSystem);
+    return {operatingSystem, osChoices, entries, pairingRows:rows};
   }
   const entries = rows.filter(function (row) { return row.kind === 'directory' || channel !== 'daily' || details(row).os === operatingSystem; });
   return {pairingRows:branchFiles, entries};

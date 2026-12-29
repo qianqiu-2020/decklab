@@ -431,6 +431,87 @@ function setup(request, storage=new Map()){
   browse.ids['is-platform'].value='k1';browse.ids['is-platform'].fire('change');await ready();
   assert.ok(browse.ids['is-list'].textContent.includes('Buildroot-K1'));
   assert.equal(browse.buttons(browse.ids['is-channel']).length,1);
+
+  const customTree={
+    ...tree,
+    'k3/':[...tree['k3/'],dir('custom','k3/custom/')],
+    'k3/custom/':[dir('boards','k3/custom/boards/'),pkg('Bianbu-K3-Desktop.zip'),pkg('openEuler-K3.tar.gz'),
+      pkg('factory.zip'),pkg('unsupported.img.gz')],
+    'k3/custom/boards/':[dir('sample','k3/custom/boards/sample/')],
+    'k3/custom/boards/sample/':[pkg('Demo-K3.tar.gz'),pkg('Ubuntu-K3.tar.gz')],
+    'k1/':[dir('custom','k1/custom/')],
+    'k1/custom/':[pkg('Bianbu-K1-custom.zip')],
+  };
+  const customStorage=new Map(), customRequests=[];
+  const customCatalogue=url=>{
+    const params=new URL(url,'http://fixture').searchParams;
+    const path=params.get('path')||'';
+    customRequests.push([params.get('source'),path,params.get('refresh')]);
+    assert.ok(Object.hasOwn(customTree,path),'unexpected folder: '+path);
+    return Promise.resolve({entries:customTree[path]});
+  };
+  const custom=setup(customCatalogue,customStorage);
+  custom.store.setOrganizationAvailable(true,true);
+  custom.store.open();await flush();
+  const pick=async(id,label)=>{
+    const node=custom.buttons(custom.ids[id]).find(button=>button.textContent===label);
+    assert.ok(node,label);node.fire();await flush();
+  };
+  assert.ok(!customRequests.some(([,path])=>path.includes('custom/')));
+  custom.ids['is-search'].value='v4.0.10';custom.ids['is-search'].fire('input');
+  await pick('is-channel','定制');
+  assert.deepEqual(customRequests.filter(([,path])=>path.includes('custom/')),[['internal','k3/custom/',null]]);
+  const customList=()=>custom.ids['is-list'].textContent;
+  for(const name of ['boards/','Bianbu-K3-Desktop.zip','openEuler-K3.tar.gz','factory.zip'])assert.ok(customList().includes(name));
+  assert.ok(!customList().includes('unsupported.img'));
+  await pick('is-os','openEuler');
+  assert.ok(customList().includes('openEuler-K3')&&!customList().includes('factory.zip'));
+  await pick('is-os','全部系统');
+  custom.ids['is-search'].value='boards';custom.ids['is-search'].fire('input');
+  assert.ok(!customList().includes('factory.zip'));
+  await pick('is-list','boards/');
+  assert.ok(!customRequests.some(([,path])=>path.endsWith('/sample/')));
+  await pick('is-list','sample/');
+  await pick('is-os','Ubuntu');
+  assert.ok(customList().includes('Ubuntu-K3')&&!customList().includes('Demo-K3'));
+  custom.ids['is-close'].fire();
+  customRequests.length=0;
+  const restored=setup(customCatalogue,customStorage);
+  restored.store.setOrganizationAvailable(true,true);
+  let customChoice;
+  restored.store.open(item=>{customChoice=item;},{streamURL:()=>true,chip:'k3'});await flush();
+  assert.deepEqual(customRequests.map(([,path])=>path),['','k3/','k3/custom/','k3/custom/boards/','k3/custom/boards/sample/']);
+  assert.ok(!restored.ids['is-list'].textContent.includes('Demo-K3'));
+  restored.buttons().find(button=>button.textContent==='填入 URL').fire();
+  assert.equal(customChoice.url,pkg('Ubuntu-K3.tar.gz').url);
+  custom.store.open();await flush();
+  const parent=custom.ids['is-path'].children[0].children.find(node=>node.tagName==='select');
+  parent.value='';parent.fire('change');await flush();
+  assert.ok(customList().includes('factory.zip'));
+  await pick('is-list','boards/');
+  assert.ok(customList().includes('sample/')&&!customList().includes('Ubuntu-K3'));
+  custom.ids['is-search'].value='sample';custom.ids['is-search'].fire('input');
+  custom.ids['is-platform'].value='k1';custom.ids['is-platform'].fire('change');await flush();
+  assert.ok(customList().includes('Bianbu-K1-custom.zip'));
+  custom.ids['is-refresh'].fire();await flush();
+  assert.deepEqual(customRequests.at(-1),['internal','k1/custom/','1']);
+  custom.ids['is-platform'].value='k3';custom.ids['is-platform'].fire('change');await flush();
+  custom.ids['is-search'].value='factory';custom.ids['is-search'].fire('input');
+  await custom.source('public');
+  assert.ok(customList().includes('v4.0.10'));
+  assert.ok(!custom.ids['is-channel'].textContent.includes('定制'));
+  assert.ok(!customRequests.some(([source,path])=>source==='public'&&path.includes('custom/')));
+  let finishCustom;
+  const stalled=setup(url=>url.includes('custom%2F')
+    ? new Promise(resolve=>{finishCustom=resolve;}) : customCatalogue(url));
+  stalled.store.setOrganizationAvailable(true,true);
+  stalled.store.open();await flush();
+  stalled.buttons(stalled.ids['is-channel']).find(button=>button.textContent==='定制').fire();await flush();
+  await stalled.source('public');
+  finishCustom({entries:[pkg('stale.zip')]});await flush();
+  assert.ok(stalled.ids['is-list'].textContent.includes('v4.0.10'));
+  assert.ok(!stalled.ids['is-list'].textContent.includes('stale.zip'));
+
   let lateVersion;
   const late=setup(url=>{
     if(url==='/api/image-library?group=fastboot-sequences')return Promise.resolve({artifacts:[{id:'safe',name:'current.itb',size:1}],tasks:[]});
