@@ -107,7 +107,7 @@ func TestReleasePersonalPlanRoundTrip(t *testing.T) {
 		return
 	}
 	for _, chip := range []string{"K1", "K3"} {
-		for _, mode := range []string{"reboot", "suspend", "wrong-medium", "changed-medium", "slot", "wrong-project", "wrong-device", "changed-board", "changed-boot", "changed-usb"} {
+		for _, mode := range []string{"reboot", "suspend", "unreviewed", "review-changed", "wrong-medium", "changed-medium", "slot", "wrong-project", "wrong-device", "changed-board", "changed-boot", "changed-usb"} {
 			t.Run(chip+"/"+mode, func(t *testing.T) { testReleasePC(t, chip, mode) })
 		}
 	}
@@ -127,6 +127,15 @@ func testReleasePC(t *testing.T, chip, mode string) {
 	}
 	if mode == "wrong-medium" {
 		disk = map[string]string{"K1": ufsFixture, "K3": emmcFixture}[chip]
+	}
+	// The catalogue still reports effective=true. Release templates also
+	// require review of the pinned script at preview and before dispatch.
+	if mode == "unreviewed" || mode == "review-changed" {
+		cfg.caseRead = func(name string, reply object) {
+			if name == "getCase" && (mode == "unreviewed" || cfg.creates.Load() > 0) {
+				child(reply, "caseInfo")["reviewStatus"] = 0
+			}
+		}
 	}
 	f := apiStation(t, false)
 	f.mockADBTools(t)
@@ -175,6 +184,12 @@ func testReleasePC(t *testing.T, chip, mode string) {
 	plan := stationapi.CasePlan{Name: "Example", Steps: []stationapi.CaseStep{{Kind: "check", Systems: []string{"debian"}, Channels: []string{"adb"}}, step}}
 	args := object{"plan": plan, "connection_id": a.Connection, "action": "preview"}
 	preview, err := api.Case(ctx, a, "run_test_plan", args)
+	if mode == "unreviewed" {
+		if err == nil || cfg.creates.Load() != 0 || cfg.starts.Load() != 0 || b.env.Load() != 0 {
+			t.Fatal("effective but unreviewed release script accepted", err)
+		}
+		return
+	}
 	if err != nil || cfg.creates.Load() != 0 || b.env.Load() != 0 {
 		t.Fatal("preview", err)
 	}

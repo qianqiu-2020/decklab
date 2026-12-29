@@ -114,7 +114,7 @@ func TestMCPObservationBudget(t *testing.T) {
 			}
 			json.NewEncoder(w).Encode(page)
 		case "/api/session":
-			if q.Get("connection_id") != "link0" || q.Get("include_owner") != "1" || q.Get("off") != "12" || q.Get("wait_seconds") != "5" {
+			if q.Get("connection_id") != "link0" || q.Get("include_owner") != "1" || q.Get("window") != "page" || q.Get("off") != "12" || q.Get("wait_seconds") != "5" {
 				t.Error(q)
 			}
 			json.NewEncoder(w).Encode(doc{"key": "k0", "sid": "serial", "input_owner": owner, "data_b64": "", "off": 12})
@@ -171,7 +171,7 @@ func TestMCPObservationBudget(t *testing.T) {
 			tail["off"] != last["off"] || tail["more"] != false || tail["current"] != true || tail["truncated_bytes"] != float64(len(boot)-2048) || size+after >= old {
 			t.Fatal("single tail did not preserve the requested boot evidence")
 		}
-		wait, n := call("read_terminal", doc{"device": "s0", "connection_id": "link0", "limit": 2048, "offset": 12, "wait_seconds": 5})
+		wait, n := call("read_terminal", doc{"device": "s0", "connection_id": "link0", "mode": "page", "limit": 2048, "offset": 12, "wait_seconds": 5})
 		if wait["off"] != float64(12) || wait["data"] != "" || !reflect.DeepEqual(wait["input_owner"], first["input_owner"]) {
 			t.Fatal("live wait did not retain ownership and cursor")
 		}

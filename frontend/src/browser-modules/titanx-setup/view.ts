@@ -152,7 +152,7 @@ export function createSetupView({h, Fragment}: typeof import('preact'), actions:
   }
 
   function HostPlanNotice() {
-    return h('p', {className:'log-note'}, '从当前账号的 TitanX 计划下发已评审、已发布的上位机脚本时，脚本会直接在这台电脑上运行，可访问执行器账号的文件。');
+    return h('p', {className:'log-note'}, '当前账号的 TitanX 计划可下发已生效用例的上位机脚本。已发布的脚本会直接在这台电脑上运行，可访问执行器账号的文件。');
   }
 
   function Location({board}: {board: Candidate}) {

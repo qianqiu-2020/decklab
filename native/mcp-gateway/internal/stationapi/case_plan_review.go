@@ -102,7 +102,7 @@ func (s *Session) planReference(ctx context.Context, a Attachment, step CaseStep
 		step.VisualSHA != "" && item["visual_sha256"] != step.VisualSHA ||
 		item["target"] == "pc" && item["execution_mode"] == "script" && step.ScriptSHA == "" ||
 		item["execution_mode"] == "ai_visual" && step.VisualSHA == "" {
-		return nil, errors.New("请核对当前 TitanX 定义和已评审的执行版本")
+		return nil, errors.New("请核对当前 TitanX 定义、执行位置和版本摘要")
 	}
 	return item, nil
 }
@@ -133,8 +133,9 @@ func (s *Session) readPlanTeam(ctx context.Context, a Attachment, step CaseStep)
 		item["desktop_access"] != "allowed" || item["desktop_usb_available"] != true) {
 		return nil, errors.New("请核对团队图形用例、当前板卡的 USB 桌面支持和 AI 桌面授权")
 	}
-	if step.Kind == "titanx" && (item["runnable"] != true || reply["mapped"] == false) {
-		return nil, errors.New("请核对 TitanX 板卡接入、自动化和评审状态")
+	if step.Kind == "titanx" && (item["runnable"] != true || reply["mapped"] == false ||
+		item["target"] == "pc" && !stationcases.PCVersionAvailable(item)) {
+		return nil, errors.New("请核对 TitanX 板卡接入、自动化和用例生效状态")
 	}
 	return item, nil
 }
@@ -331,6 +332,9 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 		summary := fields(row, []string{"name", "title", "personal", "target", "code", "project", "required_system", "required_desktop", "execution_mode", "script_sha256", "visual_sha256", "revision", "image", "firmware", "wiring_revision", "target_storage", "verify", "skip_ec", "channels", "script_channels"})
 		summary["kind"] = step.Kind
 		if step.Kind == "titanx" {
+			if row["target"] == "pc" && row["effective"] != nil {
+				summary["effective"] = row["effective"]
+			}
 			chip := stationcases.BoardChip(model)
 			batch, pos := selection.BatchAt(i)
 			scoped := idx

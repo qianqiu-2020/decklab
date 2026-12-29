@@ -31,7 +31,7 @@ func catalog(o TurnOptions, visual bool) []Object {
 	if !visual {
 		add("list_devices", "List device availability in this DeckLab instance.", nil)
 		add("get_device_status", "Read cached identity, OS and capture status. online does not prove serial I/O. Check serial_conflict before serial input. serial_health.no_rx_since means no input since a timed-out command. Do not resend it.", nil)
-		add("read_serial", "Read recent serial output explicitly shared for this turn.", nil)
+		add("read_serial", "Read the latest 4096 bytes of serial output explicitly shared for this turn. Snapshots may omit intervening output.", nil)
 	}
 	if d != nil && d.Mode != "none" {
 		add("capture_desktop", "Read the selected board screenshot and its original pixel dimensions.", nil)
@@ -80,7 +80,7 @@ func catalog(o TurnOptions, visual bool) []Object {
 		add("manage_terminal_input", "Claim terminal input only when essential to complete the current request, or release your claim to return control. Explain why the claim is necessary.", Object{"session_id": text(0, 40), "action": choice("claim", "release")}, "session_id", "action")
 	}
 	if o.Terminal {
-		add("read_shared_terminal", "Read the latest output and controller of a live terminal on the selected board. If several match, choose one before reading.", Object{"session_id": text(0, 40), "channel": choice("serial", "adb", "ssh")})
+		add("read_shared_terminal", "Read the last 4096 bytes and controller of a live terminal on the selected board. If several match, choose one before reading.", Object{"session_id": text(0, 40), "channel": choice("serial", "adb", "ssh")})
 	}
 	if o.Library {
 		add("list_visual_cases", "Read the registered graphical cases and exact catalogue revision.", nil)

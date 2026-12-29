@@ -24,6 +24,7 @@ export interface Entry extends Environment {
   execution_mode?: string;
   visual_sha256?: string;
   reviewed?: boolean;
+  effective?: boolean;
   desktop_usb_available?: boolean;
   desktop_available?: boolean;
   desktop_access?: 'allowed' | 'disabled' | 'unconfigured';
@@ -87,6 +88,16 @@ export function Definition({item}: {item: Details['case'] | VisualDefinition}) {
 }
 
 const reviewStates = ['待评审', '评审中', '已评审', '评审未通过'];
+
+function reviewBadge(item: Entry, detail = false) {
+  // List rows have no target. The detail independently verifies the active
+  // host version, which can remain available while a draft is under review.
+  if (item.effective !== undefined && (!detail || item.target === 'pc')) {
+    return h('span', null, item.effective === true ? '已生效' : item.effective === false ? '未生效' : '生效状态未知');
+  }
+  const review = reviewStates[item.review_status ?? -1];
+  return review || detail ? h('span', {'data-review':item.review_status}, review || '评审状态未知') : null;
+}
 
 // This filter belongs to the list only. A plan's project must still come
 // from the individual case detail and the operator's choice there.
@@ -166,12 +177,10 @@ export function Results({page, pages, items, picked, busy, status, hint, retry, 
       filter ? '重置项目并重试' : '重试'),
     h('ul', {id:'board-tests-team-list', class:'case-list', 'aria-busy':busy}, items.map(item => {
       const subtitle = item.execution_mode === 'ai_visual' ? '图形用例' : item.automated ? '已自动化' : '待自动化';
-      const review = reviewStates[item.review_status ?? -1];
       return h('li', {key:item.id}, h('button', {type:'button',
         'aria-current':picked === item.id ? 'true' : undefined, onClick:() => select(item.id)},
         h('strong', {'data-i18n-ignore':''}, item.name),
-        h('small', null, h('span', {class:'case-kind'}, subtitle),
-          review && h('span', {'data-review':item.review_status}, review)),
+        h('small', null, h('span', {class:'case-kind'}, subtitle), reviewBadge(item)),
         item.code && h('code', {'data-i18n-ignore':''}, item.code)));
     })),
     h('div', {class:'team-pagination', hidden:!pages},
@@ -185,9 +194,11 @@ export type HostPreview = {pending:true} | {error:string} | {content:string; dig
 
 export function hostIssue(item:Details['case'], manager:boolean, station = false) {
   if (!manager || item.pc_shell_access === 'owner_required') return '上位机脚本需要工位主用户或板卡维护权限。';
-  if (item.review_status !== 2) return '上位机脚本需要用例通过评审后才能运行。';
+  if (item.effective === false) return '此用例尚未生效，无法运行上位机脚本或加入计划。';
+  if (item.effective === undefined ? item.review_status !== 2 : item.effective !== true)
+    return '无法确认此用例已生效，请重新读取用例或在 TitanX 核对评审状态。';
   if (!station && item.pc_shell_access !== 'allowed') return '暂时无法确认上位机脚本支持。请检查本机 Edge 和板卡是否在线、空闲，等工位上报后再刷新。';
-  if (!item.personal || item.execution_mode !== 'script' || item.target !== 'pc' || !item.code || !item.runnable ||
+  if (!item.personal || item.execution_mode !== 'script' || item.target !== 'pc' || !item.code || item.runnable !== true ||
       item.script_engine === 'titan' || !station && !personalCode(item.device_code) ||
       !/^[a-f0-9]{64}$/.test(item.script_sha256 || '')) return '无法核对工位或脚本版本，请重新打开用例。';
   return '';
@@ -364,8 +375,9 @@ export function Detail(props: DetailProps) {
         h('button',{id:'board-tests-team-back', type:'button', 'aria-controls':'board-tests-team-list',
           disabled:props.choices?.checking, onClick:props.back},'← 返回用例列表')),
       data && item ? h(Fragment, null,
-        h('div', {class:'case-title'}, h('h3', {'data-i18n-ignore':''}, item.name),
-          h('span', {'data-review':item.review_status}, reviewStates[item.review_status ?? -1] || '评审状态未知')),
+        h('div', {class:'case-title'}, h('h3', {'data-i18n-ignore':''}, item.name), reviewBadge(item, true)),
+        item.target === 'pc' && item.effective === true && item.review_status !== 2 &&
+          h('p', {class:'log-note'}, '将使用 TitanX 当前生效的用例版本，草稿不参与执行。'),
         h('div', {class:'case-meta'}, item.code && h('code', {'data-i18n-ignore':''}, item.code),
           h('span', null, item.steps.length + ' 步'), h(Version, {item}),
           props.publish && item.code && h('button', {type:'button', id:'board-tests-team-publish',

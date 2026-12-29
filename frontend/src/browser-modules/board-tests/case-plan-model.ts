@@ -25,7 +25,7 @@ export function environmentText(info?:Environment) {
 }
 export interface Summary extends Environment {
   stage?:string; setup_profile?:string; initial_user_run_id?:string; chip?:string; release_check?:string; visual_sha256?:string;
-  team_batch?:number; batch_index?:number; device_code?:string; personal?:boolean; total_rounds?:number;
+  team_batch?:number; batch_index?:number; device_code?:string; personal?:boolean; effective?:boolean; total_rounds?:number;
   temporary_role?:'prepare'|'test'|'cleanup'; temporary_upload?:TemporaryUpload; temporary_command_sha256?:string;
   case_id?:string;
   mixed_name?:string; mixed_id?:string; mixed_revision?:number; mixed_step?:number;

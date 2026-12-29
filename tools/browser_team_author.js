@@ -197,6 +197,7 @@ function fixture() {
           if (detail.case.execution_mode === 'ai_visual')
             detail.case.desktop_access = f.noDesktop === params.serial ? 'disabled' : 'allowed';
           if (params.serial === f.mismatch) detail.case.script_sha256 = '0'.repeat(64);
+          if (params.serial === f.inactive) detail.case.effective = false;
           if (params.serial === f.unmapped) detail.mapped = false;
           if (params.serial === f.delayCheck) return new Promise(resolve => { f.finishCheck = () => resolve(reply(detail)); });
         } else {
@@ -349,7 +350,7 @@ async function selfReviews({evaluate,ready,rpc,snap,fits}) {
 }
 
 async function stationRuns({evaluate,ready,rpc,snap,digest}) {
-  await evaluate("authorFixture.batch=true;q('#board-tests-team-tab').click()");
+  await evaluate("authorFixture.batch=true;authorFixture.host.review_status=3;q('#board-tests-team-tab').click()");
   await ready('!!authorFixture.inventory','fresh station board list');
   await ready("!!q('#team-open-station')",'switch from current board to workstation');
   await evaluate("q('#team-open-station').click()");
@@ -365,6 +366,8 @@ async function stationRuns({evaluate,ready,rpc,snap,digest}) {
   assert.equal(await evaluate("!!q('.team-run-actions') || !!q('#team-view-host-script')"),false);
   await evaluate("authorFixture.host.target='pc';q('#team-refresh-script').click()");
   await ready("!!q('#team-view-host-script') && !!q('.team-targets')",'published script becomes available');
+  assert.equal(await evaluate("q('#board-tests-team-detail .case-title span').textContent"),'已生效',
+    'a rejected review does not erase an active host version');
   assert.equal(await evaluate("authorFixture.batchStarts.length"),0,'recheck is read-only');
   assert.equal(await evaluate("!!q('.team-targets input:checked')"),false,'recheck has no implicit targets');
   await evaluate("q('#team-view-host-script').click()");
@@ -381,7 +384,10 @@ async function stationRuns({evaluate,ready,rpc,snap,digest}) {
   await open();
   await evaluate("authorFixture.delayCheck='';authorFixture.finishCheck()");
   assert.equal(await evaluate("authorFixture.batchStarts.length"),0,'stale preflight cannot dispatch');
-  await evaluate(all + "authorFixture.mismatch=authorFixture.inventory[1].serial;authorFixture.busy=authorFixture.inventory[0].serial;" + submit);
+  await evaluate(all + "authorFixture.inactive=authorFixture.inventory[1].serial;" + submit);
+  await ready("q('.team-targets')?.textContent.includes('尚未生效')",'per-board activation is rechecked');
+  assert.equal(await evaluate('authorFixture.batchStarts.length'),0,'an inactive host script blocks the whole batch');
+  await evaluate("authorFixture.inactive='';authorFixture.mismatch=authorFixture.inventory[1].serial;authorFixture.busy=authorFixture.inventory[0].serial;" + submit);
   await ready("q('.team-targets')?.textContent.includes('未下发任何任务')",'all-or-nothing preflight');
   assert.equal(await evaluate("q('.team-targets').textContent.includes('版本已变化') && q('.team-targets').textContent.includes('正在执行')"),true);
   assert.equal(await evaluate('authorFixture.batchStarts.length'),0);
@@ -913,7 +919,27 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await evaluate("authorFixture.host.pc_shell_access='allowed';authorFixture.host.script_sha256='invalid';" + selectCase);
   await ready("q('.team-execution')?.textContent.includes('无法核对')",'invalid digest blocked');
   await evaluate("authorFixture.host.script_sha256=authorFixture.main.content_sha;" + selectCase);
-  await ready("!!q('#team-view-host-script')",'host script preview');
+  await ready("!!q('#team-view-host-script')",'older services can still confirm a reviewed host script');
+  for (const [status,effective,runnable,badge,message] of [
+    [0,undefined,true,'待评审','无法确认此用例已生效'],
+    [2,false,true,'未生效','尚未生效'],
+    [2,'true',true,'生效状态未知','无法确认此用例已生效'],
+    [2,null,true,'生效状态未知','无法确认此用例已生效'],
+    [0,true,false,'已生效','无法核对'],
+  ]) {
+    await evaluate(`Object.assign(authorFixture.host,{review_status:${status},reviewed:${status===2},
+      effective:${JSON.stringify(effective)},runnable:${runnable}});` + selectCase);
+    await ready(`q('.team-execution')?.textContent.includes('${message}')`,'blocked host definition, status ' + status);
+    assert.equal(await evaluate("q('#board-tests-team-detail .case-title span').textContent"),badge);
+    if (typeof effective === 'boolean')
+      assert.equal(await evaluate("q('#board-tests-team-list button[aria-current] small span:last-child').textContent"),badge);
+    assert.equal(await evaluate("!!q('#team-view-host-script, #case-team-add-step, .team-run-actions')"),false);
+    if (effective === false) await snap('inactive-host');
+  }
+  await evaluate("Object.assign(authorFixture.host,{review_status:0,reviewed:false,effective:true,runnable:true});" + selectCase);
+  await ready("!!q('#team-view-host-script') && !!q('#case-team-add-step')",'active host version during a pending review');
+  assert.equal(await evaluate("q('#board-tests-team-detail .case-title span').textContent"),'已生效');
+  assert.ok(await evaluate("q('#board-tests-team-detail').textContent.includes('草稿不参与执行')"));
   assert.equal(await evaluate("q('.team-run-actions .pri').disabled"),true,'preview required before execution');
   await evaluate("authorFixture.delayScript=true;q('#team-view-host-script').click()");
   await ready('!!authorFixture.releaseScript','preview in flight');
@@ -929,6 +955,14 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await ready("!!q('.team-host-script pre') && !q('.team-run-actions .pri').disabled",'checked host preview');
   assert.equal(await evaluate("q('.team-host-script pre').textContent"),shell);
   await snap('personal-host');
+  await evaluate("q('#case-team-add-step').click()");
+  await ready("q('#case-plan-editor')?.checkVisibility()",'active case added to a plan');
+  await evaluate("[...q('#case-plan-editor').querySelectorAll('button')].find(b=>b.textContent==='计划 JSON').click()");
+  assert.deepEqual(await evaluate("JSON.parse(q('#case-plan-editor textarea').value).steps"),[
+    {kind:'titanx',case_id:'81',case_code:'OS_UI_0012',project:'test',rounds:1,script_sha256:digest},
+  ],'the plan pins the active script without sending a draft or claiming approval');
+  await evaluate("q('#board-tests-catalogue-tab').click()");
+  await ready("q('#team-view-host-script')===null && q('.team-host-script pre')?.checkVisibility()",'return to checked script');
   await evaluate("q('.team-run-actions').requestSubmit()");
   const confirmation = await evaluate('authorFixture.confirmations.at(-1)');
   for (const value of [digest,boardKey,serial,'pc-demo:2','OS_UI_0012','验证板']) assert.ok(confirmation.includes(value),value);
@@ -938,7 +972,7 @@ module.exports = async function teamAuthor({evaluate, rpc, until, boardKey, seri
   await ready('authorFixture.starts.length===1','run via TitanX');
   const plan = await evaluate('authorFixture.starts[0]');
   assert.deepEqual([plan.serial,plan.project,plan.case,plan.script_sha256,plan.source],[serial,'test',81,digest,'titanx']);
-  assert.equal('script' in plan || 'visual_sha256' in plan,false);
+  assert.equal('script' in plan || 'visual_sha256' in plan || 'effective' in plan || 'review_status' in plan,false);
   await stationRuns({evaluate,ready,rpc,snap,digest});
   return {titanx_author:true, lost_response_recovered:true, review:true, self_review:true, verify_merge:true, project:true,
     workstation_catalogue:true, batch_preflight:true, batch_receipts:true, serial_ports:true, local_boards:true, no_boards:true,

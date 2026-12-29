@@ -215,7 +215,11 @@ func (p *Platform) casePage(data object, page int64) (object, error) {
 			return nil, invalid
 		}
 		hints[key] = code
-		list = append(list, object{"id": row["caseId"], "code": code, "name": row["caseName"], "automated": row["isAutomated"] == true && row["isAutomationCompleted"] == true, "execution_mode": row["executionMode"], "review_status": nil})
+		item := object{"id": row["caseId"], "code": code, "name": row["caseName"], "automated": row["isAutomated"] == true && row["isAutomationCompleted"] == true, "execution_mode": row["executionMode"], "review_status": nil}
+		if err := copyEffectiveness(item, row); err != nil {
+			return nil, err
+		}
+		list = append(list, item)
 	}
 	caseHints.Lock()
 	if len(caseHints.codes)+len(hints) > 4096 {
@@ -293,7 +297,9 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 		item["visual_sha256"] = hash
 		item["runnable"] = true
 	case "script":
-		if item["runnable"] != true {
+		// A rejected revision can leave a published PC script in effect.
+		// Preserve the board runner's previous admission rules.
+		if item["automated"] != true || item["review_status"] == nil {
 			return item, nil
 		}
 		script, err := p.tool(ctx, "getCaseScript", object{"caseCode": code})
@@ -307,8 +313,14 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 		item["target"], item["script_sha256"] = target, digest
 		if target == "pc" {
 			item["script_channels"] = scriptChannels(str(script["content"]))
+			available, err := p.pcVersion(ctx, data, item)
+			if err != nil {
+				return nil, err
+			}
+			item["runnable"] = available
+		} else {
+			item["runnable"] = target == "board" && item["runnable"] == true
 		}
-		item["runnable"] = target == "board" || target == "pc" && item["reviewed"] == true
 	default:
 		item["runnable"] = false
 	}

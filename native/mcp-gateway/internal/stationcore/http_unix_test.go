@@ -168,6 +168,43 @@ func TestCoreExecutionLease(t *testing.T) {
 	f.expect(t, "")
 }
 
+func TestTerminalResumeAfterScrollbackRolls(t *testing.T) {
+	f := apiStationWithHistory(t, false, 8192)
+	read := func(mode string, offset int) object {
+		t.Helper()
+		return f.call(t, fmt.Sprintf("session?serial=BOARD-1&connection_id=%s&window=%s&off=%d&max_bytes=2048", f.a.id, mode, offset), nil, 200)
+	}
+	f.a.stream.append([]byte(strings.Repeat("x", 8192)))
+	cursor := int(read("tail", 0)["off"].(float64))
+	burst := strings.Repeat("串", 1666) + "OK" // 5000 bytes, including a character split at the page boundary.
+	f.a.stream.append([]byte(burst))
+	tail := read("tail", cursor)
+	if tail["truncated_bytes"] != float64(2952) || tail["gap"] != false {
+		t.Fatal("tail must report its own skip even when the requested offset is still in the window")
+	}
+	var received []byte
+	for _, end := range []int{10240, 12288, 13192} {
+		page := read("page", cursor)
+		data, err := base64.StdEncoding.DecodeString(page["data_b64"].(string))
+		if err != nil || page["start_off"] != float64(cursor) || page["off"] != float64(end) ||
+			page["head_off"] != float64(13192) || page["gap"] != false || page["more"] != (end < 13192) {
+			t.Fatalf("unexpected page at %d", cursor)
+		}
+		received = append(received, data...)
+		cursor = end
+	}
+	if string(received) != burst || read("page", cursor)["off"] != float64(cursor) {
+		t.Fatal("lost bytes or advanced while idle")
+	}
+	f.a.stream.append([]byte(strings.Repeat("x", 8193)))
+	for _, off := range []int{0, cursor} {
+		lost := read("page", off)
+		if lost["start_off"] != float64(cursor+1) || lost["gap"] != (off != 0) || lost["truncated_bytes"] != float64(0) {
+			t.Fatalf("wrong start after cache overflow at %d", off)
+		}
+	}
+}
+
 func TestCoreTerminalReadAndEvents(t *testing.T) {
 	f := apiStation(t, false)
 	f.v.feed(t, "one\r\ntwo")

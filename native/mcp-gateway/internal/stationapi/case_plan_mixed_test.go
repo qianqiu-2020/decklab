@@ -65,7 +65,7 @@ func TestPlanMixedLeasesAndReceipts(t *testing.T) {
 						answer(Object{"error": "no hint"})
 						return
 					}
-					answer(Object{"mapped": true, "case": Object{"id": json.Number(id), "code": "CASE_" + id, "name": "case", "personal": true, "runnable": true, "target": "pc", "projects": []Object{{"code": "Example"}}, "project": "Example", "execution_mode": "script", "script_sha256": digest}})
+					answer(Object{"mapped": true, "case": Object{"id": json.Number(id), "code": "CASE_" + id, "name": "case", "personal": true, "reviewed": true, "runnable": true, "target": "pc", "projects": []Object{{"code": "Example"}}, "project": "Example", "execution_mode": "script", "script_sha256": digest}})
 				case "/api/task-start":
 					task := planChild(m, len(tasks)+1)
 					switch m["kind"] {

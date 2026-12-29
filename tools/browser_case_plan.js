@@ -139,7 +139,8 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
           skip_ec:!!s.skip_ec,target_storage:s.target_storage,verify:s.verify}),
           ...(s.kind==='visual' && {desktop_transport:s.desktop_transport,code:s.case_code,required_system:'debian',required_desktop:'gnome'}),
           ...(s.stage==='team-login' && plan.steps[i+1]?.stage==='team-login-desktop' && {session_handoff:'lock'}),
-          ...(s.kind==='titanx' && {target:'pc',script_channels:['serial'],code:s.case_code})}));
+          ...(s.kind==='titanx' && {target:'pc',execution_mode:'script',script_channels:['serial'],code:s.case_code,
+            case_id:s.case_id,project:s.project,script_sha256:s.script_sha256,...(serial==='DEMO-001' && {effective:true})})}));
         if (action==='preview') {
           f.previews.push(target);
           if (f.mismatch==='ec') steps[0].skip_ec=false;
@@ -148,6 +149,10 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
           if (f.mismatch==='logout') steps[4].session_handoff='logout';
           if (f.mismatch==='extra') steps[3].session_handoff='lock';
           if (f.mismatch==='code') steps.at(-1).code='OTHER';
+          if (f.mismatch==='inactive') steps.at(-1).effective=false;
+          if (f.mismatch==='invalidFlag') steps.at(-1).effective='true';
+          if (f.mismatch==='wrongHash') steps.at(-1).script_sha256='f'.repeat(64);
+          if (f.mismatch==='wrongTarget') steps.at(-1).target='board';
           return response({...target,steps,review:'review-'+serial,writes_disk:plan.steps.some(s=>s.kind==='flash')});
         }
         f.start.push({request_id,key,serial,connection_id,review,confirm_flash,plan});
@@ -612,7 +617,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   assert.equal(await evaluate("document.querySelectorAll('.plan-board input:checked').length"),2);
   await snapshot('desktop');
   await size(390);await snapshot('mobile');await size(1480);
-  for (const mismatch of ['ec','code','usb','missing','logout','extra']) {
+  for (const mismatch of ['ec','code','usb','missing','logout','extra','inactive','invalidFlag','wrongHash','wrongTarget']) {
     await evaluate('planFixture.mismatch='+JSON.stringify(mismatch));
     await press('核对计划');
     await waitText(root,'与计划不一致');

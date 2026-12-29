@@ -103,6 +103,10 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
         const page = Number(params.page);
         const result = {configured:true,personal:!fixture.legacyList,page,page_size:size,total:items.length,
           cases:items.slice((page-1)*size,page*size)};
+        if (scoped) result.cases = result.cases.map((row,i) => ({
+          id:row.id, code:row.code, name:row.name, automated:row.automated, execution_mode:row.execution_mode,
+          review_status:null, effective:i===0,
+        }));
         if (scoped || fixture.projectMode) {
           const project = params.project || (params.key ? 'K3' : 'K1');
           if (fixture.projectError)
@@ -211,11 +215,14 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
     await evaluate(`const project = teamNode('project-filter'); project.value = 'K1';
       project.dispatchEvent(new Event('change',{bubbles:true}));`);
     await until(() => evaluate("teamNode('list').textContent.includes('K1 · ')"),'project search keeps the granted board');
+    assert.deepEqual(await evaluate("Array.from(teamNode('list').querySelectorAll('small span:last-child'),s=>s.textContent)"),
+      ['已生效','未生效'],'list shows activation independently of automation and review status');
     assert.equal(await evaluate(`!!document.querySelector('#b-station-cases,#team-open-station')`),false,
       'a board grant cannot launch station-wide tests');
-    await evaluate(`teamFixture.override={execution_mode:'script',target:'pc',pc_shell_access:'allowed',
+    await evaluate(`teamFixture.override={execution_mode:'script',target:'pc',pc_shell_access:'allowed',effective:true,reviewed:false,review_status:1,
       script_sha256:'a'.repeat(64),device_code:'pc-demo:2'}; teamNode('list').querySelector('button').click()`);
     await until(() => evaluate("document.getElementById('team-view-host-script')?.checkVisibility()"), 'preview host script');
+    assert.equal(await evaluate("teamNode('detail').querySelector('.case-title span').textContent"),'已生效');
     await evaluate("document.getElementById('team-view-host-script').click()");
     await until(() => evaluate("teamNode('detail').textContent.includes('echo sample')"), 'verify host script');
     assert.deepEqual(await evaluate(`(() => {
@@ -223,7 +230,7 @@ module.exports = async function teamCases({evaluate, rpc, until, boardKey, seria
       const valid = [500,1000,1001].map(n => {input.value = String(n); return input.checkValidity();});
       input.value = '1';
       return valid;
-    })()`), [true,true,false], 'the reviewed personal host script supports long plans');
+    })()`), [true,true,false], 'the active personal host script supports long plans');
     assert.equal(await evaluate("teamFixture.starts.length"), 0, 'preview has no side effects');
     await evaluate('delete teamFixture.override');
     await evaluate(`teamNode('list').querySelector('button').click()`);

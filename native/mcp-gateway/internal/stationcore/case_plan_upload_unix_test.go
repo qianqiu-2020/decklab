@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/stationcases"
@@ -118,6 +119,7 @@ func (b *uploadBoard) Run(ctx context.Context, script string, _ io.Reader, out, 
 
 type planSimulation struct {
 	batch                                     func(string, object) any
+	caseRead                                  func(string, object)
 	mode, chip, project, code, source, digest string
 	id, rounds                                int
 	release, pc                               bool
@@ -191,9 +193,17 @@ func (cfg *planSimulation) connect(t *testing.T, f *apiFixture) *stationapi.Sess
 					if mode == "project" || mode == "catalogue" {
 						value = []object{{"code": "K3", "name": "K3"}, {"code": "K1", "name": "K1"}}
 					}
+				case "listCases":
+					size, _ := a["pageSize"].(float64)
+					if !cfg.pc || len(a) != 4 || a["project"] != project || a["caseCode"] != code || a["pageNo"] != float64(1) || size < 1 || size > 200 {
+						t.Error("unexpected case lookup", a)
+					}
+					row := object{"caseId": cfg.id, "caseName": "Example", "caseCode": code, "executionMode": "script",
+						"isAutomated": true, "isAutomationCompleted": true, "effective": true}
+					value = object{"pageNo": 1, "total": 1, "list": []object{row}}
 				case "getCase":
 					labels := object{"projects": []string{project}}
-					if releasePlan {
+					if releasePlan || cfg.pc {
 						labels = object{"project": project}
 					}
 					if mode == "project" && creates.Load() > 0 {
@@ -215,6 +225,9 @@ func (cfg *planSimulation) connect(t *testing.T, f *apiFixture) *stationapi.Sess
 				case "startTestPlan":
 					starts.Add(1)
 					value = object{"success": true, "taskId": 91}
+					if mode == "lost-start" {
+						value = object{}
+					}
 				case "getTaskOverview":
 					item := object{"caseOnlyId": 15, "caseCode": code, "times": cfg.rounds, "totalRounds": cfg.rounds, "failedRounds": []int{}, "status": 3}
 					row := object{"taskId": 91, "taskName": planName, "status": 0, "isPass": true,
@@ -239,6 +252,12 @@ func (cfg *planSimulation) connect(t *testing.T, f *apiFixture) *stationapi.Sess
 				default:
 					t.Error("unsupported mock operation", req.Params.Name)
 				}
+				if cfg.caseRead != nil {
+					switch req.Params.Name {
+					case "getCase", "getCaseScript", "listCases":
+						cfg.caseRead(req.Params.Name, value.(object))
+					}
+				}
 			}
 			raw, _ := json.Marshal(value)
 			reply = object{"content": []object{{"type": "text", "text": string(raw)}}}
@@ -262,10 +281,18 @@ func (cfg *planSimulation) connect(t *testing.T, f *apiFixture) *stationapi.Sess
 	if e := os.WriteFile(path, profile, 0600); e != nil {
 		t.Fatal(e)
 	}
-	_, web, secret, _ := taskWeb(t, f)
+	store, web, secret, _ := taskWeb(t, f)
 	client, err := stationapi.Local(web.URL)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if mode == "connection-only" {
+		token, _, err := store.Issue(t.Context(), stationaccess.GrantRequest{Name: "test connection", Role: "maintainer",
+			Scope: "connection", Key: f.a.key(), Connection: f.a.id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client.Session("Bearer "+token, "decklab-mcp", "mcpc-0123456789abcdef")
 	}
 	api := client.Session("Bearer "+secret, "web", "mcpc-0123456789abcdef")
 	return api

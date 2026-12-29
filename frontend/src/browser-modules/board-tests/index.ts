@@ -503,7 +503,8 @@ export const boardTestsUI = (function (browser: Window) {
         $('board-tests-team-back').focus({preventScroll:true});
       }
       try {
-        const code = team.items.find(item => item.id === id)?.code;
+        const entry = team.items.find(item => item.id === id);
+        const code = entry?.code;
         const query = {...(!station && scope()), view:'detail', id:String(id), ...(code && {case_code:code})};
         const data = await client.request<TeamDetails>('/api/team-test-cases?' + new URLSearchParams(query));
         if (!current(view.generation) || view !== teamCase) return;
@@ -511,6 +512,10 @@ export const boardTestsUI = (function (browser: Window) {
         if (data.configured === false) { teamNotConnected(); return; }
         if (data.case?.id !== id || code && data.case.code !== code) throw new Error('用例编号不匹配，请重新查询。');
         if (!data.case.personal) throw new Error('请更新工位服务并重新读取个人接入状态。');
+        if (entry && data.case.target === 'pc' && typeof data.case.effective === 'boolean' && entry.effective !== data.case.effective) {
+          entry.effective = data.case.effective;
+          renderTeamBrowser();
+        }
         if (station) {
           if (!stationActive()) return;
           runs.select();

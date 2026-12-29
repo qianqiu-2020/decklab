@@ -144,7 +144,7 @@ func (s *Session) Case(ctx context.Context, a Attachment, name string, args Obje
 				return nil, errOwner
 			}
 			if name != "run_team_test_case" || has(args, "visual_sha256") || !revisionHash.MatchString(str(args, "script_sha256")) {
-				return nil, errors.New("Use script_sha256 only for a reviewed personal pc script")
+				return nil, errors.New("Use script_sha256 only after checking the published personal pc script")
 			}
 		}
 		if str(args, "connection_id") == "" || a.Serial == "" {

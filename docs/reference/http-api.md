@@ -499,7 +499,7 @@ start at page 1 with the new code. If a project becomes unavailable, reload
 without a filter. Legacy responses omit both fields. The filter has no effect
 on plan ownership or execution eligibility.
 
-An unconfigured collector returns `{"configured":false}`. To run one reviewed,
+An unconfigured collector returns `{"configured":false}`. To run one eligible
 automated case, send `kind:"board-test"`, `source:"titanx"`, its numeric `case`
 and `rounds` through the task API for the mapped board. Personal script plans
 accept 1–1000 rounds. Visual plans accept 1–100. The seven-day timeout
@@ -579,10 +579,21 @@ default for this case or board. Older servers omit the project fields.
 In [personal mode](../modules/titanx-workbench.md#接入个人设备) this API uses
 the station's MCP credential. If the code is unknown, query `view=cases`
 before `view=detail` to resolve the case ID to its platform code. Personal mode supports
-board Shell cases, reviewed PC Shell cases and reviewed `ai_visual` cases.
+board Shell cases, effective PC Shell cases and reviewed `ai_visual` cases.
 For multiple boards, preflight each connection, then submit a separate request
 ID per board. The per-board details include `case.device_code` and
 `case.device_state`. The collector rechecks the connected device and task.
+
+The optional boolean `effective` on list entries refers to the published
+version. For PC Shell details, the collector checks the enabled project
+from `caseLabels` and matches both the numeric ID and the entire case code
+against a fresh catalogue search. The latest review can concern a draft.
+An effective main version can therefore run with `review_status` 0, 1, 2
+or 3. Only 2 sets `reviewed=true`. Explicit `effective=false` blocks execution.
+Older servers without the flag still require status 2. A failed or ambiguous
+lookup blocks execution. The collector ignores draft contents and never
+accepts a client-supplied effectiveness flag. PC plan previews include the
+flag when available. Release templates retain their own review checks.
 
 For a personal PC Shell case, the owner must check `case.pc_shell_access`
 is `allowed`, confirm the full script and supply `case.script_sha256` as

@@ -343,6 +343,11 @@ export function createPlans(o:Options) {
           if (!matchesUpload(flat,i,info)) throw new Error('第 '+(i+1)+' 步的临时文件、脚本或清理范围与计划不一致。');
           if (step.kind==='pc' && (info.target!=='pc' || info.revision!==step.case_revision || !/^[a-f0-9]{64}$/.test(info.script_sha256 || '')))
             throw new Error('请重新核对预检中的上位机脚本和版本。');
+          if (step.kind==='titanx' && (step.script_sha256 || info.target==='pc') && (
+              info.kind!=='titanx' || info.target!=='pc' || info.execution_mode!=='script' || info.case_id!==step.case_id ||
+              step.project && info.project!==step.project || info.effective!==undefined && info.effective!==true ||
+              !/^[a-f0-9]{64}$/.test(step.script_sha256 || '') || info.script_sha256!==step.script_sha256))
+            throw new Error('预检中的 TitanX 上位机脚本或生效状态与计划不一致，请重新核对用例。');
           if (!validHandoff(step,flat[i+1],info.session_handoff)) throw new Error('第 '+(i+1)+' 步的桌面交接与计划不一致，请核对工位版本。');
           if (step.desktop_transport!==info.desktop_transport) throw new Error('第 '+(i+1)+' 步的桌面通路与计划不一致，请重新预检。');
           if (step.case_code && info.code!==step.case_code || step.kind==='flash' && (

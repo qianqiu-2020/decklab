@@ -394,9 +394,9 @@ func (c *teamCase) verifyDefinition() error {
 		if !c.mapping.SupportsPCShell() {
 			return problem(409, "暂时无法确认上位机脚本支持。请检查本机 Edge 和板卡是否在线、空闲，等工位上报后再刷新")
 		}
-		if c.item["runnable"] != true || c.item["reviewed"] != true || c.item["execution_mode"] != "script" ||
+		if c.item["runnable"] != true || !stationcases.PCVersionAvailable(c.item) || c.item["execution_mode"] != "script" ||
 			c.approvedCode != "" && c.approvedCode != c.item["code"] || c.approvedSHA == "" || c.approvedSHA != c.item["script_sha256"] || c.plan.VisualSHA256 != "" {
-			return problem(409, "请由主用户或板卡维护者核对评审通过的上位机脚本，并确认最新的 script_sha256")
+			return problem(409, "请由主用户或板卡维护者核对已生效的上位机脚本，并确认最新的 script_sha256")
 		}
 		return nil
 	}

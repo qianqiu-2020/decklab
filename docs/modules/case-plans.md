@@ -180,9 +180,11 @@ K3 项目原板也可在「系统与版本核对」中明确选择拼音专项�
 | `shell` | 按命令选择 ADB、SSH 或串口，在板端执行 | `case_id`、`case_revision`。每条独立运行，检查退出码和预期文本。需共享工作目录或变量的操作应放在同一条命令中 |
 | `pc` | 在工位调试已保存的上位机脚本，按脚本指定通路 | `case_id` 为保存返回的 `pc-` 编号，`case_revision` 为当前版本。每步执行一次。预检返回 `target`、`revision`、`script_channels` 和 `script_sha256` |
 | `local` | 由工位的板卡任务通过 ADB 等原通路执行，串口收集日志 | 已保存的 Shell 编号和版本，或 `rtc-wake`、`reboot-aging`。可填 `rounds` |
-| `titanx` | TitanX 调度板端、上位机脚本或平台 AI | `case_id`、适用的 `project` 和 `rounds`。上位机脚本需 `script_sha256`，会在工位执行。个人板端脚本可用 `board_script_sha256` 锁定版本，未填时用预检时的版本。平台 AI 需 `visual_sha256` |
+| `titanx` | TitanX 调度板端、上位机脚本或平台 AI | `case_id`、适用的 `project` 和 `rounds`。已生效的上位机脚本需 `script_sha256`，会在工位执行。个人板端脚本可用 `board_script_sha256` 锁定版本，未填时用预检时的版本。平台 AI 需 `visual_sha256` |
 | `visual` | 工位的 DeckLab AI 操作板卡桌面 | `case_id`、`catalogue_revision`、`stage`。平台定义使用 `TX-` 加编号、`visual_sha256` 和 `team-` 前缀的阶段 |
 | `flash` | 控制器进入下载模式，由 USB 刷机执行器整包写入并复位 | `artifact_id`、明确的 `target_storage` 和 `verify`。配套固件另填 `firmware_artifact_id`。要保留嵌入式控制器（EC）固件时填 `skip_ec: true` |
+
+普通 `titanx` 上位机步骤在预检时核对[当前生效版本](titanx-integration.md#个人板的上位机脚本)。平台提供 `effective` 时，预检结果包含这个布尔值，启动时重新核对。不要把它写入计划输入。发版模板还会核对评审结果和清单中固定的脚本版本。
 
 跨工位、升级或长时间运行时，建议为 `titanx` 和使用平台定义的 `visual` 同时保存 `case_id` 和平台原始 `case_code`。预检和执行均用编号查定义、核对 ID 和版本。两者冲突会停止该步骤。只有 ID 的旧计划仍可使用。个人接入使用旧计划且目录缓存已清空时，先按名称查目录并核对原 ID，再补上编号。编号不能代替脚本或图形定义摘要。
 

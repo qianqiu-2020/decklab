@@ -11,7 +11,7 @@ import (
 func TestPublishedPCScriptFromPlatform(t *testing.T) {
 	const script = "#!/bin/sh\n# @case.target pc\necho ok\n"
 	d := PCDispatch{Job: "91_1", Ref: strconv.FormatInt(remoteCase, 10), Code: "TC-1", Round: 1, Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(script)))}
-	for _, mode := range []string{"web", "delayed", "round-500", "round-1000", "round-1001", "too-many", "unbound", "offline", "unsupported", "different owner", "ended", "unreviewed", "unfinished", "visual", "modified", "board script", "other job board", "wrong case", "wrong ref", "finished job", "next round", "cancelled", "duplicate job"} {
+	for _, mode := range []string{"web", "effective", "ineffective", "different project", "other version", "delayed", "round-500", "round-1000", "round-1001", "too-many", "unbound", "offline", "unsupported", "different owner", "ended", "unreviewed", "unfinished", "visual", "modified", "board script", "other job board", "wrong case", "wrong ref", "finished job", "next round", "cancelled", "duplicate job"} {
 		t.Run(mode, func(t *testing.T) {
 			d := d
 			switch mode {
@@ -54,10 +54,27 @@ func TestPublishedPCScriptFromPlatform(t *testing.T) {
 					if mode == "visual" {
 						c["executionMode"] = "ai_visual"
 					}
+					switch mode {
+					case "effective", "other version":
+						c["reviewStatus"] = 0
+						fallthrough
+					case "ineffective", "different project":
+						return object{"caseInfo": c, "caseLabels": object{"project": "Example"}}
+					}
 					return object{"caseInfo": c}
+				case "listProjects":
+					if mode == "different project" {
+						return []object{{"code": "Other", "name": "Other"}}
+					}
+					return []object{{"code": "P", "name": "Example"}}
+				case "listCases":
+					if args["project"] != "P" || args["caseCode"] != d.Code {
+						t.Error("missing catalogue scope", args)
+					}
+					return object{"list": []object{{"caseId": 1, "caseCode": d.Code, "effective": mode != "ineffective"}}, "total": 1, "pageNo": 1}
 				case "getCaseScript":
 					s := script
-					if mode == "modified" {
+					if mode == "modified" || mode == "other version" {
 						s += "echo changed\n"
 					}
 					if mode == "board script" {
@@ -113,7 +130,7 @@ func TestPublishedPCScriptFromPlatform(t *testing.T) {
 				t.Fatal(err)
 			}
 			s, err := p.PublishedPCScript(t.Context(), m, d)
-			if mode == "web" || mode == "delayed" || mode == "round-500" || mode == "round-1000" {
+			if mode == "web" || mode == "effective" || mode == "delayed" || mode == "round-500" || mode == "round-1000" {
 				if err != nil || s != script || mode == "delayed" && reads.Load() != 2 {
 					t.Fatal("valid web plan", err, reads.Load())
 				}

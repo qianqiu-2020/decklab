@@ -236,7 +236,7 @@ func (s *Station) personalPCScript(r request) (object, error) {
 
 // A published plan may start at the platform UI with no local approval.
 // Only the configured Edge, using its own current reservation, can redeem
-// the exact reviewed version. Generic maintainer grants are insufficient.
+// the exact effective version. Generic maintainer grants are insufficient.
 func (s *Station) publishedPCScript(r request, v view, lease stationtask.LeaseRequest, d stationcases.PCDispatch) (object, error) {
 	site, err := s.casePlatform(nil)
 	denied := problem(403, "当前执行器与个人工位或板卡不匹配")

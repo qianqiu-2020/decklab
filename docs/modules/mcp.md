@@ -206,6 +206,8 @@ K1 跨项目登录、桌面、拼音和 K3 拼音均须在子运行中核对 `le
 
 个人接入下先检查详情的 `case.projects`。有多个适用项目且未返回默认 `case.project` 时，选定其中的 `code` 作为 `run_team_test_case` 的 `project` 参数。旧版平台未返回项目列表时省略该参数。
 
+运行已有上位机用例时，以目标板的 `get_team_test_case` 为准。`case.effective=true` 表示当前主版本已生效，评审状态可以是 0、1、2 或 3。`effective=false` 时停止。旧版没有该字段时要求 `review_status=2`。工位在执行前重新查询，不接受调用方指定生效状态。创建或修改回执中的 `effective` 只描述那次改动，草稿不能用来执行。
+
 个人板的上位机脚本会直接在工位运行。使用主用户或板卡维护者的 HTTPS MCP 连接，也可用主用户已确认该脚本的单板调试授权，传板卡和连接编号读取详情，检查 `case.pc_shell_access="allowed"` 且 `case.runnable=true`。再用 `get_team_test_case_authoring(view="script", case_code=原编号)` 读取完整脚本，确认 `content_sha` 和 `case.script_sha256` 相同。核对内容和目标后把该摘要作为 `script_sha256` 传给 `run_team_test_case`。普通板卡授权不能批准上位机脚本。多板运行时每板独立核对并分配一个请求编号，分别查询原任务。
 
 使用已登记板卡或全部设备范围的 Agent 令牌，按下面的顺序调用。工位负责取得执行占用，板卡应处于空闲状态。
@@ -784,7 +786,13 @@ Windows 只有 COM 名时，默认 `port_addressable=false`。管理员明确启
 
 `read_terminal` 默认用 `tail` 返回最新的最多 16 KiB。需要逐段追踪时，用 `mode=page`，从返回的 `off` 继续读取，并沿用原 `connection_id`。`page` 带 `data_b64`，可精确拼接原始字节。`head_off` 表示采集器当时已经读到的位置。
 
-查看实时进度时，沿用选板时的 `connection_id`。例如首次用 `read_terminal(device="k1", connection_id="link1", limit=2048)` 看最新输出。若返回 `off=8192`，续读用 `read_terminal(device="k1", connection_id="link1", offset=8192, wait_seconds=5, limit=2048)`。看到目标信息或到达约定期限就停止。没有新输出时保留游标，不重复读上一页。等待任务终态时，优先用 `get_task(task_id=原任务编号, until="terminal", wait_seconds=45)`。
+同一条串口连接的偏移量从 0 开始按字节累计。网页滚屏、刷新或采集缓存淘汰旧内容都不会给后面的字节重新编号。要连续跟踪输出，客户端需保存设备、`connection_id` 和最后处理完的 `off`。
+
+1. 只关心从现在开始的进度时，用 `read_terminal(device="k1", connection_id="link1", limit=2048)` 看最新输出。要从缓存最早位置开始，第一次就用 `mode=page, offset=0`。
+2. 若返回 `off=8192`，续读用 `read_terminal(device="k1", connection_id="link1", mode=page, offset=8192, limit=2048)`。例如又收到 5000 字节，三页的 `off` 依次为 10240、12288、13192。每次用刚返回的 `off` 续读，直到 `more=false`。直接用 `head_off` 会跳过未读数据，默认的 `tail` 也会略过超出单次上限的部分。
+3. 追平后，在相同的分页请求加上 `wait_seconds=5` 等待新增输出。空页保留原游标。看到目标信息或到达约定期限就停止。等待任务终态时，优先用 `get_task(task_id=原任务编号, until="terminal", wait_seconds=45)`。
+
+采集器的实时串口缓存默认保留最近 256 KiB（由 `SCROLLBACK` 配置）。当 `page` 返回 `gap=true` 或 `start_off` 大于请求的 `offset`，中间的字节已不在缓存中。即便从 0 开始也要检查 `start_off`。如需补查，按原连接和时段在 `list_logs` 中定位文件或启动记录，分别用 `read_archive_log` 或 `read_boot` 及其自身的游标读取。实时偏移不能直接用作文件偏移。没有归档证据时，应明确记录缺口。连接改变后重新选板，从新连接取得游标，即使恢复了相同板号也不要沿用旧值。
 
 设备清单和串口输出已包含公开的 `input_owner`，用 `scope` 区分板卡和串口，正常空闲时为 `null`。无需每页都重新列设备或查占用。旧版缺少字段时用 `list_terminal_sessions` 查看。注册库降级时不要据空值认定无人占用。连接变化或目标不符时重新核对设备。恢复板级占用前仍须用 `get_input_owner` 核对最新代次。
 

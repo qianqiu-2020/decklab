@@ -116,6 +116,10 @@ vendor 内核暴露的原始 at24 NVMEM。有效的设备树 `serial-number` 直
 
 ## 输出和历史
 
+**让 AI 接着上次读。** 使用 MCP 时，保留选板时 `list_devices` 返回的 `connection_id` 和上一页已处理的 `off`。下一次调用 `read_terminal` 时指定原设备、原连接、`mode=page` 和 `offset=上次的 off`。每页处理完再更新游标，按 `more` 继续。网页滚屏不会影响它。读取响应丢失时，沿用最后已处理的偏移重读，不要重发串口命令。
+
+换了连接要重新选板。如果 `start_off` 大于请求的偏移，按[串口分页与归档](mcp.md)查找缺失区间。网页内置的设备助手使用不同工具，`read_serial` 每次查看本轮允许共享的最近 4 KiB，长输出应查任务回执或归档。
+
 `decklabctl devices` 和串口 `read` 可能返回 `serial_conflict`。例如 `{"kind":"lock"}` 表示发现了其他进程的锁，仍需确认它是否正在读取串口。遇到[外部串口占用](serial-and-ssh.md#其他程序占用串口)时，先协调释放端口，重新核对连接和原任务状态。
 
 ```sh

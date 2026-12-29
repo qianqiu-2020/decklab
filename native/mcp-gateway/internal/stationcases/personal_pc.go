@@ -60,10 +60,20 @@ func (p *Platform) PublishedPCScript(ctx context.Context, m *Mapping, d PCDispat
 	if err != nil {
 		return "", err
 	}
-	item, _ := result["caseInfo"].(object)
-	if item["caseCode"] != d.Code || number(item["caseId"]) <= 0 || item["executionMode"] != "script" ||
-		item["isAutomated"] != true || item["isAutomationCompleted"] != true || number(item["reviewStatus"]) != 2 {
-		return "", &Error{403, "TitanX 网页只能直接下发已评审并发布的上位机脚本"}
+	active, _ := result["caseInfo"].(object)
+	if active["caseCode"] != d.Code || number(active["caseId"]) <= 0 {
+		return "", badPlan
+	}
+	item := object{"reviewed": number(active["reviewStatus"]) == 2}
+	if err = p.personalPlanLabels(ctx, result, item); err != nil {
+		return "", err
+	}
+	available, err := p.pcVersion(ctx, result, item)
+	if err != nil {
+		return "", err
+	}
+	if !available {
+		return "", &Error{403, "TitanX 网页只能直接下发已生效并发布的上位机脚本"}
 	}
 	script, err := p.PCScript(ctx, d.Code, d.Digest)
 	if err != nil {
