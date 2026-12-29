@@ -13,7 +13,7 @@ from tools.check_changes import CONNECTION_TESTS, ROOT, STATION, STATION_BUILD, 
 
 GATEWAY = ROOT / 'native/mcp-gateway'
 CORE = 'internal/stationcore'
-WORKERS = 8
+WORKERS = 9
 
 
 def groups():
@@ -25,11 +25,13 @@ def groups():
         ('virtual-port', '^TestCLIVirtualPort'),
         ('serial-file', '^Test(Serial(Command|TurnsCommand)|Desktop)'),
         ('verified-input', '^Test(SerialVerified|K1|Fastboot|Disk)'),
-        ('serial', '^Test(Serial|IndependentSerial|Terminal|Session|Switch|BriefRecon|CaseExec|Console|Command|ManagedBoard)'),
+        ('transfers', '^Test(Flash|ReleasePersonal|IndependentSerial|'
+                      'Serial(Status|Upload|Slot|Input|TurnTiming|Turns(Unverified|Delivery)))'),
+        ('serial', '^Test(Serial|Terminal|Session|Switch|BriefRecon|CaseExec|Console|Command|ManagedBoard)'),
         ('identity', '^Test(Batch|Slot|Identify|Alias|Stream)'),
         ('connections', CONNECTION_TESTS + '|^Test(Remote|Visual|PC|Mac)'),
         ('case-plans', '^Test(CasePlan|TemporaryPlan)'),
-        ('team', '^Test(Team|Plan|Personal|Long|ReleasePersonal|Execute|Inventory)'),
+        ('team', '^Test(Team|Plan|Personal|Long|Execute|Inventory)'),
         ('other', ''),
     ):
         flags = ['-test.run=' + pattern] if pattern else []
