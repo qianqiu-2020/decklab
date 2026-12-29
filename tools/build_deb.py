@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build a native Ubuntu package from reviewed inputs and a prepared desktop runtime."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -327,13 +328,42 @@ fi
         write('usr/bin/' + command, script + f'exec {exe} {args} "$@"\n', 0o755)
 
 
+def desktop_path(runtime):
+    if runtime is not None:
+        return Path(runtime)
+    architecture = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine(), platform.machine())
+    return ROOT / 'build/desktop-worker' / ('linux-' + architecture)
+
+
+def build_both(output, version, **options):
+    """Compile once in a private directory, then stage each profile independently."""
+    if not options.get('complete') or options.get('separate_desktop'):
+        raise ValueError('Both profiles require complete flashing inputs and no single profile selection')
+    runtime = desktop_path(options.get('runtime'))
+    target = 'linux-' + json.loads((runtime / 'runtime-manifest.json').read_bytes())['architecture']
+    with (tempfile.TemporaryDirectory(prefix='decklab-shared-') as folder,
+          ThreadPoolExecutor(max_workers=2) as pool):
+        shared = Path(folder)
+        gateway = pool.submit(build_gateway, target, shared / 'decklab-mcp-gateway', shared / 'notices',
+                              ubuntu=True, station_registry=PACKAGE_STATION_REGISTRY)
+        prepare_frontend(ROOT)
+        if options.get('visual_runner') is None and options.get('compile_visual_runner'):
+            options['visual_runner'] = shared / 'visual'
+            build_visual_runner.build(target, options['visual_runner'])
+        gateway.result()
+        options['_shared'] = shared
+        full = pool.submit(build, output, version, **options)
+        separate = pool.submit(build, output, version, **dict(options, separate_desktop=True))
+        return full.result(), separate.result()
+
+
 def build(output, version, runtime=None, flash_executor=None, flash_notices=None, flash_loaders=None,
           complete=False, components_manifest=None, local_fast=False, titanx_tools=None, bundle_platform_tools=False,
           visual_cases=None, visual_fixtures=None, nexus_update_base=None,
           nexus_update_ca=None, separate_desktop=False, fleet_center_url=None, fleet_center_ca=None, legacy_components=None,
           station_root_ca=None,
           terminal_worker=None, station_defaults=None, visual_runner=None, compile_visual_runner=False,
-          fastboot_examples=None, release_batch=None):
+          fastboot_examples=None, release_batch=None, _shared=None):
     if separate_desktop and not complete:
         raise ValueError('separate desktop installation requires the complete flashing inputs')
     if release_batch and not visual_cases:
@@ -344,11 +374,7 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
         raise ValueError('Packaged fleet center defaults require an internal release channel')
     if station_defaults is not None and not nexus_update_base:
         raise ValueError('Packaged station defaults require an internal release channel')
-    if runtime is None:
-        architecture = {'x86_64': 'amd64', 'aarch64': 'arm64',
-                        'riscv64': 'riscv64'}.get(platform.machine())
-        runtime = ROOT / 'build/desktop-worker' / ('linux-' + (architecture or platform.machine()))
-    runtime = Path(runtime)
+    runtime = desktop_path(runtime)
     if not runtime.is_dir():
         raise ValueError('A prepared Go desktop worker is required. Run tools/build_desktop_worker.py '
                          'first, then pass --runtime PATH.')
@@ -381,7 +407,8 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
     if flash_notices is not None and executor_metadata is None:
         raise ValueError('flash notices require an explicit flash executor')
     notices = flash_notice_files(flash_notices) if flash_notices is not None else None
-    prepare_frontend(ROOT)
+    if _shared is None:
+        prepare_frontend(ROOT)
     output.mkdir(parents=True, exist_ok=True)
     package_name = 'decklab-station' if separate_desktop else 'decklab'
     artifact = output.resolve() / ('%s_%s_%s.deb' % (package_name, version, architecture))
@@ -420,8 +447,16 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             install_members(stage, [worker_manifest, *(installed_worker / name for name in terminal['sha256']
                                                       if name != terminal['worker'])])
         gateway_notices = stage / 'usr/share/doc/decklab/mcp-gateway'
-        build_gateway('linux-' + architecture, update_dir / 'decklab-mcp-gateway', gateway_notices,
-                      ubuntu=True, station_registry=PACKAGE_STATION_REGISTRY)
+        gateway = update_dir / 'decklab-mcp-gateway'
+        if _shared is None:
+            build_gateway('linux-' + architecture, gateway, gateway_notices,
+                          ubuntu=True, station_registry=PACKAGE_STATION_REGISTRY)
+        else:
+            from tools.build_native_gateway import verify_gateway
+            shutil.copy2(_shared / gateway.name, gateway)
+            shutil.copytree(_shared / 'notices', gateway_notices)
+            verify_gateway(gateway, 'linux-' + architecture, gateway_notices, require_current_source=True,
+                           station_registry=PACKAGE_STATION_REGISTRY)
         gateway_inventory = json.loads((gateway_notices / 'inventory.json').read_text(encoding='utf-8'))
         install_members(stage, [update_dir / 'decklab-mcp-gateway'], 0o755)
         install_members(stage, [gateway_notices / 'inventory.json',
@@ -682,6 +717,8 @@ if __name__ == '__main__':
     parser.add_argument('--core-only', action='store_true', help='explicit compatibility/CI build without integrated flashing; not a complete standalone installer')
     parser.add_argument('--separate-desktop', action='store_true',
                         help='build a flash-capable decklab-station deb and a matching decklab-desktop deb')
+    parser.add_argument('--both-profiles', action='store_true',
+                        help='build the complete deb and the station with separate desktop in one invocation')
     parser.add_argument('--flash-executor', type=Path,
                         help='optional local decklab-flash ELF to include for private testing')
     parser.add_argument('--flash-notices', type=Path,
@@ -701,7 +738,10 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.core_only and any((args.components_manifest, args.flash_executor, args.flash_notices, args.flash_loaders)):
         parser.error('--core-only cannot be combined with flashing components')
-    print(build(args.output, args.version, runtime=args.runtime, flash_executor=args.flash_executor,
+    if args.both_profiles and (args.core_only or args.separate_desktop):
+        parser.error('--both-profiles cannot be combined with --core-only or --separate-desktop')
+    builder = build_both if args.both_profiles else build
+    result = builder(args.output, args.version, runtime=args.runtime, flash_executor=args.flash_executor,
                 flash_notices=args.flash_notices, flash_loaders=args.flash_loaders,
                 complete=not args.core_only, components_manifest=args.components_manifest, local_fast=args.local_fast,
                 titanx_tools=args.titanx_tools, bundle_platform_tools=not args.core_only,
@@ -712,4 +752,6 @@ if __name__ == '__main__':
                 station_root_ca=args.station_root_ca,
                 terminal_worker=args.terminal_worker, station_defaults=args.station_defaults,
                 visual_runner=args.visual_runner, compile_visual_runner=not args.core_only,
-                fastboot_examples=args.fastboot_examples))
+                fastboot_examples=args.fastboot_examples)
+    for package in result if args.both_profiles else (result,):
+        print(package)

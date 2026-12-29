@@ -241,7 +241,11 @@ K1 和 K3 临时加载器共用 `flash-loaders/patches/0004-fastboot-limit-gpt-p
 
 修改版本或摘要后重建两个平台的执行器，用 `python3 -m unittest discover -s tests -p test_install_components.py` 核对配套关系。
 
-干净构建时，使用新的输出目录重建工位程序与桌面组件。Windows 默认检查 MCP、远程桌面与命令行入口。`-LocalFast` 跳过部分回归，搭配 `-ValidateRuntime` 可保留上述入口检查。
+干净构建时，使用新的输出目录重建工位程序与桌面组件。Ubuntu 同时准备完整包和轻装包时，给 `tools/build_deb.py` 传 `--both-profiles`。本次调用内共用前端和原生程序，各包单独准备文件、核对程序清单并压缩。只需要完整包时沿用默认命令。
+
+Windows 流水线在 Linux 编译网页，将生成文件和 `frontend/.build-state.json` 交给同一提交的打包任务。打包时用上游任务提供的 `DECKLAB_BUILD_FRONTEND_SHA256` 核对这份记录，再核对源码、依赖锁和网页文件的摘要。任何一项不符都会中止。本地构建时请保留 Node.js 环境，不设置该变量，由构建工具自行准备网页。
+
+Windows 默认检查 MCP、远程桌面与命令行入口。`-LocalFast` 跳过部分回归，搭配 `-ValidateRuntime` 可保留上述入口检查。内部版沿用同一提交的源码回归，仍核对实际打包输入。构建后立即执行 `tools/test_windows_installer.ps1` 时，可在构建命令上加 `-DeferProtocolChecks`，由安装测试对装好的 MCP 和远程桌面组件各检查一次。单独构建请保留默认检查。
 
 goflash 独立于 DeckLab 的 Apache-2.0 许可证。完整包按组件授权公开 goflash 可执行文件、FSBL、RAM U-Boot 和 USB 驱动。K1 RAM U-Boot 对应源码的索取方式见安装包中的 `flash-loaders/k1/SOURCE-OFFER.txt`。
 

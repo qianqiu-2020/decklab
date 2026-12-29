@@ -38,7 +38,8 @@ def builder_options(parser, args, extra, windows):
         suffix = ':'
         nexus_flag = '-nexusupdatebase'
     else:
-        blocked = {'--core-only', '--separate-desktop', '--local-fast', '--terminal-worker', '--output', '--version'}
+        blocked = {'--core-only', '--separate-desktop', '--both-profiles', '--local-fast',
+                   '--terminal-worker', '--output', '--version'}
         suffix = '='
         nexus_flag = '--nexus-update-base'
     options = {arg.split(suffix, 1)[0].lower() for arg in extra if arg.startswith('-')}
@@ -62,15 +63,15 @@ def build_linux(args, extra, version):
     verification = ['--edition', args.edition, '--require-go-terminal', '--require-visual-runner']
     if args.edition == 'internal':
         verification.append('--require-internal-flash')
+    flags = {'complete': [], 'station': ['--separate-desktop'], 'both': ['--both-profiles']}
+    run(*recipe, *flags[args.profile])
     packages = []
     if args.profile in ('complete', 'both'):
-        run(*recipe)
         complete = DIST / f'decklab_{version}_{arch}.deb'
         run(sys.executable, 'tools/verify_release.py', str(complete), '--linux-package', '--version', version,
             *verification)
         packages.append(complete)
     if args.profile in ('station', 'both'):
-        run(*recipe, '--separate-desktop')
         station = DIST / f'decklab-station_{version}_{arch}.deb'
         desktop = DIST / f'decklab-desktop_{version}_{arch}.deb'
         run(sys.executable, 'tools/verify_release.py', str(station), '--linux-package', '--version', version,

@@ -16,7 +16,7 @@ from unittest import mock
 from station_ca_fixture import station_root
 from tools.release_inputs import __version__
 from tools.build_deb import ROOT, agent_build_id, build, collector_build_id, flash_executor_metadata, flash_notice_files
-from tools import build_desktop_worker as worker, build_terminal_worker as terminal
+from tools import build_deb, build_desktop_worker as worker, build_terminal_worker as terminal
 from tools import package_desktop_runtime as desktop_sdk
 from tools.check_native_install import inventory
 from tools.contract_snapshot import tool_catalog
@@ -31,6 +31,50 @@ from test_native_gateway import package_gateway_fixture
 
 def gateway_inventory(extracted):
     return json.loads((extracted / 'usr/share/doc/decklab/mcp-gateway/inventory.json').read_text())
+
+
+class ProfileBuildTests(unittest.TestCase):
+    def test_both_profiles_share_only_fresh_build_inputs(self):
+        with (tempfile.TemporaryDirectory() as directory,
+              mock.patch.object(build_deb, 'prepare_frontend') as frontend,
+              mock.patch.object(build_deb, 'build_gateway') as compile_gateway,
+              mock.patch.object(build_deb.build_visual_runner, 'build') as visual,
+              mock.patch.object(build_deb, 'build') as package):
+            root = Path(directory)
+            (root / 'runtime-manifest.json').write_text('{"architecture":"amd64"}')
+
+            def compile_once(target, binary, notices, **flags):
+                self.assertEqual(target, 'linux-amd64')
+                self.assertTrue(flags['ubuntu'])
+                self.assertEqual(flags['station_registry'], build_deb.PACKAGE_STATION_REGISTRY)
+                binary.write_bytes(b'compiled')
+
+            def stage(output, version, *, _shared, separate_desktop, **flags):
+                self.assertEqual((_shared / 'decklab-mcp-gateway').read_bytes(), b'compiled')
+                self.assertEqual(flags['visual_runner'], _shared / 'visual')
+                return separate_desktop
+
+            compile_gateway.side_effect = compile_once
+            package.side_effect = stage
+            options = dict(runtime=root, complete=True, separate_desktop=False, compile_visual_runner=True)
+            self.assertEqual(build_deb.build_both(root, '1.2.3', **options), (False, True))
+            self.assertEqual(package.call_count, 2)
+            frontend.assert_called_once_with(ROOT)
+            compile_gateway.assert_called_once()
+            visual.assert_called_once()
+            self.assertFalse(compile_gateway.call_args.args[1].parent.exists())
+            package.reset_mock()
+            compile_gateway.side_effect = ValueError('compiler error')
+            with self.assertRaisesRegex(ValueError, 'compiler error'):
+                build_deb.build_both(root, '1.2.3', **options, visual_runner=root)
+            visual.assert_called_once()
+            package.assert_not_called()
+            self.assertFalse(compile_gateway.call_args.args[1].parent.exists())
+
+    def test_reject_conflicting_profiles_before_build(self):
+        for options in (dict(complete=False), dict(complete=True, separate_desktop=True)):
+            with self.assertRaisesRegex(ValueError, 'Both profiles'):
+                build_deb.build_both(Path('dist'), '1.2.3', **options)
 
 
 @unittest.skipUnless(Path('/bin/sh').is_file(), 'requires a POSIX shell')
