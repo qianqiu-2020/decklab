@@ -321,3 +321,54 @@ func TestPlanLogoutRequiresNewSession(t *testing.T) {
 		}
 	}
 }
+
+// Case plans must stop at read-only review, before entering download mode.
+func TestFlashReviewCompanion(t *testing.T) {
+	for _, tc := range []struct{ name, format, problem string }{
+		{"duplicate", "mtd", "同一份文件"}, {"second-os", "gpt", "系统盘分区表"},
+		{"separate", "mtd", ""}, {"legacy", "", ""}, {"system-only", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step := CaseStep{Artifact: strings.Repeat("a", 24), Firmware: strings.Repeat("b", 24), Storage: "nvme:0"}
+			if tc.name == "system-only" {
+				step.Firmware = ""
+			}
+			file := func(id, format string) Object {
+				sha := strings.Repeat(id[:1], 64)
+				if tc.name == "duplicate" {
+					sha = strings.Repeat("a", 64)
+				}
+				job := Object{"state": "completed"}
+				if format != "" {
+					job["result"] = Object{"preparation": Object{"catalogue": []any{Object{"name": "layout.json", "format": format, "selected": true}}}}
+				}
+				return Object{"state": "ready", "id": id, "serial": recipeBoard.Serial, "name": "fixture.zip", "size": 32, "sha256": sha, "preparation_task": job}
+			}
+			client := PlanSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Errorf("non-review request %s", r.Method)
+				}
+				switch r.URL.Path {
+				case "/api/hardware":
+					json.NewEncoder(w).Encode(Object{"controlled_download_supported": true, "wiring": Object{"revision": strings.Repeat("a", 64)}})
+				case "/api/image-library":
+					files := []Object{file(step.Artifact, "gpt")}
+					if step.Firmware != "" {
+						files = append(files, file(step.Firmware, tc.format))
+					}
+					json.NewEncoder(w).Encode(Object{"artifacts": files})
+				default:
+					t.Errorf("unexpected review path %s", r.URL.Path)
+				}
+			}), true, "test")
+			row, err := client.reviewFlash(t.Context(), recipeBoard, step, &PlanReview{})
+			if tc.problem != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.problem) || row != nil {
+					t.Fatalf("missing rejection: %v %v", row, err)
+				}
+			} else if err != nil || row["target_storage"] != step.Storage || str(obj(row, "firmware"), "id") != step.Firmware {
+				t.Fatalf("inconsistent preview: %v %v", row, err)
+			}
+		})
+	}
+}

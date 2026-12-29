@@ -4,12 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const tableName='partition_8M.json';
-const images=['Fixture-OS-K3.zip','Fixture-Firmware-K3.zip','Legacy-Firmware-K3.zip','Alternate-OS-K3.zip']
-  .map((name,index)=>({name,id:'abcd'[index].repeat(24),size:2**20,state:'ready'}));
-const [system,firmware,withoutEC,alternate]=images;
+const images=['Fixture-OS-K3.zip','Fixture-Firmware-K3.zip','Legacy-Firmware-K3.zip','Alternate-OS-K3.zip','Copy-K3.zip']
+  .map((name,index)=>({name,id:'abcde'[index].repeat(24),sha256:'abcda'[index].repeat(64),size:2**20,state:'ready'}));
+const [system,firmware,withoutEC,alternate,duplicate]=images;
 
 function preparation(image) {
-  const systemImage=image.id===system.id || image.id===alternate.id;
+  const systemImage=[system.id,alternate.id,duplicate.id].includes(image.id);
   const bootinfo={name:'bootinfo',payload:'factory/bootinfo_spinor.bin',available:true,offset:0,size:16384};
   const nor={name:tableName,format:'mtd',selected:!systemImage,partitions:[bootinfo]};
   const catalog=systemImage?[{name:'partition_universal.json',format:'gpt',selected:true,
@@ -123,6 +123,17 @@ async function run({evaluate,rpc,out,mock,posts}) {
   const embedded='table:'+tableName;
   await until(async()=>(await state()).options.includes(embedded),'prepared OS exposes SPI NOR table');
   assert.deepEqual((await state()).options.filter(x=>x.startsWith('table:')),[embedded],'NAND and missing payload tables are excluded');
+  assert.ok(await evaluate(`${el('fl-firmware')}.querySelector('option[value="${duplicate.id}"]').disabled`));
+  await openLibrary(duplicate);await evaluate('('+useFor(duplicate)+').click()');
+  await wait(el('fl-firmware-status')+'.textContent.includes("同一份文件")','duplicate upload identified');
+  assert.equal((await state()).firmware,duplicate.id,'do not silently drop the companion');
+  assert.ok(!mock.preparations.includes(duplicate.id),'the duplicate does not need re-extraction');
+  assert.ok(await evaluate(el('fl-plan')+'.disabled'));
+  await frame('duplicate-upload');
+  await change('fl-firmware',alternate.id);
+  await wait(el('fl-firmware-status')+'.textContent.includes("系统盘分区表")','second OS blocked');
+  assert.ok(await evaluate(el('fl-plan')+'.disabled'));
+  assert.equal(mock.plans.length,0);
   await change('fl-firmware',embedded);
   await until(async()=>{const v=await state();return v.availableEC && v.checked && v.ecLabel.includes('EC OS v1');},'OS EC version visible');
   await click('fl-write-ec');

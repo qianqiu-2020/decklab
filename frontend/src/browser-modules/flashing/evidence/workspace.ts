@@ -340,6 +340,9 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
       ['selected USB flash target is missing or ambiguous', '无法确认所选设备。请检查接线，重新检测 USB 后按端口选板。'],
     ]);
     for (const host of [status, task, skipped]) host.textContent = '';
+    function syncTaskNotice() {
+      task.hidden = !!status.textContent && status.textContent === task.textContent;
+    }
     return {
       status(message: string, failed = false) {
         const usbError = usbErrors.get(message);
@@ -347,8 +350,9 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
         // Keep the source text so the page translator can switch back after a
         // preview or task was opened in English, without reissuing the action.
         render(usbError || message, status);
+        syncTaskNotice();
       },
-      task(message: string) { render(message, task); },
+      task(message: string) { render(message, task); syncTaskNotice(); },
       skippedFirmware(tables: Set<string>) {
         skipped.hidden = !tables.size;
         render(tables.size > 0 ? tr('包内 NOR 固件已跳过') + ' · ' + [...tables].join('、') : null, skipped);

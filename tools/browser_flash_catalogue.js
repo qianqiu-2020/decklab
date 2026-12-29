@@ -61,7 +61,8 @@ function fixture() {
         const image=images.find(item => item.id === request.id);
         if (image) return json({task:preparation(image)});
       } else {
-        choices.push(request);
+        // The shared Web client sends the tab ID in the request header.
+        choices.push({client_id:req.headers['x-decklab-client-id'], ...request});
         if (request.action === 'select-table' && request.id === primary.id && request.path === osLayout
             && request.table === altLayout && request.table_id === primary.id) {
           return json({task:{id:'fixture-revision-job',state:'completed',result:{
@@ -129,6 +130,7 @@ async function run({evaluate, rpc, out, catalogue, posts}) {
   assert.equal(catalogue.choices.length,1);
   const {request_id, client_id, ...choice} = catalogue.choices[0];
   assert.match(client_id,/^[a-f0-9]{32}$/);
+  assert.equal(client_id, await evaluate('DeckLabUI.clientId'));
   assert.match(request_id,/^[a-f0-9]{32}$/);
   assert.deepEqual(choice,{action:'select-table',id:primary.id,path:osLayout,table_id:primary.id,table:altLayout});
   await shot('catalogue-revised');

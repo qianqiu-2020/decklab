@@ -67,6 +67,31 @@ func SetCatalogue(q, prep, intent Document, scope string) {
 }
 
 func bundleFailure(message string) error { return &Failure{Status: 409, Message: message} }
+
+const duplicateCompanion = "系统镜像和配套固件是同一份文件。请取消配套固件，或选择当前 OS 包内的 NOR 分区表。"
+
+// CheckCompanion rejects a second OS as firmware before disk inspection. Two
+// uploads may have different artifact IDs for the same immutable content.
+// Auxiliary partition_flash.json is also shipped in standalone NOR archives.
+func CheckCompanion(systemDigest, firmwareDigest string, prep Document) error {
+	if firmwareDigest != "" && systemDigest == firmwareDigest {
+		return bundleFailure(duplicateCompanion)
+	}
+	if hasEntry(prep, "catalogue", func(t Document) bool {
+		return t["selected"] == true && t["format"] == "gpt" && t["name"] != "partition_flash.json"
+	}) {
+		return bundleFailure("配套固件选中了系统盘分区表。请选择独立 NOR 固件包，或使用当前 OS 包内的 NOR 分区表。")
+	}
+	return nil
+}
+
+func CheckFirmwareProfile(profile Document) error {
+	if !hasEntry(profile, "storages", func(d Document) bool { return d["layout_source"] == "spacemit-nor" }) {
+		return bundleFailure("配套 Firmware 镜像未提供 NOR 固件写入范围")
+	}
+	return nil
+}
+
 func stageIDs(result Document) []string {
 	stages, _ := sub(result, "execution_profile")["prepare"].([]any)
 	var ids []string
@@ -96,8 +121,8 @@ func checkBundle(base, firmware, system Document) error {
 	if sp == nil {
 		sp = base
 	}
-	if !hasEntry(fp, "storages", func(d Document) bool { return d["layout_source"] == "spacemit-nor" }) {
-		return bundleFailure("配套 Firmware 镜像未提供 NOR 固件写入范围")
+	if err := CheckFirmwareProfile(fp); err != nil {
+		return err
 	}
 	p := sub(system, "plan")
 	if !hasEntry(p, "catalogue", func(d Document) bool { return d["format"] == "gpt" && d["selected"] == true }) {

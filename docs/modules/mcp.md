@@ -1027,6 +1027,8 @@ get_task(device=serial, request_id=request_id, until="terminal", wait_seconds=15
 
 板已手动进入下载模式时，跳过控制器复位。全设备维护者可直接用 MCP 或命令行读取未知板号。工位所有人可在网页点「读取板载身份」，或使用自己的主访问凭据在子命令前加 `--actor web`。后续查盘、预览和刷写仍须核对板号。没有可核实的板号时不要借用其他设备的身份。每个提交步骤使用独立的 `request_id`，等待自己的任务完成。途中断线在同一身份下用 `get_task(request_id=…)` 或 `decklabctl task-request REQUEST_ID` 查原号，不重复写入。
 
+K3 的 `read_board_eeprom` 结果中，`result.priority_source` 与序列号、MAC 来自同一份 EEPROM。形如 `eeprom:SSD` 的值表示 NOR 第二级启动偏好。`eeprom-unset` 表示字段未设置，`eeprom-unrecognized` 表示值无法识别。旧版可能省略。继续使用本次连接的磁盘清单核对写入盘。
+
 | 步骤 | MCP | decklabctl 子命令 |
 | --- | --- | --- |
 | 找接线 | `list_flash_targets`，按物理端口选取一条 | `flash-targets` |
@@ -1078,6 +1080,7 @@ get_task(device=serial, request_id=request_id, until="terminal", wait_seconds=15
    若 `result.plan.warnings` 提示保留 NOR，请核对原固件与新系统的兼容性。不能仅根据发行版推断是否需要更新固件。
    `mode="partitions"` 则传入 `selections`，每项含 `storage`、`partition` 和可选 `artifact_id`。
    整包可用 `firmware_artifact_id` 选择独立固件包，也可用 `firmware_table` 选择系统镜像包内的 NOR 分区表。
+   不要将同一系统包以另一个编号当作独立固件。内容摘要相同或配套包选中了系统盘分区表时，预览将停止。
    使用目标板的维护者授权或主访问凭据、已核实的 USB 目标和新的 `request_id` 提交。通过 `get_task(request_id=…)`
    查看原任务，完成后读 `result.plan`。若提交应答丢失，同样按原请求编号查询。
    在启动只读存储工作区后，也可用 `preview_flash_selection` 提供镜像编号、整包模式及上述固件选择。

@@ -742,6 +742,8 @@
   #fl-identity[data-required="true"]>summary{color:var(--ink);font-weight:600}
   #fl-identity-cancel{margin-inline-start:8px}
   #fl-identity-status:empty{display:none}
+  #fl-identity-current{display:flex;flex-wrap:wrap;gap:4px 18px;overflow-wrap:anywhere}
+  #fl-firmware-status[data-error="true"]{color:var(--dead);font-size:.9rem;line-height:1.5}
   #fl-fastboot-sequence{border-top:1px solid var(--line);padding-top:8px}
   #fl-fastboot-sequence:not([open]){margin-top:12px}
   #fl-fastboot-sequence>summary{min-height:28px}

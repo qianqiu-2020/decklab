@@ -8,20 +8,31 @@ export type IdentityAction = 'eeprom-read' | 'eeprom-save';
 interface IdentityProps {
   location: string; required: boolean; disabled: boolean; writeSupported: boolean; pending?: IdentityAction;
   reading: boolean; cancelRead?: () => void; stopping?: boolean;
-  current?: {serial: string; mac: string};
+  current?: {serial: string; mac: string; priority_source?: string};
+  k3: boolean;
   field: IdentityField; value: string; hint: string; note: string;
   input(value: string): void; change(field: IdentityField): void; read(): void; save(): void;
   copyTarget?: () => void;
 }
+function secondaryBoot(source?: string) {
+  if (source === 'eeprom-unset') return tr('未设置');
+  if (source === 'eeprom-unrecognized') return tr('无法识别');
+  return /^eeprom:(SSD|UFS|MMC|USB)$/.exec(source || '')?.[1] || tr('未提供');
+}
 export function IdentityEditor(p: IdentityProps) {
+  const title = p.k3 ? '板载身份与 NOR 启动介质' : p.writeSupported ? '修改板载序列号或 MAC' : '板载序列号与 MAC';
   return h(Fragment,null,
-    h('summary',null,p.required ? '核对板载身份' : p.writeSupported ? '修改板载序列号或 MAC' : '板载序列号与 MAC'),
+    h('summary', null, p.required ? '核对板载身份' : title),
     h('p',{id:'fl-identity-location',class:'fl-hint'},p.location),
     h('button',{type:'button',id:'fl-identity-read',class:p.required ? 'pri' : undefined,disabled:p.disabled,onClick:p.read},p.reading ? '读取中…' : p.pending === 'eeprom-save' ? '查询原修改任务'
       : p.pending === 'eeprom-read' ? '查询原读取任务' : '读取板载身份'),
     p.cancelRead && h('button',{type:'button',id:'fl-identity-cancel',disabled:p.stopping,onClick:p.cancelRead},'取消读取'),
     h('div',{id:'fl-identity-editor',hidden:!p.current},
-      h('p',{id:'fl-identity-current',class:'log-note','data-i18n-ignore':''},p.current ? 'SN '+(p.current.serial||'—')+' · MAC '+(p.current.mac||'—') : ''),
+      h('p',{id:'fl-identity-current',class:'log-note','data-i18n-ignore':'',role:'status'},p.current && [
+        h('span',null,'SN '+(p.current.serial || '—')),
+        h('span',null,'MAC '+(p.current.mac || '—')),
+        p.k3 && h('span',null,tr('NOR 第二级启动介质')+' · '+secondaryBoot(p.current.priority_source)),
+      ]),
       p.copyTarget && h('button',{type:'button',id:'fl-identity-copy-target',onClick:p.copyTarget},'复制 USB 目标信息'),
       h('div',{class:'fl-discovery',hidden:!p.writeSupported},
         h('label',{class:'ft-field'},'修改字段',h('select',{id:'fl-identity-field',value:p.field,

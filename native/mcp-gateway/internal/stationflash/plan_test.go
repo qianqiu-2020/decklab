@@ -224,3 +224,31 @@ func TestPreviewWarnsAboutRetainedFirmwareByWriteScope(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckCompanion(t *testing.T) {
+	id := strings.Repeat("1", 24)
+	if _, err := Intent(Document{"artifact_id": id, "firmware_artifact_id": id, "mode": "full"}); err == nil || !strings.Contains(err.Error(), "同一份文件") {
+		t.Fatalf("expected an actionable duplicate image error, got %v", err)
+	}
+	os, firmware := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	nor := Document{"format": "mtd", "name": "partition_4M.json", "selected": true}
+	for _, tc := range []struct {
+		name, digest string
+		tables       []any
+		wantError    bool
+	}{
+		{"identical-uploads", os, nil, true},
+		{"legacy-reader", firmware, nil, false},
+		{"independent", firmware, []any{nor}, false},
+		{"independent-with-block-bootinfo", firmware, []any{nor, Document{"format": "gpt", "name": "partition_flash.json", "selected": true}}, false},
+		{"OS-table", firmware, []any{Document{"format": "gpt", "name": "partition_universal.json", "selected": true}}, true},
+		{"combined", firmware, []any{nor, Document{"format": "gpt", "name": "partition_universal.json", "selected": true}}, true},
+		{"unselected-OS", firmware, []any{nor, Document{"format": "gpt", "name": "partition_universal.json", "selected": false}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := CheckCompanion(os, tc.digest, Document{"catalogue": tc.tables}); (err != nil) != tc.wantError {
+				t.Fatalf("unexpected check: %v", err)
+			}
+		})
+	}
+}

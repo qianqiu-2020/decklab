@@ -8,10 +8,15 @@ export interface FlashFirmwareInputView {
   flow: FlashWorkspaceFlow; mode: FlashImageMode; primary?: FlashImageArtifact; packaged: boolean; norOnly: boolean; k1NorUnavailable: boolean;
   loaderSources: string[]; active: boolean; selecting: boolean; pending: boolean;
   workspace: boolean; observing: boolean; pickingImage: boolean; retryLocked: boolean;
-  companionNor: boolean; preparation?: FlashFirmwareJob; cancelling: boolean; ecSource?: string; ec?: {version_text: string};
+  companionNor: boolean; companionIssue: string; preparation?: FlashFirmwareJob; cancelling: boolean; ecSource?: string; ec?: {version_text: string};
 }
 export interface FlashFirmwareArtifact {id: string; name: string}
 export interface FlashFirmwareJob {id?: string; state: string; error?: string}
+
+export function sameFlashImage(primary?: FlashImageArtifact, other?: FlashImageArtifact) {
+  return !!primary?.sha256 && /^[a-f0-9]{64}$/i.test(primary.sha256)
+    && primary.sha256.toLowerCase() === other?.sha256?.toLowerCase();
+}
 
 export const {mountFirmwareInputs} = (function (browser: Window) {
   'use strict';
@@ -82,7 +87,7 @@ export const {mountFirmwareInputs} = (function (browser: Window) {
     }
     function showFirmware() {
       if (!view) return;
-      const {preparation, active, pending, workspace, observing, pickingImage, cancelling, companionNor, retryLocked} = view;
+      const {preparation, active, pending, workspace, observing, pickingImage, cancelling, companionNor, companionIssue, retryLocked} = view;
       const hidden = view.flow !== 'normal' || view.mode !== 'full' || !view.packaged || view.norOnly;
       const locked = hidden || pending || !workspace && (active || observing) && !pickingImage;
       const retry = !!preparation && !['queued','running','completed'].includes(preparation.state);
@@ -99,10 +104,15 @@ export const {mountFirmwareInputs} = (function (browser: Window) {
       render(h(Fragment, null,
         h('label', {htmlFor:'fl-firmware'}, tr('配套 Firmware（可选）')),
         h('div', {class:'fl-firmware-row'},
-          h('select', {id:'fl-firmware', value:choice, disabled:locked, onChange:select},
+          h('select', {id:'fl-firmware', value:choice, disabled:locked, onChange:select,
+            'aria-describedby':'fl-firmware-status', 'aria-invalid':!!companionIssue},
             h('option', {value:''}, tr(tables.length ? '仅刷系统盘' : '仅刷当前镜像')),
             tables.map(name => h('option', {key:'table:' + name, value:'table:' + name}, tr('当前 OS 包') + ' · ' + name)),
-            packages.map(item => h('option', {key:item.id, value:item.id, 'data-i18n-ignore':''}, item.name))),
+            packages.map(item => {
+              const duplicate = sameFlashImage(view?.primary, item);
+              return h('option', {key:item.id, value:item.id, disabled:duplicate, 'data-i18n-ignore':''},
+                item.name + (duplicate ? ' · '+tr('与系统镜像相同') : ''));
+            })),
           h('button', {id:'fl-firmware-local', type:'button', disabled:locked, onClick:() => { if (!locked) pickLocal(); }}, tr('上传配套固件包')),
           h('input', {id:'fl-firmware-file', type:'file', accept:'.tar.gz,.tgz,.tar,.zip', hidden:true,
             'aria-label':tr('上传配套固件包'), onChange:pickedLocal}),
@@ -113,7 +123,8 @@ export const {mountFirmwareInputs} = (function (browser: Window) {
               const firmware = packages.find(item => item.id === choice);
               if (!locked && companionNor && firmware) options.firmwareOnly(firmware);
             }}, tr('仅刷配套固件'))),
-        h('small', {id:'fl-firmware-status', role:'status'}, firmwareStatus(choice, preparation, cancelling)),
+        h('small', {id:'fl-firmware-status', role:'status','data-error':!!companionIssue},
+          companionIssue ? tr(companionIssue) : firmwareStatus(choice, preparation, cancelling)),
         h('button', {id:'fl-firmware-cancel', type:'button', hidden:!cancel, disabled:cancelling,
           onClick:() => { if (cancel && !cancelling) options.cancel(choice); }}, tr('取消固件准备')),
         h('button', {id:'fl-firmware-retry', type:'button', hidden:!retry, disabled:retryLocked,

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"decklab/mcp-gateway/internal/stationapi"
 	"decklab/mcp-gateway/internal/stationflash"
 )
 
@@ -27,7 +28,7 @@ func fakeIdentityFlags(ctx context.Context) map[string]bool {
 }
 
 func TestEEPROMJournalAPI(t *testing.T) {
-	for _, kind := range []string{"read", "mac", "serial", "changed", "bad-digest", "bad-verify", "busy", "invalid", "cancel", "unknown", "revoke-access", "wrong-expected"} {
+	for _, kind := range []string{"read", "read-medium", "read-unset", "read-unrecognized", "read-policy", "mac", "serial", "changed", "bad-digest", "bad-verify", "busy", "invalid", "cancel", "unknown", "revoke-access", "wrong-expected"} {
 		t.Run(kind, func(t *testing.T) {
 			f := apiStation(t, false)
 			var reads, writes atomic.Int32
@@ -56,6 +57,13 @@ func TestEEPROMJournalAPI(t *testing.T) {
 							return nil, ctx.Err()
 						case "unknown":
 							return nil, &stationflash.Failure{Status: 502, Message: "unconfirmed", CleanupUnknown: true}
+						case "read-medium", "read-unset", "read-unrecognized", "read-policy":
+							result := fakeContents("FIRST-0")
+							result["priority_source"] = map[string]string{
+								"read-medium": "eeprom:SSD", "read-unset": "eeprom-unset",
+								"read-unrecognized": "eeprom-unrecognized", "read-policy": "ram-policy",
+							}[kind]
+							return result, nil
 						case "bad-digest":
 							return object{"serial": "FIRST-0", "mac": "", "digest": "oops"}, nil
 						}
@@ -111,7 +119,14 @@ func TestEEPROMJournalAPI(t *testing.T) {
 			if task["state"] != "completed" || child(task, "result")["serial"] != "FIRST-0" {
 				t.Fatalf("bad read: %v", task)
 			}
-			if kind == "read" {
+			if strings.HasPrefix(kind, "read") {
+				want := map[string]any{
+					"read-medium": "eeprom:SSD", "read-unset": "eeprom-unset",
+					"read-unrecognized": "eeprom-unrecognized",
+				}[kind]
+				if child(task, "result")["priority_source"] != want || reads.Load() != 1 || writes.Load() != 0 {
+					t.Fatalf("unexpected boot medium on original identity receipt: %v", task["result"])
+				}
 				return
 			}
 			save := maps.Clone(body)
@@ -345,7 +360,11 @@ func (sim *usbReaderFixture) executor(t *testing.T) stationflash.Execute {
 			if sim.scenario == "wrong" || sim.scenario == "ss-swapped" {
 				return fakeContents("WRONG-1"), nil
 			}
-			return fakeContents("BOARD-1"), nil
+			result := fakeContents("BOARD-1")
+			if sim.scenario == "ss-ok" {
+				result["priority_source"] = "eeprom:SSD"
+			}
+			return result, nil
 		}
 		return nil, errors.New("unexpected operation")
 	}
@@ -397,6 +416,12 @@ func TestEEPROMReaderTransition(t *testing.T) {
 				result := child(ret, "result")
 				if result["previous_usb_endpoint"] != "1.2.3" || result["previous_target_generation"] != target["generation"] || stationflash.PhysicalPort(child(result, "usb")) != "2-3" || result["serial"] != "BOARD-1" {
 					t.Errorf("missing relocation receipt: %v", ret)
+				}
+				compact, failed := stationapi.MCPTaskResult(ret)
+				got := child(compact, "task", "result")
+				if failed || got["serial"] != "BOARD-1" || got["mac"] != result["mac"] || got["priority_source"] != "eeprom:SSD" ||
+					got["target_generation"] != result["target_generation"] {
+					t.Fatal("MCP did not preserve the identity from the same read", compact)
 				}
 			}
 			if pass != (ret["state"] == "completed") || (pass || kind == "ss-swapped") != (sim.reads.Load() == 1) || (kind == "tamper") != (sim.loads.Load() == 0) {

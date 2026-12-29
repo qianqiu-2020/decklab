@@ -1,4 +1,5 @@
 import type {FlashImageMode} from './image-inputs';
+import {sameFlashImage} from './firmware-inputs';
 import {query} from '../target-scope';
 
 export function streamTargetHint(capabilities: FlashCapabilities | null) {
@@ -339,9 +340,10 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       const saved = options.savedImage(), artifacts = (capabilities.artifacts || []).slice();
       options.setArtifacts(artifacts);
       image.setArtifacts(artifacts, saved?.id);
-      options.showFirmware(saved?.firmware);
+      options.showFirmware(saved && saved.id === image.artifactId ? saved.firmware : '');
+      const retained = artifacts.find(item => item.id === image.artifactId);
       const companion = artifacts.find(item => item.id === firmware.choice);
-      if (companion) options.prepareImage(companion);
+      if (companion && !sameFlashImage(retained, companion)) options.prepareImage(companion);
       if (board) options.resumeDownload(board, sequence);
       options.renderPartitions();
       options.renderStorages();
@@ -350,7 +352,6 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       const initialMode = modes.includes('full') ? 'full' : modes[0] || 'full';
       image.setWriteModes(modes, !board?.card && saved?.mode && modes.includes(saved.mode) ? saved.mode : initialMode);
       if (saved && image.artifactId === saved.id) firmware.restoreLoader(saved.loader_source || '');
-      const retained = artifacts.find(item => item.id === image.artifactId);
       if (retained) options.prepareImage(retained);
       (options.byId('fl-storage-details') as HTMLDetailsElement).open = image.mode() === 'partitions';
       const unsupported = capabilities.supported === false && !pending;

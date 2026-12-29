@@ -639,11 +639,12 @@ func handoffFlashEEPROM(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, r
 }
 
 type flashEEPROMContents struct {
-	OK     *bool   `json:"ok,omitempty"`
-	Serial *string `json:"serial"`
-	MAC    *string `json:"mac"`
-	Digest string  `json:"digest"`
-	Verify string  `json:"verify_result"`
+	OK             *bool   `json:"ok,omitempty"`
+	Serial         *string `json:"serial"`
+	MAC            *string `json:"mac"`
+	Digest         string  `json:"digest"`
+	Verify         string  `json:"verify_result"`
+	PrioritySource string  `json:"priority_source,omitempty"`
 }
 
 func checkedFlashEEPROMContents(raw json.RawMessage) (flashEEPROMContents, bool) {
@@ -694,6 +695,13 @@ func finishFlashEEPROM(ctx context.Context, tx *sql.Tx, d flashEEPROMBinding, re
 		}
 		result["operation"], result["target_id"], result["target_generation"], result["usb"] = d.Operation, d.Target, generation, device
 		result["ok"], result["serial"], result["mac"], result["digest"] = true, *data.Serial, *data.MAC, data.Digest
+		// Only the EEPROM value belongs in an identity receipt. A disk chosen
+		// by a RAM loader or by the operator says nothing about the next boot.
+		source := data.PrioritySource
+		if source == "eeprom-unset" || source == "eeprom-unrecognized" ||
+			strings.HasPrefix(source, "eeprom:") && validBootPrioritySource(source) {
+			result["priority_source"] = source
+		}
 		result["_task_outcome"], phase = "observed", "eeprom-read-completed"
 		if d.Parent != "" {
 			usbOnly, err := usbOnlyDownloadParent(ctx, tx, d.Parent)

@@ -29,6 +29,7 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 
 1. 用 `list_flash_targets` 查找用户指定的物理 USB 连接。从同一条记录取 `id`、`generation` 组成 `target={"target_id":"…","target_generation":"…"}`，调用 `probe_flash_target`。多个候选或接线不明时先让操作者指明。只显示一条也不能代替核对板号。
 2. 板号仍未知且 `eeprom_identity_supported=true` 时，工位所有人或持全设备维护授权的 Agent 可直接用上述 USB 目标调用 `read_board_eeprom(target, request_id)`，无需网页确认。不要猜填板号或借用其他板的预约。单板授权需要已核实的目标。读取可能运行临时加载器，不授予修改权限。准备身份读取用的临时加载器限时两分钟。取消、超时或丢失响应时，先查询原任务。确认已停止且 USB 占用已释放后，再重新探测。
+   K3 的 `result.priority_source` 可与 SN、MAC 一起读取，表示 NOR 第二级启动偏好。旧组件可能省略该项，不能据此推断实际写入盘。
 3. 读完重新探测本次回执的 `target_id` 和 `target_generation`，比较板号并核对 USB 路径交接。后续 target 加上 `serial`。调用 `flash_capabilities(target)` 读取当前 `binding_revision`。板号空白、不符或有占用疑问就停。板内刷机从下节查盘步骤继续。入口和故障提示见网页「仅接 USB 刷机」。
 
 读取身份失败时，先按原任务号用 `get_flash_events(task_id, compact=false, after=0)` 核对 `executor-error` 的 `code`、`boundary` 和 `diagnostic_id`。同一个 `loader-fsbl-timeout` 可能发生在 SPL 或临时 U-Boot 重连时。`loader` 标签或串口最后一行都不能证明 EEPROM 已可读。未确认原任务结束并释放 USB 前，不重复提交或重启板卡。
@@ -64,6 +65,8 @@ K3 从 BootROM 启动临时加载器时默认优先尝试 USB 3.0。若单独使
 先确认发起入口。TitanX 个人设备或平台计划的多镜像使用有序的 `images[].imageUrl`。平台每次只发一份完整镜像，沿同一槽位预约逐项等待结果。先核对固件、系统包是否分别只写预期介质，防止后一个整包重复覆盖 NOR。逐项记录任务号、板号、USB 代次、介质、校验策略和复位结果。前一项结果不明时只查原号，后项失败不会撤回已写的内容。DeckLab 创建的个人用例计划应无镜像和版本绑定，发现附加镜像就停止。不要把平台的镜像列表传给本机刷机工具。
 
 仅在用户已授权整包写盘并指定目标时，将已准备的 `artifact_id`、明确的物理 `target_storage` 和 `verify` 放入 `run_test_plan` 的 `kind="flash"` 步骤。配套 NOR 固件单独填 `firmware_artifact_id`。URL 来源先下载并准备，计划不会接受临时凭证或自动选盘。预检不探测 USB，也不写盘。核对工位、每块板的连接、镜像摘要、盘与全部覆盖范围后，用原计划、各板 `review` 和新请求号启动，写盘还需 `confirm_flash=true`。工位在执行时才进入下载模式、核对板号与 USB 代次、预览并按原预览写盘。保留父任务和每个刷机子任务，按原号查明逐介质结果后才能处理未确认的写入。单独刷机继续用下述工具。
+
+独立配套固件使用不同内容的 NOR 包。不要把同一系统镜像重复上传作为配套固件。普通整包预览只刷系统时省略 `firmware_artifact_id` 和 `firmware_table`。获准同时写包内 NOR 时，用 `firmware_table` 指定对应分区表，`target_storage` 只用于系统盘。
 
 如需保留嵌入式控制器（EC）固件，刷机步骤必须明确给布尔值 `skip_ec=true`。省略或传 `false` 时由镜像和板型决定。两包刷机使用 `artifact_id` 和 `firmware_artifact_id`，不要另传 `firmware_table`。核对预检 `steps`、实际预览、任务 `result.report` 的目标盘、EC 策略和校验范围。双包分别检查 `component_results.nor` 和 `component_results.system`。范围或回执不一致时停止并查询原操作。
 

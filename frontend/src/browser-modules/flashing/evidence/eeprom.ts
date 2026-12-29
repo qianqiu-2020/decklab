@@ -23,7 +23,8 @@ export const {mountEEPROM} = (function (browser: Window) {
   const uncertain = '保存结果未确认，请重新读取设备存储。', reread = '请重新检测 USB 后读取板载身份。';
   interface USB {port_path?: number[]}
   type Board = FlashBoard;
-  interface Reading extends EEPROMHandoff {operation: string; target_id: string; target_generation: string; usb: USB; mac: string; serial: string; verify_result?: string}
+  interface Reading extends EEPROMHandoff {operation: string; target_id: string; target_generation: string; usb: USB; mac: string; serial: string;
+    priority_source?: string; verify_result?: string}
   interface ReadWatch {
     board: Board; sequence: number; generation: string;
     cancel?: () => void; stopping?: boolean; cancelUnknown?: boolean;
@@ -87,7 +88,7 @@ export const {mountEEPROM} = (function (browser: Window) {
       render(h(IdentityEditor,{location:location ? instruction ? location+' · '+tr(instruction) : location
         : tr('请让目标板进入下载模式，再按物理 USB 位置选择设备。'),
         required:needsIdentity, disabled, writeSupported:identityWriteSupported, pending:pending?.action, current, field, value:draft, hint, note,
-        reading:!!reading, cancelRead:reading?.cancel, stopping:reading?.stopping,
+        k3:board?.chip === 'k3', reading:!!reading, cancelRead:reading?.cancel, stopping:reading?.stopping,
         copyTarget:!disabled && current?.serial && current.serial === board?.serial ? () => {
           const {target_id, target_generation, serial} = current;
           const copied = options.copyText(JSON.stringify({target_id, target_generation, serial}, null, 2), true, identity);
@@ -258,6 +259,9 @@ export const {mountEEPROM} = (function (browser: Window) {
         bootRequest = {job:task.id,value:bootValue,expected,request_id:options.requestId()};
       const original = bootRequest, {value,request_id} = original;
       const current = () => options.current(board,sequence) && bootTask(options.context())?.id === task.id;
+      // A priority change can invalidate both the displayed value and the
+      // identity digest, even when the acknowledgement is lost.
+      receipt = undefined; draft = note = '';
       options.busy(true); options.status(saving);
       try {
         const result = original.lookup && native ? await options.client.request(

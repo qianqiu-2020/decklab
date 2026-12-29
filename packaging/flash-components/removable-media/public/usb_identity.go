@@ -31,7 +31,7 @@ func ReadUSBIdentity(req USBIdentityRequest, open func(DeviceSelector) (*Session
 	if err != nil {
 		return nil, err
 	}
-	var serial, mac string
+	var serial, mac, priority string
 	var evidence []byte
 	switch chipFamily(ic) {
 	case "k3":
@@ -40,6 +40,7 @@ func ReadUSBIdentity(req USBIdentityRequest, open func(DeviceSelector) (*Session
 			return nil, err
 		}
 		serial = tlv.serial()
+		priority = tlv.identityPrioritySource()
 		if v := tlv.fields[0x24]; len(v) == 6 {
 			mac = net.HardwareAddr(v).String()
 		}
@@ -80,5 +81,9 @@ func ReadUSBIdentity(req USBIdentityRequest, open func(DeviceSelector) (*Session
 	if validEEPROMSerial(serial) == "" {
 		return nil, &IdentityUnavailableError{"eeprom-serial"}
 	}
-	return map[string]any{"serial": serial, "mac": mac, "digest": fmt.Sprintf("%x", sha256.Sum256(evidence)), "ok": true}, nil
+	result := map[string]any{"serial": serial, "mac": mac, "digest": fmt.Sprintf("%x", sha256.Sum256(evidence)), "ok": true}
+	if priority != "" {
+		result["priority_source"] = priority
+	}
+	return result, nil
 }

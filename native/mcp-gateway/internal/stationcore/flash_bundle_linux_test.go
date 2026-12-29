@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -17,9 +18,18 @@ import (
 // The package's last NOR partition fills the chip. Its length and digest
 // differ from those of both a fixed-size map and the short payload itself.
 func TestFlashBundlePublishesNORReadback(t *testing.T) {
+	t.Run("embedded", func(t *testing.T) { testFlashBundleReadback(t, false) })
+	t.Run("separate", func(t *testing.T) { testFlashBundleReadback(t, true) })
+}
+
+func testFlashBundleReadback(t *testing.T, separate bool) {
 	f := apiStation(t, false)
 	system := []byte("system")
 	file := f.stageNamed(t, "fixture.tar.gz", system)
+	firmware := file
+	if separate {
+		firmware = f.stageNamed(t, "firmware.tar.gz", []byte("standalone NOR"))
+	}
 	const table = "partition_4M.json"
 	nor := bytes.Repeat([]byte{0xff}, 8<<20)
 	digest := fingerprint("firmware layout")
@@ -41,7 +51,11 @@ func TestFlashBundlePublishesNORReadback(t *testing.T) {
 		if op == "execute" {
 			step := calls.Add(1)
 			profile, plan := child(q, "profile"), child(q, "plan")
-			if q["nor_baseline"] != nil || plan["verify"] != "required" || plan["ec"] != nil || child(plan, "artifact")["id"] != file["id"] {
+			expected := file
+			if step == 1 {
+				expected = firmware
+			}
+			if q["nor_baseline"] != nil || plan["verify"] != "required" || plan["ec"] != nil || child(plan, "artifact")["id"] != expected["id"] {
 				t.Error("unexpected execution scope")
 			}
 			result := object{"ok": true, "write_result": "completed", "verify_result": "verified"}
@@ -52,7 +66,7 @@ func TestFlashBundlePublishesNORReadback(t *testing.T) {
 				if err == nil || reply["code"] != "unsafe-task-cancel" {
 					t.Error("stale readback progress allowed cancellation of the next write")
 				}
-				if q["reset_after"] != true || plan["physical_storage"] != "scsi:0" {
+				if q["reset_after"] != true || plan["physical_storage"] != "nvme:0" {
 					t.Error("expected system disk and final reset")
 				}
 				result["boot_result"] = "reset-command-acknowledged"
@@ -79,7 +93,20 @@ func TestFlashBundlePublishesNORReadback(t *testing.T) {
 			return out, err
 		}
 		p := child(out, "plan")
-		switch q["package_scope"] {
+		scope := text(q, "package_scope")
+		if separate {
+			if scope != "" {
+				t.Error("separate packages were given an embedded table scope")
+			}
+			scope = "system"
+			if child(q, "artifact")["id"] == firmware["id"] {
+				scope = table
+			}
+		}
+		if scope == table && q["target_storage"] != nil || scope == "system" && q["target_storage"] != "nvme:0" {
+			t.Errorf("disk not bound to the system component only: %s, %v, %v", op, scope, q["target_storage"])
+		}
+		switch scope {
 		case table:
 			if op == "image-plan" {
 				profile := maps.Clone(child(q, "profile"))
@@ -104,9 +131,9 @@ func TestFlashBundlePublishesNORReadback(t *testing.T) {
 		case "system":
 			if op == "check-plan" {
 				p["catalogue"] = []any{object{"name": "partition_universal.json", "format": "gpt", "selected": true}}
-				p["physical_storage"] = "scsi:0"
+				p["physical_storage"] = "nvme:0"
 				p["writes"].([]any)[0].(object)["storage"] = "active"
-				out["inspection"] = object{"layout_digest": p["layout_digest"], "storages": []any{object{"id": "active", "physical_device": "scsi:0"}}}
+				out["inspection"] = object{"layout_digest": p["layout_digest"], "storages": []any{object{"id": "active", "physical_device": "nvme:0"}}}
 			}
 		default:
 			t.Errorf("unexpected package scope %v", q["package_scope"])
@@ -116,6 +143,11 @@ func TestFlashBundlePublishesNORReadback(t *testing.T) {
 	preview := planInput(params, text(file, "id"))
 	delete(preview, "selections")
 	preview["mode"], preview["firmware_table"], preview["skip_ec"], preview["reset_after"] = "full", table, true, true
+	preview["target_storage"] = "nvme:0"
+	if separate {
+		delete(preview, "firmware_table")
+		preview["firmware_artifact_id"] = firmware["id"]
+	}
 	job := child(f.call(t, "flash-plan", preview, 202), "task")
 	checked := f.waitJob(t, text(job, "id"))
 	plan := child(checked, "result", "plan")
@@ -153,5 +185,68 @@ func TestFlashBundlePublishesNORReadback(t *testing.T) {
 			comparison["size"] != float64(len(name)) || comparison["sha256"] != fingerprint(name) || comparison["expected_sha256"] != comparison["sha256"] {
 			t.Fatalf("wrong readback for %s: %v", name, part)
 		}
+	}
+}
+
+// A second upload of the OS archive has a different ID, even if its
+// bytes are identical. It must never reach the disk-less NOR check.
+func TestRejectSystemAsCompanionBeforeInspectingDisks(t *testing.T) {
+	for _, disk := range []string{"nvme:0", "auto", ""} {
+		t.Run("disk-"+disk, func(t *testing.T) {
+			f := apiStation(t, false)
+			payload := []byte("same package")
+			system := f.stageNamed(t, "example-system.tar.gz", payload)
+			duplicate := f.stageNamed(t, "different-name.tar.gz", payload)
+			if system["id"] == duplicate["id"] {
+				t.Fatal("expected two independent uploads")
+			}
+			var attempts atomic.Int32
+			params := f.diskSetup(t, func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
+				attempts.Add(1)
+				return nil, problem(400, "unexpected executor call: "+op)
+			})
+			req := planInput(params, text(system, "id"))
+			delete(req, "selections")
+			req["mode"], req["firmware_artifact_id"] = "full", duplicate["id"]
+			if disk != "" {
+				req["target_storage"] = disk
+			}
+			job := child(f.call(t, "flash-plan", req, 202), "task")
+			id := text(job, "id")
+			result := f.waitJob(t, id)
+			intent := child(result, "flash", "preview_intent")
+			if result["state"] != "failed" || !strings.Contains(text(result, "error"), "同一") || attempts.Load() != 0 ||
+				intent["firmware_artifact_id"] != duplicate["id"] || text(intent, "target_storage") != disk {
+				t.Fatalf("unexpected result %v %v, executor calls %d", result["state"], result["error"], attempts.Load())
+			}
+			if child(f.call(t, "flash-plan", req, 202), "task")["id"] != id || attempts.Load() != 0 {
+				t.Fatal("replaying the rejected preview touched the device")
+			}
+		})
+	}
+}
+
+func TestBlockSecondSystemProfileBeforeDiskCheck(t *testing.T) {
+	f := apiStation(t, false)
+	system := f.stageNamed(t, "system.tar.gz", []byte("OS"))
+	bad := f.stageNamed(t, "other.tar.gz", []byte("another OS"))
+	var planned, inspected atomic.Int32
+	params := f.diskSetup(t, func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
+		if op == "image-plan" {
+			planned.Add(1)
+		}
+		if op == "check-plan" {
+			inspected.Add(1)
+		}
+		// Older preparation receipts contain no table catalogue.
+		return imageFixture(t, op, q)
+	})
+	req := planInput(params, text(system, "id"))
+	delete(req, "selections")
+	req["mode"], req["firmware_artifact_id"], req["target_storage"] = "full", bad["id"], "nvme:0"
+	job := child(f.call(t, "flash-plan", req, 202), "task")
+	result := f.waitJob(t, text(job, "id"))
+	if result["state"] != "failed" || !strings.Contains(text(result, "error"), "NOR") || planned.Load() != 1 || inspected.Load() != 0 {
+		t.Fatalf("unexpected second OS result: %v, %v, planned=%d inspected=%d", result["state"], result["error"], planned.Load(), inspected.Load())
 	}
 }

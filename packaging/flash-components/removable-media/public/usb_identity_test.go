@@ -28,3 +28,21 @@ func TestUSBReaderHasNoWritePath(t *testing.T) {
 		}
 	}
 }
+
+func TestUSBIdentityReportsK3EEPROMPriority(t *testing.T) {
+	for _, tc := range []struct{ field, want string }{
+		{"SSD", "eeprom:SSD"}, {"USB", "eeprom:USB"}, {"UFS", "eeprom:UFS"}, {"MMC", "eeprom:MMC"},
+		{"", "eeprom-unset"}, {"OTHER", "eeprom-unrecognized"},
+	} {
+		d := gptProbe(t, 512)
+		d.vars["version-bootloader"] = "U-Boot 2022.10" + stockRAMVersion
+		d.vars["version-IC"], d.vars["physical-serial"], d.vars["test-priority"] = "K3", "BOARD-2", tc.field
+		request := USBIdentityRequest{Version: 1, Device: DeviceSelector{VendorID: 0x361c, USBAddress: 7, PortPath: []int{2, 1}}}
+		got, err := ReadUSBIdentity(request, func(DeviceSelector) (*Session, error) {
+			return &Session{Device: d, Close: func() {}}, nil
+		})
+		if err != nil || got["priority_source"] != tc.want || got["serial"] != "BOARD-2" || got["mac"] != "00:01:02:03:04:05" {
+			t.Errorf("field %q: got %v, err %v", tc.field, got, err)
+		}
+	}
+}

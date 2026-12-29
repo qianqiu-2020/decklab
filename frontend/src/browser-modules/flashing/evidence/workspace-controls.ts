@@ -1,4 +1,5 @@
 import {cardMode, selectedMedium} from './media';
+import {sameFlashImage} from './firmware-inputs';
 import type {FlashFirmwareInputView, FlashFirmwareJob} from './firmware-inputs';
 import type {FlashImageDeleteView} from './image-delete';
 import type {FlashImageArtifact, FlashImageInputView} from './image-inputs';
@@ -95,7 +96,20 @@ export const {createWorkspaceControls} = (function (browser: Window) {
   function createWorkspaceControls(options: Options) {
     const {byId: $, storage, streamSource, image, firmware, preparation, packages, transfer, eeprom} = options;
 
+    function companionIssue() {
+      const {board, flow, artifacts} = options.view();
+      if (flow !== 'normal' || board?.card || image.mode() !== 'full' || !firmware.choice || firmware.table) return '';
+      const primary = artifacts.find(item => item.id === image.artifactId);
+      const other = artifacts.find(item => item.id === firmware.choice);
+      if (sameFlashImage(primary, other))
+        return '系统镜像和配套固件是同一份文件。请取消配套固件，或选择当前 OS 包内的 NOR 分区表。';
+      const tables = preparation.get(firmware.choice)?.result?.preparation?.catalogue;
+      return tables?.some(t => t.selected && t.format === 'gpt' && t.name !== 'partition_flash.json')
+        ? '配套固件选中了系统盘分区表。请选择独立 NOR 固件包，或使用当前 OS 包内的 NOR 分区表。' : '';
+    }
+
     function imageReady() {
+      if (companionIssue()) return false;
       if (!options.view().capabilities?.image_preparation_supported) return true;
       const ids = [image.artifactId];
       if (!options.view().board?.card && image.mode() === 'full' && !firmware.table) ids.push(firmware.choice);
@@ -179,7 +193,7 @@ export const {createWorkspaceControls} = (function (browser: Window) {
         k1NorUnavailable, loaderSources:preparable ? capabilities?.loader_sources || [] : [],
         pending:busy || preparingBoard || transfer.active || submissionUnknown, active, selecting, workspace, observing, pickingImage,
         retryLocked:busy || transfer.active || active, preparation:firmwarePreparation, cancelling:preparation.isCancelling(firmwarePreparation),
-        companionNor:options.isNorOnly(companion), ecSource, ec:preparation.get(ecSource)?.result?.preparation?.ec});
+        companionNor:options.isNorOnly(companion), companionIssue:companionIssue(), ecSource, ec:preparation.get(ecSource)?.result?.preparation?.ec});
       options.renderCurrentNor();
       eeprom.showBoot();
       $('fl-task-details').hidden = !task;

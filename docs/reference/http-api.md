@@ -413,6 +413,10 @@ Flash steps may set the boolean `skip_ec` to exclude embedded controller
 updates. Omitting it or setting it to false keeps the package and board
 policy. Check `steps[].skip_ec` during review. An independent
 `firmware_artifact_id` supplies the NOR layout. Do not pass a second table.
+A second copy of the OS archive or a companion with an active system
+partition table fails review. Full flash previews accept `firmware_table`
+for embedded NOR instead of a second artifact. `target_storage` applies only
+to the system component.
 Changing the scope requires a new review.
 
 A 202 response contains `task_id`, `request_id` and `replayed`. Query the
@@ -1818,6 +1822,14 @@ not the flash target. Other connection-bound operations keep their existing guar
 
 1. Select a physical entry from `GET /api/flash-discover` after the board has entered download mode. Send its `id` and `generation` as `target_id` and `target_generation` to `POST /api/flash-target`. The owner or an all-device maintainer can probe an unidentified attachment and read its identity without a UART. For this initial read omit `serial` and `execution_lease`. Require `eeprom_identity_supported` before reading. A single-board grant still requires a verified attachment. POST the pair with `action="eeprom-read"` and a distinct `request_id`. No EEPROM write is needed. Editing also requires `eeprom_identity_write_supported` and owner permission. The loader may move to a different USB path.
 2. For accepted jobs, poll `GET /api/task?id=…` until terminal. On a lost response look up the original `request_id` with the same actor. Re-probe the target pair from the read result and compare the board serial. Use the current pair plus `serial` for subsequent operations and for `GET /api/flash-capabilities`. Use the returned `binding_revision`. A controller reset or serial connection is unnecessary. No operation may fall back to a nearby UART.
+
+   A successful K3 `eeprom-read` may include `result.priority_source` from
+   EEPROM TLV `0x83` alongside `serial` and `mac`. The values `eeprom:SSD`,
+   `eeprom:UFS`, `eeprom:MMC` and `eeprom:USB` describe the preferred second
+   boot medium after NOR. `eeprom-unset` means the field was absent and
+   `eeprom-unrecognized` means it was present with an unknown value. Older
+   readers may omit this property. Always verify the write target separately.
+
 3. For a removable SD card or USB drive inserted **into the board**, require `removable_media_supported=true`. Check `removable_media_kinds` (K1 SD, K3 SD or USB with a separate host port). POST the following read-only request to `/api/task-start`. The legacy `kind` selects the existing inventory worker. This does not create a NOR backup. Do not include system version inspection.
 
 ```json

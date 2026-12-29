@@ -377,6 +377,13 @@ func (p *imagePlan) component(intent object, id, scope string) (object, error) {
 		}
 		b["profile"] = prepared
 	}
+	// An older executor may have returned no preparation catalogue. Check
+	// the actual profile before running check-plan without an OS disk.
+	if id == text(intent, "firmware_artifact_id") || scope != "" && scope == text(intent, "firmware_table") {
+		if e = stationflash.CheckFirmwareProfile(child(b, "profile")); e != nil {
+			return nil, e
+		}
+	}
 	if !p.issued {
 		if e = a.issue(j); e != nil {
 			return nil, e

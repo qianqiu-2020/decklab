@@ -1,4 +1,5 @@
 import type {FlashFirmwareTable} from './catalogue';
+import {sameFlashImage} from './firmware-inputs';
 import type {FlashImageDeleteArtifact, FlashImageDeleteReceipt, FlashImageRemoval} from './image-delete';
 import type {FlashImageArtifact, FlashImageMode} from './image-inputs';
 import type {FlashImagePreparationJob} from './image-preparation';
@@ -182,7 +183,7 @@ export const {createImageSelection} = (function (browser: Window) {
       options.clearReplacement();
       remember();
       preparation.prepare(artifact, artifact.preparation_task);
-      if (companion) preparation.prepare(companion, companion.preparation_task);
+      if (companion && !sameFlashImage(artifact, companion)) preparation.prepare(companion, companion.preparation_task);
       if (!options.view().task && options.canAutoRead()) options.read();
     }
 
@@ -238,7 +239,7 @@ export const {createImageSelection} = (function (browser: Window) {
       renderFirmwareOptions(companion?.id || '');
       options.invalidatePlan();
       remember();
-      if (companion) preparation.prepare(companion, companion.preparation_task);
+      if (companion && !sameFlashImage(primary, companion)) preparation.prepare(companion, companion.preparation_task);
       options.paint();
     }
 

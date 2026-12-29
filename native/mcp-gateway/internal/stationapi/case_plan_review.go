@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationcases"
+	"decklab/mcp-gateway/internal/stationflash"
 )
 
 // Review contains public display information only. The version of a private
@@ -177,6 +178,12 @@ func (s *Session) reviewFlash(ctx context.Context, a Attachment, c CaseStep, r *
 		if e != nil || file == nil || file["state"] != "ready" || !revisionHash.MatchString(str(file, "sha256")) ||
 			str(file, "serial") != "" && file["serial"] != a.Serial || obj(file, "preparation_task")["state"] != "completed" {
 			return nil, errors.New("请先在镜像库准备系统镜像和所选固件，并核对板卡范围")
+		}
+		if i == 1 {
+			prep := obj(obj(obj(file, "preparation_task"), "result"), "preparation")
+			if err := stationflash.CheckCompanion(str(obj(row, "image"), "sha256"), str(file, "sha256"), prep); err != nil {
+				return nil, err
+			}
 		}
 		row[[]string{"image", "firmware"}[i]] = fields(file, []string{"name", "id", "sha256", "size"})
 	}

@@ -253,6 +253,7 @@ func (a *diskAttempt) previewSources(j *job, in object) (imageSources, error) {
 		m.sealed[text(m.artifacts[id], "path")] = stationflash.SealedPayload{File: reader.File, SHA256: row.SHA256}
 	}
 	source := rows[text(in, "artifact_id")]
+	companion := rows[text(in, "firmware_artifact_id")]
 	a.workspace = j.s.imageDir(source.SHA256)
 	for _, id := range ids {
 		if dir := j.s.imageDir(rows[id].SHA256); dir != a.workspace {
@@ -275,6 +276,11 @@ func (a *diskAttempt) previewSources(j *job, in object) (imageSources, error) {
 			return m, e
 		}
 	}
+	if companion != nil {
+		if err := stationflash.CheckCompanion(source.SHA256, companion.SHA256, nil); err != nil {
+			return m, err
+		}
+	}
 	var e error
 	m.timing, e = a.previewTiming(j, source)
 	if e != nil {
@@ -287,6 +293,11 @@ func (a *diskAttempt) previewSources(j *job, in object) (imageSources, error) {
 		}
 		if e = checkPackageFamily(text(a.profile, "chip_family"), rows[id].Name, prep); e != nil {
 			return m, e
+		}
+		if id == text(in, "firmware_artifact_id") {
+			if e = stationflash.CheckCompanion(source.SHA256, companion.SHA256, prep); e != nil {
+				return m, e
+			}
 		}
 		m.catalog[id] = prep
 	}

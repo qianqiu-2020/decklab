@@ -72,6 +72,7 @@ function fixture() {
       const result = {operation:value.action, target_id:target.target_id, target_generation:target.target_generation,
         usb:target.usb, serial:target.serial, mac:target.mac, digest:'1'.repeat(64)};
       if(value.action === 'eeprom-save') result.verify_result = 'verified';
+      else result.priority_source = 'eeprom:UFS';
       const job = {id, kind:'flash-inspect', state:'completed', result};
       jobs.set(id, job);
       json({task:job});
@@ -131,6 +132,7 @@ async function run({evaluate,rpc,ws,out,mock,posts}) {
     await click('fl-identity-read');
     await wait('!'+el('fl-identity-editor')+'.hidden && '+el('fl-identity-current')+'.textContent.includes('+JSON.stringify(mac)+')','current EEPROM read');
     assert.ok((await prop('fl-identity-current','textContent')).includes(serial));
+    assert.match(await prop('fl-identity-current','textContent'),/NOR 第二级启动介质.*UFS/);
   }
   await click('b-flash-discover');
   await wait(el('flash-dialog')+'.open && '+el('fl-device')+'.options.length===3','normal workbench with two matching serial numbers');
@@ -138,7 +140,20 @@ async function run({evaluate,rpc,ws,out,mock,posts}) {
   await pick(left);
   await evaluate(el('fl-identity')+".querySelector('summary').click()");
   await read(duplicate,'02:00:00:00:00:04');
+  const dimensions = await evaluate('({width:innerWidth,height:innerHeight})');
+  await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+  await evaluate(el('fl-identity-current')+'.scrollIntoView({block:"center"})');
+  await wait(`(() => {
+    const row = ${el('fl-identity-current')};
+    return row.children.length === 3 && [...row.children].every(part => {
+      const r = part.getBoundingClientRect();
+      return r.width && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;
+    });
+  })()`, 'SN, MAC and NOR medium in the narrow identity view');
+  await shot('usb-identity-narrow');
+  await rpc('Emulation.setDeviceMetricsOverride',{...dimensions,deviceScaleFactor:1,mobile:false});
   await pick(right);
+  assert.equal(await prop('fl-identity-current','textContent'),'');
   assert.equal(await prop('fl-identity-editor','hidden'),true);
   assert.equal(await prop('fl-identity-save','disabled'),true);
   await read(duplicate,'02:00:00:00:00:05');

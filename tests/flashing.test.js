@@ -293,6 +293,35 @@ test('refresh restores the selected image and options but refreshes board capabi
   assert.equal(next.get('fl-start').disabled,true);
 });
 
+test('two IDs for the same OS archive cannot silently become an OS plus firmware plan', async () => {
+  const storage = new Map(), h = harness(storage); await open(h);
+  const firmware = {...artifact, id:'other-id', name:'renamed.zip'};
+  const os = {...artifact, id:'os', name:'system.zip', firmware};
+  h.get('fl-cache').click(); h.chooseImage(os); await drain();
+  const choice = h.get('fl-firmware');
+  assert.equal(choice.value, firmware.id);
+  assert.match(h.get('fl-firmware-status').textContent, /同一份文件/);
+  assert.equal(h.get('fl-plan').disabled, true);
+  h.get('fl-plan').click();
+  assert.equal(h.requests.some(r => r.url === '/api/flash-plan' || r.url === '/api/task-start'), false);
+  const next = harness(storage);
+  next.api.open({...board});
+  next.take('/api/flash-capabilities').resolve({...capabilities, artifacts:[{...os, firmware:undefined}, firmware]});
+  await drain(); next.take('/api/tasks').resolve({tasks:[]}); await drain();
+  assert.equal(next.get('fl-artifact').value, os.id);
+  assert.equal(next.get('fl-firmware').value, firmware.id);
+  assert.match(next.get('fl-firmware-status').textContent, /同一份文件/);
+  assert.equal(next.get('fl-plan').disabled, true);
+  assert.equal(next.requests.some(r => r.url === '/api/flash-plan' || r.url === '/api/task-start'), false);
+  choice.value = ''; choice.emit('change'); await drain();
+  assert.equal(h.get('fl-firmware-status').textContent, '');
+  assert.equal(h.get('fl-plan').disabled, false);
+  h.get('fl-plan').click();
+  const {payload} = h.take('/api/flash-plan');
+  assert.equal(payload.artifact_id, os.id);
+  assert.equal(payload.firmware_artifact_id, undefined);
+});
+
 test('choosing an OS with its optional firmware previews both and clearing it restores a single image', async () => {
   const h=harness();await open(h);
   const firmware={id:'paired-fw',name:'Debian-13-Firmware-K3.tar.gz',size:100,sha256:'b'.repeat(64)};
@@ -329,7 +358,7 @@ test('an earlier library choice cannot overwrite a later firmware selection on t
 test('manually replace an automatic firmware from disk or library without replacing the OS', async () => {
   const h = harness(); await open(h);
   const original = {...artifact, id:'paired', name:'Firmware.tar.gz'};
-  const os = {...artifact, id:'os', name:'Debian-OS.tar.gz', firmware:original};
+  const os = {...artifact, id:'os', name:'Debian-OS.tar.gz', sha256:'b'.repeat(64), firmware:original};
   h.get('fl-cache').click(); h.chooseImage(os); await drain();
   h.get('fl-firmware-choose').click();
   assert.equal(h.imagePicker().firmwareOnly, true);
@@ -1140,6 +1169,7 @@ test('recovered preview trims only redundant executor text and leaves the task u
     await drain();
     assert.equal(task.error,error);
     for (const id of ['fl-status','fl-task-status']) assert.equal(h.get(id).textContent,expected);
+    assert.equal(h.get('fl-task-status').hidden,true,'only one copy of the same error should be shown');
     assert.equal(h.get('fl-start').disabled,true);
     assert.equal(h.requests.some(r => r.url==='/api/flash-plan' || r.url==='/api/task-start'),false);
   }
@@ -2980,6 +3010,37 @@ test('failed identity reads explain how to inspect the original task without rep
   }
 });
 
+test('EEPROM identity uses only the priority in its own receipt and tolerates old readers', async () => {
+  for (const [source, label] of [['eeprom:UFS','UFS'], ['eeprom:MMC','MMC'], ['eeprom:USB','USB'],
+    ['eeprom-unset','未设置'], ['eeprom-unrecognized','无法识别'], ['ram-policy','未提供'], ['eeprom:other','未提供'], [undefined,'未提供']]) {
+    const h = harness(null, {isOwner:()=>true});
+    const target = await selectDuplicateSerialPort(h, {chip:'k3',eeprom_identity_write_supported:false});
+    h.get('fl-identity-read').click();
+    const read = h.take('/api/flash-target');
+    read.resolve({task:{id:'identity',state:'completed',result:{operation:'eeprom-read', target_id:target.target_id,
+      target_generation:'verified-loader',usb:target.usb,serial:'DUPLICATE',mac:'02:01:02:03:04:05',priority_source:source}}});
+    await drain();
+    const current = h.get('fl-identity-current').textContent;
+    assert.match(current,/DUPLICATE.*02:01:02:03:04:05.*NOR 第二级启动介质/);
+    assert.ok(current.endsWith(label), current);
+    assert.equal(h.requests.some(r=>r.url === '/api/flash-selection' || r.payload?.action === 'eeprom-save'), false);
+  }
+});
+
+test('EEPROM identity never guesses K3 boot settings for other targets', async () => {
+  for (const chip of ['k1',undefined]) {
+    const h = harness(null,{isOwner:()=>true});
+    const target = await selectDuplicateSerialPort(h, {chip,eeprom_identity_write_supported:false});
+    h.get('fl-identity-read').click();
+    h.take('/api/flash-target').resolve({task:{id:'identity',state:'completed',result:{
+      operation:'eeprom-read',target_id:target.target_id,target_generation:'verified-loader',usb:target.usb,
+      serial:'DUPLICATE',mac:'02:01:02:03:04:05',priority_source:'eeprom:SSD'}}});
+    await drain();
+    assert.match(h.get('fl-identity-current').textContent,/DUPLICATE.*02:01:02:03:04:05/);
+    assert.doesNotMatch(h.get('fl-identity-current').textContent,/NOR|SSD/);
+  }
+});
+
 test('read-only EEPROM keeps the original USB request after a lost acknowledgement', async () => {
   const h=harness(null,{isOwner:()=>true}), target=await selectDuplicateSerialPort(h, {eeprom_identity_write_supported:false});
   h.get('fl-identity-read').click();
@@ -3173,7 +3234,7 @@ test('ordinary K3 flash follows only a verified BootROM to SuperSpeed handoff', 
       assert.ok(read.url.includes(original));
     }
     const loader = {...target,mode:'loader',serial:'BOARD-TEST',target_generation:'loader-gen',usb_link_speed:4,usb:{port_path:[2,6]}};
-    read.resolve({task:{id:'read',state:'completed',result:{operation:'eeprom-read',...loader,mac:'02:01:02:03:04:05',
+    read.resolve({task:{id:'read',state:'completed',result:{operation:'eeprom-read',...loader,mac:'02:01:02:03:04:05',priority_source:'eeprom:SSD',
       previous_usb_endpoint:state === 'wrong-port' ? '1.4' : '1.5',
       previous_target_generation:state === 'stale' ? 'other' : 'rom-gen'}}}); await drain();
     if (state === 'wrong-port' || state === 'stale') {
@@ -3193,7 +3254,8 @@ test('ordinary K3 flash follows only a verified BootROM to SuperSpeed handoff', 
     }
     assert.match(h.get('fl-usb-speed').textContent,/USB 3\.0/);
     assert.match(h.get('fl-identity-location').textContent,/2\.6/);
-    assert.match(h.get('fl-identity-current').textContent,/BOARD-TEST/);
+    assert.match(h.get('fl-identity-current').textContent,/BOARD-TEST.*02:01:02:03:04:05.*NOR 第二级启动介质.*SSD/);
+    assert.match(h.get('fl-identity').textContent, /板载身份与 NOR 启动介质/);
     assert.equal(h.get('fl-identity').dataset.required,'false');
   }
 });

@@ -401,6 +401,9 @@ func (a *eepromAttempt) execute(j *job) (object, error) {
 		}
 	}
 	result := object{"ok": true, "serial": sn, "mac": mac, "digest": digest}
+	if source, ok := data["priority_source"].(string); !save && ok {
+		result["priority_source"] = source
+	}
 	if save {
 		if data["verify_result"] != "verified" {
 			return nil, problem(502, "EEPROM 写入结果未确认")

@@ -91,8 +91,11 @@ func Intent(in Document) (Document, error) {
 	out := Document{"artifact_id": id, "mode": mode, "selections": selections, "verify": verify, "target_storage": target}
 	if in["firmware_artifact_id"] != nil {
 		f := str(in, "firmware_artifact_id")
-		if mode != "full" || !imageID.MatchString(f) || f == id {
+		if mode != "full" || !imageID.MatchString(f) {
 			return nil, invalidIntent("invalid companion firmware image")
+		}
+		if f == id {
+			return nil, invalidIntent(duplicateCompanion)
 		}
 		out["firmware_artifact_id"] = f
 	}
