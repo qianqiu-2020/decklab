@@ -61,6 +61,7 @@ export function mountPreview(options: PreviewOptions) {
   const positionSteps = 10000;
   let lineView: PreviewState | null = null, pageId = 0;
   let defaultRole: LogRole | undefined, shareRole: LogRole | undefined;
+  let firewallPort: number | undefined;
 
   function selectRole(role?: LogRole) {
     shareRole = role;
@@ -78,7 +79,8 @@ export function mountPreview(options: PreviewOptions) {
     return view.following ? '正在跟随最新日志 · 点击日志行可复制定位链接' : '只读归档 · 点击日志行可复制定位链接';
   }
 
-  function setLogShareRole(value?: LogRole) {
+  function setLogShareRole(value?: LogRole, port?: number) {
+    firewallPort = port;
     const role = value === 'operator' || value === 'observer' ? value : undefined;
     if (role === defaultRole) return;
     defaultRole = role;
@@ -433,7 +435,9 @@ export function mountPreview(options: PreviewOptions) {
       }
       const message = role === 'operator' ? '已复制此行链接，持链接者可操作整个工位 7 天。'
         : role === 'observer' ? '已复制此行链接，持链接者可旁观整个工位 7 天。' : '已复制此行链接';
-      showTerminalStatus(copied ? message : '链接已选中，请按 Ctrl+C 或长按复制。');
+      const feedback = copied ? message : '链接已选中，请按 Ctrl+C 或长按复制。';
+      showTerminalStatus(role && firewallPort ? h(Fragment, null, h('span', null, feedback),
+        h('div', null, '分享前请在「协作与授权」检查 Windows 防火墙。')) : feedback);
     };
     if (window.isSecureContext && window.navigator?.clipboard?.writeText) {
       try { await window.navigator.clipboard.writeText(url.href); showResult(true); return; }

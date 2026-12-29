@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'windows-launchers\Get-decklab-LANFirewall.ps1')
+. (Join-Path $PSScriptRoot '..\native\mcp-gateway\internal\stationweb\firewall\Get-decklab-LANFirewall.ps1')
 . (Join-Path $PSScriptRoot 'windows-launchers\Start-decklab-LAN.ps1')
 $exe = 'C:\Example\decklab.exe'
 $allow = @{Action=1; Protocol=6; Profiles=3; ApplicationName=$exe; InterfaceTypes='All';
@@ -10,6 +10,11 @@ function Expect($Expected,$Rules,[int]$Port=8898) {
     if ($actual -ne $Expected) { throw "Expected $Expected for $Port, got $actual" }
 }
 Expect Allowed @($allow)
+# Detailed web guidance must not change the CLI check used by managed installers.
+if ((Get-PortStatus @($allow) $exe 8898 1 $true $false $false -DescribeScope) -ne 'Subnet') { throw 'Missing local subnet hint' }
+$any = $allow.Clone()
+$any.RemoteAddresses = '*'
+if ((Get-PortStatus @($allow,$any) $exe 8898 1 $true $false $false -DescribeScope) -ne 'Allowed') { throw 'Missed broader allow rule' }
 Expect Missing @($allow) 8443
 foreach ($change in @(@{ApplicationName='C:\Old\decklab.exe'},@{Profiles=4},@{Protocol=17})) {
     $other = $allow.Clone()
@@ -19,6 +24,7 @@ foreach ($change in @(@{ApplicationName='C:\Old\decklab.exe'},@{Profiles=4},@{Pr
 $block = $allow.Clone()
 $block.Action = 0
 Expect Review @($allow,$block)
+if ((Get-PortStatus @($allow,$block) $exe 8898 1 $true $false $false -DescribeScope) -ne 'Review') { throw 'Block must override subnet' }
 $restricted = $allow.Clone()
 $restricted.RemoteAddresses = '192.0.2.5'
 Expect Review @($restricted)

@@ -24,6 +24,8 @@ If setup switches to a verified HTTPS domain, check the address. With one-time f
 
 **Using only a USB flashing cable?** If the board is in download mode, connect the USB data cable to its flashing port. On Windows, install the USB flashing driver first. In the setup guide or the device list, choose **Flash via USB only**. [Select the USB port and check the board serial](../modules/flashing.md) before flashing or creating media. For media creation, connect the SD card or supported USB drive to the board.
 
+Before sharing a Windows workstation, check **Windows Firewall** in the collaboration dialog. Test the workstation home page from the other computer. Local serial viewing needs no inbound firewall exception.
+
 ## Find your port
 
 1. Connect the board’s **UART** or **Debug** port to the workstation, then power the board. A charge-only cable or a flashing port may carry no serial output.

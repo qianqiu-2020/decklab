@@ -109,7 +109,8 @@ def gateway_embedded_input(root, path):
     return (path.relative_to(root).as_posix() in ('internal/desktopentry/open.js',
                                                  'internal/stationflash/import.sha256',
                                                  'internal/stationcore/ssh_key_edit.sh',
-                                                 'internal/stationweb/login.html')
+                                                 'internal/stationweb/login.html',
+                                                 'internal/stationweb/firewall/Get-decklab-LANFirewall.ps1')
             or path.parent.name == 'stationdesktop' and path.name.endswith('_target.py'))
 
 

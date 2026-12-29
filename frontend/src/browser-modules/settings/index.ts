@@ -1,3 +1,4 @@
+import {firewallNotice} from '../windows-firewall';
 import {docs, groups, imageImportMode, servicePaths, settingLabel, type SettingGroup} from './catalog';
 import {configuration, documentChanges, documentText, fieldChanges, fill, groupParts, loginChanged,
   maskedValue, relation, type DraftState} from './draft';
@@ -33,6 +34,7 @@ interface View extends DraftState {
 }
 type UIAction = () => void | Promise<void>;
 export interface SettingsActions {
+  refreshAccess?: () => void;
   openWiring: UIAction;
   openWiringGuide?: UIAction;
   openTitanX?: UIAction;
@@ -42,8 +44,16 @@ const global = window;
 const UI = global.DeckLabUI, document = global.document;
 const {h, render, Fragment, createRef} = global.preact;
 let session: View | null = null;
+let firewallPort: number | undefined;
 let generation = 0;
 let opening = false;
+
+// Registration can bring up a new HTTPS listener while this dialog is open.
+export function updateSettingsFirewallPort(port?: number) {
+  if (firewallPort === port) return;
+  firewallPort = port;
+  if (session?.dialog.open && (session.page === 'access' || session.page === 'fleet')) draw(session);
+}
 
 function hostDraft(view: View) {
   return fieldChanges(view).length || documentChanges(view).length || loginChanged(view)
@@ -346,9 +356,10 @@ function SettingsLayout({view}: {view: View}) {
             setPage(view, 'access');
             document.getElementById('setting-auth-token')?.focus();
           }})) :
-          view.fleetVisited && h(FleetSharing, {ref:view.fleet, active:view.page === 'fleet'});
+          view.fleetVisited && h(FleetSharing, {ref:view.fleet, active:view.page === 'fleet', refreshAccess:view.actions.refreshAccess});
       return h('section', {key:id, className:'settings-pane', id:'settings-panel-' + id, role:'tabpanel',
-        'aria-labelledby':'settings-tab-' + id, hidden:view.page !== id}, content);
+        'aria-labelledby':'settings-tab-' + id, hidden:view.page !== id},
+        view.page === id && (id === 'access' || id === 'fleet') && firewallNotice(firewallPort), content);
     })));
 }
 

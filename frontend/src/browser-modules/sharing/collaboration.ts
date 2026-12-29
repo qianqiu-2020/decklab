@@ -1,3 +1,4 @@
+import {firewallNotice} from '../windows-firewall';
 import {shareOrigin, shareUnavailable} from './address';
 import type {Access, Role} from './model';
 import {copyShareText, errorText, reply} from './transport';
@@ -47,6 +48,7 @@ export function createCollaboration(dialog: HTMLDialogElement, access: () => Acc
         access().agent_share_enabled && h('button', {type:'button', id:'collaboration-agent', onClick:() => {
           dialog.close(); openAgent();
         }}, 'Agent 授权')),
+      firewallNotice(access().windows_firewall?.port),
       h('p', null, '每人一条邀请链接。权限适用于此工位的全部设备。'),
       h('div', {className:'agent-share-fields'},
         h('label', null, '协作者备注名', h('input', {id:'collaboration-name', maxLength:64, value:name, disabled:busy,
@@ -133,6 +135,10 @@ export function createCollaboration(dialog: HTMLDialogElement, access: () => Acc
       board = target; busy = false; notice = ''; members = []; reset();
       dialog.showModal(); paint(); void load(++generation);
     },
-    accessChanged() { if (dialog.open && !access().collaboration_enabled) dialog.close(); },
+    accessChanged() {
+      if (!dialog.open) return;
+      if (!access().collaboration_enabled) dialog.close();
+      else paint();
+    },
   };
 }

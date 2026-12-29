@@ -20,7 +20,7 @@ import {renderDeviceInfo} from '../board-links/device-info';
 import {bindUsbTopology} from '../board-links/usb-topology';
 import {terminalSessions as sessionModules} from '../terminal-sessions';
 import {terminalViewModule} from '../terminal-view';
-import {openWorkbenchSettings} from '../settings';
+import {openWorkbenchSettings, updateSettingsFirewallPort} from '../settings';
 import {mountTitanXSetup} from '../titanx-setup/controller';
 import {createUseCaseLibraryEntry} from './board-tests';
 import {createWorkbenchFlashEntry} from './flashing';
@@ -98,8 +98,10 @@ function startWorkbench(browser: Window) {
   const access = stationAccess(fetch, result => {
     localWorkbench = (result.admin_browser_session === true || result.open_access === true) &&
       !result.maintenance_browser_session && !result.grant_actor && !result.collaborator && !result.fleet_allocation_id;
+    const firewallPort = result.windows_firewall?.port;
+    updateSettingsFirewallPort(firewallPort);
     sharing.updateAccess(result);
-    archives.setLogShareRole(result.collaboration_enabled ? result.log_share_role : undefined);
+    archives.setLogShareRole(result.collaboration_enabled ? result.log_share_role : undefined, firewallPort);
     packageUpdate.observeAccess(result);
     if (typeof result.internal_image_catalog === 'boolean') {
       imageStore.setOrganizationAvailable(result.internal_image_catalog, result.prefer_internal_images === true);
@@ -653,7 +655,7 @@ function startWorkbench(browser: Window) {
   const openWiringGuide = (step?: 'access' | 'wiring' | 'status', secureAutomatically = false) =>
     controlSlots.openGuide(id => diagnostics.task(null, id), step, secureAutomatically);
   const openWiring = () => controlSlots.open(null, null, id => diagnostics.task(null, id));
-  const openSettings = () => openWorkbenchSettings({openWiring, openWiringGuide: () => openWiringGuide(),
+  const openSettings = () => openWorkbenchSettings({refreshAccess:access.refresh, openWiring, openWiringGuide: () => openWiringGuide(),
     openTitanX: caseOwner ? titanx?.open : undefined,
     showActivation: diagnostics.activation});
   const refreshToolbar = mountWorkbenchToolbar({

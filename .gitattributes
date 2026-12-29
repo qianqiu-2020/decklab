@@ -5,6 +5,7 @@
 /.claude/skills/decklab-flash/SKILL.md text eol=lf
 /native/mcp-gateway/internal/stationflash/import.sha256 text eol=lf
 /native/mcp-gateway/internal/stationcore/ssh_key_edit.sh text eol=lf
+/native/mcp-gateway/internal/stationweb/firewall/Get-decklab-LANFirewall.ps1 text eol=lf
 /packaging/image-import/** binary
 # The Hermes image tag includes both of these exact byte streams.
 /packaging/device-agent.Dockerfile text eol=lf

@@ -20,7 +20,7 @@ interface SharingState extends Policy {
   message: string;
   version: number;
 }
-interface SharingProps extends ClassAttributes<FleetSharing> {active: boolean}
+interface SharingProps extends ClassAttributes<FleetSharing> {active: boolean; refreshAccess?: () => void}
 
 function inventory(station: Station, signal: AbortSignal): BoardChoices | Promise<BoardChoices> {
   return station.enrolled ? sharedBoards(station, signal) : {devices: new Map(), inventoryError: false};
@@ -137,6 +137,7 @@ export class FleetSharing extends Component<SharingProps, SharingState> {
     try {
       const station = await stationRequest(payload, reading.signal);
       if (reading.signal.aborted) return;
+      if (payload?.action === 'enroll' || payload?.action === 'unenroll') this.props.refreshAccess?.();
       const choices = await inventory(station, reading.signal);
       if (!reading.signal.aborted) this.applyStation(station, choices, finished);
     } catch (error) {

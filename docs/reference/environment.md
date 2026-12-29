@@ -148,6 +148,7 @@ archive scanner. It is not a persistent station setting.
 | `DECKLAB_MCP_ALLOWED_HOSTS` | Optional comma-separated public `hostname:port` authorities for MCP behind a proxy. Local hostnames, loopback and local LAN addresses are discovered automatically. A port wildcard such as `decklab.example.test:*` is allowed. Use an exact hostname |
 | `DECKLAB_FLEET_CENTER_URL` | Resource center origin to prefill on an unenrolled workstation. HTTPS, or HTTP on loopback. A local deployment override replaces the packaged URL and CA together. Existing registrations keep their saved origin. |
 | `DECKLAB_FLEET_CENTER_CA` | Optional path to a PEM certificate bundle for the exact HTTPS origin in `DECKLAB_FLEET_CENTER_URL`. This adds trust only to that center connection. |
+| `DECKLAB_FIREWALL_PROGRAM` | Windows child process only. The read-only firewall check supplies the running Web executable path and overrides inherited values. Leave unset. |
 | `DECKLAB_PUBLIC_ORIGIN` | Optional external HTTPS origin of this Web station, e.g. `https://station.example.test:9443`. Sharing uses its exact host and port. No path, credentials or query. |
 | `DECKLAB_UI_LANGUAGE` | auto, en or zh-CN; auto follows the installer; browser choice takes precedence |
 | `DECKLAB_SHARE_SECONDS` | 86400; new webpage share-link lifetime, 60–2592000 seconds |

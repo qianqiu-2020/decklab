@@ -98,6 +98,7 @@ export function createAgentGrantDialog(dialog: HTMLDialogElement, access: () => 
       ? levels.slice(0, levels.indexOf(maxRole) + 1) : [];
     if (availableRoles.length && !availableRoles.includes(current.role)) current.role = maxRole;
     render(h(AgentSharing, {
+      firewallPort:access().windows_firewall?.port,
       current:{scope, mode, address, notice, grants, listError, revoking, creating, issued:!!issued, name:current.name},
       endpoint, error, config, hint:grantHint(current), serviceName:issued?.serviceName,
       flashCommand:flashCommand(current), copyFlashCommand:() => { void copyFlashCommand(current); },

@@ -2265,6 +2265,20 @@ dialog :is(button,input,textarea,select){max-width:100%}
   .first-ports li > span { grid-column: 1; }
   .first-next { justify-content: flex-end; }
 }
+.windows-firewall {
+  color: var(--ink); background: var(--ground); border: 1px solid var(--line);
+  border-radius: .5rem; margin: .8rem 0; padding: .7rem .85rem; line-height: 1.5;
+  font-size: .875rem; overflow-wrap: anywhere;
+}
+.windows-firewall[data-attention="true"] { border-inline-start: 3px solid var(--idle); background: var(--idle-soft); }
+.windows-firewall .firewall-head { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .55rem; margin-bottom: .3rem; }
+.windows-firewall code { color: var(--ink-2); font: .8rem var(--font-mono); }
+.windows-firewall .firewall-head button { margin-inline-start: auto; min-height: 2rem; padding: .25rem .6rem; font-size: inherit; }
+.windows-firewall details { margin-top: .4rem; }
+.windows-firewall summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.windows-firewall details > div { margin-top: .45rem; }
+.windows-firewall ul { margin: .55rem 0; padding-inline-start: 1.2rem; }
+.onboarding-access-state > .windows-firewall { margin-bottom: 0; }
 .onboarding-access { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; gap: clamp(1rem, 4vw, 2.75rem); margin: 0; padding: .25rem 0; border: 0; }
 .onboarding-access-main { min-width: 0; }
 .onboarding-registration { display: grid; justify-items: start; gap: .65rem; }

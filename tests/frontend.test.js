@@ -364,14 +364,16 @@ function harness(options = {}) {
   if (options.i18n) sandbox.DeckLabI18n = options.i18n;
   loadPreact(sandbox);
   const resizeListeners = [], blurListeners = [];
-  const unload = new Set();
+  const unload = new Set(), focusListeners = new Set();
   sandbox.addEventListener = function (type, listener) {
     if (type === 'resize') resizeListeners.push(listener);
     if (type === 'blur') blurListeners.push(listener);
+    if (type === 'focus') focusListeners.add(listener);
     if (type === 'beforeunload') unload.add(listener);
   };
   sandbox.removeEventListener = function (type, listener) {
     if (type === 'beforeunload') unload.delete(listener);
+    if (type === 'focus') focusListeners.delete(listener);
   };
   sandbox.confirm = text => {
     dialogs.push({kind: 'confirm', text});
@@ -435,6 +437,7 @@ function harness(options = {}) {
   const fire = id => { const t = timers.get(id); timers.delete(id); assert.ok(t); t.fn(); };
   return { get, findId, check, document, requests, terminals, streams, timers, intervals, dialogs, take, sends, select, timer, fire,
     resize: () => resizeListeners.forEach(fn => fn()), unload,
+    focus: () => focusListeners.forEach(fn => fn()),
     blur: () => blurListeners.forEach(fn => fn()),
     clientId: sandbox.DeckLabUI.clientId, clientFetch:sandbox.DeckLabUI.fetch,
     showTerminalStatus:sandbox.DeckLabUI.showTerminalStatus, transfer: sandbox.DeckLabFileTransfer,
@@ -4599,6 +4602,41 @@ test('owner log links grant the selected workstation role for seven days without
   }
 });
 
+test('Windows log sharing adds a reminder only for an issued invitation, without starting a probe', async () => {
+  for (const copied of [false, true]) {
+    const file = 'serial-20260921.log';
+    const h = harness({hash:'#device=SN-B&log=' + file + '&at=57', execCommand:() => copied});
+    const owner = {public_origin:'https://station.example.test', collaboration_enabled:true, log_share_role:'observer'};
+    h.take('/api/access').resolve({...owner, windows_firewall:{port:9443}});
+    h.take('/api/devices').resolve({devices:[{key:'B', label:'B', serial:'SN-B', alive:true}]});
+    await drain();
+    h.take('/api/log').resolve({file, lines:[{off:57, text:'target'}]});
+    await drain();
+    const status = h.get('d-status');
+    const issue = async () => {
+      h.get('archive-copy-line').click();
+      h.take('/api/collaborators').resolve({member:{role:'observer', delegate:false, created:20, expires:604820},
+        path:'/share/member-fixture-invite'}, 201);
+      await drain();
+    };
+    assert.doesNotMatch(status.textContent, /Windows 防火墙/);
+    await issue();
+    assert.match(status.textContent, copied ? /已复制此行链接.*Windows 防火墙/ : /请按 Ctrl\+C.*Windows 防火墙/);
+    const picker = h.get('archive-share-role');
+    picker.value = ''; picker.emit('change');
+    h.get('archive-copy-line').click();
+    assert.doesNotMatch(status.textContent, /Windows 防火墙/);
+    picker.value = 'observer'; picker.emit('change');
+    h.intervals.find(item => item.delay === 20000).fn();
+    h.take('/api/access').resolve(owner);
+    await drain();
+    await issue();
+    assert.doesNotMatch(status.textContent, /Windows 防火墙/);
+    assert.equal(h.requests.filter(r => r.url === '/api/access').length, 2);
+    assert.equal(h.requests.filter(r => r.url === '/api/collaborators').length, 2);
+  }
+});
+
 test('archive position jumps across the full log and cancels the previous page request', async () => {
   const file = 'serial-20260921.log';
   const h = harness({hash:'#device=SN-B&log='+file+'&at=57'});
@@ -7717,6 +7755,73 @@ test('serial port exclusions round trip through workstation settings, independen
   assert.equal(preview.body.configuration.environment.SERIAL_EXCLUDE_PORTS, 'COM1,COM8');
   preview.resolve({changes:[]});
   await drain();
+});
+
+test('resource sharing follows the active Windows listener across enrollment, changes and removal', async () => {
+  const h = harness();
+  const refresh = h.intervals.find(item => item.delay === 20000).fn;
+  const byId = id => h.findId(h.document.body, id);
+  const descendants = node => [node, ...(node.children || []).flatMap(descendants)];
+  const probe = () => h.take('/api/access', r => r.options.headers?.['X-DeckLab-Check'] === 'windows-firewall');
+  h.take('/api/access').resolve({});
+  h.take('/api/devices').resolve({devices:[]});
+  await drain();
+  h.get('b-settings').click();
+  h.take('/api/settings').resolve({fields:[{name:'PORT'}], configuration:{environment:{PORT:'8898'}, documents:{}}});
+  h.take('/api/device-preferences').resolve({}, 403);
+  await drain();
+  byId('settings-tab-fleet').click();
+  const station = {enrolled:false, center_url:'https://fleet.example.test', name:'Station', shared_serials:[],
+    paused:false, share_all:false, revision:1};
+  h.take('/api/fleet-node').resolve(station);
+  await drain();
+  const pane = byId('settings-panel-fleet');
+  assert.doesNotMatch(pane.textContent, /Windows 防火墙/);
+  const form = descendants(pane).find(node => node.tagName === 'form');
+  const fields = {center_url:station.center_url, station_name:station.name, registration_code:'fixture'};
+  form.elements = {namedItem:name => ({value:fields[name]})};
+  form.emit('submit', {type:'submit', preventDefault() {}});
+  const enroll = h.take('/api/fleet-node');
+  assert.equal(enroll.body.action, 'enroll');
+  enroll.resolve({...station, enrolled:true, revision:2});
+  await drain();
+  h.take('/api/devices').resolve({devices:[]});
+  h.take('/api/access').resolve({windows_firewall:{port:9443}});
+  await drain();
+  assert.match(pane.textContent, /Windows 防火墙TCP 9443/);
+  assert.match(pane.textContent, /工位已注册/);
+  const old = probe();
+  const draft = descendants(pane).find(node => node.tagName === 'input' && node.getAttribute('type') === 'checkbox');
+  draft.checked = true;
+  draft.emit('change');
+  await drain();
+  refresh();
+  h.take('/api/access').resolve({windows_firewall:{port:18443}});
+  await drain();
+  assert.ok(old.options.signal.aborted);
+  old.resolve({windows_firewall:{port:9443, profiles:{Private:'Allowed'}}});
+  probe().resolve({windows_firewall:{port:18443, profiles:{Private:'Missing'}}});
+  await drain();
+  assert.match(pane.textContent, /TCP 18443.*未找到匹配的入站允许规则/);
+  assert.doesNotMatch(pane.textContent, /TCP 9443/);
+  h.focus();
+  probe().resolve({windows_firewall:{port:18443, profiles:{Domain:'Allowed'}}});
+  await drain();
+  assert.match(pane.textContent, /TCP 18443.*本机规则允许访问/);
+  h.focus();
+  const removed = probe();
+  refresh();
+  h.take('/api/access').resolve({});
+  await drain();
+  assert.ok(removed.options.signal.aborted);
+  removed.resolve({windows_firewall:{port:18443, profiles:{Private:'Missing'}}});
+  await drain();
+  const beforeFocus = h.requests.length;
+  h.focus();
+  assert.equal(h.requests.length, beforeFocus);
+  assert.doesNotMatch(pane.textContent, /Windows 防火墙/);
+  assert.ok(descendants(pane).includes(draft) && draft.checked, 'listener changes preserve the sharing draft');
+  assert.equal(h.requests.filter(r => r.options.method === 'POST').length, 1);
 });
 
 test('workstation settings and activation diagnostics use the same local endpoint', async () => {

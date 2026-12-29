@@ -32,6 +32,18 @@ class WindowsInstallerDefaults(unittest.TestCase):
         self.assertIn('browser', messages['english.launchprotectedlan'])
         self.assertIn('浏览器', messages['chinesesimplified.launchprotectedlan'])
 
+    def test_finished_page_explains_windows_firewall_with_or_without_shortcuts(self):
+        labels = dict(re.findall(r'(?m)^([a-z]+\.\w+)=(.+)$', self.sections['messages']))
+        for field in ('finishedlabel', 'finishedlabelnoicons'):
+            for lang, terms in (
+                ('english', ('windows firewall', 'private', 'domain', 'local use')),
+                ('chinesesimplified', ('windows 防火墙', '专用', '域网络', '本机使用无需放行')),
+            ):
+                text = labels[lang + '.' + field]
+                for keyword in ('decklab.exe', *terms):
+                    self.assertIn(keyword, text)
+        self.assertNotIn('支持局域网访问', self.sections['custommessages'])
+
     def test_shortcuts_and_install_finish_use_tray_with_opt_in_user_startup(self):
         icons = self.sections['icons']
         target = r'filename: "{app}\decklab-tray.exe"'

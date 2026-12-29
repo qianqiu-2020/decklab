@@ -68,6 +68,7 @@ type Server struct {
 	wake          chan struct{}
 	streams       chan struct{}
 	assets        assetCache
+	firewall      firewallChecks
 	mcpSlots      chan struct{}
 	mcpAliases    map[mcpAuthority]bool
 	marker        string

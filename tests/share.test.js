@@ -103,8 +103,11 @@ async function fixture(access = {}, origin = local) {
     node.id = id;
     document.body.appendChild(node);
   }
+  const windowEvents = document.createElement('window');
   const context = {
-    document, location:new URL(origin), URL, TextDecoder, TextEncoder,
+    addEventListener:windowEvents.addEventListener.bind(windowEvents),
+    removeEventListener:windowEvents.removeEventListener.bind(windowEvents),
+    document, location:new URL(origin), URL, TextDecoder, TextEncoder, AbortController, setTimeout, clearTimeout,
     DeckLabShareSelection:() => selected,
     DeckLabI18n:{setDefaultLocale() {}},
     navigator:{clipboard:{async writeText(text) {
@@ -120,6 +123,13 @@ async function fixture(access = {}, origin = local) {
       let result;
       switch (route) {
         case '/api/access':
+          if (options.headers?.['X-DeckLab-Check'] === 'windows-firewall') {
+            assert.equal(options.mode, 'same-origin');
+            assert.equal(options.cache, 'no-store');
+            assert.equal(options.body, undefined);
+            controls.probe = options.signal;
+            if (controls.firewall) return controls.firewall(options.signal);
+          }
           result = {share_enabled:true, agent_share_enabled:true, mcp_enabled:true, mcp_url:'/mcp', lan_hosts:['192.0.2.161'], ...access};
           break;
         case '/api/share-link': {
@@ -172,7 +182,7 @@ async function fixture(access = {}, origin = local) {
     return node;
   }
   return {
-    document, context, byId, copied, controls, grants, requests,
+    document, context, byId, copied, controls, grants, requests, windowEvents,
     count:route => requests.filter(request => request.route === route).length,
     async click(id) { byId(id).click(); await tick(); },
     change(id, value, event = 'change') {
@@ -506,6 +516,97 @@ async function originAndAccess() {
   }
 }
 
+async function windowsFirewall() {
+  const access = {public_origin:station, collaboration_enabled:true, agent_share_enabled:true, share_enabled:true,
+    mcp_enabled:true, windows_firewall:{port:9443, profiles:{Private:'Missing'}}};
+  const h = await fixture(access);
+  const dialog = h.byId('collaboration-dialog');
+  assert.equal(h.count('/api/access'), 1);
+  await h.click('b-share');
+  assert.match(dialog.textContent, /Windows 防火墙TCP 9443.*未找到匹配的入站允许规则/);
+  assert.match(dialog.textContent, /Windows 安全中心.*decklab.exe/);
+  assert.equal(h.count('/api/access'), 2);
+  h.change('collaboration-name', '测试', 'input');
+  h.context.DeckLabSharing.updateAccess(access);
+  assert.equal(h.count('/api/access'), 2, 'editing and normal access polls must not recheck');
+  assert.equal(h.requests.some(r => r.method === 'POST'), false);
+  const findCheck = node => node.tagName === 'button' && node.textContent === '重新检查'
+    ? node : Array.from(node.childNodes || [], findCheck).find(Boolean);
+  for (const [profiles,expected] of [
+    [{Private:'Allowed'}, /另一台电脑打开工位首页验证/],
+    [{Private:'Subnet'}, /同一子网/],
+    [{Public:'Missing'}, /请改用可信的工作网络/],
+    [{Domain:'Allowed', Public:'Review'}, /有入站规则需要核对/],
+    [{Domain:'Allowed', Private:'Subnet'}, /各网络的入站规则不同.*域网络 · 有允许规则.*专用网络 · 仅本地子网/],
+    [{Private:'Allowed', Public:'Missing'}, /各网络的入站规则不同.*公用网络 · 未找到允许规则/],
+    [{Private:'Allowed', Public:'Allowed'}, /公用网络也允许访问/],
+    [{Domain:'Missing', Private:'Missing'}, /未找到匹配的入站允许规则/],
+    [{Domain:'FirewallOff'}, /检测到防火墙已关闭/],
+    [{unknown:'Allowed'}, /未能读取防火墙规则/],
+    [undefined, /未能读取防火墙规则/],
+  ]) {
+    access.windows_firewall.profiles = profiles;
+    const button = findCheck(dialog);
+    assert.equal(button.getAttribute('type') || button.type, 'button');
+    button.click();
+    await tick();
+    assert.match(dialog.textContent, expected);
+    assert.equal(h.byId('collaboration-name').value, '测试');
+  }
+  const count = h.count('/api/access');
+  h.document.hidden = true;
+  h.windowEvents.emit('online');
+  assert.equal(h.count('/api/access'), count);
+  h.document.hidden = false;
+  const previous = deferred();
+  h.controls.firewall = () => previous.promise;
+  h.windowEvents.emit('focus');
+  h.windowEvents.emit('online');
+  h.windowEvents.emit('focus');
+  assert.equal(h.count('/api/access'), count + 1);
+  h.controls.firewall = null;
+  access.windows_firewall.profiles = {Public:'Missing'};
+  previous.resolve({ok:true, json:async () => ({windows_firewall:{port:9443, profiles:{Private:'Allowed'}}})});
+  await tick();
+  assert.equal(h.count('/api/access'), count + 2);
+  assert.match(dialog.textContent, /当前是公用网络/);
+  assert.equal(h.byId('collaboration-name').value, '测试');
+  const hold = deferred();
+  h.controls.firewall = () => hold.promise;
+  findCheck(dialog).click();
+  await tick();
+  const signal = h.controls.probe;
+  assert.match(dialog.textContent, /正在检查工位/);
+  h.controls.firewall = null;
+  access.windows_firewall = {port:18443, profiles:{Domain:'Missing'}};
+  h.context.DeckLabSharing.updateAccess(access);
+  await tick();
+  assert.ok(signal.aborted);
+  hold.resolve({ok:true, json:async () => ({windows_firewall:{port:9443, profiles:{Private:'Allowed'}}})});
+  await tick();
+  assert.match(dialog.textContent, /TCP 18443.*未找到匹配/);
+  assert.doesNotMatch(dialog.textContent, /TCP 9443/);
+  assert.equal(h.requests.some(r => r.method === 'POST'), false);
+  await h.click('collaboration-save');
+  assert.equal(h.requests.filter(r => r.method === 'POST').length, 1, 'an advisory cannot interrupt or duplicate an invitation');
+  await h.click('collaboration-agent');
+  const agent = h.byId('agent-share-dialog');
+  h.change('agent-share-address-mode', 'lan');
+  await tick();
+  assert.match(agent.textContent, /Windows 防火墙/);
+  h.change('agent-share-address-mode', 'local');
+  assert.doesNotMatch(agent.textContent, /Windows 防火墙/);
+  const afterClose = h.count('/api/access');
+  h.windowEvents.emit('focus');
+  h.windowEvents.emit('online');
+  assert.equal(h.count('/api/access'), afterClose, 'a hidden notice must stop checking');
+  h.context.DeckLabSharing.updateAccess({...access, windows_firewall:undefined});
+  h.change('agent-share-address-mode', 'lan');
+  assert.doesNotMatch(agent.textContent, /Windows 防火墙/);
+  h.context.DeckLabSharing.updateAccess({});
+  assert.equal(agent.open, false);
+}
+
 async function namedCollaborator() {
   const h = await fixture({collaboration_enabled:true});
   assert.equal(h.byId('b-agent-share-all').hidden, true);
@@ -569,6 +670,7 @@ async function main() {
   await pageLinkRaces();
   await originAndAccess();
   await namedCollaborator();
+  await windowsFirewall();
   console.log('ok - share links, scoped Streamable HTTP grants, address rules, revocation and asynchronous clipboard isolation');
 }
 

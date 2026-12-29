@@ -1,7 +1,8 @@
 #Requires -Version 5.1
 param(
     [ValidateRange(1,65535)][int[]]$Port = @(8898),
-    [string]$Program = (Join-Path $PSScriptRoot 'decklab.exe')
+    [string]$Program = (Join-Path $PSScriptRoot 'decklab.exe'),
+    [switch]$DescribeScope
 )
 
 function Test-PortList($Ports, [int]$Number) {
@@ -14,11 +15,12 @@ function Test-PortList($Ports, [int]$Number) {
 }
 
 function Get-PortStatus($Rules, [string]$Exe, [int]$Number, [int]$Profile, [bool]$Enabled,
-                        [bool]$BlockExceptions, [bool]$DefaultAllow) {
+                        [bool]$BlockExceptions, [bool]$DefaultAllow, [switch]$DescribeScope) {
     if (!$Enabled) { return 'FirewallOff' }
     if ($BlockExceptions) { return 'Review' }
     $allowed = $DefaultAllow
     $scoped = $false
+    $subnet = $false
     foreach ($rule in $Rules) {
         if (!($rule.Profiles -band $Profile) -or $rule.Protocol -notin @(6,256)) { continue }
         if ($rule.ApplicationName -and [Environment]::ExpandEnvironmentVariables($rule.ApplicationName) -ne $Exe) { continue }
@@ -33,11 +35,14 @@ function Get-PortStatus($Rules, [string]$Exe, [int]$Number, [int]$Profile, [bool
             $rule.InterfaceTypes -ne 'All' -or $rule.SecureFlags -or $rule.LocalUserAuthorizedList -or
             $rule.RemoteUserAuthorizedList -or $rule.RemoteMachineAuthorizedList -or $rule.LocalUserOwner) {
             $scoped = $true
+        } elseif ($DescribeScope -and $rule.RemoteAddresses -eq 'LocalSubnet') {
+            $subnet = $true
         } else {
             $allowed = $true
         }
     }
     if ($allowed) { return 'Allowed' }
+    if ($subnet) { return 'Subnet' }
     if ($scoped) { return 'Review' }
     return 'Missing'
 }
@@ -75,7 +80,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         if (!($mask -band $profile)) { continue }
         foreach ($number in ($Port | Sort-Object -Unique)) {
             $state = Get-PortStatus $rules $Program $number $profile ($policy.FirewallEnabled($profile)) `
-                ($policy.BlockAllInboundTraffic($profile)) ($policy.DefaultInboundAction($profile) -eq 1)
+                ($policy.BlockAllInboundTraffic($profile)) ($policy.DefaultInboundAction($profile) -eq 1) -DescribeScope:$DescribeScope
             [pscustomobject]@{Profile=@{1='Domain';2='Private';4='Public'}[$profile]; TCP=$number; Status=$state}
         }
     }

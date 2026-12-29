@@ -92,6 +92,12 @@ UninstallDisplayIcon={app}\{#AppIcon}
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "chinesesimplified"; MessagesFile: "inno-languages\ChineseSimplified.isl"
 
+[Messages]
+english.FinishedLabel=[name] is installed.%n%nSharing this workstation? If Windows Firewall prompts for decklab.exe, allow it only on a trusted private or domain network. For local use only, no access is needed.
+english.FinishedLabelNoIcons=[name] is installed.%n%nSharing this workstation? If Windows Firewall prompts for decklab.exe, allow it only on a trusted private or domain network. For local use only, no access is needed.
+chinesesimplified.FinishedLabel=[name] 已安装。%n%n要让其他电脑访问吗？如 Windows 防火墙提示，请仅在可信的专用或域网络上允许 decklab.exe。只在本机使用无需放行。
+chinesesimplified.FinishedLabelNoIcons=[name] 已安装。%n%n要让其他电脑访问吗？如 Windows 防火墙提示，请仅在可信的专用或域网络上允许 decklab.exe。只在本机使用无需放行。
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateShortcut}"; Flags: unchecked
 Name: "autostart"; Description: "{cm:StartOnSignIn}"; Flags: unchecked
@@ -173,8 +179,8 @@ english.StartOnSignIn=Start DeckLab in the system tray when I sign in to Windows
 chinesesimplified.StartOnSignIn=我登录 Windows 时在系统托盘启动 DeckLab（不打开浏览器）
 english.FlashDriverTask=Install the USB driver for flashing boards (optional, may need administrator approval). Skip for serial logs.
 chinesesimplified.FlashDriverTask=安装 USB 刷机驱动（可选，可能需要管理员确认）。只看串口日志可跳过。
-english.LaunchProtectedLAN=Start DeckLab in the system tray and open your browser to set a password or sign in (LAN access)
-chinesesimplified.LaunchProtectedLAN=在系统托盘启动 DeckLab，打开浏览器设置密码或登录（支持局域网访问）
+english.LaunchProtectedLAN=Start DeckLab in the tray and open the browser to set a password or sign in
+chinesesimplified.LaunchProtectedLAN=启动 DeckLab 托盘，在浏览器中设置密码或登录
 english.CloseOtherSession=DeckLab is running from this directory in another Windows session. Stop DeckLab in that session and run Setup again.
 chinesesimplified.CloseOtherSession=另一个 Windows 登录会话正在从此目录运行 DeckLab。请在原会话停止 DeckLab，再运行安装器。
 english.UnknownUpdateLauncher=Setup could not identify how to restart the current DeckLab. Open DeckLab from its Start menu shortcut and retry.

@@ -189,6 +189,9 @@ func (s *Server) access(r *http.Request, p principal) object {
 	}
 	s.updateAccess(r, p, payload)
 	s.applyPlatformAccess(r.Context(), payload, runtime.GOOS, demo)
+	if runtime.GOOS == "windows" && !demo {
+		s.addFirewallNotice(r, payload, policy, tlsStatus)
+	}
 	return payload
 }
 

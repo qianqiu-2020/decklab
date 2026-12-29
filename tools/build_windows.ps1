@@ -220,10 +220,11 @@ try {
 
     $launchers = Join-Path $root 'tools\windows-launchers'
     foreach ($name in @('Start-decklab.cmd', 'Start-decklab-LAN.cmd', 'Start-decklab-LAN.ps1',
-                       'Get-decklab-LANFirewall.ps1', 'Start-decklab-LAN-Open.cmd', 'Start-decklab-LAN-Open.ps1',
+                       'Start-decklab-LAN-Open.cmd', 'Start-decklab-LAN-Open.ps1',
                        'decklabctl.cmd', 'decklab-admin.cmd')) {
         Copy-Item -LiteralPath (Join-Path $launchers $name) -Destination $bundle
     }
+    Copy-Item -LiteralPath (Join-Path $root 'native\mcp-gateway\internal\stationweb\firewall\Get-decklab-LANFirewall.ps1') -Destination $bundle
     $lanProfile = Join-Path $bundle 'lan-firewall.json'
     if ($LanFirewallTool) {
         @{tool=$LanFirewallTool; policy=$LanFirewallPolicy} | ConvertTo-Json |

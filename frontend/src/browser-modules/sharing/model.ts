@@ -7,6 +7,7 @@ export interface Board {
   connection_id?: string;
 }
 export interface Access {
+  windows_firewall?: import('../windows-firewall').WindowsFirewall;
   open_access?: boolean;
   default_language?: string;
   mcp_enabled?: boolean;

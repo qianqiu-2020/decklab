@@ -2555,6 +2555,10 @@ The browser waits for its first successful `GET /api/access` response before
 showing flash actions. Older stations can omit `flashing_enabled`. Observers
 and operators can still review their existing tasks.
 
+Windows administrator browser sessions can receive `windows_firewall.port` for an active LAN listener. With the same-origin request header `X-DeckLab-Check: windows-firewall`, the station also checks local Windows inbound rules for that executable and TCP port. No program path or port is accepted from the client. The regular access poll does not run this check.
+
+The optional `windows_firewall.profiles` maps active network categories (`Domain`, `Private`, `Public`) to `Allowed`, `Subnet` (local subnet only), `Review` (blocked or scoped), `Missing` or `FirewallOff`. Treat a missing result as unverified. A local rule check cannot confirm remote reachability. This request does not change the firewall or create a share link.
+
 On macOS, `GET /api/access` reports `flashing_enabled` from the collector.
 If Web cannot reach the collector, it reports `flashing_enabled=false`
 and sets `collector_capabilities_pending=true` for owners and board maintainers.

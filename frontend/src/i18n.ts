@@ -4259,6 +4259,28 @@
     '正在确认 HTTPS 地址和本机是同一个工位…': 'Checking that the HTTPS address belongs to this workstation…',
     '正在转到工位 HTTPS，保留本次登录。': 'Opening workstation HTTPS with your current sign-in.',
     '工位 HTTPS 已启动。': 'Workstation HTTPS is running.',
+    'Windows 防火墙': 'Windows Firewall', '重新检查': 'Check again',
+    '分享前请在「协作与授权」检查 Windows 防火墙。': 'Check Windows Firewall in Collaborators and access before sharing.',
+    '专用网络': 'Private network', '域网络': 'Domain network', '公用网络': 'Public network',
+    '有允许规则': 'Allowed', '仅本地子网': 'Local subnet only', '未找到允许规则': 'No matching allow rule',
+    '规则受限或存在阻止规则': 'Restricted or blocked', '防火墙已关闭': 'Firewall off',
+    '查看规则与设置方法': 'View rules and setup instructions',
+    '正在检查工位的入站规则…': 'Checking inbound rules on the workstation…',
+    '未能读取防火墙规则，分享前请检查 Windows 入站设置。': 'Unable to read firewall rules. Check Windows inbound settings before sharing.',
+    '当前是公用网络。请改用可信的工作网络或联系 IT。': 'This network is public. Use a trusted work network or contact IT.',
+    '有入站规则需要核对，其他电脑可能无法访问。': 'An inbound rule needs review. Other computers may be unable to connect.',
+    '各网络的入站规则不同。请展开查看，核对分享所用的网络。': 'Inbound rules differ by network. Expand the details to check the network used for sharing.',
+    '公用网络也允许访问。请联系 IT 核对，只在可信的专用或域网络上分享。': 'Public networks also allow access. Check with IT and share only on a trusted private or domain network.',
+    '未找到匹配的入站允许规则，其他电脑可能无法访问。': 'No matching inbound allow rule was found. Other computers may be unable to connect.',
+    '只允许同一子网访问。跨网段分享请联系 IT。': 'Access is limited to the local subnet. Contact IT to share across subnets.',
+    '检测到防火墙已关闭，请联系 IT 核对网络保护。': 'A firewall profile is off. Ask IT to check network protection.',
+    '本机规则允许访问。分享前请用另一台电脑打开工位首页验证。': 'Local rules allow access. Open the workstation home page on another computer before sharing.',
+    '在工位电脑打开「Windows 安全中心 → 防火墙和网络保护 → 允许应用通过防火墙」，选择「更改设置」，核对安装目录中的 decklab.exe。':
+      'On the workstation, go to Windows Security → Firewall & network protection → Allow an app through firewall. Choose Change settings and check decklab.exe in the installation folder.',
+    '只允许可信的域网络或专用网络。若由组织管理或找不到应用，请将上面的 TCP 端口告知 IT。':
+      'Only allow access on trusted domain or private networks. If the app is missing or settings are managed, give IT the TCP port shown above.',
+    '检查不会更改规则。请用另一台电脑测试工位首页，无需发送邀请链接或令牌。':
+      'Checking does not change rules. Test the workstation home page from another computer without sharing an invitation or token.',
     '重新检查 HTTPS': 'Retry HTTPS check', '工位 HTTPS': 'Workstation HTTPS',
     'HTTPS 仅限本机访问。若需局域网访问，请在系统配置中检查监听地址。':
       'HTTPS is limited to this computer. For LAN access, check the listening address in Settings.',

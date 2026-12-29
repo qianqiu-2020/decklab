@@ -1,7 +1,9 @@
+import {firewallNotice} from '../windows-firewall';
 import {caseGrantNotice, roles, stationGrantNotice} from './collaboration';
 import type {Grant, LocationMode, Role, Scope} from './model';
 
 interface DialogProps {
+  firewallPort?: number;
   current: {
     scope: Scope;
     mode: LocationMode;
@@ -76,7 +78,7 @@ function GrantRows({current, revoke}: Pick<DialogProps, 'current' | 'revoke'>) {
           onClick:() => revoke(grant)}, '撤销')))));
 }
 
-export function AgentSharing({current, endpoint, error, config, serviceName, flashCommand, copyFlashCommand, prompt, hasTask, promptIncludesConfig, promptCopied, hint, publicOrigin, fixedOrigin, canCreate,
+export function AgentSharing({firewallPort, current, endpoint, error, config, serviceName, flashCommand, copyFlashCommand, prompt, hasTask, promptIncludesConfig, promptCopied, hint, publicOrigin, fixedOrigin, canCreate,
     delegated, role, availableRoles, caseMaintenance, openCollaboration, close, setScope, setMode, setAddress, setName, setRole,
     setEndpointField, setConfigField, setPromptField, copy, copyPrompt, issue, refresh, revoke}: DialogProps) {
   const createDisabled = !endpoint || current.creating || current.issued || !canCreate;
@@ -111,6 +113,7 @@ export function AgentSharing({current, endpoint, error, config, serviceName, fla
       h('label', null, 'Agent 可访问的服务地址', h('input', {id:'agent-share-url', type:'url', spellcheck:false,
         placeholder:'http://上位机IP:8898', value:current.address, readOnly:fixedOrigin,
         onInput:(event: AddressChange) => setAddress(event.currentTarget.value)}))),
+    current.mode === 'lan' && firewallNotice(firewallPort),
     caseMaintenance && h('p', null, caseGrantNotice),
     current.scope === 'all' && role === 'maintainer' && h('p', null, stationGrantNotice),
     !prompt && h('p', null, '生成后可直接粘贴给 AI。内容包含工位接入说明和令牌，请只发给可信的客户端。'),

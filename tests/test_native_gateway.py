@@ -52,7 +52,8 @@ class GatewayPackageTests(unittest.TestCase):
         sources = set(gateway_sources())
         files = gateway_source_inputs(station_registry=True)['files']
         for name in ('internal/desktopentry/open.js', 'internal/stationcore/ssh_key_edit.sh',
-                     'internal/stationweb/login.html'):
+                     'internal/stationweb/login.html',
+                     'internal/stationweb/firewall/Get-decklab-LANFirewall.ps1'):
             with self.subTest(resource=name):
                 self.assertIn(SOURCE / name, sources)
                 self.assertEqual(files['native/mcp-gateway/' + name], sha256(SOURCE / name))
