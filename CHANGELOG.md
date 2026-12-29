@@ -6,6 +6,19 @@
 
 ## [Unreleased]
 
+## [1.19.223] - 2026-12-29
+
+### Changed
+
+- [刷机工作区](docs/modules/flashing.md) 在 K3 整包刷写时可直接点「预览写入范围」。启动偏好只匹配一块盘、容量已核实且与加载器默认盘一致时，预览会带入盘号，供写入前核对。无法确定时可手动选盘。
+- 读取 K3 板载身份后，可在序列号和 MAC 地址旁选择修改「NOR 第二级启动介质」。支持修改的加载器可单独保存并回读核对。选择刷写目标盘不会改动启动偏好。
+- 「读取磁盘列表」与「读取分区与系统版本」分开。查版本时按实际读取量显示进度，32 MiB 仅为采样上限。
+
+### Fixed
+
+- 修复镜像预览缺少内核构建号的问题。分区镜像和整盘镜像可显示已确认的内核版本与构建号，详情中可查看内核标志和构建时间。空的 FAT 格式 ESP 会标为「ESP 为空」。
+- Mac 内网版 1.19.215 和 1.19.216 用户仍需用 DMG [手动覆盖升级一次](docs/operations/macos-private-update.md)。
+
 ## [1.19.222] - 2026-12-29
 
 ### Added
@@ -1571,7 +1584,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.222...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.223...HEAD
+[1.19.223]: https://github.com/qianqiu-2020/decklab/compare/v1.19.222...v1.19.223
 [1.19.222]: https://github.com/qianqiu-2020/decklab/compare/v1.19.221...v1.19.222
 [1.19.221]: https://github.com/qianqiu-2020/decklab/compare/v1.19.220...v1.19.221
 [1.19.220]: https://github.com/qianqiu-2020/decklab/compare/v1.19.219...v1.19.220
