@@ -497,10 +497,18 @@ def inspect_hermes_archive(path, version, sha256):
 STATION_RECEIPT = 'windows-station-install-verification.json'
 
 
-def inspect_center(path, version):
+def inspect_center(path, version, receipt=None, commit=None):
     if version != __version__ or path.name != center_archive_name(version):
         raise ValueError('Center package filename and checkout must match the release version')
     item = release_file(path)
+    if receipt is not None:
+        # The tag job selects both artifacts from the same successful main
+        # run. A second runner built this digest independently of the archive.
+        if not commit or not re.fullmatch(r'[a-f0-9]{40}', commit):
+            raise ValueError('Center verification requires the full release commit')
+        if json.loads(Path(receipt).read_text(encoding='utf-8')) != {'commit': commit, 'archive': item}:
+            raise ValueError('Center package differs from the independent build of the release commit')
+        return item
     with tempfile.TemporaryDirectory() as folder:
         rebuilt = Path(folder) / path.name
         build_center(rebuilt)
@@ -588,7 +596,7 @@ def inspect_components(version, edition, linux_dir=None, windows_dir=None, *, st
 def inspect_release(directory, version, require_components=False, require_center=False, require_modbus_driver=False,
                     *, require_esphome_board_driver=False, terminal_sources=None,
                     windows_terminal_manifest=None, terminal_manifests=None, require_visual_runner=False,
-                    windows_receipt=None, release_commit=None):
+                    windows_receipt=None, release_commit=None, center_receipt=None):
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('invalid package version')
     directory = Path(directory)
@@ -659,7 +667,7 @@ def inspect_release(directory, version, require_components=False, require_center
     legacy_center = directory / f'decklab-center-{version}.pyz'
     if legacy_center.exists():
         raise ValueError('This release requires the Go resource center archive')
-    if require_center or center.exists():
+    if require_center or center_receipt is not None or center.exists():
         extra_files.append(center.name)
     driver_files = {}
     for driver, required in ((MODBUS, require_modbus_driver), (ESPHOME, require_esphome_board_driver)):
@@ -717,7 +725,7 @@ def inspect_release(directory, version, require_components=False, require_center
             and terminal_manifests['complete']['sha256'] != terminal_manifests['station']['sha256']):
         raise ValueError('Debian complete and station packages use different terminal worker files')
     if center.name in extra_files:
-        inspect_center(center, version)
+        inspect_center(center, version, center_receipt, release_commit)
     for driver, names in driver_files.items():
         for platform, name in names.items():
             verify_driver_archive(directory / name, platform, driver=driver)
@@ -742,6 +750,7 @@ def main():
     parser.add_argument('--wsl-sha256', help='approved WSL x64 MSI SHA-256 for a Windows offline kit')
     parser.add_argument('--require-components', action='store_true', help='require both station and desktop packages on both platforms')
     parser.add_argument('--require-center', action='store_true', help='require the independent Go resource center archive')
+    parser.add_argument('--center-receipt', type=Path, help='compare with an independent CI rebuild of the tagged source')
     parser.add_argument('--require-modbus-driver', action='store_true',
                         help='require independently installable Modbus drivers for both platforms')
     parser.add_argument('--require-esphome-board-driver', action='store_true',
@@ -759,6 +768,8 @@ def main():
     parser.add_argument('--desktop-component', type=Path, help='verify a station deb together with its desktop addon')
     parser.add_argument('--edition', choices=('community', 'internal'), default='community')
     args = parser.parse_args()
+    if args.center_receipt is not None and not (args.release_commit and args.require_center):
+        parser.error('--center-receipt needs --release-commit and --require-center')
     if args.release_commit is not None and (
             not re.fullmatch(r'[a-f0-9]{40}', args.release_commit)
             or not (args.require_go_terminal and args.require_visual_runner and args.windows_receipt)):

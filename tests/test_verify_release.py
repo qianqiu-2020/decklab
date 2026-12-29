@@ -22,6 +22,36 @@ from tools.verify_release import (check_linux_go_payload, check_windows_sdk, fro
 
 
 class ReleaseVerificationTests(unittest.TestCase):
+    def test_center_matches_a_second_build_of_the_tagged_commit(self):
+        from tools.release_inputs.version import __version__
+        from tools.verify_release import center_archive_name, inspect_center, release_file
+
+        commit = 'a' * 40
+        with tempfile.TemporaryDirectory() as folder, patch('tools.verify_release.build_center') as build:
+            archive = Path(folder) / center_archive_name(__version__)
+            receipt = Path(folder) / 'check.json'
+            archive.write_bytes(b'center')
+            expected = release_file(archive)
+            receipt.write_text(json.dumps({'commit': commit, 'archive': expected}))
+            self.assertEqual(inspect_center(archive, __version__, receipt, commit), expected)
+            for stale in ('b' * 40, None, commit[:10]):
+                with self.assertRaises(ValueError):
+                    inspect_center(archive, __version__, receipt, stale)
+            for key in expected:
+                receipt.write_text(json.dumps({'commit': commit, 'archive': dict(expected, **{key: 'wrong'})}))
+                with self.assertRaises(ValueError):
+                    inspect_center(archive, __version__, receipt, commit)
+            receipt.write_text(json.dumps({'commit': commit, 'archive': expected}))
+            archive.write_bytes(b'edited')
+            with self.assertRaises(ValueError):
+                inspect_center(archive, __version__, receipt, commit)
+            build.assert_not_called()
+            # An ordinary standalone check still rebuilds from source.
+            build.side_effect = lambda output: output.write_bytes(b'center')
+            with self.assertRaisesRegex(ValueError, 'reproducible'):
+                inspect_center(archive, __version__)
+            build.assert_called_once()
+
     def test_local_debian_revision_selects_only_package_feature_checks(self):
         from tools.verify_release import debian_feature_version
         from tools.release_inputs.updates import UpdateError, version_key
@@ -111,6 +141,27 @@ class ReleaseVerificationTests(unittest.TestCase):
                 if process.poll() is None:
                     process.terminate()
                     process.wait(timeout=5)
+
+    def test_local_linux_build_compiles_once_but_checks_each_profile(self):
+        from tools import build_local_release as local
+
+        for profile, flags, count in (('complete', [], 1), ('station', ['--separate-desktop'], 2),
+                                      ('both', ['--both-profiles'], 3)):
+            args = SimpleNamespace(terminal_worker='terminal', release_compression=True,
+                                   edition='internal', profile=profile)
+            with (self.subTest(profile=profile), patch.object(local.shutil, 'which', return_value='tool'),
+                  patch.object(local.subprocess, 'run'), patch.object(local, 'run') as run):
+                run.return_value.stdout = 'amd64\n'
+                packages = local.build_linux(args, [], '1.2.3')
+                self.assertEqual(len(packages), count)
+                _, build, *checks = [call.args for call in run.call_args_list]
+                self.assertEqual(build[1:], ('tools/build_deb.py', '--terminal-worker', 'terminal', *flags))
+                self.assertEqual(len(checks), 2 if profile == 'both' else 1)
+                for command in checks:
+                    self.assertEqual(command[1], 'tools/verify_release.py')
+                    self.assertIn('--require-internal-flash', command)
+                for package in packages:
+                    self.assertEqual(sum(str(package) in command for command in checks), 1)
 
     def test_local_windows_build_retains_only_verified_installer_receipt(self):
         from tools import build_local_release

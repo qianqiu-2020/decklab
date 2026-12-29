@@ -13,16 +13,23 @@ from tools.check_changes import CONNECTION_TESTS, ROOT, STATION, STATION_BUILD, 
 
 GATEWAY = ROOT / 'native/mcp-gateway'
 CORE = 'internal/stationcore'
+WORKERS = 8
 
 
 def groups():
-    # First match wins. Serial used to be part of connections. The final
-    # group includes every new test, example or fuzz seed not named above.
+    # Keep long PTY transfers and plan round trips in separate processes.
+    # First match wins. The last group includes every unclassified test,
+    # example or fuzz seed, including new ones.
     previous = []
     for name, pattern in (
-        ('serial', '^TestSerial'),
-        ('connections', CONNECTION_TESTS),
-        ('plans', '^Test(Team|CasePlan|Plan|TemporaryPlan|Personal|PC|Long|ReleasePersonal)'),
+        ('virtual-port', '^TestCLIVirtualPort'),
+        ('serial-file', '^Test(Serial(Command|TurnsCommand)|Desktop)'),
+        ('verified-input', '^Test(SerialVerified|K1|Fastboot|Disk)'),
+        ('serial', '^Test(Serial|IndependentSerial|Terminal|Session|Switch|BriefRecon|CaseExec|Console|Command|ManagedBoard)'),
+        ('identity', '^Test(Batch|Slot|Identify|Alias|Stream)'),
+        ('connections', CONNECTION_TESTS + '|^Test(Remote|Visual|PC|Mac)'),
+        ('case-plans', '^Test(CasePlan|TemporaryPlan)'),
+        ('team', '^Test(Team|Plan|Personal|Long|ReleasePersonal|Execute|Inventory)'),
         ('other', ''),
     ):
         flags = ['-test.run=' + pattern] if pattern else []
@@ -35,29 +42,37 @@ def groups():
 def core():
     with TemporaryDirectory(prefix='station-tests-') as work:
         binary = Path(work) / ('stationcore.test.exe' if os.name == 'nt' else 'stationcore.test')
-        subprocess.run(['go', 'test', '-p=1', *STATION_BUILD, '-c', '-o', binary, './' + CORE], cwd=GATEWAY, check=True)
+        subprocess.run(['go', 'test', *STATION_BUILD, '-c', '-o', binary, './' + CORE], cwd=GATEWAY, check=True)
+
+        # The groups mostly wait for I/O. Limit CPU bursts in each fixture so
+        # the other groups' serial and task deadlines still get scheduled.
+        env = os.environ.copy()
+        if env.get('GOMAXPROCS') != '1':
+            env['GOMAXPROCS'] = '2'
 
         def run(group):
             name, flags = group
             start = time.monotonic()
             result = subprocess.run([binary, '-test.paniconexit0', '-test.timeout=' + STATION_TIMEOUT, *flags],
-                                    cwd=GATEWAY / CORE,
+                                    cwd=GATEWAY / CORE, env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             print(f'stationcore/{name} ({time.monotonic() - start:.1f}s)\n'
                   + result.stdout.decode(errors='replace'), flush=True)
             return result.returncode
 
-        # Separate processes keep each fixture's simulated hosts, ports
-        # and process-wide environment isolated. Wait for all failure logs.
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            codes = list(pool.map(run, groups()))
+        # The virtual-port test checks that a released /dev/pts entry
+        # disappears. Other fixtures can immediately reuse its number.
+        virtual_port, *parallel = groups()
+        codes = [run(virtual_port)]
+        with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            codes.extend(pool.map(run, parallel))
         return int(any(codes))
 
 
 def remaining():
     names = subprocess.check_output(['go', 'list', *STATION_BUILD, './...'], cwd=GATEWAY, text=True).splitlines()
     names.remove('decklab/mcp-gateway/' + CORE)
-    return subprocess.call(['go', 'test', '-p=1', *STATION, *names], cwd=GATEWAY)
+    return subprocess.call(['go', 'test', '-p=3', *STATION, *names], cwd=GATEWAY)
 
 
 if __name__ == '__main__':

@@ -43,13 +43,28 @@ jobs:
                 .event == "workflow_dispatch" and .conclusion == "success"
               ' > /dev/null
           fi
-          mkdir packages
-          gh run download "${runs[ci.yml]}" --name decklab-linux-amd64 --dir packages
-          gh run download "${runs[ci.yml]}" --name decklab-drivers --dir packages
-          gh run download "${runs[windows-installer.yml]}" --name decklab-windows --dir packages
-          gh run download "${runs[macos-installer.yml]}" --name decklab-macos-arm64 --dir packages
+          mkdir packages artifacts
+          # One lookup per accepted run. Multi-artifact downloads create a
+          # directory per name. Keep the other platforms separate until all succeed.
+          gh run download "${runs[ci.yml]}" --name decklab-linux-amd64 --name decklab-drivers \
+            --name decklab-center --name decklab-center-check --dir artifacts &
+          jobs=($!)
+          gh run download "${runs[windows-installer.yml]}" --name decklab-windows --dir artifacts/windows &
+          jobs+=($!)
+          gh run download "${runs[macos-installer.yml]}" --name decklab-macos-arm64 --dir artifacts/macos &
+          jobs+=($!)
           if [[ -n "$RUN_ID" ]]; then
-            gh run download "$RUN_ID" --name decklab-ubuntu-offline-jammy-amd64 --dir packages/.offline
+            gh run download "$RUN_ID" --name decklab-ubuntu-offline-jammy-amd64 --dir packages/.offline &
+            jobs+=($!)
+          fi
+          failed=0
+          for pid in "${jobs[@]}"; do wait "$pid" || failed=1; done
+          (( failed == 0 ))
+          for file in artifacts/*/*; do
+            [[ -f "$file" && ! -L "$file" && ! -e "packages/${file##*/}" ]]
+            mv -- "$file" packages/
+          done
+          if [[ -n "$RUN_ID" ]]; then
             prefix="decklab-${GITHUB_REF_NAME#v}-ubuntu-jammy-amd64"
             for suffix in offline.json install.sh apt.tar.gz; do
               file="packages/.offline/$prefix-$suffix"
@@ -66,10 +81,6 @@ jobs:
           cache: false
       - name: Extract checked-out release notes
         run: python3 tools/release_notes.py release-notes.md
-      - name: Build the standalone resource center from the tagged sources
-        run: |
-          artifact="packages/decklab-center-${GITHUB_REF_NAME#v}-linux-amd64.tar.gz"
-          python3 tools/build_go_fleet_center.py "$artifact"
       - name: Create reviewable release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -94,6 +105,7 @@ jobs:
           cd publish
           sha256sum "${assets[@]}" | LC_ALL=C sort -k2 > SHA256SUMS.txt
           python3 ../tools/verify_release.py . --version "$version" --release-commit "$GITHUB_SHA" --require-center \
+            --center-receipt ../packages/center-verification.json \
             --windows-receipt ../packages/windows-install-verification.json \
             --require-modbus-driver --require-esphome-board-driver --require-go-terminal --require-visual-runner
           downloads="https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME"

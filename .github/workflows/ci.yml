@@ -40,6 +40,49 @@ jobs:
             range="$HEAD_SHA^!"
           fi
           python tools/check_public_push.py --redact "$range"
+  native_checks:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: native/mcp-gateway/go.mod
+          cache-dependency-path: |
+            native/mcp-gateway/registry-slice.sum
+            native/fleet-center/go.sum
+      - name: Check the native resource center
+        run: go -C native/fleet-center test -race ./...
+      - name: Check the native desktop and gateway
+        run: |
+          go -C native/desktop-worker test -race ./...
+          go -C native/mcp-gateway test ./...
+          go -C native/macusb test -count=1 ./...
+      - name: Check Apple silicon station and tests without a USB device
+        env:
+          CGO_ENABLED: '0'
+          GOOS: darwin
+          GOARCH: arm64
+        run: |
+          go -C native/macusb vet -p=4 ./...
+          go -C native/desktop-worker vet -p=4 ./...
+          go -C native/mcp-gateway vet -p=4 -tags decklab_registry_slice -modfile=registry-slice.mod ./...
+      - name: Package the standalone resource center
+        run: |
+          version=$(python -c 'from tools.release_inputs.version import __version__; print(__version__)')
+          python tools/build_go_fleet_center.py "dist/decklab-center-$version-linux-amd64.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: decklab-center
+          overwrite: true
+          if-no-files-found: error
+          path: dist/decklab-center-*-linux-amd64.tar.gz
+          compression-level: 0
   native_regression:
     runs-on: ubuntu-22.04
     strategy:
@@ -60,25 +103,6 @@ jobs:
           cache-dependency-path: |
             native/mcp-gateway/registry-slice.sum
             native/fleet-center/go.sum
-      - name: Check the native resource center
-        if: matrix.group == 'remaining'
-        run: go -C native/fleet-center test -race ./...
-      - name: Check the native desktop and gateway
-        if: matrix.group == 'remaining'
-        run: |
-          go -C native/desktop-worker test -race ./...
-          go -C native/mcp-gateway test ./...
-          go -C native/macusb test -count=1 ./...
-      - name: Check Apple silicon station and tests without a USB device
-        if: matrix.group == 'remaining'
-        env:
-          CGO_ENABLED: '0'
-          GOOS: darwin
-          GOARCH: arm64
-        run: |
-          go -C native/macusb vet -p=1 ./...
-          go -C native/desktop-worker vet -p=1 ./...
-          go -C native/mcp-gateway vet -p=1 -tags decklab_registry_slice -modfile=registry-slice.mod ./...
       - name: Compile the native terminal worker
         uses: ./.github/actions/terminal-worker
         with:
@@ -150,15 +174,7 @@ jobs:
         run: |
           python -c "from tools.stage_platform_tools import checked_archive; checked_archive('linux')"
           args=(--runtime build/desktop-worker/linux-amd64 --terminal-worker build/terminal-worker-linux --visual-runner build/linux-visual --output dist)
-          # Each profile stages in a private directory and uses two compression threads.
-          python tools/build_deb.py "${args[@]}" &
-          complete=$!
-          python tools/build_deb.py "${args[@]}" --separate-desktop &
-          station=$!
-          status=0
-          wait "$complete" || status=$?
-          wait "$station" || status=$?
-          exit "$status"
+          python tools/build_deb.py "${args[@]}" --both-profiles
       - name: Verify both Debian packages
         id: packages
         run: |
@@ -189,8 +205,12 @@ jobs:
           test -x "$DECKLAB_TEST_FLASH_EXECUTOR"
           test -s "$DECKLAB_TEST_RAM_MANIFEST"
           test -x "$DECKLAB_TEST_TERMINAL_WORKER"
-          PYTHONPATH=tests python -m unittest test_native_cli test_native_station_web test_native_archive_search test_device_agent.LightweightAgentTests
-          go -C native/mcp-gateway test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod -run '^TestVisualNativeRust$' ./internal/stationweb
+          go -C native/mcp-gateway test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod -run '^TestVisualNativeRust$' ./internal/stationweb &
+          visual=$!
+          status=0
+          PYTHONPATH=tests python -m unittest test_native_cli test_native_station_web test_native_archive_search test_device_agent.LightweightAgentTests || status=$?
+          wait "$visual" || status=$?
+          exit "$status"
       - uses: actions/upload-artifact@v4
         with:
           name: decklab-linux-amd64
@@ -277,8 +297,35 @@ jobs:
           cache-dependency-path: |
             native/mcp-gateway/registry-slice.sum
             native/fleet-center/go.sum
+      - name: Independently reproduce the resource center digest
+        if: matrix.python == '3.12'
+        run: |
+          python - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          from tools.build_go_fleet_center import archive_name, build
+          from tools.release_inputs.version import __version__
+          from tools.verify_release import release_file
+          archive = Path('build') / archive_name(__version__)
+          build(archive)
+          receipt = {'commit': os.environ['GITHUB_SHA'], 'archive': release_file(archive)}
+          Path('center-verification.json').write_text(json.dumps(receipt), encoding='utf-8')
+          PYTHON
+      - uses: actions/upload-artifact@v4
+        if: matrix.python == '3.12'
+        with:
+          name: decklab-center-check
+          overwrite: true
+          if-no-files-found: error
+          path: center-verification.json
       - name: Build TypeScript browser assets
         run: python tools/frontend_assets.py
+      # Run the DOM fixtures once on a runner that already built the same assets.
+      # This keeps Chromium timing tests off the CPU used by the fixtures.
+      - name: Check browser logic, flashing and the image store
+        if: matrix.python == '3.13'
+        run: node tests/frontend.test.js && node tests/image-store.test.js
       - name: Check packaging, SDK and client tools
         run: python -m unittest discover -s tests
   browser:
@@ -294,8 +341,6 @@ jobs:
       - run: python tools/check_public_docs.py
       - name: Build TypeScript browser assets
         run: python tools/frontend_assets.py
-      # frontend.test.js already runs the flashing suite.
-      - run: node tests/frontend.test.js && node tests/image-store.test.js
       - run: node tests/share.test.js && node tests/desktop.test.js
       - run: node tests/browser-process.test.js
       - run: python -m compileall -q tools tests

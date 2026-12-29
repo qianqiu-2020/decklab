@@ -12,7 +12,7 @@ Ubuntu amd64 使用完整 deb，Windows x64 使用 EXE，Apple 芯片 Mac 使用
 
 标签工作流先核对标签、三个平台的提交号和验收结果。配置了 Ubuntu 离线包时，同时核对对应任务。任何一项未通过就停止，不下载构建产物。
 
-- Linux 原生工位的 `connections` 任务只编译一次 `stationcore` 测试程序。串口、连接、测试计划和其余测试分四个进程并行，每组保留 15 分钟超时。新增测试自动落入首个匹配组或最后一组。`remaining` 任务只运行其他包和跨平台检查。
+- Linux 原生工位的 `connections` 任务只编译一次 `stationcore` 测试程序。先单独验证虚拟串口释放，避免其他测试抢先复用同一端口号。随后串口、连接、计划、存储等测试分十二个进程并行，每组保留 15 分钟超时。新增测试自动落入首个匹配组或最后一组。`remaining` 运行其他工位包，跨平台和竞态检查另行并行。
 - Ubuntu 完整包、轻装版加桌面组件、两种驱动分开归档。Ubuntu 22.04 和 24.04 的完整安装只下载完整 deb，22.04 的轻装版只下载工位与桌面组件。各任务核对相应的 SHA-256。
 - 浏览器回归按页面、模拟工位和配套服务分开。模拟工位组共用一次编译的 Go 程序，每场测试单独启动实例并隔离数据。
 - Windows 桌面组件有独立 SDK 时只取该 SDK。完整版和轻装版在各自的构建机核对安装器与校验文件。汇总任务只接收安装回执和构建摘要，核对源码、程序和桌面组件。完整版用上一正式版安装器测试升级，缓存命中时仍核对正式记录中的摘要。标签工作流取 `decklab-windows` 中的完整包和回执。轻装版另存为 `decklab-windows-station`。
@@ -25,7 +25,7 @@ Ubuntu amd64 使用完整 deb，Windows x64 使用 EXE，Apple 芯片 Mac 使用
 
 社区版发布到 GitHub Releases，内部版发布到 Nexus。公共代码只维护 `main`。内部构建从私有输入加入更新地址、资源中心、公开 CA 证书及选定组件，单独封存输入摘要。发布凭据和签名私钥留在受保护的流水线变量或密钥服务中。
 
-两边共用 `decklab-center-<版本>-linux-amd64.tar.gz`。GitHub 从标签构建中心。内部版用同一提交执行 `python3 tools/build_go_fleet_center.py <输出路径>`，发布机核对两边的大小和 SHA-256。
+两边共用 `decklab-center-<版本>-linux-amd64.tar.gz`。主线 CI 在两个运行器上分别构建中心，分别归档成品和独立构建的摘要。标签工作流只接收同一提交、同一次成功 CI 的两份结果，核对提交、文件名、大小和 SHA-256。内部版用同一提交执行 `python3 tools/build_go_fleet_center.py <输出路径>`，发布机核对两边的大小和 SHA-256。
 
 ## 一键发布 GitHub 和 Nexus
 
@@ -47,6 +47,22 @@ python3 tools/publish_release.py "${args[@]}" --receipt build/published-release.
 内部完整包随附 TitanX 时，配对报告会记录该组件的文件摘要、原始大小、LZMA 压缩估算值及安装包摘要。Ubuntu 从 deb 解包后核对，Windows 从实装文件核对。压缩大小比较先扣除对应平台的组件估算值，再对其余内容执行相同的 15% 上限。缺少计量时按整包比较，安装包摘要不匹配时停止。
 
 正式执行时，工具核对 GitHub 主线、标签、草稿和附件摘要，上传 Nexus 版本文件并核对 SHA-256，回读 `changelog.json`，再公开 GitHub 草稿并更新 Nexus 的 `latest.json`。检查回执中的版本、提交、附件和 `both_current` 结果。带 `--verify-both-downloads` 已执行正式下载核对，无需再单独运行一遍。资源中心是否部署另行确认。
+
+### 同步已发布的源码
+
+需要同步第二个远端时，在发布机的源码仓库配置一次。将 `secondary` 替换成已配置的远端名。该远端须支持原子推送，且只配置一组相同的读取和推送地址。先运行 `sh tools/install_hooks.sh` 安装公开内容检查。
+
+```bash
+git config --local decklab.releaseMirror secondary
+```
+
+双渠道回查得到 `both_current` 后，发布工具核对 GitHub 主线、注解标签和发布回执。只将主线快进到本次发布提交，并同步这一个标签。分叉或标签冲突会中止同步。仓库里尚未发布的改动、其他标签和打包配置均不会随这次操作推送。
+
+若同步中断，先查 `build/published-release.json`。双渠道已发布时可单独重试同步，工具会先检查远端现状，省去再次打包、上传和下载。
+
+```bash
+python3 tools/sync_release_mirror.py build/published-release.json
+```
 
 ### Apple 芯片 Mac
 
@@ -93,7 +109,7 @@ git tag -a "v$VERSION" "$CORE_COMMIT" -m "DeckLab $VERSION"
 git push github "v$VERSION"
 ```
 
-标签工作流取同一提交通过验收的完整安装包、Windows 安装回执和两种板控驱动，再构建资源中心，生成 `SHA256SUMS.txt` 并校验草稿。若工件过期，重新运行该提交的主分支工作流。轻量工位和可选桌面组件单独验证。
+主分支流水线在两个独立任务中分别构建资源中心，一个保留压缩包，另一个记录提交号、文件名、大小和摘要。标签工作流并行取回同一提交通过验收的完整安装包、Windows 安装回执、两种板控驱动、资源中心压缩包和复核记录。生成 `SHA256SUMS.txt` 后核对两次构建结果，一致才创建草稿。若工件过期，重新运行该提交的主分支工作流。轻量工位和可选桌面组件单独验证。
 
 `windows-install-verification.json` 是 Windows 安装和升级验收回执，留在构建产物中。用 `--windows-receipt` 指定与 EXE 摘要匹配的回执。下载附件和 `SHA256SUMS.txt` 都不列这份文件。
 
