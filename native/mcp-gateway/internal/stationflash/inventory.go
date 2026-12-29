@@ -415,7 +415,8 @@ func Inventory(doc Document, fetch ReadExtent, progress EventSink) (Document, er
 				}
 				part["content"] = content
 				if progress != nil {
-					if e = progress(Document{"event": "progress", "phase": "reading-system-metadata", "done": metaLimit - budget, "total": metaLimit}); e != nil {
+					// The budget limits USB reads. It is not a transfer length.
+					if e = progress(Document{"event": "progress", "phase": "reading-system-metadata", "done": metaLimit - budget, "total": 0}); e != nil {
 						return nil, e
 					}
 				}

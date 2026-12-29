@@ -19,7 +19,7 @@ import {createPackageSource} from './evidence/package-source';
 import {planPreview} from './evidence/plan-preview';
 import {createPreviewSubmission, needsDevicePreparation} from './evidence/preview-submission';
 import {mountProgress} from './evidence/progress';
-import {createStorageInventory} from './evidence/storage-inventory';
+import {createStorageInventory, k3PriorityDisk} from './evidence/storage-inventory';
 import {mountReadout, mountSelectors, mountPartitionWorkspace} from './evidence/storage-view';
 import {mountStreamSource} from './evidence/stream-source';
 import {createTargetEntry, createConnectedTarget, streamTargetHint} from './evidence/target-entry';
@@ -338,10 +338,11 @@ function create(options: FlashingOptions) {
         ? inventory.storages.length ? '已读取磁盘列表。' : '未发现可读取的系统盘。'
         : inventory.versions_supported === false ? '已读取当前系统盘的 GPT 分区表。' : '已读取板上分区和系统版本。');
     },
-    fastDisk:selectors.fastDisk, streamDiskSupported:streamDiskSupported, showFastDisks:selectors.showFastDisks
+    fastDisk:selectors.fastDisk, destination:selectors.destination,
+    streamDiskSupported:streamDiskSupported, showFastDisks:selectors.showFastDisks
   });
   var showStorageControls = mountStorageControls($, {
-    prepare:storage.prepareNormal, readNormal:storage.read, readFast:storage.prepareFast,
+    prepare:storage.prepareNormal, readNormal:storage.read, readVersions:() => storage.read(true, true), readFast:storage.prepareFast,
     toggleSlots:storage.toggleSlots, lockFastDisk:function (locked) { selectors.lockFastDisk(locked, activeStreamOnly()); }
   });
   var imageInputs = mountImageInputs({
@@ -383,8 +384,11 @@ function create(options: FlashingOptions) {
   var eeprom = mountEEPROM({
     byId:$, client:resultClient, requestId:id, scope:scope, current:same, port:targetView.portLabel, observe:observe, status:status,
     copyText:options.copyText,
+    readPriority:() => storage.read(true, false),
     context:function () { return {board:board, task:task, flow:flow, sequence:sequence, busy:busy || preparingBoard || submissionUnknown,
       identitySupported:(capabilities || board)?.eeprom_identity_supported === true,
+      prioritySupported:flow === 'normal' && !board?.card && capabilities?.chip === 'k3'
+        && !!capabilities.storage_inventory_preferred && !!capabilities.storage_inventory_supported && storage.canRead(),
       identityWriteSupported:!!options.isOwner?.() && (capabilities || board)?.eeprom_identity_write_supported !== false,
       identityTaskResume:typeof (capabilities?.eeprom_identity_write_supported ?? board?.eeprom_identity_write_supported) === 'boolean',
       needsIdentity:capabilities?.reason === 'board-identity-read-required',
@@ -959,7 +963,15 @@ function create(options: FlashingOptions) {
   function renderPlan(value: Plan) {
     if (value.reset_after) status('本次写入和所选校验成功后，将自动复位；复位请求不自动重发。');
     renderReplacementInfo(value);
-    review.show(value, {observed:task && task.flash || {}, inventory:board?.diskInventory, capabilities:capabilities ?? undefined,
+    const disk = selectors.destination(), inventory = board?.diskInventory;
+    let reason = '';
+    if (capabilities?.chip === 'k3' && inventory?.read_only && disk) {
+      if (selectors.manualDestination()) reason = '手动选择';
+      else if (k3PriorityDisk(inventory) === disk)
+        reason = inventory.priority_source?.startsWith('eeprom:') ? '按启动介质匹配' : '唯一可用系统盘';
+    }
+    review.show(value, {observed:task && task.flash || {}, inventory, capabilities:capabilities ?? undefined,
+      diskOrigin:reason ? {disk,reason} : undefined,
       nor:norContext(), prepareOnly:!!prepareOnly(value), beforeComparison:partitions.beforeComparison});
   }
   var previewSubmission = createPreviewSubmission({
@@ -1035,12 +1047,18 @@ function create(options: FlashingOptions) {
   function adoptNormalInventory(...[target, generation, refreshedCapabilities, current, inventory]:
     Parameters<OptionsOf<typeof createStorageInventory>['adoptNormal']>) {
     if (!board) return;
+    // Refreshing metadata cannot redirect a manual selection to another disk.
+    // A changed attachment or drive requires a new choice even with a valid default.
+    const manual = current.flash?.operation === 'storage-inventory' && selectors.manualDestination();
+    const previous = manual && generation === board.target_generation
+      ? board.diskInventory?.storages.find(d => d.id === selectors.destination() && d.capacity_verified) : undefined;
+    const keep = previous && inventory.storages.some(d => d.id === previous.id && d.capacity_verified && d.size === previous.size);
     Object.assign(board, target, {target_generation:generation, observingTask:false,
       diskInventory:inventory.removable ? undefined : inventory, priorityInventory:inventory.boot_priority_editable ? current : null});
     capabilities = refreshedCapabilities; task = null; inspection = null;
     $('flash-dialog').dataset.taskState = '';
     notices.task('');
-    selectors.restoreDestination('');
+    selectors.restoreDestination(keep ? previous.id : '', manual);
     renderTarget(); renderStorages(); renderSystemInventory(); renderPartitions();
     setProgress('', 0, 0, false); updateControls();
   }

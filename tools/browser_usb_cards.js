@@ -195,8 +195,8 @@ async function run({evaluate,rpc,out,mock,posts,usbBoard}) {
     // Each failed preview must keep its diagnostic through a language switch, without retrying or writing.
     await resize(390,844);
     const failures = [
-      ['system-disk-selection-required', '无法唯一确定系统盘，请核对 EEPROM 第二级启动介质和已连接的磁盘。',
-        'Could not identify a single system disk. Check the secondary boot device in EEPROM and the connected disks.'],
+      ['system-disk-selection-required', '无法自动选盘。请读取磁盘列表，选择目标系统盘后重新预览。',
+        'Could not select a disk automatically. Read the disk list, choose the target system disk and preview again.'],
       ['system-disk-unavailable', '所选系统盘不可用，请核对板卡的存储连接和盘号。',
         'The selected system disk is unavailable. Check the storage connection on the board and the disk number.'],
       ['verify-unavailable', '当前加载器或目标存储不支持所需的回读校验。未开始刷写。请换用支持回读的加载器或目标存储后重新预览。',

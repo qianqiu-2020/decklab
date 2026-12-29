@@ -171,6 +171,7 @@ export const {createWorkspaceControls} = (function (browser: Window) {
       const targetMissing = task?.state === 'failed' && missingFlashTarget(task);
       const storageReadAction = storageReadable && !active && !targetMissing;
       const readNorWorkspace = (k1 || capabilities?.storage_inventory_preferred === true) && !storage.preferred();
+      const listOnly = !purpose && !k1 && capabilities?.storage_inventory_supported === true && storage.preferred();
       $('fl-fast').hidden = flow !== 'fast';
       options.renderTarget();
       const fastLocked = busy || preparingBoard || !!task || submissionUnknown;
@@ -202,7 +203,8 @@ export const {createWorkspaceControls} = (function (browser: Window) {
         preparing:preparingBoard, targetMissing, probeReason:capabilities?.reason, preparable, partitionSetup, readPartitions:canReadPartitions,
         inventorySupported:!!capabilities?.storage_inventory_supported, preferBackup:readNorWorkspace, k1, norUnavailable:k1NorUnavailable,
         k1List:k1 && capabilities?.storage_inventory_scope === 'physical',
-        normal:{available:storageReadAction, reading:readingStorage,
+        normal:{available:storageReadAction, reading:readingStorage, listOnly,
+          versions:listOnly && capabilities?.storage_inventory_versions_supported === true,
           prepareLocked:busy || transfer.active || preparingBoard || submissionUnknown || active || state.unresolvedControl || !!previewTask
             || observing || !!details?.recovery_required,
           readLocked:busy || transfer.active || active || submissionUnknown || observing || !storageReadable,

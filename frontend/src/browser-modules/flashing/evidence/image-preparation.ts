@@ -31,6 +31,14 @@ export const {createImagePreparation, mountImagePreparation} = (function (browse
     recover(artifactId: string, job: Job, reason: string): Promise<void>;
   }
   const active = (job?: {state: string} | null) => job?.state === 'queued' || job?.state === 'running';
+  function outdatedMetadata(info?: FlashCataloguePreparation) {
+    const version = info?.metadata_version || 0;
+    if (version >= 3) return false;
+    const needsRefresh = (fs: FlashPayloadFactsReceipt) => fs.kernels?.length || fs.boot?.kernel_files?.length ||
+      (version < 2 && (fs.boot || fs.filesystem?.type?.startsWith('fat')));
+    return info?.payload_metadata?.some(({content}) => content &&
+      (needsRefresh(content) || content.partitions?.some(needsRefresh)));
+  }
   const recoveryKey = ({artifactId, job}: View) => JSON.stringify([artifactId, job.id, job.flash?.attempt_id]);
 
   type Image = FlashImageArtifact;
@@ -70,6 +78,7 @@ export const {createImagePreparation, mountImagePreparation} = (function (browse
       options.paint();
       try {
         const info = receipt?.result?.preparation;
+        if (receipt?.state === 'completed' && outdatedMetadata(info)) receipt = null;
         if (info?.catalogue?.length && (!info.layout_version || info.layout_version < 2 && info.catalogue.some(t => t.format === 'mtd')))
           receipt = null;
         const latest = receipt || (await options.request<{task: Job}>('/api/image-prepare',

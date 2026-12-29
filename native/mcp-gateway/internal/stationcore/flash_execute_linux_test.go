@@ -27,7 +27,7 @@ func TestExecuteFromVerifiedPreview(t *testing.T) {
 				if op != "execute" {
 					output, err := imageFixture(t, op, q)
 					if op == "prepare-image" && err == nil && kind != "skip-explicit" {
-						meta, _ := json.Marshal(object{"payload_metadata": []any{object{"partition": "os", "sha256": child(q, "artifact")["sha256"], "content": object{"os": object{"id": "debian"}}}}})
+						meta, _ := json.Marshal(object{"metadata_version": stationflash.MetadataVersion, "payload_metadata": []any{object{"partition": "os", "sha256": child(q, "artifact")["sha256"], "content": object{"os": object{"id": "debian"}}}}})
 						err = os.WriteFile(filepath.Join(text(q, "workspace"), "image-metadata.json"), meta, 0600)
 					}
 					return output, err

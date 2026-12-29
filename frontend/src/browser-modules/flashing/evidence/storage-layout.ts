@@ -30,24 +30,47 @@ export namespace DeckLabFlashStorageLayout {
     return Number.isSafeInteger(size) ? format(size as number) : '—';
   }
   function systemSummary(fs?: Filesystem) { return [fs?.type, fs?.label].filter(Boolean).join(' · '); }
+  export function payloadTitle(content?: PayloadFacts) {
+    if (!content) return '';
+    if (content.version) return content.version;
+    const {boot, filesystem:fs} = content;
+    if (fs?.empty === true) return translate(fs.label?.toUpperCase() === 'ESP' ? 'ESP 为空' : '空文件系统');
+    if (boot?.kernel_files?.length) return translate('内核文件') + ' · ' + boot.kernel_files.slice(0, 3).join(', ');
+    if (boot?.efi?.length) return translate('EFI 启动文件') + ' · ' + boot.efi.slice(0, 3).join(', ');
+    if (boot?.entries?.length) return translate('引导项') + ' · ' + boot.entries.slice(0, 4).join(', ');
+    if (boot?.configs?.length) return translate('引导配置') + ' · ' + boot.configs.slice(0, 3).join(', ');
+    if (fs?.label?.toUpperCase() === 'ESP' && fs.type?.startsWith('fat')) return translate('EFI 系统分区');
+    return '';
+  }
   function fact(label: string, value: string | number) { return h('small', unlocalized, translate(label) + ' · ' + value); }
+  function kernelTitle(kernel: FlashKernelReceipt) {
+    return [kernel.release, kernel.build].filter(Boolean).join(' ');
+  }
   function systemFacts(content: PayloadFacts, format: Bytes) {
     const kernels = content.kernels || [], boot = content.boot || {}, partitions = content.partitions || [];
     return h(Fragment, null,
       content.sparse ? fact('Android sparse，展开后', format(content.expanded_size || 0)) : null,
       content.filesystem ? fact('文件系统', systemSummary(content.filesystem)) : null,
-      kernels.slice(0, 3).map((kernel, index) => h(Fragment, {key:index}, fact('内核', kernel.release))),
+      kernels.slice(0, 3).map((kernel, index) => {
+        const title = kernelTitle(kernel);
+        if (content.version === 'Linux ' + title)
+          return kernel.build_info ? h('small', {...unlocalized, key:index}, kernel.build_info) : null;
+        return h(Fragment, {key:index}, fact('内核', [title, kernel.build_info].filter(Boolean).join(' ')));
+      }),
       !kernels.length && content.kernel_modules?.length ? fact('内核模块', content.kernel_modules.join(', ')) : null,
       boot.loader && boot.loader !== content.version ? fact('引导程序', boot.loader) : null,
-      boot.entries?.length ? fact('引导项', boot.entries.slice(0, 4).join(' ; ')) : null,
+      boot.entries?.length && (content.version || boot.efi?.length || boot.kernel_files?.length)
+        ? fact('引导项', boot.entries.slice(0, 4).join(' ; ')) : null,
+      boot.efi?.length && content.version ? fact('EFI 启动文件', boot.efi.slice(0, 3).join(', ')) : null,
       partitions.length ? h('details', null, h('summary', unlocalized, translate('磁盘分区') + ' · ' + partitions.length),
         partitions.map((part, index) => {
           const details = [part.name || ('#' + part.index), sizeFact(format, part.size)];
           if (part.filesystem) details.push(systemSummary(part.filesystem));
-          const version = part.versions?.[0]?.value || (part.content || part).version;
-          if (version) details.push(version);
-          const kernel = part.kernels?.[0];
-          if (kernel) details.push('Linux ' + kernel.release);
+          const kernel = part.kernels?.[0] || part.content?.kernels?.[0];
+          const version = part.versions?.[0]?.value || payloadTitle(part.content || part);
+          const label = kernel ? 'Linux ' + kernelTitle(kernel) : '';
+          if (version && version !== label && (!kernel || version !== 'Linux ' + kernel.release)) details.push(version);
+          if (kernel) details.push([label, kernel.build_info].filter(Boolean).join(' '));
           return h('small', {...unlocalized, key:index}, details.join(' · '));
         })) : null);
   }
@@ -71,8 +94,8 @@ export namespace DeckLabFlashStorageLayout {
     const scope = hashScope || content.sha256_scope;
     const hashLabel = scope === 'partition' ? '整分区 SHA-256' : '载荷 SHA-256';
     return h(Fragment, null,
-      h('span', {class:'fl-content-title', ...(content.version ? unlocalized : {})},
-        content.version || labels[content.version_state || ''] || '版本未知'),
+      h('span', {class:'fl-content-title', ...unlocalized},
+        payloadTitle(content) || translate(labels[content.version_state || ''] || '版本未知')),
       content.description ? h('small', unlocalized, content.description) : null,
       content.built_at ? fact('构建时间', content.built_at) : null,
       !omitSize && content.size !== undefined ? h('small', unlocalized, format(content.size)) : null,

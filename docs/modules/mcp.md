@@ -1077,6 +1077,7 @@ K3 的 `read_board_eeprom` 结果中，`result.priority_source` 与序列号、M
    下载返回任务 ID，用 `get_task` 等待完成，从 `result.artifact.id` 取得镜像 ID。
 3. 需要换分区表时，从 `list_downloaded_images` 的镜像准备回执查看 `result.preparation.catalogue`。需要生成准备回执时，调用 `prepare_cached_image` 并查询原任务。用 `select_image_partition_table` 指定目标镜像、来源镜像、分区表名称和要替换的默认表。从任务结果取得新镜像 ID 后再预览，原镜像仍可选。
 4. `preview_flash` 指定 `mode="full"` 预览整包。普通整包默认 `verify="none"`，需要写后回读时显式选择 `verify="required"`。分区写入保留各自的校验要求。K3 和支持选盘的 K1 用 `target_storage` 传入获准的系统盘 ID。K1 指定物理盘时使用内置加载器，预览中核对 `target_storage` 和 `physical_storage` 都与选择一致。旧 K1 加载器仅在已确认当前盘时省略该参数或使用 `active`。
+   若已明确按启动偏好选盘，支持查盘的 K3 整包预览也可显式传 `target_storage="auto"`。工位用本次磁盘列表、NOR 第二级启动介质、默认盘和容量核对目标。查看 `result.plan.storage_selection` 的 `source` 和 `storage`，核对目标盘与实际物理盘。未能唯一匹配时，请查盘后明确选择。
    若 `result.plan.warnings` 提示保留 NOR，请核对原固件与新系统的兼容性。不能仅根据发行版推断是否需要更新固件。
    `mode="partitions"` 则传入 `selections`，每项含 `storage`、`partition` 和可选 `artifact_id`。
    整包可用 `firmware_artifact_id` 选择独立固件包，也可用 `firmware_table` 选择系统镜像包内的 NOR 分区表。

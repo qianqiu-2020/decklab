@@ -196,7 +196,7 @@ func TestInventoryExtents(t *testing.T) {
 	}
 	doc, e := Inventory(inventorySample(), fetch, func(item Document) error {
 		events++
-		if item["done"] != got || item["total"] != metaLimit {
+		if item["done"] != got || item["total"] != 0 {
 			t.Fatal(item)
 		}
 		return nil

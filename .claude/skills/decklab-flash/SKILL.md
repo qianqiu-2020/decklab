@@ -30,6 +30,7 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 1. 用 `list_flash_targets` 查找用户指定的物理 USB 连接。从同一条记录取 `id`、`generation` 组成 `target={"target_id":"…","target_generation":"…"}`，调用 `probe_flash_target`。多个候选或接线不明时先让操作者指明。只显示一条也不能代替核对板号。
 2. 板号仍未知且 `eeprom_identity_supported=true` 时，工位所有人或持全设备维护授权的 Agent 可直接用上述 USB 目标调用 `read_board_eeprom(target, request_id)`，无需网页确认。不要猜填板号或借用其他板的预约。单板授权需要已核实的目标。读取可能运行临时加载器，不授予修改权限。准备身份读取用的临时加载器限时两分钟。取消、超时或丢失响应时，先查询原任务。确认已停止且 USB 占用已释放后，再重新探测。
    K3 的 `result.priority_source` 可与 SN、MAC 一起读取，表示 NOR 第二级启动偏好。旧组件可能省略该项，不能据此推断实际写入盘。
+   只在明确要求更改启动偏好时，使用同一凭证的 `inspect_flash_disks` 原任务号和更新后的目标代次。核对 `boot_priority_editable=true` 与原值后，调用 `set_boot_priority` 并核对回读。提交应答不明时按原请求号查询。选刷写目标和更改启动偏好是两项独立操作。
 3. 读完重新探测本次回执的 `target_id` 和 `target_generation`，比较板号并核对 USB 路径交接。后续 target 加上 `serial`。调用 `flash_capabilities(target)` 读取当前 `binding_revision`。板号空白、不符或有占用疑问就停。板内刷机从下节查盘步骤继续。入口和故障提示见网页「仅接 USB 刷机」。
 
 读取身份失败时，先按原任务号用 `get_flash_events(task_id, compact=false, after=0)` 核对 `executor-error` 的 `code`、`boundary` 和 `diagnostic_id`。同一个 `loader-fsbl-timeout` 可能发生在 SPL 或临时 U-Boot 重连时。`loader` 标签或串口最后一行都不能证明 EEPROM 已可读。未确认原任务结束并释放 USB 前，不重复提交或重启板卡。
@@ -74,7 +75,9 @@ K3 从 BootROM 启动临时加载器时默认优先尝试 USB 3.0。若单独使
 
 需要查看镜像内的说明或校验清单时，使用 `list_image_workspace` 返回的版本和相对路径调用 `read_image_workspace_text`。没有扩展名的文件也可读取，限 1 MiB 以内的 UTF-8 文本。
 
-仅获准查盘时到此停止。需要写入时，K3 用当前清单中的目标盘 ID。K1 查看 `result.storage_inventory.inventory_scope`。
+查盘默认只取磁盘列表。仅在支持 `storage_inventory_versions_supported` 且需要核对版本时，才传 `include_versions=true`。磁盘版本读取按需进行，32 MiB 为总上限，实际读取量见 `metadata_bytes_read`。已格式化的空 ESP 可有 `filesystem.empty=true`。`boot.kernel_files` 仅说明磁盘上存在这些文件，不能当作已确认的内核版本。核对内核版本时，记录同一条 `content.kernels[]` 的 `release` 和可用的 `build`（含 `#`）。`build_info` 可包含内核标志和构建时间。分清待刷镜像、板上分区和启动后实际运行的内核。
+
+仅获准查盘时到此停止。需要写入时，K3 用当前清单中的目标盘 ID。若用户要求按启动偏好选择，可对支持查盘的 K3 整包预览显式传 `target_storage="auto"`。核对 `result.plan.storage_selection` 中的来源和盘号，以及 `target_storage` 和 `physical_storage`。网页可先从本次连接的磁盘列表中匹配，再传入实际盘号。启动偏好匹配不唯一、容量未核实或默认盘不符时停止自动选盘。K1 查看 `result.storage_inventory.inventory_scope`。
 
 - `physical` 列出各盘的容量和可读 GPT 分区，无默认盘。`k1_disk_write=true` 时，只选 `capacity_verified=true` 且 `capacity_source="block-count"` 的盘，例如 `mmc:2`。普通整包用内置加载器并传 `target_storage`，核对计划的 `physical_storage`。网页在使用支持选盘的内置加载器预览 K1 整包时会先查盘，单盘且已核实容量才会自动带入盘号。通过工具调用时仍需显式传入所选盘号。URL 写系统盘用 `system_storage`。
 - `active` 只展示 Fastboot 当前盘可见的 GPT。旧加载器须另行核实当前盘才可使用 `active`，不可把指定的物理盘改为 `active`。

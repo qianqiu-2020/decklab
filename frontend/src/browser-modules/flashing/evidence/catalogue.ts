@@ -1,9 +1,10 @@
 import {requireFlashImageArtifact} from './image-inputs';
 import type {FlashImageArtifact} from './image-inputs';
 import type {FlashImagePreparationJob} from './image-preparation';
+import {DeckLabFlashStorageLayout} from './storage-layout';
 
 /* Package layout review in the normal flash workspace. Table revisions change a cached image. */
-interface FlashCatalogueContent {version?: string; size?: number; filesystem?: {type?: string}}
+type FlashCatalogueContent = FlashPayloadFactsReceipt;
 interface FlashCataloguePart {
   name?: string; payload?: string; offset?: number; size?: number; remaining?: boolean;
   available?: boolean; sha256?: string; payload_size?: number;
@@ -17,6 +18,7 @@ export interface FlashCataloguePreparation {
   decoder?: string;
   parallel_readback?: boolean;
   layout_version?: number;
+  metadata_version?: number;
   chip_families?: string[];
   catalogue?: FlashFirmwareTable[];
   payload_metadata?: {partition: string; sha256?: string; content?: FlashCatalogueContent}[];
@@ -85,7 +87,7 @@ export const {mountCatalogue, mountInspectedCatalogue} = (function (browser: Win
         h('th', null, ec ? '版本' : '版本 / 文件系统')),
       rows.map((row, index) => {
         const size = Number.isSafeInteger(row.payload_size) ? row.payload_size : row.content?.size;
-        const version = [row.versionText || row.content?.version, row.content?.filesystem?.type].filter(Boolean).join(' · ');
+        const version = [row.versionText || DeckLabFlashStorageLayout.payloadTitle(row.content), row.content?.filesystem?.type].filter(Boolean).join(' · ');
         const cab = row.firmware?.cab_digests || [];
         return h('tr', {key:index}, h('td', null, h('strong', raw, row.name || '镜像文件'),
           row.payload && h('small', raw, row.payload), row.remaining && h('small', null, '分区延伸到磁盘末尾')),

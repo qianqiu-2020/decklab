@@ -209,7 +209,8 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
               h('input', {id:'fl-fast-read-versions', type:'checkbox'}), '同时读取分区与系统版本'),
             h('span', {id:'fl-fast-manual-disks-slot', style:'display:contents'}))),
         h('div', {class:'fl-board-storage-actions'},
-          h('span', {id:'fl-read-nor-slot', style:'display:contents'})),
+          h('span', {id:'fl-read-nor-slot', style:'display:contents'}),
+          h('span', {id:'fl-read-versions-slot', style:'display:contents'})),
         h(BoardStorage, null)),
       h('div', {class:'fl-board-maintenance'},
         h('details', {id:'fl-identity', class:'fl-details', hidden:true})));

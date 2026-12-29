@@ -140,6 +140,9 @@ func (s *Station) preparedCurrent(ctx context.Context, row *stationartifact.Reco
 		return false
 	}
 	summary := child(result, "preparation")
+	if summary["metadata_version"] != float64(stationflash.MetadataVersion) {
+		return false
+	}
 	if tables, _ := summary["catalogue"].([]any); len(tables) > 0 && (summary["layout_version"] != float64(2) || missingCombinedECCheck(summary)) {
 		return false
 	}

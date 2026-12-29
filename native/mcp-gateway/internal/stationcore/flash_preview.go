@@ -176,8 +176,11 @@ func (a *diskAttempt) preview(j *job, intent object) (end stationtask.FlashPrepa
 		result["execution_device"] = a.device
 	}
 	plan := child(result, "plan")
-	if auto || k1Disk {
-		match := plan["target_storage"] == selection["storage"] && plan["physical_storage"] == selection["storage"]
+	// The Web picker may already have resolved K3's boot preference to a
+	// physical ID. Require the same proof as a station-resolved selection.
+	k3Disk := a.profile["chip_family"] == "k3" && intent["mode"] == "full" && stationflash.IsPhysicalDisk(requested)
+	if auto || k1Disk || k3Disk {
+		match := plan["target_storage"] == intent["target_storage"] && plan["physical_storage"] == intent["target_storage"]
 		if selection["source"] == "loader" {
 			match = (plan["target_storage"] == nil || plan["target_storage"] == "" || plan["target_storage"] == "active") &&
 				(plan["physical_storage"] == nil || plan["physical_storage"] == "" || plan["physical_storage"] == "active")

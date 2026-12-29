@@ -35,7 +35,8 @@ export const {mountEEPROM} = (function (browser: Window) {
   type Task = FlashTaskReceipt;
   type ReadTask = Pick<Task, 'id' | 'kind' | 'state' | 'request_id' | 'progress' | 'flash' | 'cancel_requested'>;
   interface Context {board: Board | null; sequence: number; busy: boolean; task: Task | null; flow: string;
-    identitySupported: boolean; identityWriteSupported: boolean; identityTaskResume: boolean; needsIdentity: boolean; selecting: boolean}
+    identitySupported: boolean; identityWriteSupported: boolean; prioritySupported: boolean;
+    identityTaskResume: boolean; needsIdentity: boolean; selecting: boolean}
   interface Options {
     byId(id: string): HTMLElement;
     context(): Context;
@@ -45,6 +46,7 @@ export const {mountEEPROM} = (function (browser: Window) {
     current(board: Board, sequence: number): boolean;
     busy(value: boolean): void;
     invalidate(): void;
+    readPriority(): void;
     refreshIdentity(board: Board, sequence: number, serial: string): Promise<boolean>;
     observe(job: Task, board: Board, sequence: number): void;
     status(message: string, failed?: boolean): void;
@@ -62,13 +64,15 @@ export const {mountEEPROM} = (function (browser: Window) {
     let receipt: {id: string; result: Reading} | undefined, note = '', draft = '', field: IdentityField = 'serial';
     let pending: PendingIdentity | undefined;
     let reading: ReadWatch | undefined;
-    let bootValue = '', bootSourceId = '';
+    let bootValue = '', bootSourceId = '', editingBoot = false;
     let bootRequest: {job: string; value: string; expected: string; request_id: string; lookup?: boolean} | undefined;
     function showIdentity() {
-      const {board,sequence,flow,identitySupported,identityWriteSupported,needsIdentity,busy,task} = options.context();
+      const context = options.context();
+      const {board,sequence,flow,identitySupported,identityWriteSupported,needsIdentity,busy,task} = context;
       if (reading && (reading.board !== board || reading.sequence !== sequence || reading.generation !== board?.target_generation)) reading = undefined;
       if (attachment !== board || generation !== board?.target_generation) {
         attachment = board; generation = board?.target_generation; receipt = undefined; draft = note = '';
+        editingBoot = false;
         if (pending && (pending.target !== board?.target_id || pending.port !== board?.usb?.port_path?.join('.'))) pending = undefined;
       }
       const active = task?.state === 'running' || task?.state === 'queued';
@@ -78,6 +82,9 @@ export const {mountEEPROM} = (function (browser: Window) {
       if (needsIdentity) (identity as HTMLDetailsElement).open = true;
       const disabled = identity.hidden || busy || active || !location || !generation || board?.present === false;
       const current = receipt?.result, value = draft.trim();
+      const bootAvailable = !!(context.prioritySupported && current?.serial && current.serial === board?.serial
+        && current.target_id === board.target_id && current.target_generation === generation);
+      if (!identitySupported || flow !== 'normal' || board?.card) editingBoot = false;
       const unchanged = current && (field === 'mac' ? current.mac.toLowerCase() === value.toLowerCase() : current.serial === value);
       const hint = !identityWriteSupported || !current || disabled ? '' : !value ? '请输入新的序列号或 MAC 地址。' : unchanged ? '新值与板上当前值相同，无需写入。' : '';
       const instruction = reading ? '请保持供电和 USB 连接。'
@@ -88,7 +95,8 @@ export const {mountEEPROM} = (function (browser: Window) {
       render(h(IdentityEditor,{location:location ? instruction ? location+' · '+tr(instruction) : location
         : tr('请让目标板进入下载模式，再按物理 USB 位置选择设备。'),
         required:needsIdentity, disabled, writeSupported:identityWriteSupported, pending:pending?.action, current, field, value:draft, hint, note,
-        k3:board?.chip === 'k3', reading:!!reading, cancelRead:reading?.cancel, stopping:reading?.stopping,
+        k3:board?.chip === 'k3', bootAvailable, editingBoot,
+        reading:!!reading, cancelRead:reading?.cancel, stopping:reading?.stopping,
         copyTarget:!disabled && current?.serial && current.serial === board?.serial ? () => {
           const {target_id, target_generation, serial} = current;
           const copied = options.copyText(JSON.stringify({target_id, target_generation, serial}, null, 2), true, identity);
@@ -96,7 +104,15 @@ export const {mountEEPROM} = (function (browser: Window) {
           showIdentity();
         } : undefined,
         input:value => { draft = value; showIdentity(); },
-        change:value => { field = value; draft = ''; showIdentity(); },
+        change:value => {
+          if (disabled || (value === 'boot' ? !bootAvailable : !identityWriteSupported)) return;
+          editingBoot = value === 'boot';
+          if (value !== 'boot') field = value;
+          draft = '';
+          showIdentity(); showBoot(true);
+          // A normal identity read is not a write ticket for the loader.
+          if (editingBoot && !nativeBootSource(bootTask(context), board)) options.readPriority();
+        },
         read:() => editIdentity(pending?.action === 'eeprom-save'), save:() => editIdentity(true)}), identity);
     }
     function readProgress(watch: ReadWatch, job: Task) {
@@ -132,9 +148,9 @@ export const {mountEEPROM} = (function (browser: Window) {
       }
     }
     async function editIdentity(writing: boolean) {
-      const {board,sequence,identityTaskResume,identityWriteSupported,needsIdentity} = options.context(), previous = receipt, original = pending;
+      const {board,sequence,identityTaskResume,identityWriteSupported,needsIdentity,prioritySupported} = options.context(), previous = receipt, original = pending;
       if (!board?.target_id || !board.target_generation || !($('flash-dialog') as HTMLDialogElement).open
-          || writing && !original && !identityWriteSupported
+          || writing && !original && (!identityWriteSupported || editingBoot)
           || ($(writing && !original ? 'fl-identity-save' : 'fl-identity-read') as HTMLButtonElement).disabled) return;
       const target = board.target_id, before = board.target_generation, action = writing ? 'eeprom-save' : 'eeprom-read';
       const payload = {actor:'web',target_id:target,target_generation:before,action,request_id:original?.request || options.requestId()};
@@ -147,7 +163,7 @@ export const {mountEEPROM} = (function (browser: Window) {
       }
       if (identityTaskResume && !original) pending = {request:payload.request_id,target,port,action,field:changedField,value,generation:before};
       const watch: ReadWatch | undefined = writing ? undefined : {board,sequence,generation:before};
-      reading = watch;
+      reading = watch; editingBoot = false;
       receipt = undefined; note = tr(original ? writing ? '正在查询原修改任务…' : '正在查询原读取任务…'
         : writing ? saving : '正在读取板载身份…');
       if (watch) options.status(note);
@@ -184,12 +200,13 @@ export const {mountEEPROM} = (function (browser: Window) {
           return;
         }
         board.target_generation = generation = result.target_generation; board.usb = result.usb; draft = '';
+        const recheckLoader = prioritySupported && before !== generation && !!board.serial && board.serial === result.serial;
         if (before !== generation) delete board.usb_link_speed;
         if (writing || before !== generation) { board.serial = ''; options.invalidate(); }
         if (writing) note = tr('已回读校验。请重启板卡并重新识别。');
         else {
           receipt = {id:task.id,result}; note = '';
-          if (needsIdentity && !await options.refreshIdentity(board, sequence, result.serial)
+          if ((needsIdentity || recheckLoader) && !await options.refreshIdentity(board, sequence, result.serial)
               && options.current(board, sequence) && receipt?.id === task.id) {
             receipt = undefined;
             note = tr('请重新检测下载设备后继续。');
@@ -228,26 +245,42 @@ export const {mountEEPROM} = (function (browser: Window) {
       return task || board?.priorityInventory || null;
     }
     function nativeBootSource(task: Task | null, board: Board | null) {
+      // Adoption follows the post-read USB and capability checks. A completed
+      // task alone must not enable edits while that probe is still in flight.
       return task?.state === 'completed' && task.flash?.native_prepare === 'native-storage-inventory-v1'
+        && !!task.id && board?.priorityInventory?.id === task.id && task.flash.storage_inventory?.boot_priority_editable === true
         && !!board?.target_id && task.flash.target_id === board.target_id
+        && (!task.flash.request_serial || task.flash.request_serial === board.serial)
+        && (!task.flash.resolved_serial || task.flash.resolved_serial === board.serial)
+        && !task.flash.recovery_required && board.present !== false
         && !!task.result?.target_generation && task.result.target_generation === board.target_generation;
     }
     function showBoot(resetValue = false) {
       const context = options.context(), {board,flow,selecting,busy} = context, task = bootTask(context);
       const change = task?.flash?.boot_priority_change, saved = priority(task);
+      const submitted = bootRequest && bootRequest.job === task?.id ? bootRequest : undefined;
       if (resetValue || bootSourceId !== (task?.id || '')) {
-        bootValue = saved; bootSourceId = task?.id || '';
+        bootValue = submitted?.value || saved; bootSourceId = task?.id || '';
       }
       const protectedWorkspace = task?.flash?.native_execute === 'native-ready-flash-v1'
         && task.flash.operation === 'nor-workspace';
-      boot.hidden = flow === 'fast' || protectedWorkspace || !task?.flash?.storage_inventory?.boot_priority_editable;
+      const inline = editingBoot && !identity.hidden;
+      const unavailable = flow === 'fast' || protectedWorkspace || !task?.flash?.storage_inventory?.boot_priority_editable;
+      boot.hidden = inline || unavailable;
       const confirmed = change?.state === 'completed' && change.verify_result === 'verified';
-      const lookup = bootRequest?.job === task?.id && bootRequest?.lookup === true;
-      const disabled = boot.hidden || busy || !(selecting && (!change || confirmed) || nativeBootSource(task, board));
-      const bootNote = lookup ? '请查询原修改任务。' : !change ? '下次启动生效。'
-        : confirmed ? verified : change.state === 'running' ? saving : uncertain;
-      render(h(BootEditor,{disabled,lookup,value:bootValue,saved,note:bootNote,
-        change:value => { bootValue = value; showBoot(); },save:savePriority}),boot);
+      const lookup = submitted?.lookup === true;
+      const ready = nativeBootSource(task, board);
+      const disabled = unavailable || busy || !(inline ? ready && context.prioritySupported
+        : selecting && (!change || confirmed) || ready);
+      const bootNote = lookup ? '请查询原修改任务。' : change ? confirmed ? verified : change.state === 'running' ? saving : uncertain
+        : inline && busy ? bootRequest ? saving : '正在核对启动介质…'
+        : inline && disabled ? '当前无法修改启动介质，请核对设备并重新读取磁盘列表。' : '下次启动生效。';
+      const editor = h(BootEditor,{inline,disabled,lookup,value:bootValue,saved,note:bootNote,
+        change:value => { bootValue = value; showBoot(); },save:savePriority});
+      const panel = $('fl-identity-boot');
+      const other = inline ? boot : panel;
+      if (other?.childElementCount) render(null,other);
+      render(editor,inline ? panel : boot);
       const serial = task?.flash?.resolved_serial || board?.serial;
       const label = $('fl-eeprom-identity'); label.hidden = !serial; label.textContent = serial ? 'SN '+serial : ''; label.dataset.i18nIgnore='';
     }
@@ -255,7 +288,12 @@ export const {mountEEPROM} = (function (browser: Window) {
       const context = options.context(), {board,sequence} = context, task = bootTask(context);
       if (!board || !task || !($('flash-dialog') as HTMLDialogElement).open || ($('fl-boot-save') as HTMLButtonElement).disabled) return;
       const expected = priority(task) || '-', native = nativeBootSource(task, board);
-      if (!bootRequest || bootRequest.job !== task.id || bootRequest.value !== bootValue || bootRequest.expected !== expected)
+      if (task.flash?.native_prepare === 'native-storage-inventory-v1' && !native) return;
+      // A repaint can reset the selector. An unresolved request for this
+      // inventory is always a lookup, independent of the displayed draft.
+      if (bootRequest?.job === task.id && bootRequest.lookup) {
+        if (!native) return;
+      } else if (!bootRequest || bootRequest.job !== task.id || bootRequest.value !== bootValue || bootRequest.expected !== expected)
         bootRequest = {job:task.id,value:bootValue,expected,request_id:options.requestId()};
       const original = bootRequest, {value,request_id} = original;
       const current = () => options.current(board,sequence) && bootTask(options.context())?.id === task.id;
@@ -270,6 +308,7 @@ export const {mountEEPROM} = (function (browser: Window) {
           {id:task.id,action:'boot-priority',value,expected,request_id}));
         if (!current()) return;
         if (!result.task || (native ? result.task.flash?.native_priority !== 'native-boot-priority-v1'
+            || result.task.request_id && result.task.request_id !== request_id
             || result.task.flash?.source_inventory_task_id !== task.id
             || result.task.flash?.target_id !== board.target_id : result.task.id !== task.id))
           throw new Error(tr(uncertain));
@@ -282,14 +321,15 @@ export const {mountEEPROM} = (function (browser: Window) {
       } catch (error) {
         if (current()) {
           const http = (error as {status?: number}).status;
-          if (native && (!http || http >= 500)) original.lookup = true;
+          // A missed acknowledgement or inconclusive lookup never authorizes another save.
+          if (native && (original.lookup || !http || http === 408 || http >= 500)) original.lookup = true;
           else if (native) bootRequest = undefined;
           options.status(error instanceof Error ? error.message : String(error),true);
         }
       }
       finally { if (options.current(board,sequence)) options.busy(false); }
     }
-    function resetBoot() { bootRequest = undefined; bootSourceId = bootValue = ''; boot.hidden = true; }
+    function resetBoot() { bootRequest = undefined; editingBoot = false; bootSourceId = bootValue = ''; boot.hidden = true; }
     return {showIdentity,showBoot,resetBoot};
   }
   return {mountEEPROM};

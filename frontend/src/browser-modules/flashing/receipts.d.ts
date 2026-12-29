@@ -38,8 +38,9 @@ interface FlashPlanArtifactReceipt extends FlashFirmwareArtifact {
   label?: string;
 }
 
-interface FlashFilesystemReceipt {type?: string; label?: string}
+interface FlashFilesystemReceipt {type?: string; label?: string; empty?: boolean}
 interface FlashVersionFact {source?: string; value: string}
+interface FlashKernelReceipt {release: string; build?: string; build_info?: string}
 interface FlashPayloadComparisonReceipt {
   phase: string;
   size: number;
@@ -58,9 +59,9 @@ interface FlashPayloadFactsReceipt {
   filesystem?: FlashFilesystemReceipt;
   sparse?: boolean;
   expanded_size?: number;
-  kernels?: {release: string}[];
+  kernels?: FlashKernelReceipt[];
   kernel_modules?: string[];
-  boot?: {loader?: string; entries?: string[]};
+  boot?: {loader?: string; entries?: string[]; kernel_files?: string[]; efi?: string[]; configs?: string[]};
   partitions?: FlashPartitionReceipt[];
   payload_comparison?: FlashPayloadComparisonReceipt;
   sha256?: string;
@@ -74,7 +75,8 @@ interface FlashPartitionReceipt {
   size?: number;
   remaining?: boolean;
   filesystem?: FlashFilesystemReceipt;
-  kernels?: {release: string}[];
+  boot?: FlashPayloadFactsReceipt['boot'];
+  kernels?: FlashKernelReceipt[];
   content?: FlashPayloadFactsReceipt;
   versions?: FlashVersionFact[];
   version?: string;

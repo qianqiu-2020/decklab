@@ -214,15 +214,16 @@ func TestOfflinePreviewImport(t *testing.T) {
 }
 
 func TestFlashPreviewAutoSystemDisk(t *testing.T) {
-	for _, kind := range []string{"ssd", "superspeed", "ufs", "explicit", "missing", "mismatch", "unknown"} {
+	for _, kind := range []string{"ssd", "superspeed", "ufs", "explicit", "explicit-missing", "explicit-mismatch", "explicit-target", "missing", "mismatch", "unknown"} {
 		t.Run(kind, func(t *testing.T) {
+			explicit := strings.HasPrefix(kind, "explicit")
 			f := apiStation(t, false)
 			file := f.stageNamed(t, "image.img", []byte("sealed"))
 			want, source := "nvme:0", "eeprom:SSD"
 			if kind == "ufs" {
 				want, source = "scsi:0", "eeprom:UFS"
 			}
-			if kind == "explicit" {
+			if explicit {
 				want = "scsi:0"
 			}
 			var reads, plans atomic.Int32
@@ -252,11 +253,17 @@ func TestFlashPreviewAutoSystemDisk(t *testing.T) {
 					if op == "check-plan" {
 						p["physical_storage"] = want
 						p["writes"].([]any)[0].(object)["storage"] = "active"
-						if kind == "missing" {
+						if kind == "missing" || kind == "explicit-missing" {
 							delete(p, "physical_storage")
 						}
 						if kind == "mismatch" {
 							p["physical_storage"] = "scsi:0"
+						}
+						if kind == "explicit-mismatch" {
+							p["physical_storage"] = "nvme:0"
+						}
+						if kind == "explicit-target" {
+							p["target_storage"] = "nvme:0"
 						}
 					}
 				}
@@ -270,18 +277,18 @@ func TestFlashPreviewAutoSystemDisk(t *testing.T) {
 			req := planInput(target, text(file, "id"))
 			req["mode"], req["target_storage"] = "full", "auto"
 			delete(req, "selections")
-			if kind == "explicit" {
+			if explicit {
 				req["target_storage"] = want
 			}
 			submit := func() string { return text(child(f.call(t, "flash-plan", req, 202), "task"), "id") }
 			id := submit()
 			row := f.waitJob(t, id)
-			if submit() != id || reads.Load() != 1 && kind != "explicit" || kind == "explicit" && reads.Load() != 0 {
+			if submit() != id || reads.Load() != 1 && !explicit || explicit && reads.Load() != 0 {
 				t.Fatal("inventory or receipt replay", reads.Load())
 			}
 			plan := child(child(row, "result"), "plan")
 			choice := child(plan, "storage_selection")
-			if kind == "unknown" || kind == "missing" || kind == "mismatch" {
+			if kind == "unknown" || kind == "missing" || kind == "mismatch" || strings.HasPrefix(kind, "explicit-") {
 				code := "target-changed"
 				if kind == "unknown" {
 					code = "system-disk-selection-required"
@@ -295,7 +302,7 @@ func TestFlashPreviewAutoSystemDisk(t *testing.T) {
 				return
 			}
 			if row["state"] != "completed" || plans.Load() != 2 || plan["target_storage"] != want || plan["physical_storage"] != want ||
-				kind != "explicit" && (choice["storage"] != want || choice["source"] != source) || kind == "explicit" && choice != nil {
+				!explicit && (choice["storage"] != want || choice["source"] != source) || explicit && choice != nil {
 				t.Fatal(row["state"], row["error"], choice, plans.Load())
 			}
 		})

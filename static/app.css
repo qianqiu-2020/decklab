@@ -712,7 +712,7 @@
   .fl-board-heading h3{margin:0}
   .fl-discovery{display:flex;align-items:flex-end;gap:10px;margin:0 0 14px}
   .fl-discovery>.ft-field{flex:1;min-width:0}.fl-discovery select{max-width:100%;min-width:0}
-  #fl-identity-editor .fl-discovery{flex-wrap:wrap}
+  #fl-identity-editor .fl-discovery{flex-wrap:wrap;margin-top:10px}
   #fl-identity-editor .ft-field:first-child{flex:0 1 auto}
   #fl-identity-editor .ft-field:last-child{flex:1 1 22ch}
   #fl-identity-value{font-family:var(--mono,monospace)}
@@ -813,9 +813,10 @@
   #fl-url-panel>.fl-details{margin:8px 0 0}
   .fl-partition-tools{display:flex;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line);font-size:12px}
   .fl-partition-tools label{display:flex;align-items:center;gap:8px;cursor:pointer}
-  #fl-boot-config:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px}
-  #fl-boot-config .ft-field{flex:1;min-width:140px;margin:0}
-  #fl-boot-config .log-note{flex-basis:100%;margin:0}
+  :is(#fl-boot-config,#fl-identity-boot):not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px}
+  #fl-identity-boot:not([hidden]){align-items:flex-end}
+  :is(#fl-boot-config,#fl-identity-boot) .ft-field{flex:1;min-width:140px;margin:0}
+  :is(#fl-boot-config,#fl-identity-boot) .log-note{flex-basis:100%;margin:0}
   .fl-system-parts{margin-top:12px}
   .fl-system-part{display:grid;grid-template-columns:minmax(130px,.7fr) minmax(0,1.3fr);gap:14px;padding:12px 0;border-top:1px solid var(--line);font-size:12px}
   .fl-system-part small{display:block;color:var(--ink-3);margin-top:4px;overflow-wrap:anywhere}

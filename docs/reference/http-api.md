@@ -118,6 +118,16 @@ With scope `active`, only the current Fastboot disk's visible GPT is available.
 Its size is GPT-derived and the medium is unconfirmed. A disk list alone
 cannot identify the active write target.
 Request `include_versions: true` only when `storage_inventory_versions_supported` is true.
+The `reading-system-metadata` phase reports actual bytes in `done` with an
+unknown `total` (zero). Earlier collectors may report the 32 MiB budget as
+`total`. Use `storage_inventory.metadata_bytes_read` for the amount sampled.
+An empty FAT root can report `content.filesystem.empty=true`. A kernel path
+in `content.boot.kernel_files` identifies a file only. For kernel banners in
+storage or image metadata, `content.kernels[].release` retains the kernel
+release used for module matching. Optional `build` includes the leading
+`#`, and `build_info` carries any flags and timestamp that follow it.
+A kernel version label includes the build when available, for example
+`Linux 6.18.9-generic #5.4.3.2`. The running kernel must be checked after boot.
 
 Linux collectors that support a durable USB serial reconnect expose
 `features.serial_reconnect_task`. Submit `request_id` to `/api/rescue` and
@@ -1829,6 +1839,9 @@ not the flash target. Other connection-bound operations keep their existing guar
    boot medium after NOR. `eeprom-unset` means the field was absent and
    `eeprom-unrecognized` means it was present with an unknown value. Older
    readers may omit this property. Always verify the write target separately.
+   The owner restriction for serial and MAC edits applies to `eeprom-save`.
+   K3 boot priority uses the independent `boot-priority` operation with a
+   completed, editable storage inventory for the same caller and attachment.
 
 3. For a removable SD card or USB drive inserted **into the board**, require `removable_media_supported=true`. Check `removable_media_kinds` (K1 SD, K3 SD or USB with a separate host port). POST the following read-only request to `/api/task-start`. The legacy `kind` selects the existing inventory worker. This does not create a NOR backup. Do not include system version inspection.
 
@@ -1896,8 +1909,8 @@ Go 工位支持通过 `POST /api/flash-selection` 的 `action=boot-priority` 修
 
 当原刷机任务允许停止回读且正在校验时，任务的发起者可提交 `action=skip-verification`，传入原任务的 `id`、`target_id` 和当前有效的 `target_generation`。单板和全设备维护者使用发起任务时的授权。响应返回原任务，最终校验状态以该任务的 `verify_result` 为准。
 
-For the URL flashing disk picker, `kind=nor-backup` accepts `read_system: true` and
-`inventory_only: true` from the owner. The same preparation checks the USB board
+For the normal and URL disk pickers, `kind=nor-backup` accepts `read_system: true` and
+`inventory_only: true` from the owner or authorized board maintainer. The same preparation checks the USB board
 and, when required, loads the RAM environment. The task completes with the disk
 list in `flash.storage_inventory` and the accepted USB generation in
 `result.target_generation`. Set `include_versions: true` together with
@@ -1985,7 +1998,9 @@ loader. Match both `target_storage` and `physical_storage` in the returned plan.
 On a live K1 disk loader, `auto` requires a single disk with verified capacity.
 A K1 BootROM preview without a physical ID uses the ordinary loader's active medium.
 The preview returns `result.plan.storage_selection` with `storage` and `source`
-(for example `nvme:0` and `eeprom:SSD`). Other sources include `eeprom:UFS`,
+(for example `nvme:0` and `eeprom:SSD`) when `auto` is requested. The Web
+picker can also resolve a live K3 inventory first and submit the exact
+physical ID for review. Other sources include `eeprom:UFS`,
 `eeprom:MMC`, `eeprom:USB`, `single` and `loader`. Omit `target_storage` to keep
 the existing interactive selection behavior. A failed preview can report
 `flash.error_code` on its task, with `system-disk-selection-required`,

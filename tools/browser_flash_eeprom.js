@@ -11,7 +11,10 @@ function fixture() {
     eeprom_identity_supported:true, chip:'k3', label:id, mode:'loader', present:true,
     usb:{port_path:[1, 4 + i]}, serial:duplicate, mac:'02:00:00:00:00:0' + (4 + i)}));
   const reads = new Map(), requests = [], jobs = new Map();
-  let prepared = null, readsOfPreparedTask = 0;
+  let prepared = null, readsOfPreparedTask = 0, inventory = null;
+  const capabilities = {supported:true, chip:'k3', modes:['full','partitions'], binding_revision:1,
+    eeprom_identity_supported:true, eeprom_identity_write_supported:true, nor_workspace_supported:true,
+    storage_inventory_supported:true, storage_inventory_preferred:true, storage_inventory_versions_supported:true};
   function startPreparation() {
     const target = targets[1];
     const disks = ['scsi:0', 'nvme:0'].map(id => ({id, size:8*1024**3, capacity_verified:true, partitions:[]}));
@@ -25,15 +28,21 @@ function fixture() {
     const route = url.pathname;
     if(req.method === 'GET') {
       if(route === '/api/flash-discover') json({available:true, targets});
+      else if(route === '/api/task' && url.searchParams.has('request_id') && jobs.has('priority-updated')) {
+        const task = jobs.get('priority-updated');
+        assert.equal(url.searchParams.get('request_id'),task.request_id);
+        assert.equal(url.searchParams.get('target_id'),task.flash.target_id);
+        json({task});
+      }
       else if(route === '/api/tasks') json({tasks:prepared && url.searchParams.get('target_id')===right ? [prepared] : []});
       else if(route === '/api/task' && prepared?.id === url.searchParams.get('id')) { readsOfPreparedTask++; json({task:prepared}); }
       else if(route === '/api/task' && jobs.has(url.searchParams.get('id'))) json({task:jobs.get(url.searchParams.get('id'))});
       else if(route === '/api/flash-events') json({events:[], next_after:0});
-      else if(route === '/api/flash-capabilities') json({supported:true, nor_workspace_supported:true, eeprom_identity_supported:true});
+      else if(route === '/api/flash-capabilities') json(capabilities);
       else return false;
       return true;
     }
-    if(req.method !== 'POST' || !['/api/flash-target','/api/flash-selection','/api/control-slots'].includes(route)) return false;
+    if(req.method !== 'POST' || !['/api/flash-target','/api/flash-selection','/api/control-slots','/api/task-start'].includes(route)) return false;
     let body = '';
     req.on('data', part => { body += part; });
     req.on('end', () => {
@@ -46,7 +55,34 @@ function fixture() {
       requests.push({...value,route});
       const conflict = msg => { res.statusCode = 409; return json({error:msg}); };
       if(!target || value.target_generation !== target.target_generation) return conflict('attachment changed');
+      if(route === '/api/task-start') {
+        assert.equal(value.kind,'nor-backup');
+        assert.equal(value.inventory_only,true);
+        assert.equal(value.include_versions,undefined);
+        assert.equal(value.read_system,true);
+        assert.ok(value.request_id);
+        inventory = {id:'disk-list',kind:'flash',state:'completed',request_id:value.request_id,
+          result:{target_generation:target.target_generation},flash:{operation:'storage-inventory',storage_inventory_only:true,
+            native_prepare:'native-storage-inventory-v1',target_id:target.target_id,request_serial:target.serial,
+            storage_inventory:{priority_source:'eeprom:UFS',read_only:true,full_backup:false,boot_priority_editable:true,
+              default_storage:'scsi:0',storages:['nvme:0','scsi:0'].map((id,i)=>({id,size:[500,128][i]*1e9,capacity_verified:true,partitions:[]}))}}};
+        return json({task:inventory});
+      }
       if(route === '/api/flash-selection') {
+        if(!prepared && inventory && value.id === inventory.id) {
+          assert.equal(value.action,'boot-priority');
+          assert.equal(value.expected,'UFS');
+          assert.equal(value.value,'SSD');
+          assert.equal(value.target_id,inventory.flash.target_id);
+          assert.ok(value.request_id);
+          jobs.set('priority-updated',{id:'priority-updated',state:'completed',kind:'flash',request_id:value.request_id,
+            result:inventory.result,flash:{operation:'boot-priority',native_priority:'native-boot-priority-v1',
+              target_id:target.target_id,source_inventory_task_id:inventory.id,
+              boot_priority_change:{state:'completed',verify_result:'verified'},
+              storage_inventory:{...inventory.flash.storage_inventory,priority_source:'eeprom:SSD',default_storage:'nvme:0'}}});
+          res.statusCode=503;
+          return json({error:'Lost acknowledgement'});
+        }
         if(!prepared || target.target_id !== right || value.id !== prepared.id || value.action !== 'boot-priority' ||
           value.expected !== prepared.flash.storage_inventory.priority_source.slice(7)) return conflict('wrong boot selection scope');
         prepared.flash.storage_inventory.priority_source = 'eeprom:' + value.value;
@@ -56,7 +92,7 @@ function fixture() {
       if(!value.action) {
         // Simulate ambiguous identification. The recovery editor must still address the physical USB endpoint.
         if(target.serial === duplicate) return conflict('conflicting USB board identity');
-        return json({target, capabilities:{supported:true, eeprom_identity_supported:true}});
+        return json({target, capabilities});
       }
       if(!value.request_id || 'serial' in value || 'key' in value) return conflict('physical target required');
       const id = value.action + '-' + requests.length;
@@ -189,6 +225,47 @@ async function run({evaluate,rpc,ws,out,mock,posts}) {
     assert.equal(save.target_id,readJob.result.target_id);
     assert.equal('serial' in save || 'key' in save,false);
   }
+  // With a unique serial the identity field selector can use the normal
+  // inventory receipt. The hidden backup panel is not a prerequisite.
+  await click('fl-close');
+  await click('b-flash-discover');
+  await wait(el('flash-dialog')+'.open && '+el('fl-device')+'.options.length===3','fresh identity workbench');
+  await evaluate(el('fl-identity')+'.open=true');
+  if((await prop('fl-device','value'))!==right) await pick(right);
+  await wait(el('fl-read-versions')+'.checkVisibility() && !'+el('fl-identity-read')+'.disabled','K3 read-only tools');
+  await read(replacement,newMAC.toLowerCase());
+  assert.deepEqual(await evaluate('[...'+el('fl-identity-field')+'.options].map(row=>row.value)'),['serial','mac','boot']);
+  await select('fl-identity-field','boot');
+  await wait(el('fl-boot-priority')+'.checkVisibility() && !'+el('fl-boot-priority')+'.disabled','inline boot medium');
+  assert.equal(await prop('fl-target-storage','value'),'scsi:0');
+  assert.equal(await prop('fl-boot-priority','value'),'UFS');
+  assert.equal(await prop('fl-boot-save','disabled'),true);
+  assert.equal(await evaluate('document.querySelectorAll("#fl-boot-save").length'),1);
+  assert.equal(await evaluate(el('fl-identity-value')+'.checkVisibility()'),false);
+  await select('fl-boot-priority','SSD');
+  assert.equal(actions('boot-priority').length,0);
+  assert.equal(await prop('fl-target-storage','value'),'scsi:0');
+  await evaluate(el('fl-identity-editor')+'.scrollIntoView({block:"center"})');
+  await shot('usb-identity-boot');
+  await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+  await evaluate(el('fl-identity-boot')+'.scrollIntoView({block:"center"})');
+  await wait(`['fl-identity-field','fl-boot-save','fl-boot-priority'].every(id=>{
+    const r=document.getElementById(id).getBoundingClientRect();
+    return r.width>0 && r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight;
+  })`, 'inline boot medium in narrow identity view');
+  await shot('usb-identity-boot-narrow');
+  await rpc('Emulation.setDeviceMetricsOverride',{...dimensions,deviceScaleFactor:1,mobile:false});
+  await evaluate(el('fl-boot-save')+'.click(); '+el('fl-boot-save')+'.click()');
+  await wait(el('fl-boot-save')+".checkVisibility() && "+el('fl-boot-save')+".textContent.includes('查询原修改任务')",'query after lost receipt');
+  await select('language-select','en');
+  await select('language-select','zh-CN');
+  await wait(el('fl-boot-save')+".textContent.includes('查询原修改任务')",'same pending save after refresh');
+  assert.equal(await prop('fl-boot-priority','value'),'SSD');
+  await click('fl-boot-save');
+  await wait(el('fl-boot-status')+".textContent.includes('已回读校验') && "+el('fl-target-storage')+".value==='nvme:0'",'verified new preference');
+  assert.equal(actions('boot-priority').length,1);
+  assert.equal(await prop('fl-boot-save','disabled'),true);
+  assert.equal(mock.requests.filter(row=>row.route==='/api/task-start').length,1);
   // Reload the board picker so the prepared task is restored with the current USB generation.
   await click('fl-close'); mock.startPreparation();
   await click('b-flash-discover');
@@ -213,8 +290,8 @@ async function run({evaluate,rpc,ws,out,mock,posts}) {
   assert.equal(await prop('fl-boot-priority','value'),'SSD');
   assert.equal(await evaluate("document.querySelectorAll('#fl-partitions input:checked').length"),0);
   await shot('boot-readback');
-  const [priority] = actions('boot-priority');
-  assert.equal(actions('boot-priority').length,1);
+  const [,priority] = actions('boot-priority');
+  assert.equal(actions('boot-priority').length,2);
   assert.deepEqual([priority.id,priority.target_id,priority.target_generation,priority.expected,priority.value],
     ['mock-prepared',right,mock.targets[1].target_generation,'UFS','SSD']);
   assert.ok(priority.request_id);

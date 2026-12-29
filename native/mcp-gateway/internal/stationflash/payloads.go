@@ -94,6 +94,13 @@ type SealedPayload struct {
 	SHA256 string
 }
 
+// Inspect returns filesystem facts on the image itself or on each GPT/MBR
+// partition. Check both shapes before deciding to read a large executable.
+func anyPayloadFS(image Document, match func(Document) bool) bool {
+	parts, _ := image["partitions"].([]Document)
+	return match(image) || slices.ContainsFunc(parts, match)
+}
+
 func payloadInfo(d Document, folders []string, part string, inputs map[string]SealedPayload) (Document, error) {
 	firmware := slices.Contains([]string{"bootinfo", "fsbl", "env", "esos", "opensbi", "uboot"}, part)
 	if !firmware && d["kind"] != "partition" && d["kind"] != "disk" {
@@ -137,6 +144,20 @@ func payloadInfo(d Document, folders []string, part string, inputs map[string]Se
 	doc, e := stationimage.Inspect(file, n, true, 32<<20)
 	if e != nil {
 		return nil, nil
+	}
+	// Only a local, prepared payload can afford to inspect a large kernel
+	// or EFI executable. Keep the directory facts if the deeper read is
+	// over budget or cannot identify the executable.
+	if anyPayloadFS(doc, func(fs Document) bool {
+		boot := sub(fs, "boot")
+		return boot["kernel_files"] != nil || boot["efi"] != nil && boot["loader"] == nil
+	}) {
+		full, err := stationimage.Inspect(file, n, false, 32<<20)
+		if err == nil && anyPayloadFS(full, func(fs Document) bool {
+			return fs["kernels"] != nil || sub(fs, "boot")["loader"] != nil
+		}) {
+			doc = full
+		}
 	}
 	return doc, nil
 }
@@ -207,6 +228,9 @@ func PayloadMetadata(ctx context.Context, base string, folders []string, result 
 			rows, e := values(meta, "payload_metadata")
 			if e != nil {
 				return nil, e
+			}
+			if count64(meta["metadata_version"]) != MetadataVersion {
+				continue
 			}
 			cached = append(cached, rows...)
 		}

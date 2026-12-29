@@ -20,6 +20,21 @@ export function k1VerifiedDisk(disk: FlashInspectionDiskReceipt) {
     && (sector === 512 || sector === 4096) && !!disk.size && disk.size > 0 && disk.size % sector === 0 && disk.size / sector < 2 ** 32;
 }
 
+export const eepromMedia: Record<string, string> = {'eeprom:UFS':'scsi', 'eeprom:SSD':'nvme', 'eeprom:MMC':'mmc', 'eeprom:USB':'usb'};
+
+// Match stationflash.AutoSystemDisk. A single attached drive can still
+// conflict with the board's explicit preference for another medium.
+export function k3PriorityDisk(inventory: Partial<FlashStorageInventoryReceipt>) {
+  const disks = inventory.storages || [], source = inventory.priority_source || '';
+  if (inventory.read_only !== true || !inventory.default_storage) return '';
+  const kind = eepromMedia[source];
+  const candidates = kind ? disks.filter(d => d.id?.startsWith(kind + ':') && d.size !== 0)
+    : source === 'ram-policy' || source === 'eeprom-unavailable' ? disks : [];
+  const disk = candidates[0];
+  return candidates.length === 1 && disk.id === inventory.default_storage && /^(nvme|scsi|mmc|usb):[0-3]$/.test(disk.id)
+    && disk.capacity_verified === true && Number.isSafeInteger(disk.size) && Number(disk.size) > 0 ? disk.id : '';
+}
+
 export function matchesDiskRead(task: FlashTaskReceipt, board: FlashBoard, requestId: string, removable = false) {
   // The loader can change generation, but it cannot change the request, target or board.
   const flash = task.flash;
@@ -81,6 +96,7 @@ export const {createStorageInventory} = (function (browser: Window) {
     reopenFast(target: Attachment, cached: {target: Attachment; capabilities: Capabilities} | null): Promise<void>;
     showDetails(inventory: Inventory): void;
     fastDisk(): string;
+    destination(): string;
     streamDiskSupported(id: string): boolean;
     showFastDisks(disks: Disk[], usable: Disk[], source: 'physical' | 'active' | 'unknown', manual: boolean, choice: string, pending?: string): void;
   }
@@ -140,7 +156,9 @@ export const {createStorageInventory} = (function (browser: Window) {
       const manual = !capabilities?.k1_disk_write && options.streamDiskSupported('usb:0') && board?.fastManualDisks === true;
       const usable = disks.filter(disk => disk.capacity_verified === true && Number(disk.size) > 0 && options.streamDiskSupported(disk.id)
         && (!capabilities?.k1_disk_write || k1VerifiedDisk(disk)));
-      let chosen = source !== 'physical' ? 'auto' : usable.length === 1 && disks.length === 1 ? usable[0].id : '';
+      const preferred = capabilities?.chip === 'k3' && inventory?.read_only === true ? k3PriorityDisk(inventory)
+        : usable.length === 1 && disks.length === 1 ? usable[0].id : '';
+      let chosen = source !== 'physical' ? 'auto' : usable.some(disk => disk.id === preferred) ? preferred : '';
       if (usable.some(disk => disk.id === previous) || (manual && manualDisk(previous) && !disks.some(disk => disk.id === previous)))
         chosen = previous;
       if (expected) {
@@ -180,7 +198,7 @@ export const {createStorageInventory} = (function (browser: Window) {
         : !!board.card || !supports(capabilities, mode)) return;
       if (capabilities.storage_inventory_only === true || inventoryOnly === undefined && prefersInventory(flow, capabilities, mode)) {
         inventoryOnly = true;
-        if (flow === 'normal' && includeVersions === undefined) includeVersions = true;
+        if (flow === 'normal' && includeVersions === undefined) includeVersions = !prefersInventory(flow, capabilities, mode);
       }
       if (capabilities.storage_inventory_versions_supported === false || capabilities.chip === 'k1') includeVersions = false;
       if (capabilities.chip === 'k1' && !inventoryOnly) {
@@ -288,9 +306,10 @@ export const {createStorageInventory} = (function (browser: Window) {
           if (inventory.removable) {
             options.status(inventory.media?.length ? '请选择要覆盖的介质。' : '未发现可写介质。');
           } else if (k1Readout(inventory)) options.showDetails(inventory);
-          else options.status(editablePriority(task) ? '已回读校验，下次启动生效。' : inventory.storages.length > 1
+          else options.status(editablePriority(task) ? '已回读校验，下次启动生效。' : inventory.storages.length && !options.destination()
             ? '已读取磁盘列表，请选择本次要写入的目标系统盘。'
-            : inventory.storages.length ? '已读取磁盘列表。' : '未发现可读取的系统盘。');
+            : !inventory.storages.length ? '未发现可读取的系统盘。'
+            : task.flash?.include_versions ? '已读取板上分区和系统版本。' : '已读取磁盘列表。');
           next?.();
           return;
         }
@@ -299,6 +318,11 @@ export const {createStorageInventory} = (function (browser: Window) {
           && capabilities?.target_generation === generation && selected.target_generation === generation
           ? {target, capabilities} : null;
         const previousDisk = cached ? options.fastDisk() : '';
+        // Re-reading versions may return a different disk list. Check the
+        // selected drive before allowing a new default to take its place.
+        const selectedDrive = capabilities?.chip === 'k3' && selected.fastInventory?.read_only === true
+          ? selected.fastInventory.storages.find(disk => disk.id === options.fastDisk()) : undefined;
+        const expected = selected.fastDiskCheck || selectedDrive;
         options.busy(false);
         const reopened = options.reopenFast(target, cached);
         const {board, sequence: nextSequence} = options.view();
@@ -313,14 +337,15 @@ export const {createStorageInventory} = (function (browser: Window) {
           if (!options.current(board, nextSequence) || ready.flow !== 'fast' || ready.task || board.target_id !== selected.target_id
               || board.target_generation !== generation || !ready.capabilities) return;
           board.fastInventory = inventory;
-          const choice = setFastDisks(inventory, previousDisk, selected.fastDiskCheck);
+          const choice = setFastDisks(inventory, previousDisk, expected);
           board.diskDetails = k1Readout(inventory) || task.flash?.include_versions === true ? inventory : null;
           if (board.diskDetails) options.showDetails(inventory);
-          if (selected.fastDiskCheck) {
+          if (expected) {
             if (choice) options.status('已核对系统盘的盘位和容量，请确认后再刷写。');
             else {
-              board.fastDiskCheck = selected.fastDiskCheck;
-              options.status('USB 切换后无法核对原系统盘，请重新选择。', true);
+              board.fastDiskCheck = expected;
+              options.status(selected.fastDiskCheck ? 'USB 切换后无法核对原系统盘，请重新选择。'
+                : '原系统盘已变化，请重新选择。', true);
             }
           }
           options.renderSystemInventory();

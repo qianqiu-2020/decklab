@@ -127,7 +127,11 @@ func (x *fat) children(n node) []node {
 	}
 	var rows []node
 	var long [32]string
-	for b := x.data(n, maxDir); len(b) >= 32 && b[0] != 0; b = b[32:] {
+	data := x.data(n, maxDir)
+	if len(data) < 32 {
+		x.fs.incompleteDirectory = true
+	}
+	for b := data; len(b) >= 32 && b[0] != 0; b = b[32:] {
 		flags := b[11]
 		if b[0] == 0xe5 {
 			long = [32]string{}
@@ -159,6 +163,9 @@ func (x *fat) children(n node) []node {
 			}
 		}
 		if name == "." || name == ".." || name == "" || strings.Contains(name, "/") {
+			if n.number == x.root {
+				x.fs.incompleteDirectory = true
+			}
 			continue
 		}
 		if x.entries >= maxEntries {

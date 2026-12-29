@@ -164,6 +164,10 @@ func sizeBytes(value any) any {
 	return n << shift
 }
 
+// MetadataVersion tracks the facts extracted from payloads independently of
+// the archive layout. Reuse sealed files across metadata upgrades.
+const MetadataVersion = 3
+
 func PreparedMetadata(ctx context.Context, base, dir string, value Document, sink EventSink) error {
 	if !OwnedWorkspace(base, dir) {
 		return staleLoader
@@ -197,7 +201,13 @@ func PreparedMetadata(ctx context.Context, base, dir string, value Document, sin
 		if e != nil {
 			return e
 		}
-	} else if errors.Is(e, fs.ErrNotExist) {
+		if count64(cached["metadata_version"]) != MetadataVersion {
+			metadata = nil
+		}
+	} else if !errors.Is(e, fs.ErrNotExist) {
+		return e
+	}
+	if metadata == nil {
 		if sink != nil {
 			if e := sink(Document{"event": "phase", "phase": "reading-payload-metadata"}); e != nil {
 				return e
@@ -230,19 +240,17 @@ func PreparedMetadata(ctx context.Context, base, dir string, value Document, sin
 			return err
 		}
 		metadata = rows
-		b, err := json.Marshal(Document{"payload_metadata": metadata})
+		b, err := json.Marshal(Document{"metadata_version": MetadataVersion, "payload_metadata": metadata})
 		if err != nil || len(b) > 8<<20 {
 			return badPlan("invalid image metadata cache")
 		}
 		if err = stationowner.ReplacePrivate(summary, b, ctx.Err); err != nil {
 			return err
 		}
-	} else {
-		return e
 	}
 	if e := p.describe(value, tables); e != nil {
 		return e
 	}
-	value["payload_metadata"] = metadata
+	value["metadata_version"], value["payload_metadata"] = MetadataVersion, metadata
 	return nil
 }

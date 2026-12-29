@@ -1,12 +1,12 @@
 import type {FlashImageMode} from './image-inputs';
-import {k1VerifiedDisk, k1Writable} from './storage-inventory';
+import {k1VerifiedDisk, k1Writable, k3PriorityDisk} from './storage-inventory';
 
 /* Submit an ordinary flash preview and keep the original task when admission is uncertain. */
 export const {createPreviewSubmission, needsDevicePreparation} = (function (browser: Window) {
   'use strict';
 
   type Target = Pick<FlashBoard, 'key' | 'serial' | 'target_id' | 'target_generation' | 'diskInventory'>;
-  interface Capabilities extends Pick<FlashCapabilities, 'chip' | 'k1_disk_write' | 'storage_inventory_supported'> {
+  interface Capabilities extends Pick<FlashCapabilities, 'chip' | 'k1_disk_write' | 'storage_inventory_supported' | 'storage_inventory_preferred'> {
     supported?: boolean;
     bootrom_preview_supported?: boolean;
     binding_revision?: number;
@@ -89,27 +89,39 @@ export const {createPreviewSubmission, needsDevicePreparation} = (function (brow
       const {board, capabilities, sequence} = view;
       if (!board || !capabilities || !enabled(view)) return;
       const fields = options.fields(), nativeBootrom = !fields.card && capabilities.bootrom_preview_supported === true;
-      // Ask for a physical disk only when the user requests a preview. BootROM previews
-      // without an explicit disk use the legacy active medium, even with a disk-aware loader.
-      const readK1 = capabilities.chip === 'k1' && capabilities.k1_disk_write === true
-        && capabilities.storage_inventory_supported === true && board.target_id && !board.diskInventory
+      // Background discovery pauses while board tools are open. A deliberate
+      // preview can still request the lightweight inventory. Never replace
+      // an explicitly selected package loader with the station loader.
+      const readK1 = capabilities.chip === 'k1' && capabilities.k1_disk_write === true;
+      const readK3 = capabilities.chip === 'k3' && capabilities.storage_inventory_preferred === true;
+      const readDisks = (readK1 || readK3) && capabilities.storage_inventory_supported === true && board.target_id && !board.diskInventory
         && !fields.card && fields.mode === 'full' && !fields.norOnly && !fields.disk
         && (!nativeBootrom || options.firmware(fields.mode).loader_source === 'builtin');
-      if (readK1 || justPrepared && options.autoRead()) {
+      if (readDisks || justPrepared && options.autoRead()) {
         const intent = () => {
           const {artifactId, mode, verify, reset, norOnly, card} = options.fields();
           const {loader_source, ...firmware} = options.firmware(mode);
           // The built-in loader selector disappears when the inventory read starts it.
-          const loader = readK1 && loader_source === 'builtin' ? undefined : loader_source;
+          const loader = readDisks && loader_source === 'builtin' ? undefined : loader_source;
           return JSON.stringify([artifactId, mode, verify, reset, norOnly, card, firmware, loader]);
         };
         const expected = intent();
         await options.readStorage(() => {
           if (!options.current(board, sequence) || !enabled(options.view()) || intent() !== expected) return;
-          if (readK1) {
+          if (readDisks && readK1) {
             const inventory = board.diskInventory, disks = inventory?.storages;
             if (!k1Writable(inventory, options.view().capabilities) || disks?.length !== 1
                 || !k1VerifiedDisk(disks[0]) || options.fields().disk !== disks[0].id) return;
+          }
+          if (readDisks && readK3) {
+            const inv = board.diskInventory, disk = options.fields().disk, current = options.view().capabilities;
+            if (current?.chip !== 'k3' || !current.storage_inventory_supported || !current.storage_inventory_preferred) {
+              options.status('加载器的选盘能力已变化，请重新检测 USB。', true);
+              return;
+            }
+            if (!inv || !disk) return;
+            if (inv.read_only === true ? disk !== k3PriorityDisk(inv)
+              : inv.storages.length !== 1 || inv.storages[0].id !== disk || !inv.storages[0].capacity_verified) return;
           }
           void start();
         });

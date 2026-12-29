@@ -175,6 +175,34 @@ test('image preparation is independent, reports byte progress and gates preview 
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
 });
 
+test('old image receipts missing kernel and ESP details refresh once without starting a board task', async () => {
+  for (const [metadata_version, content, outdated] of [
+    [undefined, {filesystem:{type:'fat16',label:'ESP'}}, true],
+    [undefined, {boot:{entries:['vmlinuz-6.18.9']}}, true],
+    [2, {version:'Linux 6.18.9',kernels:[{release:'6.18.9'}]}, true],
+    [2, {partitions:[{boot:{kernel_files:['/vmlinuz-6.18.9']}}]}, true],
+    [2, {filesystem:{type:'fat16',label:'ESP',empty:true}}, false],
+    [3, {kernels:[{release:'6.18.9'}]}, false],
+  ]) {
+    const h=harness(), archive={...artifact,name:'system.tar.gz'};
+    const receipt = version => ({id:'prepared',kind:'image-prepare',state:'completed',outcome:'acknowledged',
+      result:{artifact:archive,preparation:{metadata_version:version,payload_metadata:[{partition:'bootfs',content}]}}});
+    h.api.open(board);
+    h.take('/api/flash-capabilities').resolve({...capabilities,artifacts:[archive],image_preparation_supported:true});
+    await drain();
+    h.take('/api/tasks').resolve({tasks:[]});await drain();
+    h.get('fl-cache').click();
+    h.chooseImage({...archive,preparation_task:receipt(metadata_version)});await drain();
+    if (outdated) {
+      const refresh=h.take('/api/image-prepare');
+      assert.equal(refresh.payload.id,archive.id);
+      refresh.resolve({task:receipt(3)});await drain();
+    }
+    noPendingFlash(h);
+    assert.equal(h.get('fl-plan').disabled,false);
+  }
+});
+
 test('only a confirmed fresh local archive reports parallel verification in the preparation result', async () => {
   const archive = {...artifact, name:'local.tar.gz'};
   const preparation = {decoder:'pgzip', parallel_readback:true, reused:false};
@@ -2095,18 +2123,24 @@ test('full-image preview shows OS payload facts as text under the matching write
   h.get('fl-plan').click();
   const preview = h.take('/api/flash-plan');
   const content = {format: 'ext4', version: 'Bianbu 2.3.5 · 20260908194336', version_state: 'identified',
-    filesystem: {type: 'ext4', label: '<b>rootfs</b>'}, kernels: [{release: '6.6.63'}],
+    filesystem: {type: 'ext4', label: '<b>rootfs</b>'}, kernels: [
+      {release: '6.6.63', build:'#5.4.3.2', build_info:'SMP PREEMPT_DYNAMIC Tue Jan  2 09:00:00 UTC 2024'}, {release:'6.6.62'}],
     boot: {loader: 'GRUB 2.14', entries: ['/boot/vmlinuz-6.6.63']},
-    partitions: [{index: 1, name: 'esp', size: 4096, filesystem: {type: 'fat32'}, versions: [{value: 'GRUB 2.14'}]}]};
+    partitions: [{index: 1, name: 'esp', size: 4096, filesystem: {type: 'fat32'}, versions: [{value: 'GRUB 2.14'}]},
+      {index: 2, name:'bootfs', size:4096, versions:[{value:'Linux 6.6.63 #8'}],
+        kernels:[{release:'6.6.63',build:'#8',build_info:'SMP'}]}]};
   preview.resolve({plan: {id: 'plan-os', binding_revision: 7, digest: 'fixed', write_layout: false,
     writes: [{storage: 'disk-b', partition: 'rootfs-b', size: 32, sha256: artifact.sha256}],
     payload_metadata: [{storage: 'disk-b', partition: 'rootfs-b', sha256: 'f'.repeat(64), content:{...content,version:'wrong-digest-version'}},
                        {storage: 'disk-b', partition: 'rootfs-b', sha256: artifact.sha256, content}]}}); await drain();
   const text = h.get('fl-preview').textContent;
   assert.match(text, /Bianbu 2\.3\.5 · 20260908194336/);
-  assert.match(text, /内核 · 6\.6\.63/); assert.match(text, /引导程序 · GRUB 2\.14/);
+  assert.match(text, /内核 · 6\.6\.63 #5\.4\.3\.2 SMP PREEMPT_DYNAMIC Tue Jan  2 09:00:00 UTC 2024/);
+  assert.match(text, /内核 · 6\.6\.62/); assert.match(text, /引导程序 · GRUB 2\.14/);
   assert.match(text, /文件系统 · ext4 · <b>rootfs<\/b>/, 'payload labels stay literal text');
-  assert.match(text, /磁盘分区 · 1/); assert.match(text, /esp · .* · fat32 · GRUB 2\.14/);
+  assert.match(text, /磁盘分区 · 2/); assert.match(text, /esp · .* · fat32 · GRUB 2\.14/);
+  assert.match(text, /bootfs · .* · Linux 6\.6\.63 #8 SMP/);
+  assert.equal(text.split('Linux 6.6.63 #8').length, 2);
   assert.doesNotMatch(text, /wrong-digest-version/, 'metadata for a different digest is ignored');
 });
 
@@ -6068,7 +6102,8 @@ test('downloading an image and reading the board keep independent progress', asy
   assert.equal(h.get('fl-image-transfer').hidden,false);
   assert.equal(h.get('fl-execution').hidden,true);
   assert.match(h.get('fl-image-transfer-text').textContent,/下载镜像到控制机.*25%/);
-  assert.match(h.get('fl-read-status').textContent,/读取系统盘版本信息.*25%/);
+  assert.match(h.get('fl-read-status').textContent,/读取系统盘版本信息.*32 B/);
+  assert.doesNotMatch(h.get('fl-read-status').textContent,/128 B|%/);
 
   pollDownload();
   const artifact = {id:'downloaded-image',name:'board.ext4',size:512,sha256:'a'.repeat(64),state:'ready'};
@@ -6076,7 +6111,7 @@ test('downloading an image and reading the board keep independent progress', asy
   assert.equal(h.get('fl-image-transfer').hidden,true);
   assert.equal(h.get('fl-execution').hidden,true);
   assert.equal(h.get('fl-artifact').value,artifact.id);
-  assert.match(h.get('fl-read-status').textContent,/读取系统盘版本信息.*25%/);
+  assert.match(h.get('fl-read-status').textContent,/读取系统盘版本信息.*32 B/);
 });
 
 test('a connected K3 allows identity maintenance before an explicit storage read', async () => {
@@ -6707,6 +6742,7 @@ test('unified storage read starts once from full mode and requests system metada
 });
 
 const combinedNativeStorage = {...capabilities,supported:true,chip:'k3',nor_workspace_supported:true,
+  storage_inventory_versions_supported:true,
   storage_inventory_supported:true,storage_inventory_only:false,storage_inventory_preferred:true,modes:['full','partitions']};
 
 test('ordinary preparation continues directly to preview after a sole verified disk and waits on multiple disks', async () => {
@@ -6744,31 +6780,317 @@ test('ordinary preparation continues directly to preview after a sole verified d
   }
 });
 
-async function openCombinedNativeStorage(h) {
+async function openCombinedNativeStorage(h, caps = combinedNativeStorage) {
   const target={...norTarget,mode:'loader',chip:'k3'};
   h.api.open(target);
   h.take('/api/tasks').resolve({tasks:[]});await drain();
-  h.take('/api/flash-target').resolve({target,capabilities:combinedNativeStorage});await drain();
+  h.take('/api/flash-target').resolve({target,capabilities:caps});await drain();
   assert.equal(h.requests.some(request=>request.url==='/api/task-start'),false);
   return target;
 }
 
 test('Go full mode lists disks automatically and reads detailed versions on request', async () => {
-  for (const automatic of [false,true]) {
+  for (const action of ['auto','list','versions']) {
     const h=harness();const target=await openCombinedNativeStorage(h);
-    if (automatic) {
+    if (action === 'auto') {
       h.get('fl-cache').click();
       h.chooseImage({id:'system-image',name:'Debian-K3.tar.gz',size:1024});
     } else {
-      assert.equal(h.get('fl-read-nor').textContent,'读取设备存储');
-      h.get('fl-read-nor').click();
+      assert.equal(h.get('fl-read-nor').textContent,'读取磁盘列表');
+      assert.equal(h.get('fl-read-versions').textContent,'读取分区与系统版本');
+      h.get(action === 'versions' ? 'fl-read-versions' : 'fl-read-nor').click();
     }
     const {payload}=h.take('/api/task-start');
     assert.equal(payload.kind,'nor-backup');assert.equal(payload.target_id,target.target_id);
     assert.equal(payload.read_system,true);assert.equal(payload.inventory_only,true);
-    assert.equal(payload.include_versions,automatic ? undefined : true);
+    assert.equal(payload.include_versions,action === 'versions' ? true : undefined);
     assert.equal(h.requests.some(request=>request.url==='/api/task-start'),false);
   }
+});
+
+const k3SSD = {id:'nvme:0',size:500*1024**3,capacity_verified:true};
+const k3UFS = {id:'scsi:0',size:128*1024**3,capacity_verified:true};
+const k3Both = {priority_source:'eeprom:SSD',default_storage:'nvme:0',read_only:true,
+  boot_priority_editable:true,storages:[k3UFS,k3SSD]};
+
+async function finishK3Read(h, target, request, inventory, caps = combinedNativeStorage, id='disk-list') {
+  assert.equal(request.payload.target_id,target.target_id);
+  assert.equal(request.payload.target_generation,target.target_generation);
+  assert.equal(request.payload.inventory_only,true);
+  request.resolve({task:{id,kind:'flash',state:'completed',request_id:request.payload.request_id,
+    result:{target_generation:target.target_generation},flash:{operation:'storage-inventory',storage_inventory_only:true,
+      request_serial:target.serial,target_id:target.target_id,native_prepare:'native-storage-inventory-v1',
+      include_versions:!!request.payload.include_versions,storage_inventory:inventory}}});await drain();
+  h.take('/api/flash-events').resolve({events:[]});
+  h.take('/api/flash-discover').resolve({targets:[target]});await drain();
+  if (h.get('fl-identity-field').value === 'boot') {
+    // The inventory task can finish before the new USB probe is validated.
+    assert.equal(h.get('fl-boot-priority').disabled,true);
+  }
+  h.take('/api/flash-capabilities?target_id=').resolve(caps);await drain();
+}
+
+function noPendingFlash(h) {
+  const background = ['/api/devices','/api/control-slots','/api/capabilities'];
+  assert.deepEqual(h.requests.map(q=>q.url).filter(url => !background.includes(url)),[]);
+}
+
+async function openK3Identity(h, caps) {
+  const target={...norTarget,serial:'K3-SAMPLE',usb:{port_path:[2,3]},chip:'k3',mode:'loader',present:true};
+  h.api.open(target);h.take('/api/tasks').resolve({tasks:[]});await drain();
+  h.take('/api/flash-target').resolve({target,capabilities:caps});await drain();
+  h.get('fl-identity').open=true;h.get('fl-identity-read').click();
+  const read=h.take('/api/flash-target');
+  assert.equal(read.payload.action,'eeprom-read');
+  read.resolve({task:{id:'identity',state:'completed',request_id:read.payload.request_id,result:{...target,
+    operation:'eeprom-read',mac:'02:ab:cd:ef:00:11',priority_source:'eeprom:SSD'}}});await drain();
+  assert.match(h.get('fl-identity-current').textContent,/NOR 第二级启动介质.*SSD/);
+  noPendingFlash(h);
+  return target;
+}
+
+test('K3 rechecks an already paired board after the identity read changes USB generation', async () => {
+  for (const mismatch of [false,true]) {
+    const h=harness(), caps={...combinedNativeStorage,eeprom_identity_supported:true,eeprom_identity_write_supported:true};
+    const target={...norTarget,serial:'K3-SAMPLE',usb:{port_path:[2,3]},chip:'k3',mode:'bootrom',present:true};
+    h.api.open(target); h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    h.take('/api/flash-target').resolve({target,capabilities:caps}); await drain();
+    h.get('fl-identity').open=true;h.get('fl-identity-read').click();
+    const read=h.take('/api/flash-target'), loader={...target,target_generation:'new-loader',usb:{port_path:[3,4]},mode:'loader'};
+    read.resolve({task:{id:'moved',state:'completed',request_id:read.payload.request_id,result:{...loader,operation:'eeprom-read',
+      mac:'02:ab:cd:ef:00:11',priority_source:'eeprom:SSD',previous_usb_endpoint:'2.3',previous_target_generation:target.target_generation}}});
+    await drain();
+    const check=h.take('/api/flash-target');
+    assert.equal(check.payload.target_generation,loader.target_generation);
+    check.resolve({target:mismatch ? {...loader,serial:'OTHER-SAMPLE'} : loader,capabilities:caps});await drain();
+    if (mismatch) {
+      assert.equal(h.get('fl-identity-save').disabled,true);
+      assert.doesNotMatch(h.get('fl-identity-field').textContent,/NOR 第二级启动介质/);
+    } else {
+      assert.match(h.get('fl-identity-field').textContent,/NOR 第二级启动介质/);
+      h.get('fl-identity-field').value='boot'; h.get('fl-identity-field').emit('change');
+      assert.equal(h.take('/api/task-start').payload.target_generation,loader.target_generation);
+    }
+    noPendingFlash(h);
+  }
+});
+
+test('K3 edits the second boot medium beside serial and MAC, using just the verified disk receipt', async () => {
+  for (const owner of [true,false]) {
+    const h=harness(null,{isOwner:()=>owner}), caps={...combinedNativeStorage,eeprom_identity_write_supported:owner};
+    const target=await openK3Identity(h,caps);
+    const field=h.get('fl-identity-field');
+    assert.match(field.textContent,/NOR 第二级启动介质/);
+    assert.equal(field.textContent.includes('板卡序列号'),owner);
+    assert.equal(field.textContent.includes('以太网基础 MAC'),owner);
+    field.value='boot';field.emit('change');
+    const list=h.take('/api/task-start');
+    assert.equal(list.payload.include_versions,undefined);
+    assert.equal(h.get('fl-identity-save').disabled,true);
+    await finishK3Read(h,target,list,k3Both,caps);
+    assert.equal(h.get('fl-identity-boot').hidden,false);
+    assert.equal(h.get('fl-boot-priority').value,'SSD');
+    assert.equal(h.get('fl-boot-save').disabled,true);
+    h.get('fl-boot-priority').value='UFS';h.get('fl-boot-priority').emit('change');
+    h.get('fl-identity-save').click();
+    noPendingFlash(h);
+    h.get('fl-boot-save').click();h.get('fl-boot-save').click();
+    const save=h.take('/api/flash-selection');noPendingFlash(h);
+    assert.equal(save.payload.action,'boot-priority');assert.equal(save.payload.id,'disk-list');
+    assert.equal(save.payload.expected,'SSD');assert.equal(save.payload.value,'UFS');
+    assert.equal(save.payload.target_generation,target.target_generation);
+    save.resolve({error:'pending'},owner ? 503 : 408);await drain();
+    assert.equal(h.get('fl-identity-boot').hidden,false);
+    assert.equal(h.get('fl-boot-save').textContent,'查询原修改任务');
+    h.get('fl-boot-save').click();
+    const lookupPath='/api/task?request_id='+save.payload.request_id;
+    h.take(lookupPath).resolve({error:'not found yet'},404);await drain();
+    assert.equal(h.get('fl-boot-save').textContent,'查询原修改任务');
+    h.get('fl-boot-save').click();
+    const lookup=h.take(lookupPath);noPendingFlash(h);
+    lookup.resolve({task:{id:'saved-priority',kind:'flash',state:'completed',
+      result:{target_generation:target.target_generation},flash:{operation:'boot-priority',
+        native_priority:'native-boot-priority-v1',source_inventory_task_id:'disk-list',target_id:target.target_id,
+        boot_priority_change:{state:'completed',verify_result:'verified'},
+        storage_inventory:{...k3Both,priority_source:'eeprom:UFS',default_storage:'scsi:0'}}}});
+    await drain();h.take('/api/flash-events').resolve({events:[]});
+    h.take('/api/flash-discover').resolve({targets:[target]});await drain();
+    h.take('/api/flash-capabilities?').resolve(caps);await drain();
+    assert.match(h.get('fl-boot-status').textContent,/已回读校验/);
+    assert.equal(h.get('fl-target-storage').value,'scsi:0');
+    assert.equal(h.get('fl-identity-save').disabled,true);
+    assert.equal(h.get('fl-boot-save').disabled,true);
+    noPendingFlash(h);
+  }
+});
+
+test('K3 identity never turns old capability or read-only inventory into boot write access', async () => {
+  for (const access of ['old','read-only','unsupported']) {
+    const h=harness(null,{isOwner:()=>true}),caps={...combinedNativeStorage,storage_inventory_preferred:access==='unsupported',
+      storage_inventory_only:access==='read-only',nor_workspace_supported:access!=='read-only'};
+    const target=await openK3Identity(h,caps);
+    const field=h.get('fl-identity-field');
+    assert.equal(field.textContent.includes('NOR 第二级启动介质'),access==='unsupported');
+    field.value='boot';field.emit('change');
+    if (access==='unsupported') await finishK3Read(h,target,h.take('/api/task-start'),{...k3Both,boot_priority_editable:false},caps);
+    h.get('fl-boot-save').click();
+    noPendingFlash(h);
+  }
+});
+
+test('K3 preview checks the live disk even while the board identity panel is open', async () => {
+  for (const [inventory, choice] of [
+    [k3Both,'nvme:0'],
+    [{...k3Both,priority_source:'eeprom:UFS',default_storage:'scsi:0'},'scsi:0'],
+    [{...k3Both,priority_source:'eeprom:MMC',default_storage:'mmc:1',storages:[k3SSD,{...k3UFS,id:'mmc:1'}]},'mmc:1'],
+    [{...k3Both,storages:[k3UFS],default_storage:'scsi:0'},''],
+    [{...k3Both,storages:[k3SSD,{...k3SSD,id:'nvme:1'}]},''],
+    [{...k3Both,storages:[k3UFS,{...k3SSD,capacity_verified:false}]},''],
+    [{...k3Both,default_storage:'scsi:0'},''],
+    [{...k3Both,priority_source:'eeprom-unavailable'},''],
+    [{...k3Both,priority_source:'ram-policy',storages:[k3SSD]},'nvme:0'],
+  ]) {
+    const h=harness(), target=await openCombinedNativeStorage(h);
+    h.get('fl-identity').open=true;h.get('fl-identity').hidden=false;
+    h.get('fl-cache').click();h.chooseImage(artifact);
+    await drain();
+    assert.equal(h.requests.length,0);
+    h.get('fl-plan').click();
+    const read=h.take('/api/task-start');
+    assert.equal(read.payload.include_versions,undefined);
+    await finishK3Read(h,target,read,inventory);
+    assert.equal(h.get('fl-target-storage').value,choice,JSON.stringify(inventory));
+    if (choice) {
+      const preview=h.take('/api/flash-plan');
+      assert.equal(preview.payload.target_storage,choice);
+      assert.equal(preview.payload.target_generation,target.target_generation);
+    } else assert.equal(h.get('fl-plan').disabled,true);
+    assert.equal(h.requests.length,0);
+  }
+});
+
+test('K3 URL selection checks the live boot preference and never substitutes another disk after a manual choice', async () => {
+  const target={...scopedUSB,chip:'k3',mode:'loader'};
+  const caps={...usbCapabilities,...combinedNativeStorage,...target};
+  for (const [storages,chosen] of [
+    [[k3SSD,k3UFS],'scsi:0'],
+    [[k3SSD],''],
+    [[k3SSD,{...k3UFS,size:k3UFS.size*2}],''],
+  ]) {
+    const h=harness();
+    h.api.open(target,null,false,'fast');
+    h.take('/api/tasks').resolve({tasks:[]});await drain();
+    h.take('/api/flash-target').resolve({target,capabilities:caps});await drain();
+    const url=h.get('fl-fast-url');url.value='https://images.example/os.tar.gz';url.emit('input');
+    async function complete(id, inventory) {
+      const q=h.take('/api/task-start');
+      assert.equal(q.payload.inventory_only,true);
+      q.resolve({task:{id,kind:'flash',state:'completed',request_id:q.payload.request_id,
+        result:{target_generation:target.target_generation},flash:{target_id:target.target_id,
+          operation:'storage-inventory',storage_inventory:inventory}}});await drain();
+      h.take('/api/flash-events').resolve({events:[]});
+      h.take('/api/flash-discover').resolve({targets:[target]});await drain();
+      h.take('/api/tasks').resolve({tasks:[]});await drain();
+      noPendingFlash(h);
+    }
+    h.get('fl-fast-start').click();
+    await complete('list',k3Both);
+    const disk=h.get('fl-fast-storage');
+    assert.equal(disk.value,'nvme:0');
+    disk.value='scsi:0';disk.emit('change');
+    h.get('fl-fast-read-disks').click();
+    await complete('again',{...k3Both,storages});
+    assert.equal(disk.value,chosen);
+    assert.equal(h.get('fl-fast-start').disabled,!chosen);
+  }
+});
+
+test('K3 preview matches the SSD for both embedded and separate NOR without starting a write', async () => {
+  for (const separate of [false,true]) {
+    const caps={...combinedNativeStorage,image_preparation_supported:!separate};
+    const h=harness(), target=await openCombinedNativeStorage(h,caps);
+    h.get('fl-identity').open=true; h.get('fl-identity').hidden=false;
+    const fw={id:'fixture-fw',name:'Debian-13-Firmware-K3.tar.gz',size:100,sha256:'b'.repeat(64)};
+    const os=separate ? {id:'fixture-os',name:'Debian-13-GNOME-K3.tar.gz',size:200,sha256:'c'.repeat(64),firmware:fw}
+      : {id:'fixture-mixed',name:'Builder-K3.tar.gz',size:200};
+    h.get('fl-cache').click(); h.chooseImage(os); await drain();
+    if (!separate) {
+      const catalogue=[
+        {name:'partition_4M.json',format:'mtd',selected:true,partitions:[{name:'bootinfo',offset:0,size:1024,payload:'factory/bootinfo_spinor.bin',available:true}]},
+        {name:'partition_universal.json',format:'gpt',selected:true,partitions:[{name:'bootfs',offset:4096,size:8192,payload:'bootfs.ext4',available:true}]},
+      ];
+      h.take('/api/image-prepare').resolve({task:{id:'prepared',state:'completed',result:{preparation:{catalogue}}}});await drain();
+      assert.match(h.get('fl-firmware').textContent,/partition_4M.json/);
+      assert.equal(h.get('fl-firmware').disabled,false);
+      h.get('fl-firmware').value='table:partition_4M.json'; h.get('fl-firmware').emit('change');
+      assert.equal(h.get('fl-firmware').value,'table:partition_4M.json');
+    }
+    h.get('fl-plan').click();
+    const read=h.take('/api/task-start'); assert.equal(read.payload.include_versions,undefined);
+    await finishK3Read(h,target,read,k3Both,caps);
+    const preview=h.take('/api/flash-plan');
+    assert.equal(preview.payload.target_storage,'nvme:0');
+    assert.equal(preview.payload.artifact_id,os.id);
+    assert.equal(preview.payload.firmware_artifact_id,separate ? fw.id : undefined);
+    assert.equal(preview.payload.firmware_table,separate ? undefined : 'partition_4M.json');
+    preview.resolve({plan:{id:'preview',ready:true,physical_storage:'nvme:0',writes:[
+      {component:'Firmware',storage:'NOR',partition:'fsbl',size:100},
+      {component:'OS',storage:'nvme:0',partition:'bootfs',size:200}]}});
+    await drain();
+    assert.match(h.get('fl-preview').textContent,/nvme:0.*按启动介质匹配/);
+    noPendingFlash(h);
+  }
+});
+
+test('K3 does not repoint a manual override when the disk is lost or its capacity changes', async () => {
+  for (const storages of [[k3SSD],[k3SSD,{...k3UFS,size:k3UFS.size*2}]]) {
+    const h=harness(), target=await openCombinedNativeStorage(h);
+    h.get('fl-cache').click(); h.chooseImage(artifact); await drain();
+    await finishK3Read(h,target,h.take('/api/task-start'),k3Both);
+    const disk=h.get('fl-target-storage');
+    disk.value='scsi:0';disk.emit('change');
+    h.get('fl-read-versions').click();
+    await finishK3Read(h,target,h.take('/api/task-start'),{...k3Both,storages},combinedNativeStorage,'fresh');
+    assert.equal(h.get('fl-target-storage').value,'');
+    assert.equal(h.get('fl-plan').disabled,true);
+    h.get('fl-target-storage').value='nvme:0'; h.get('fl-target-storage').emit('change');
+    assert.equal(h.get('fl-plan').disabled,false);
+    noPendingFlash(h);
+  }
+});
+
+test('K3 shows no detailed read action without an advertised version capability', async () => {
+  const h=harness();
+  await openCombinedNativeStorage(h,{...combinedNativeStorage,storage_inventory_versions_supported:undefined});
+  assert.equal(h.get('fl-read-versions').hidden,true);
+  noPendingFlash(h);
+});
+
+test('K3 keeps a deliberate disk override across version reads and distinguishes the file from its banner', async () => {
+  const h=harness(), target=await openCombinedNativeStorage(h);
+  h.get('fl-cache').click();h.chooseImage(artifact);
+  await drain();
+  await finishK3Read(h,target,h.take('/api/task-start'),k3Both);
+  const disk=h.get('fl-target-storage');
+  assert.equal(disk.value,'nvme:0');
+  disk.value='scsi:0';disk.emit('change');
+  h.get('fl-read-versions').click();
+  const detailed=h.take('/api/task-start');assert.equal(detailed.payload.include_versions,true);
+  const partitions=[
+    {name:'ESP',size:4096,offset:4096,content:{filesystem:{type:'fat16',label:'ESP',empty:true},version_state:'no-version-files'}},
+    {name:'bootfs',size:4096,offset:8192,content:{filesystem:{type:'ext4'},boot:{kernel_files:['/vmlinuz-6.18.9-generic']},version_state:'no-version-files'}},
+  ];
+  await finishK3Read(h,target,detailed,{...k3Both,storages:[{...k3SSD,partitions},k3UFS]},combinedNativeStorage,'details');
+  assert.match(h.get('fl-system-parts').textContent,/ESP 为空/);
+  assert.match(h.get('fl-system-parts').textContent,/内核文件.*vmlinuz-6.18.9-generic/);
+  assert.doesNotMatch(h.get('fl-system-parts').textContent,/Linux 6.18.9|未找到版本文件/);
+  assert.equal(h.get('fl-target-storage').value,'scsi:0');
+  h.get('fl-plan').click();
+  const manual=h.take('/api/flash-plan');
+  assert.equal(manual.payload.target_storage,'scsi:0');
+  manual.resolve({plan:{id:'manual',ready:true,physical_storage:'scsi:0',writes:[{storage:'scsi:0',partition:'rootfs',size:1024}]}});
+  await drain();
+  assert.match(h.get('fl-preview').textContent,/scsi:0.*手动选择/);
 });
 
 test('Go partition and NOR-only workflows keep the NOR workspace and do not offer the boot editor', async () => {
@@ -7091,18 +7413,22 @@ for (const inventory of [k1Active, k1List, {...k1List, storages:k1List.storages.
   test('K1 reads ' + label + ' without an image or a change of write target', () => checkK1Disks(inventory));
 }
 
-test('K1 full preview reads the built-in loader disk list on demand and only continues on one verified disk', async () => {
-  const target = {...norTarget, serial:'SIM-K1', chip:'k1', mode:'bootrom', supported:true};
-  const loader = {...target, mode:'loader', target_generation:'fresh-k1-loader'};
-  const [disk] = k1ExactList.storages;
+test('K1 full preview only continues on one verified disk after the built-in loader handoff', () => checkDiskHandoff('k1'));
+test('K3 full preview only continues on one verified match after the built-in loader handoff', () => checkDiskHandoff('k3'));
+async function checkDiskHandoff(chip) {
+  const k1 = chip === 'k1';
+  const target = {...norTarget, serial:'SIM-'+chip, chip, mode:'bootrom', supported:true};
+  const loader = {...target, mode:'loader', target_generation:'fresh-'+chip+'-loader'};
+  const disk = k1 ? k1ExactList.storages[0] : k3SSD;
+  const boot = k1 ? k1BootInventory : {...combinedNativeStorage,preparable:true,bootrom_preview_supported:true,storages:[]};
   for (const scenario of ['single','multiple','uncertain','stale','lost','old','image','changed']) {
     const h = harness();
-    const scope = {storage_inventory_scope:'physical', storage_inventory_preferred:true,
-      loader_sources:['builtin','image'], ...(scenario === 'old' ? {} : {k1_disk_write:true})};
-    const file = {...artifact, name:'Debian-K1.tar.gz'};
+    const scope = {storage_inventory_preferred:k1 || scenario !== 'old',loader_sources:['builtin','image'],
+      ...(k1 ? {storage_inventory_scope:'physical',k1_disk_write:scenario !== 'old'} : {})};
+    const file = {...artifact, name:'Debian-'+chip.toUpperCase()+'.tar.gz'};
     h.api.open({...target});
     h.take('/api/tasks').resolve({tasks:[]}); await drain();
-    h.take('/api/flash-capabilities?target_id=').resolve({...k1BootInventory, ...target, ...scope, artifacts:[file]}); await drain();
+    h.take('/api/flash-capabilities?target_id=').resolve({...boot, ...target, ...scope, artifacts:[file]}); await drain();
     h.get('fl-artifact').value = file.id; h.get('fl-artifact').emit('change'); await drain();
     const source = h.get('fl-loader-source');
     if (scenario === 'image') { source.value = 'image';source.emit('change'); }
@@ -7132,9 +7458,10 @@ test('K1 full preview reads the built-in loader disk list on demand and only con
       assert.match(h.get('fl-status').textContent,/请查询原读取任务/);
       continue;
     }
-    const inventory = {...k1ExactList, storages:scenario === 'multiple' ? k1ExactList.storages
-      : [scenario === 'uncertain' ? {...disk,capacity_verified:false} : disk]};
-    const receipt = {id:'k1-preview', state:'completed', kind:'flash', request_id:payload.request_id,
+    const candidate = scenario === 'uncertain' ? {...disk,capacity_verified:false} : disk;
+    const inventory = k1 ? {...k1ExactList,storages:scenario === 'multiple' ? k1ExactList.storages : [candidate]}
+      : {...k3Both,storages:scenario === 'multiple' ? [candidate,{...disk,id:'nvme:1'}] : [k3UFS,candidate]};
+    const receipt = {id:chip+'-preview', state:'completed', kind:'flash', request_id:payload.request_id,
       result:{target_generation:loader.target_generation}, flash:{operation:'storage-inventory',
         storage_inventory_only:true, write_result:'not-started', storage_inventory:inventory}};
     request.resolve({task:receipt}); await drain();
@@ -7146,8 +7473,8 @@ test('K1 full preview reads the built-in loader disk list on demand and only con
     }
     h.take('/api/flash-discover').resolve({targets:[loader]}); await drain();
     const caps = h.take('/api/flash-capabilities?target_id=');
-    caps.resolve({...capabilities, ...loader, ...scope, loader_sources:[], artifacts:[file], storage_inventory_supported:true,
-      k1_disk_write:scenario !== 'changed', storages:inventory.storages});
+    caps.resolve({...capabilities, ...loader, ...scope, loader_sources:[], artifacts:[file], storages:inventory.storages,
+      storage_inventory_supported:k1 || scenario !== 'changed', k1_disk_write:k1 && scenario !== 'changed'});
     await drain();
     if (scenario !== 'single') {
       assert.ok(!h.requests.some(r => r.url === '/api/flash-plan'),scenario);
@@ -7161,7 +7488,7 @@ test('K1 full preview reads the built-in loader disk list on demand and only con
     assert.equal(preview.verify,'none');
     assert.ok(!h.requests.some(r=>r.url==='/api/task-start'));
   }
-});
+}
 
 test('K1 disk-aware loader requires a choice from both detected disks for local and URL images', () => checkK1Disks(k1ExactList, true));
 

@@ -1,7 +1,7 @@
 import {requireFlashImageArtifact} from './image-inputs';
 import type {FlashImageArtifact, FlashImageStoreOpen} from './image-inputs';
 import {DeckLabFlashStorageLayout} from './storage-layout';
-import {activeGPT, k1Readout, k1VerifiedDisk, k1Writable} from './storage-inventory';
+import {activeGPT, eepromMedia, k1Readout, k1VerifiedDisk, k1Writable, k3PriorityDisk} from './storage-inventory';
 
 /* Present observed storage and collect disk and partition selections. */
 export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorkspace} = (function (global: Window) {
@@ -51,7 +51,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
     norOnly(): boolean;
     fastDisk(): string;
     showBoot(refresh?: boolean): void;
-    showDestinations(disks: Disk[], hasInventory: boolean, norOnly: boolean, recovered?: string, physical?: string): void;
+    showDestinations(disks: Disk[], hasInventory: boolean, norOnly: boolean, recovered?: string, physical?: string, suggested?: string): void;
   }
   function observedMap(storage: Storage, format: Bytes) {
     const view = mapModel(storage, [], [], '板上已有布局');
@@ -85,7 +85,6 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
   }
 
   const diskMedia: Record<string, string> = {nvme:'SSD / NVMe', scsi:'UFS / SCSI', mmc:'eMMC / SD', usb:'USB'};
-  const eepromMedia: Record<string, string> = {'eeprom:UFS':'scsi', 'eeprom:SSD':'nvme', 'eeprom:MMC':'mmc', 'eeprom:USB':'usb'};
 
   function diskReadout(disk: Storage, preferred: string, boot: boolean, fastSelection: string | undefined, format: Bytes, layoutOnly: boolean) {
     const id = disk.id || '', medium = id.split(':')[0], partitions = disk.partitions || [];
@@ -146,14 +145,16 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
     function showSystem(inventory?: StorageInventory, fastSelection?: string, selectable = false) {
       const disks = inventory?.storages || [], source = inventory?.priority_source || '';
       const kind = eepromMedia[source], matches = disks.filter(disk => disk.id?.split(':')[0] === kind);
-      const preferred = inventory?.default_storage || (kind && matches.length === 1 ? matches[0].id || '' : '');
+      const preferred = inventory?.read_only === true ? k3PriorityDisk(inventory)
+        : inventory?.default_storage || (kind && matches.length === 1 ? matches[0].id || '' : '');
       const layoutOnly = k1Readout(inventory);
       const origin = !inventory ? null : !disks.length ? translate('未发现可读取的系统盘。')
         : activeGPT(inventory) ? translate('容量来自 GPT 分区表，未核实物理介质和实际容量。')
         : selectable ? translate('请在「目标系统盘」核对本次写入的磁盘。容量未核实的磁盘不可选。')
         : layoutOnly ? translate('磁盘列表仅供查看，不会更改刷写目标。≈ 表示容量约数。')
         : preferred && kind ? translate('EEPROM 优先启动介质') + ' · ' + source.slice(7)
-        : !kind ? '未能确认默认介质。' : matches.length > 1 ? '有多个匹配的系统盘。' : '未发现与优先启动介质匹配的系统盘。';
+        : preferred ? translate('唯一可用系统盘')
+        : !kind || matches.length === 1 ? '未能确认默认介质。' : matches.length > 1 ? '有多个匹配的系统盘。' : '未发现与优先启动介质匹配的系统盘。';
       const slots = inventory?.unresponsive_slots;
       render(slots?.length ? [origin, ' ', translate('未响应的槽位'), ' · ', slots.join(', ')] : origin, byId('fl-system-origin'));
       const ec = inventory?.ec, ecHost = byId('fl-ec-running');
@@ -200,7 +201,8 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
       const actual = packageInspection?.storages.find(disk => disk.physical_device);
       if (!inventory && actual && !disks.some(disk => (disk.physical_device || disk.id) === actual.physical_device)) disks.push(actual);
       options.showDestinations(disks, !!inventory, options.norOnly() || !!packageInspection && !actual,
-        inventory ? board?.recoveryStorage : undefined, actual?.physical_device);
+        inventory ? board?.recoveryStorage : undefined, actual?.physical_device,
+        capabilities?.chip === 'k3' && inventory?.read_only === true ? k3PriorityDisk(inventory) : undefined);
       if (inventory && board?.recoveryStorage) delete board.recoveryStorage;
     }
 
@@ -229,7 +231,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
     const field = byId('fl-target-storage-field');
     const fastField = byId('fl-fast-disk-field');
     field.textContent = fastField.textContent = '';
-    let stores: Disk[] = [], inspected = false, locked = false, restored = '';
+    let stores: Disk[] = [], inspected = false, locked = false, restored = '', manual = false;
     let fastDisks: Disk[] = [], fastUsable: Disk[] = [], fastManual = false, fastLocked = false;
     let fastSource: 'physical' | 'active' | 'unknown' = 'unknown';
     let fastChoice = 'auto', preparedDisk = '', pendingDisk = '', activeOnly = false;
@@ -241,8 +243,11 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
         h('select', {id:'fl-target-storage', disabled:locked, value,
           onChange:(event: import('preact').TargetedEvent<HTMLSelectElement>) => {
             const choice = event.currentTarget.value;
-            if (!locked && (!choice || stores.some(disk => diskId(disk) === choice && eligible(disk)))) changeDestination();
-          }}, h('option', {value:''}, translate(inspected && stores.length > 1 ? '请选择要覆盖的磁盘' : '预览时核对目标磁盘')),
+            if (!locked && (!choice || stores.some(disk => diskId(disk) === choice && eligible(disk)))) {
+              manual = true;
+              changeDestination();
+            }
+          }}, h('option', {value:''}, translate(inspected && stores.length ? '请选择要覆盖的磁盘' : '预览时核对目标磁盘')),
           stores.map(disk => {
             const id = diskId(disk), medium = diskMedia[id.split(':')[0]];
             const name = disk.label || disk.name || (medium ? medium + ' · ' + id : id);
@@ -287,7 +292,7 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
       render(h(Fragment, null, translate('目标系统盘'),
         h('select', {id:'fl-fast-storage', value:fastChoice, disabled:fastLocked, onInput:choose, onChange:choose},
           h('option', {value:preparedDisk === 'active' ? 'active' : 'auto', disabled:fastInspected || !!pendingDisk},
-            translate(activeOnly || fastSource === 'active' || preparedDisk === 'active' ? '当前系统盘（active）' : '自动选择（仅在只有一块盘时）')),
+            translate(activeOnly || fastSource === 'active' || preparedDisk === 'active' ? '当前系统盘（active）' : '准备时核对目标磁盘')),
           requireChoice ? h('option', {value:''}, pendingDisk ? pendingDisk + ' · ' + translate('待核对') : translate('请选择要覆盖的磁盘')) : null,
           fastDisks.map(disk => {
             const medium = disk.id.split(':')[0];
@@ -305,21 +310,23 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
     paintFastDisk();
     return {
       destination:() => destination().value,
-      restoreDestination(value: string) {
+      manualDestination:() => manual,
+      restoreDestination(value: string, explicit = false) {
+        manual = explicit;
         restored = value;
         destination().value = value;
       },
       lockDestination(value: boolean) {
         if (locked !== value) { locked = value; paintDestination(destination().value); }
       },
-      showDestinations(next: Disk[], hasInventory: boolean, norOnly: boolean, recovered?: string, physical?: string) {
+      showDestinations(next: Disk[], hasInventory: boolean, norOnly: boolean, recovered?: string, physical?: string, suggested?: string) {
         const previous = destination().value;
         // A loader may advertise verification before it can name any disk.
         // Such capability entries are not destinations, even on USB-only boards.
         stores = next.filter(disk => disk && typeof diskId(disk) === 'string' && diskId(disk).trim());
         inspected = hasInventory;
         const desired = norOnly ? '' : previous || restored || recovered ||
-          (inspected && next.length === 1 && stores.length === 1 ? diskId(stores[0]) : !inspected ? physical || '' : '');
+          (manual && inspected ? '' : suggested ?? (inspected && next.length === 1 && stores.length === 1 ? diskId(stores[0]) : !inspected ? physical || '' : ''));
         if (stores.length || inspected || norOnly) restored = '';
         paintDestination(stores.some(disk => diskId(disk) === desired && eligible(disk)) ? desired : '');
       },

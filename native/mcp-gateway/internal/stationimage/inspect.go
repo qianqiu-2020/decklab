@@ -18,6 +18,7 @@ var (
 	kernelFile    = regexp.MustCompile(`^(vmlinuz|vmlinux|Image)(-[0-9][A-Za-z0-9._+~-]{0,100})?(\.gz)?$`)
 	moduleName    = regexp.MustCompile(`^[0-9][A-Za-z0-9._+~-]{0,100}$`)
 	kernelBanner  = regexp.MustCompile(`Linux version ([0-9][A-Za-z0-9._+~-]{0,100}) \(`)
+	kernelBuild   = regexp.MustCompile(`\) (#[0-9][A-Za-z0-9._+~-]{0,63})(?: ([A-Za-z0-9_.:,()/ +~-]{1,128}))?$`)
 	grubVersion   = regexp.MustCompile(`GNU GRUB  version %s\x00+([0-9][A-Za-z0-9._+~:-]{0,60})\x00`)
 	loaderVersion = regexp.MustCompile(`#### LoaderInfo: (systemd-boot [0-9][A-Za-z0-9._+~-]{0,60}) ####`)
 	bootVersion   = regexp.MustCompile(`U-Boot (SPL )?[0-9][A-Za-z0-9._+~-]{1,60}`)
@@ -49,13 +50,56 @@ func decompress(b []byte, kind string, limit int64) ([]byte, error) {
 	}
 	return io.ReadAll(io.LimitReader(r, limit))
 }
-func kernel(b []byte, limit int64) string {
+
+type kernelVersion struct {
+	release, build, info string
+}
+
+func (k kernelVersion) label() string {
+	if k.build != "" {
+		return k.release + " " + k.build
+	}
+	return k.release
+}
+
+func readKernelBanner(b []byte) kernelVersion {
+	// Keep the ABI release separate from the build number. A kernel can
+	// contain a second copy with a timestamp. Never join different builds
+	// or expose the builder, host and toolchain between the two fields.
+	var v kernelVersion
+	for _, m := range kernelBanner.FindAllSubmatchIndex(b, 8) {
+		release := string(b[m[2]:m[3]])
+		if v.release == "" {
+			v.release = release
+		}
+		if v.release != release {
+			continue
+		}
+		line := b[m[1]:]
+		end := bytes.IndexAny(line[:min(len(line), 1024)], "\x00\r\n")
+		if end < 0 || bytes.Contains(line[:end], []byte("Linux version ")) {
+			// A truncated or concatenated banner cannot identify the build.
+			continue
+		}
+		suffix := kernelBuild.FindSubmatch(bytes.TrimRight(line[:end], " "))
+		if suffix == nil {
+			continue
+		}
+		build, info := string(suffix[1]), string(suffix[2])
+		if v.build == "" || v.build == build && (v.info == "" || strings.HasPrefix(info, v.info+" ")) {
+			v.build, v.info = build, info
+		}
+	}
+	return v
+}
+
+func kernel(b []byte, limit int64) kernelVersion {
 	var e error
 	switch {
 	case len(b) >= 32 && string(b[:2]) == "MZ" && string(b[4:8]) == "zimg":
 		start, n := u32(b, 8), u32(b, 12)
 		if start+n > int64(len(b)) {
-			return ""
+			return kernelVersion{}
 		}
 		b, e = decompress(b[start:start+n], text(b[24:32]), limit)
 	case bytes.HasPrefix(b, []byte("\x1f\x8b")):
@@ -63,21 +107,19 @@ func kernel(b []byte, limit int64) string {
 	case bytes.HasPrefix(b, []byte("\xd0\x0d\xfe\xed")):
 		fit, e := parseFIT(b)
 		if e != nil {
-			return ""
+			return kernelVersion{}
 		}
 		for _, img := range fit.images() {
-			if match := kernelBanner.FindSubmatch(img.data); match != nil {
-				return string(match[1])
+			if v := readKernelBanner(img.data); v.release != "" {
+				return v
 			}
 		}
-		return ""
+		return kernelVersion{}
 	}
-	if e == nil {
-		if m := kernelBanner.FindSubmatch(b); m != nil {
-			return string(m[1])
-		}
+	if e != nil {
+		return kernelVersion{}
 	}
-	return ""
+	return readKernelBanner(b)
 }
 func bootLoader(b []byte) string {
 	if m := grubVersion.FindSubmatch(b); m != nil {
@@ -227,6 +269,10 @@ func inspectFS(f *filesystem, out Doc, metadata bool) []Doc {
 	if f.uuid != "" {
 		fs["uuid"] = f.uuid
 	}
+	// A volume label alone does not populate the EFI system partition.
+	if strings.HasPrefix(f.kind, "fat") && len(f.list("")) == 0 && !f.incompleteDirectory {
+		fs["empty"] = true
+	}
 	m := Doc{"filesystem": fs}
 	versions := []Doc{}
 	if v := osVersion(f, m); v != "" {
@@ -237,6 +283,8 @@ func inspectFS(f *filesystem, out Doc, metadata bool) []Doc {
 		limit = 1 << 20
 	}
 	kernels := []Doc{}
+	reportKernel := len(versions) == 0
+	var kernelFiles []string
 	seen := map[string]bool{}
 	for _, dir := range []string{"", "boot"} {
 		var files []string
@@ -248,9 +296,33 @@ func inspectFS(f *filesystem, out Doc, metadata bool) []Doc {
 		slices.Sort(files)
 		for _, name := range files[max(0, len(files)-3):] {
 			file := path.Join(dir, name)
-			if release := kernel(f.read(file, limit), limit); release != "" && !seen[release] {
-				kernels = append(kernels, Doc{"file": "/" + file, "release": release, "source": "kernel-banner"})
-				seen[release] = true
+			n, ok := f.lookup(file)
+			if !ok || n.dir || n.size <= 0 {
+				continue
+			}
+			var v kernelVersion
+			if n.size <= limit {
+				v = kernel(f.data(n, limit), limit)
+			}
+			if v.release == "" {
+				// Preserve the directory entry when a file exceeds the
+				// read budget or has no recognizable kernel banner.
+				kernelFiles = append(kernelFiles, "/"+file)
+				continue
+			}
+			if label := v.label(); !seen[label] {
+				row := Doc{"file": "/" + file, "release": v.release, "source": "kernel-banner"}
+				if v.build != "" {
+					row["build"] = v.build
+				}
+				if v.info != "" {
+					row["build_info"] = v.info
+				}
+				kernels = append(kernels, row)
+				seen[label] = true
+				if reportKernel {
+					versions = append(versions, Doc{"source": "kernel-banner", "value": "Linux " + label})
+				}
 			}
 		}
 	}
@@ -268,16 +340,19 @@ func inspectFS(f *filesystem, out Doc, metadata bool) []Doc {
 	}
 	if len(kernels) > 0 {
 		m["kernels"] = kernels
-		if len(versions) == 0 {
-			for _, k := range kernels {
-				versions = append(versions, Doc{"source": "kernel-banner", "value": "Linux " + k["release"].(string)})
-			}
-		}
 	} else if len(versions) == 0 && len(names) > 0 {
 		versions = append(versions, Doc{"source": "module-directory", "value": "Linux " + names[len(names)-1]})
 	}
 	if loader, src := inspectBoot(f, m, limit); loader != "" && len(versions) == 0 {
 		versions = append(versions, Doc{"source": "bootloader", "value": loader, "file": src})
+	}
+	if len(kernelFiles) > 0 {
+		boot, _ := m["boot"].(Doc)
+		if boot == nil {
+			boot = Doc{}
+			m["boot"] = boot
+		}
+		boot["kernel_files"] = kernelFiles
 	}
 	if f.bad {
 		out["filesystem"], out["versions"], out["unreadable"] = Doc{"type": f.kind}, []Doc{}, true

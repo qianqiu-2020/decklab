@@ -354,6 +354,9 @@ export const {mountProgress} = (function (browser: Window) {
     function setPhase(title: string, phase: string, done: number, total: number, active: boolean,
       report: Progress | undefined, task: Task | null, device: Device, preview: Preview) {
       done = Math.max(0, Number(done) || 0); total = Math.max(0, Number(total) || 0);
+      // Older collectors used the read budget as a total. Reads stop as
+      // soon as the filesystem facts are known.
+      if (phase === 'reading-system-metadata') total = 0;
       const hidden = phase === 'awaiting-selection';
       showExecution(!!phase && !hidden);
       const counts = total ? (['prepare', 'preparing-loader', 'calibrating'].includes(phase)

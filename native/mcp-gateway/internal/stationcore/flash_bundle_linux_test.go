@@ -129,6 +129,7 @@ func testFlashBundleReadback(t *testing.T, separate bool) {
 			disk := object{"id": "active", "size": len(nor), "capacity_source": stationflash.K3RAM, "capacity_verified": true, "verify": true, "partitions": live}
 			out["inspection"] = object{"layout_digest": digest, "storages": []any{disk}}
 		case "system":
+			p["target_storage"] = q["target_storage"]
 			if op == "check-plan" {
 				p["catalogue"] = []any{object{"name": "partition_universal.json", "format": "gpt", "selected": true}}
 				p["physical_storage"] = "nvme:0"
@@ -151,7 +152,8 @@ func testFlashBundleReadback(t *testing.T, separate bool) {
 	job := child(f.call(t, "flash-plan", preview, 202), "task")
 	checked := f.waitJob(t, text(job, "id"))
 	plan := child(checked, "result", "plan")
-	if checked["state"] != "completed" || plan["image_type"] != "bundle" || plan["can_backup_nor"] != true || calls.Load() != 0 {
+	if checked["state"] != "completed" || plan["image_type"] != "bundle" || plan["can_backup_nor"] != true ||
+		plan["physical_storage"] != "nvme:0" || plan["target_storage"] != "nvme:0" || calls.Load() != 0 {
 		t.Fatal("missing combined preview", checked["state"], checked["error"])
 	}
 	submit := object{"kind": "flash", "request_id": randomID(), "plan_id": plan["plan_id"], "target_id": plan["target_id"],

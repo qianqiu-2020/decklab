@@ -12,15 +12,17 @@ const norLayout = 'partition_nor.json', altNor = 'partition_nor_small.json';
 
 function preparation(image) {
   const root = {name:'rootfs', offset:1048576, size:4194304, payload:'rootfs.ext4', sha256:sha('1'), payload_size:3145728};
+  const esp = {name:'ESP', offset:65536, size:262144, payload:'esp.vfat', sha256:sha('a'), payload_size:262144};
+  const kernel = {name:'bootfs', offset:327680, size:524288, payload:'bootfs.ext4', sha256:sha('b'), payload_size:524288};
   const alt = {...root, name:'data', payload:'data.ext4', sha256:sha('2')};
   const boot = {name:'uboot', offset:131072, size:524288, payload:'u-boot.bin', sha256:sha('3'), payload_size:131072};
   const firmwareOnly = image.id === companion.id, revised = image.id === revision.id;
   const table = (name, format, selected, hash, partitions) => ({name, format, selected, sha256:sha(hash), partitions});
   return {id:'ready-' + image.id, kind:'image-prepare', state:'completed', result:{preparation:{
-    layout_version:2,
+    layout_version:2, metadata_version:3,
     catalogue:[
       ...(firmwareOnly ? [] : [
-        table(osLayout,'gpt',true,revised ? '5' : '4',[revised ? alt : root]),
+        table(osLayout,'gpt',true,revised ? '5' : '4',revised ? [alt] : [esp,kernel,root]),
         table(altLayout,'gpt',false,'5',[alt])
       ]),
       table(norLayout,'mtd',firmwareOnly,firmwareOnly ? '6' : '7',[boot]),
@@ -28,7 +30,12 @@ function preparation(image) {
       table('partition_flash.json','mtd',false,'0',[])
     ],
     ...(revised ? {table_choice:{destination:osLayout,name:altLayout,original_id:primary.id}} : {}),
-    payload_metadata:[{partition:'rootfs',sha256:sha('1'),content:{version:'OS fixture 1.0',filesystem:{type:'ext4'}}}],
+    payload_metadata:[
+      {partition:'rootfs',sha256:sha('1'),content:{version:'OS fixture 1.0',filesystem:{type:'ext4'}}},
+      {partition:'bootfs',sha256:kernel.sha256,content:{version:'Linux 6.18.9-generic #5.4.3.2',filesystem:{type:'ext4'},
+        kernels:[{release:'6.18.9-generic',build:'#5.4.3.2',build_info:'SMP PREEMPT_DYNAMIC Tue Jan  2 09:00:00 UTC 2024'}]}},
+      {partition:'ESP',sha256:esp.sha256,content:{filesystem:{type:'fat16',label:'ESP',empty:true}}},
+    ],
     ...(firmwareOnly ? {} : {ec:{member:'factory/fixture-ec.bin',size:16384,sha256:sha('a'),version_text:'EC fixture 2.0'}}),
     firmware_versions:[
       {name:'EC',member:'factory/fixture-ec.bin',sha256:sha('a'),version:2,cab_digests:[sha('d')]},
@@ -110,6 +117,10 @@ async function run({evaluate, rpc, out, catalogue, posts}) {
   await evaluate('('+use+').click()');
   await wait('('+os+')?.textContent.includes("OS fixture 1.0")','OS catalogue ready');
   await evaluate(el('fl-image-information-details')+'.querySelector("summary").click()');
+  const content = await evaluate('('+os+').querySelector("table").innerText');
+  assert.match(content,/ESP 为空 · fat16/);
+  assert.match(content,/Linux 6\.18\.9-generic #5\.4\.3\.2 · ext4/);
+  assert.match(await evaluate('('+os+').querySelector("table").textContent'), /SMP PREEMPT_DYNAMIC Tue Jan  2 09:00:00 UTC 2024/);
   assert.equal(await evaluate(area+".querySelectorAll('h4').length"),3);
   assert.equal(await evaluate('('+ec+').textContent.includes("EC fixture 2.0") && ('+ec+').textContent.includes('+JSON.stringify(sha('d'))+')'),true);
   assert.equal(await evaluate('('+nor+').textContent.includes("CAB 版本 12") && ('+nor+').textContent.includes('+JSON.stringify(sha('e'))+')'),true);

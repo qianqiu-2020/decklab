@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -32,6 +33,107 @@ func fixture(t *testing.T) []byte {
 		t.Fatal(e, len(img))
 	}
 	return img
+}
+
+func TestKernelBannerBuild(t *testing.T) {
+	const release = "6.12.3-test+"
+	const banner = "Linux version " + release + " (fixture) (gcc (test) 14.1) "
+	const short = banner + "#7 SMP\n"
+	const date = "Mon Mar  4 05:06:07 UTC 2024"
+	noBuild := kernelVersion{release: release}
+	first := kernelVersion{release, "#7", "SMP"}
+	full := kernelVersion{release, "#7", "SMP " + date}
+	for _, test := range []struct {
+		name, data string
+		want       kernelVersion
+	}{
+		{"complete second", short + banner + "#7 SMP " + date + "\n", full},
+		{"complete first", banner + "#7 SMP " + date + "\x00" + short, full},
+		{"different build", short + banner + "#70 SMP " + date + "\n", first},
+		{"different release", short + "Linux version 6.12.4 (fixture) #7 SMP " + date + "\n", first},
+		{"different flags", short + banner + "#7 SMPX " + date + "\n", first},
+		{"distro", banner + "#29~24.04.1-Ubuntu SMP PREEMPT_DYNAMIC\r\n", kernelVersion{release, "#29~24.04.1-Ubuntu", "SMP PREEMPT_DYNAMIC"}},
+		{"number only", banner + "#7\x00", kernelVersion{release, "#7", ""}},
+		{"legacy", banner + "\n", noBuild},
+		{"across lines", banner + "\n#7 SMP\x00", noBuild},
+		{"merged lines", banner + "Linux version 6.12.4 (fixture) #7 SMP\n", noBuild},
+		{"cut by limit", banner + "#7.1.", noBuild},
+		{"invalid number", banner + "#7?\n", noBuild},
+		{"bad data", banner + "#7 <invalid>\n", noBuild},
+		{"long line", banner + strings.Repeat("a", 1024) + ") #7\n", noBuild},
+		{"filename only", "/boot/vmlinuz-" + release, kernelVersion{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := kernel([]byte(test.data), 1<<20); got != test.want {
+				t.Fatalf("got %+v, want %+v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestKernelBuildContainers(t *testing.T) {
+	const banner = "Linux version 6.12.1 (fixture) (gcc) #2.8 SMP"
+	want := kernelVersion{"6.12.1", "#2.8", "SMP"}
+	t.Run("zboot", func(t *testing.T) {
+		var image bytes.Buffer
+		image.Write(make([]byte, 32))
+		gz := gzip.NewWriter(&image)
+		if _, err := io.WriteString(gz, banner+"\n"); err != nil || gz.Close() != nil {
+			t.Fatal("gzip fixture")
+		}
+		b := image.Bytes()
+		copy(b, "MZ")
+		copy(b[4:], "zimg")
+		binary.LittleEndian.PutUint32(b[8:], 32)
+		binary.LittleEndian.PutUint32(b[12:], uint32(len(b)-32))
+		copy(b[24:], "gzip")
+		if got := kernel(b, 1<<20); got != want {
+			t.Fatal(got)
+		}
+	})
+	t.Run("fit", func(t *testing.T) {
+		dtc, err := exec.LookPath("dtc")
+		if err != nil {
+			t.Skip("dtc required to generate a FIT image")
+		}
+		cmd := exec.CommandContext(t.Context(), dtc, "-I", "dts", "-O", "dtb", "-")
+		cmd.Stdin = strings.NewReader(`/dts-v1/; / { images { kernel { data = "` + banner + `"; }; }; };`)
+		b, err := cmd.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := kernel(b, 1<<20); got != want {
+			t.Fatal(got)
+		}
+	})
+}
+
+func TestKernelBuildsSharingRelease(t *testing.T) {
+	files := []node{{name: "Image", size: 128}, {name: "vmlinux", size: 128}, {name: "vmlinuz", size: 128}}
+	fs := &filesystem{
+		lookup: func(path string) (node, bool) {
+			for _, file := range files {
+				if file.name == path {
+					return file, true
+				}
+			}
+			return node{dir: true}, path == ""
+		},
+		children: func(node) []node { return files },
+		data: func(n node, _ int64) []byte {
+			build := "#5.2"
+			if n.name == "Image" {
+				build = "#5.1"
+			}
+			return []byte("Linux version 6.12.1 (fixture) " + build + " SMP\n")
+		},
+	}
+	for _, quick := range []bool{true, false} {
+		version := inspectFS(fs, Doc{}, quick)
+		if len(version) != 2 || version[0]["value"] != "Linux 6.12.1 #5.1" || version[1]["value"] != "Linux 6.12.1 #5.2" {
+			t.Fatalf("quick=%v: %v", quick, version)
+		}
+	}
 }
 
 func TestImageMetadata(t *testing.T) {

@@ -20,6 +20,7 @@ export const {mountReview} = (function (global: Window) {
   type MapView = DeckLabFlashStorageLayout.MapView;
   type FlashPlan = FlashPlanReceipt;
   interface ReviewContext {
+    diskOrigin?: {disk: string; reason: string};
     observed: {nor_before?: Storage; storage_inventory?: StorageInventory};
     inventory?: StorageInventory;
     capabilities?: {storages?: Storage[]};
@@ -114,7 +115,12 @@ export const {mountReview} = (function (global: Window) {
         || groups.size === 1 && formats.includes('gpt');
       let title = storage.id === 'active' ? translate('目标介质') : storage.label || storage.id || '';
       if (isNOR) { title = 'NOR'; touchesNOR = true; }
-      else if (isDisk) { title = diskTitle(disk); touchesDisk = true; if (disk) writtenDisks.add(disk); }
+      else if (isDisk) {
+        title = diskTitle(disk);
+        if (disk && context.diskOrigin?.disk === disk) title += ' · ' + translate(context.diskOrigin.reason);
+        touchesDisk = true;
+        if (disk) writtenDisks.add(disk);
+      }
       let oldDisk: Storage | undefined = inventory?.storages?.find(item => item.id === disk);
       if (!oldDisk && isDisk && !isNOR) oldDisk = context.capabilities?.storages?.find(item =>
         ['gpt-header', 'primary-gpt-header'].includes(item.capacity_source || '') &&
@@ -132,8 +138,8 @@ export const {mountReview} = (function (global: Window) {
       const changed = writes.filter(write => write.kind !== 'layout');
       const changes = changed.map(write => {
         const name = partitionName(write), next = writeMetadata(value, write);
-        const from = before?.partitions?.find(item => item.name === name)?.content?.version;
-        const to = next?.content.version;
+        const from = DeckLabFlashStorageLayout.payloadTitle(before?.partitions?.find(item => item.name === name)?.content);
+        const to = DeckLabFlashStorageLayout.payloadTitle(next?.content);
         const existing = replace ? undefined : storage.partitions?.find(item => item.name === name);
         const capacity = write.capacity || existing?.size;
         return [name, capacity === -1 ? translate('磁盘剩余空间') : capacity && capacity > 0 ? format(capacity) : '—',

@@ -420,7 +420,7 @@ func releaseFlashPreviewClaims(ctx context.Context, tx *sql.Tx, attempt string, 
 func previewFailureHint(code string) string {
 	switch code {
 	case "system-disk-selection-required":
-		return "无法唯一确定系统盘，请核对 EEPROM 第二级启动介质和已连接的磁盘。"
+		return "无法自动选盘。请读取磁盘列表，选择目标系统盘后重新预览。"
 	case "system-disk-unavailable":
 		return "所选系统盘不可用，请核对板卡的存储连接和盘号。"
 	case "verify-unavailable":

@@ -13,7 +13,8 @@ export interface FlashStorageView {
   preparing: boolean; targetMissing: boolean; probeReason?: string; preparable: boolean;
   partitionSetup: boolean; readPartitions: boolean; inventorySupported: boolean; preferBackup: boolean;
   k1: boolean; k1List: boolean; norUnavailable: boolean;
-  normal: {available: boolean; prepareLocked: boolean; readLocked: boolean; reading: boolean; readout: boolean};
+  normal: {available: boolean; prepareLocked: boolean; readLocked: boolean; reading: boolean; readout: boolean;
+    listOnly: boolean; versions: boolean};
   fast: {system: boolean; locked: boolean; ready: boolean; manualSupported: boolean; manualOpen: boolean; readout: boolean};
 }
 
@@ -536,6 +537,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
   interface StorageActions {
     prepare(inline: boolean): void;
     readNormal(): void;
+    readVersions(): void;
     readFast(includeVersions: boolean): void;
     toggleSlots(): void;
     lockFastDisk(locked: boolean): void;
@@ -552,7 +554,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
     return v.preparable ? '选择待刷镜像后，点「预览刷机准备步骤」读取现场分区布局。' : '当前下载环境无法读取分区布局。';
   }
   function mountStorageControls($: Options['byId'], actions: StorageActions) {
-    const ids = ['fl-prepare-board', 'fl-partition-read', 'fl-read-nor', 'fl-fast-read-disks', 'fl-fast-manual-disks'] as const;
+    const ids = ['fl-prepare-board', 'fl-partition-read', 'fl-read-nor', 'fl-read-versions', 'fl-fast-read-disks', 'fl-fast-manual-disks'] as const;
     type Id = (typeof ids)[number];
     const slots = new Map(ids.map(id => [id, buttonSlot($, id)]));
     const partition = $('fl-partition-setup'), note = $('fl-partition-setup-note');
@@ -568,7 +570,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       const header = id === 'fl-prepare-board';
       const primary = id === 'fl-partition-read';
       // The two dedicated read actions already check the backend admission on invocation.
-      const mustBeVisible = header || primary || id === 'fl-fast-manual-disks';
+      const mustBeVisible = header || primary || id === 'fl-fast-manual-disks' || id === 'fl-read-versions';
       render(h('button', {id, type:'button', class:primary ? 'pri' : undefined, hidden, disabled,
         'aria-expanded':expanded === undefined ? undefined : String(expanded),
         'aria-controls':expanded === undefined ? undefined : 'fl-fast-storage',
@@ -581,7 +583,7 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
       const k1Read = v.k1 && v.inventorySupported;
       const k1Label = v.k1List ? '读取磁盘列表' : '读取当前系统盘分区表';
       const label = v.enterDownload ? '进入下载模式' : v.preferBackup ? '读取并备份 NOR'
-        : k1Read ? k1Label : '读取设备存储';
+        : k1Read ? k1Label : v.normal.listOnly ? '读取磁盘列表' : '读取设备存储';
       const listHidden = v.k1 && !v.inventorySupported, listLocked = v.fast.locked || !(v.canResolve || v.fast.ready || k1Read);
       const readHidden = !normal || v.devicePage || !v.normal.available || v.readPartitions;
       const disksHidden = !fast || !v.fast.system;
@@ -595,6 +597,8 @@ export const {mountTargets, mountStorageControls, createTargetDiscovery} = (func
         () => actions.prepare(true));
       action('fl-read-nor', v.inventorySupported && !v.preferBackup ? label : '读取并备份 NOR',
         readHidden, v.normal.readLocked || !normal, actions.readNormal);
+      action('fl-read-versions', '读取分区与系统版本',
+        !normal || !v.normal.versions || !v.normal.available || !v.targetPresent, v.normal.readLocked, actions.readVersions);
       action('fl-fast-read-disks', fastLabel, !fast || listHidden, listLocked, () => actions.readFast(includeVersions));
       action('fl-fast-manual-disks', v.fast.manualOpen ? '收起手动槽位' : '手动指定槽位',
         disksHidden || !v.fast.manualSupported, listLocked, actions.toggleSlots, v.fast.manualOpen);

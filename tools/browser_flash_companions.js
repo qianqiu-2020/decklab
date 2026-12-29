@@ -24,18 +24,29 @@ function preparation(image) {
 function fixture() {
   const target={target_id:'fixture-port',target_generation:'generation-a',serial:'FIXTURE-A',label:'Mock loader',
     mode:'loader',chip:'k3',present:true,usb:{port_path:[1,5]}};
-  const preparations=[],plans=[],probes=[];
+  const preparations=[],plans=[],probes=[],reads=[];
+  function capabilities() {
+    const preparable=target.mode==='bootrom';
+    return {supported:true,preparable,can_prepare_from_image:preparable,can_upload:true,
+      image_preparation_supported:true,chip:'k3',target_id:target.target_id,target_generation:target.target_generation,
+      binding_revision:1,modes:['full','partitions'],storages:[],artifacts:images,
+      ...(!preparable?{storage_inventory_preferred:true,storage_inventory_supported:true,
+        eeprom_identity_supported:true,nor_workspace_supported:true}:{}),
+      loader_sources:!preparable?[]:target.serial==='FIXTURE-B'?['builtin','image']:['builtin']};
+  }
   function serve(req,res,url,json) {
     const route=url.pathname;
     if (req.method==='GET') {
       if (route==='/api/flash-discover') json({targets:[target],available:true});
+      else if (route==='/api/flash-capabilities') json(capabilities());
+      else if (route==='/api/flash-events') json({events:[],next_after:0});
       else if (route==='/api/tasks') json({tasks:[]});
       else if (route==='/api/image-library') json({artifacts:images,tasks:[]});
       else if (route==='/api/task') {res.statusCode=404;json({error:'No prior fixture task'});}
       else return false;
       return true;
     }
-    if (req.method!=='POST'||!['/api/flash-target','/api/flash-plan','/api/image-prepare'].includes(route)) return false;
+    if (req.method!=='POST'||!['/api/flash-target','/api/flash-plan','/api/image-prepare','/api/task-start'].includes(route)) return false;
     let raw='';
     req.on('data',chunk=>{raw+=chunk;});
     req.on('end',()=>{
@@ -50,22 +61,39 @@ function fixture() {
       }
       if (route==='/api/flash-target') {
         probes.push(body);
-        const preparable=target.mode==='bootrom';
-        json({target,capabilities:{supported:true,preparable,can_prepare_from_image:preparable,can_upload:true,
-          image_preparation_supported:true,chip:'k3',target_id:target.target_id,target_generation:target.target_generation,
-          binding_revision:1,modes:['full','partitions'],storages:[],artifacts:images,
-          loader_sources:!preparable?[]:target.serial==='FIXTURE-B'?['builtin','image']:['builtin']}});return;
+        json({target,capabilities:capabilities()});return;
+      }
+      if (route==='/api/task-start') {
+        assert.equal(body.kind,'nor-backup');
+        assert.equal(body.inventory_only,true);
+        assert.equal(body.include_versions,undefined);
+        reads.push(body);
+        json({task:{id:'5'.repeat(24),state:'completed',kind:'flash',request_id:body.request_id,
+          result:{target_generation:target.target_generation},flash:{operation:'storage-inventory',
+            request_serial:target.serial,target_id:target.target_id,storage_inventory:{read_only:true,
+              priority_source:'eeprom:SSD',default_storage:'nvme:0',storages:[
+                {id:'scsi:0',capacity_verified:true,size:128e9},{id:'nvme:0',capacity_verified:true,size:500e9}
+              ]}}}});return;
       }
       plans.push(body);
       const preparing=target.mode==='bootrom' && body.mode==='partitions';
-      const writes=preparing?[]:[{storage:'active',partition:'rootfs',size:1048576},
-        {storage:'nor',partition:'bootinfo',size:16384}];
+      const os={component:'OS',storage:'active',kind:'partition'};
+      const writes=preparing?[]:[{...os,kind:'layout',target:'gpt'},
+        {...os,partition:'ESP',offset:12*2**20,size:256*2**20,capacity:256*2**20},
+        {...os,partition:'bootfs',offset:268*2**20,size:256*2**20,capacity:256*2**20},
+        {...os,partition:'rootfs',offset:524*2**20,size:2**30,capacity:-1},
+        {component:'Firmware',storage:'nor',partition:'bootinfo',size:16384,offset:0}];
       json({plan:{id:'plan-'+plans.length,ready:!preparing,requires_prepare:preparing,mode:body.mode,
+        target_storage:body.target_storage,physical_storage:body.target_storage,
+        payload_metadata:preparing?[]:[
+          {storage:'active',partition:'ESP',content:{filesystem:{type:'fat16',label:'ESP',empty:true}}},
+          {storage:'active',partition:'bootfs',content:{version:'Linux 6.18.9-generic #5.4.3.2',kernels:[{release:'6.18.9-generic',build:'#5.4.3.2',build_info:'SMP PREEMPT_DYNAMIC Tue Jan  2 09:00:00 UTC 2024'}]}},
+          {storage:'active',partition:'rootfs',content:{version:'OS fixture 1.0'}}],
         binding_revision:1,loader_source:body.loader_source,writes,write_layout:!preparing}});
     });
     return true;
   }
-  return {serve,target,plans,preparations,probes,
+  return {serve,target,plans,preparations,probes,reads,
     reconnect(serial){target.serial=serial;target.target_generation=serial==='FIXTURE-B'?'generation-b':'generation-c';
       target.mode='bootrom';target.label='Mock BootROM';}
   };
@@ -86,7 +114,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
   })()`);
   const browser=(await rpc('Browser.getVersion')).product,frames=[];
   const persist=extra=>fs.writeFileSync(path.join(out,'receipt.json'),JSON.stringify({browser,frames,
-    preparations:mock.preparations,plans:mock.plans,probes:mock.probes,otherPosts:posts,...extra},null,2)+'\n');
+    preparations:mock.preparations,plans:mock.plans,probes:mock.probes,reads:mock.reads,otherPosts:posts,...extra},null,2)+'\n');
   async function until(fn,label){
     for(let n=0;n<140;n++){if(await fn())return;await new Promise(resolve=>setTimeout(resolve,55));}
     const last=await state();persist({failed:label,last});throw new Error(label+' '+JSON.stringify(last));
@@ -119,6 +147,8 @@ async function run({evaluate,rpc,out,mock,posts}) {
   if (await evaluate("!!document.getElementById('b-home-flash-menu')")) await click('b-home-flash-menu');
   await click('b-flash-discover');
   await wait(el('fl-device')+'?.value==="fixture-port" && !'+el('fl-device')+'.disabled');
+  await wait('!'+el('fl-identity')+'.hidden','K3 board tools ready');
+  await evaluate(el('fl-identity')+'.open=true');
   await change('fl-artifact',system.id);
   const embedded='table:'+tableName;
   await until(async()=>(await state()).options.includes(embedded),'prepared OS exposes SPI NOR table');
@@ -141,7 +171,26 @@ async function run({evaluate,rpc,out,mock,posts}) {
   let view=await state();
   assert.equal(view.firmware,embedded);assert.equal(view.checked,false);assert.equal(await evaluate(el('fl-loader-field')+'.hidden'),true);
   await frame('01-embedded-nor-and-ec-opt-out');
+  assert.equal(mock.reads.length,0,'identity editor should pause background inventory');
   const embeddedPlan=await preview();
+  assert.equal(mock.reads.length,1);
+  assert.equal(embeddedPlan.target_storage,'nvme:0');
+  const review=await evaluate(el('fl-preview')+'.innerText');
+  assert.match(review,/nvme:0.*按启动介质匹配/);
+  assert.match(review,/ESP 为空/);
+  assert.match(review,/Linux 6\.18\.9-generic #5\.4\.3\.2/);
+  assert.match(review,/scsi:0\s*本次保留/);
+  await frame('01-ssd-preview');
+  const details = el('fl-preview')+'.querySelector(".fl-write-content").closest("details")';
+  await evaluate(details+'.open=true');
+  const bootRow = 'Array.from('+details+'.querySelectorAll(".fl-write-content")).find(row=>row.textContent.includes("PREEMPT_DYNAMIC"))';
+  await wait(bootRow+'?.getClientRects().length > 0','kernel build details visible');
+  await evaluate(bootRow+'.scrollIntoView({block:"center"})');
+  const bootFacts = await evaluate(bootRow+'.innerText');
+  assert.match(bootFacts,/Linux 6\.18\.9-generic #5\.4\.3\.2/);
+  assert.match(bootFacts,/SMP PREEMPT_DYNAMIC Tue Jan +2 09:00:00 UTC 2024/);
+  await frame('01-boot-details');
+  await evaluate(details+'.open=false');
   assert.equal(embeddedPlan.artifact_id,system.id);assert.equal(embeddedPlan.firmware_table,tableName);
   assert.equal(Object.hasOwn(embeddedPlan,'firmware_artifact_id'),false);
   assert.equal(embeddedPlan.skip_ec,true);assert.equal(Object.hasOwn(embeddedPlan,'loader_source'),false);
@@ -151,6 +200,8 @@ async function run({evaluate,rpc,out,mock,posts}) {
     'changing firmware updates EC source and resets opt-in');
   assert.equal((await state()).startDisabled,true);
   const companionPlan=await preview();
+  assert.equal(mock.reads.length,1,'reuse the same verified attachment');
+  assert.equal(companionPlan.target_storage,'nvme:0');
   assert.equal(companionPlan.firmware_artifact_id,firmware.id);assert.equal(companionPlan.artifact_id,system.id);
   assert.equal(Object.hasOwn(companionPlan,'firmware_table'),false);assert.equal(Object.hasOwn(companionPlan,'skip_ec'),false);
   await frame('02-companion-firmware-preview');
