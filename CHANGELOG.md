@@ -6,6 +6,22 @@
 
 ## [Unreleased]
 
+## [1.19.222] - 2026-12-29
+
+### Added
+
+- [刷机工作区](docs/modules/flashing.md) 读取 K3 板载身份时，在序列号和 MAC 地址旁显示 EEPROM 中的 NOR 第二级启动介质。刷写前仍可单独选择目标系统盘。
+- 串口长时间无输出、复位后仍静默、命令没有回传或持续乱码时，终端会提示检查供电、TX/RX、共地或波特率，并提供对应板型的接线图。提示只依据已有收发记录，不会主动发命令或复位板卡。
+
+### Fixed
+
+- 修复把同一份系统镜像重复选作配套固件时，双盘设备误报无法确定系统盘的问题。网页和预检会指出选包错误。只更新系统时选择「仅刷系统盘」，同时更新 NOR 时可选当前系统包内的 NOR 分区表或独立固件包。
+
+### Changed
+
+- [MCP](docs/modules/mcp.md) 设备信息可返回串口接线排查提示，读取 K3 板载身份的回执可返回第二级启动介质。旧版读取组件缺少该字段时，界面显示「未提供」。
+- Mac 内网版 1.19.215 和 1.19.216 用户仍需用 DMG [手动覆盖升级一次](docs/operations/macos-private-update.md)。
+
 ## [1.19.221] - 2026-12-29
 
 ### Changed
@@ -1555,7 +1571,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.221...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.222...HEAD
+[1.19.222]: https://github.com/qianqiu-2020/decklab/compare/v1.19.221...v1.19.222
 [1.19.221]: https://github.com/qianqiu-2020/decklab/compare/v1.19.220...v1.19.221
 [1.19.220]: https://github.com/qianqiu-2020/decklab/compare/v1.19.219...v1.19.220
 [1.19.219]: https://github.com/qianqiu-2020/decklab/compare/v1.19.218...v1.19.219
