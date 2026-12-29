@@ -121,6 +121,50 @@ func TestLoaderIdentityDiagnostic(t *testing.T) {
 	}
 }
 
+func TestLoaderUSBFailureDiagnostic(t *testing.T) {
+	const first = "RAM FSBL did not reach its download stage: "
+	const last = "RAM U-Boot did not start after the FSBL loaded it: "
+	const timeout = "automatic loader discovery timed out at the original physical endpoint"
+	const unchanged = "automatic loader did not change USB connection generation"
+	const fallback = "flashing executor reported failure"
+	for _, tc := range []struct{ op, code, cause, stage, want string }{
+		{"prepare", "loader-fsbl-timeout", first + timeout, "waiting-for-fsbl-usb", "等待首段引导（SPL）通过 USB 就绪超时。"},
+		{"prepare", "loader-fsbl-timeout", last + timeout, "waiting-for-uboot-usb", "等待临时 U-Boot 通过 USB 就绪超时。"},
+		{"prepare", "loader-fsbl-timeout", first + unchanged, "waiting-for-fsbl-usb", "未观察到首段引导（SPL）切换后的新 USB 连接。"},
+		{"prepare", "loader-fsbl-timeout", last + unchanged, "waiting-for-uboot-usb", "未观察到临时 U-Boot 切换后的新 USB 连接。"},
+		{"prepare", "loader-fsbl-timeout", first + timeout + ": libusb_open failed: -3 (PRIVATE)", "waiting-for-fsbl-usb", "发现引导设备，但打开 USB 失败。请检查驱动和其他刷机工具的占用。"},
+		{"prepare", "flash-operation-failed", "libusb_open returned success but handle is nil", "", "发现引导设备，但打开 USB 失败。请检查驱动和其他刷机工具的占用。"},
+		{"prepare", "flash-operation-failed", "libusb_open failed: -12", "", "当前 USB 驱动不支持此操作。请检查下载设备的驱动。"},
+		{"prepare", "flash-operation-failed", "automatic loader USB open after step 1: " + timeout + ": libusb_claim_interface(0) failed: -6", "waiting-for-fsbl-usb", "刷机 USB 接口正被占用。请检查其他刷机程序。"},
+		{"prepare", "flash-operation-failed", "automatic loader USB open after step 3: " + timeout + ": libusb_get_config_descriptor failed: -4", "waiting-for-uboot-usb", "打开引导设备时 USB 已断开。请检查刷机线和供电。"},
+		{"prepare", "flash-operation-failed", "automatic loader USB open after step 1: libusb_open failed: -12", "waiting-for-fsbl-usb", "当前 USB 驱动不支持此操作。请检查下载设备的驱动。"},
+		{"prepare", "flash-operation-failed", "automatic loader USB open after step 2: libusb_open failed: -4", "", fallback},
+		{"prepare", "flash-operation-failed", "libusb_claim_interface(PRIVATE) failed: -6", "", fallback},
+		{"prepare", "flash-operation-failed", "libusb_open failed: -4 PRIVATE", "", fallback},
+		{"execute", "flash-operation-failed", "automatic loader USB open after step 1: libusb_open failed: -4", "", fallback},
+		{"eeprom-identity", "flash-operation-failed", "managed EEPROM loader required", "", "当前引导程序不支持读取板载身份。请让板卡重新进入 BootROM 下载模式。"},
+		{"prepare", "loader-fsbl-timeout", "PRIVATE", "", fallback},
+		{"prepare", "loader-fsbl-timeout", first + "PRIVATE", "waiting-for-fsbl-usb", fallback},
+		{"prepare", "flash-operation-failed", "PRIVATE libusb_open failed: -12", "", fallback},
+		{"prepare", "protocol-failed", first + timeout, "", fallback},
+		{"execute", "loader-fsbl-timeout", first + timeout, "waiting-for-fsbl-usb", fallback},
+		{"execute", "flash-operation-failed", "managed EEPROM loader required", "", fallback},
+	} {
+		raw := fmt.Sprintf(`{"event":"error","code":"%s","message":%q}`, tc.code, tc.cause)
+		_, err := readEvents(strings.NewReader(raw), tc.op, nil)
+		var f *Failure
+		if !errors.As(err, &f) || f.Code != tc.code || f.boundary != tc.stage || len(f.DiagnosticID) != 12 ||
+			f.Message != tc.want+"（诊断 "+f.DiagnosticID+"）" || f.Outcome != nil {
+			t.Errorf("%s %s %q: %+v", tc.op, tc.code, tc.cause, err)
+			continue
+		}
+		event := executionError(err)
+		if event["code"] != tc.code || event["diagnostic_id"] != f.DiagnosticID || strings.Contains(fmt.Sprint(event), "PRIVATE") {
+			t.Errorf("invalid event: %v", event)
+		}
+	}
+}
+
 func TestReadbackFailureDiagnostic(t *testing.T) {
 	for _, tc := range []struct{ op, code, message string }{
 		{"execute", "verify-failed", "回读校验未通过。请先核对原任务和目标介质，避免直接启动或重复刷写。"},

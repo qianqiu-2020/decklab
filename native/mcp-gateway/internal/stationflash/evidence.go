@@ -193,6 +193,61 @@ func loaderIdentityError(code, message string) bool {
 	return false
 }
 
+var loaderOpenError = regexp.MustCompile(`^libusb_(?:open|get_config_descriptor|claim_interface\([0-9]{1,3}\)) failed: (-[0-9]{1,3})$`)
+
+// Both loader handoffs use the same legacy error code. Only report what the
+// host observed. A missing transition alone says nothing about DDR or the cable.
+func (f *Failure) loaderUSBHint(text string) string {
+	const open = "发现引导设备，但打开 USB 失败。请检查驱动和其他刷机工具的占用。"
+	const timeout = "automatic loader discovery timed out at the original physical endpoint"
+	switch f.Code {
+	case "flash-operation-failed", "target-permission-denied":
+		if text == "libusb_open returned success but handle is nil" || strings.HasPrefix(text, "libusb_open failed: -3 (") {
+			return open
+		}
+		const first = "automatic loader USB open after step 1: "
+		const last = "automatic loader USB open after step 3: "
+		var boundary string
+		if strings.HasPrefix(text, first) {
+			boundary, text = "waiting-for-fsbl-usb", text[len(first):]
+		} else if strings.HasPrefix(text, last) {
+			boundary, text = "waiting-for-uboot-usb", text[len(last):]
+		}
+		rc := loaderOpenError.FindStringSubmatch(strings.TrimPrefix(text, timeout+": "))
+		if rc == nil {
+			return ""
+		}
+		f.boundary = boundary
+		switch rc[1] {
+		case "-4":
+			return "打开引导设备时 USB 已断开。请检查刷机线和供电。"
+		case "-6":
+			return "刷机 USB 接口正被占用。请检查其他刷机程序。"
+		case "-12":
+			return "当前 USB 驱动不支持此操作。请检查下载设备的驱动。"
+		}
+		return open
+	case "loader-fsbl-timeout":
+		const spl = "RAM FSBL did not reach its download stage: "
+		const uboot = "RAM U-Boot did not start after the FSBL loaded it: "
+		const unchanged = "automatic loader did not change USB connection generation"
+		switch text {
+		case spl + timeout:
+			return "等待首段引导（SPL）通过 USB 就绪超时。"
+		case uboot + timeout:
+			return "等待临时 U-Boot 通过 USB 就绪超时。"
+		case spl + unchanged:
+			return "未观察到首段引导（SPL）切换后的新 USB 连接。"
+		case uboot + unchanged:
+			return "未观察到临时 U-Boot 切换后的新 USB 连接。"
+		}
+		if strings.HasPrefix(text, spl+timeout+": libusb_open failed: -") {
+			return open
+		}
+	}
+	return ""
+}
+
 func (f *Failure) diagnostic(operation string, message any) {
 	text, ok := message.(string)
 	media := operation == "media-inventory" || operation == "media-plan" || operation == "media-execute"
@@ -202,6 +257,12 @@ func (f *Failure) diagnostic(operation string, message any) {
 	case "prepare":
 		if loaderIdentityError(f.Code, text) {
 			f.Message = LoaderIdentityUnconfirmed
+		} else if hint := f.loaderUSBHint(text); hint != "" {
+			f.Message = hint
+		}
+	case "eeprom-identity":
+		if f.Code == "flash-operation-failed" && text == "managed EEPROM loader required" {
+			f.Message = "当前引导程序不支持读取板载身份。请让板卡重新进入 BootROM 下载模式。"
 		}
 	case "execute":
 		// Report the reason separately from the outcome. A missing result

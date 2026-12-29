@@ -200,12 +200,17 @@ export const {mountEEPROM} = (function (browser: Window) {
           if (failure.task || failure.status && failure.status < 500 && failure.status !== 408) pending = undefined;
           const message = error instanceof Error ? error.message : String(error);
           if (failure.status === 403 && !failure.task) { note = message; return; }
-          const recovery = (identityTaskResume || original) && failure.task?.flash?.recovery_required;
+          const recovery = failure.task?.flash?.recovery_required;
           cancelled = failure.task?.state === 'cancelled' && !recovery;
           if (recovery) options.observe(failure.task!, board, sequence);
+          const failedRead = !writing && failure.task?.state === 'failed';
+          const detail = failedRead ? tr(message.replace(/^flashing executor reported failure(?=(?:（诊断 [a-f0-9]{12}）)?$)/,
+            '读取板载身份失败。')) : message;
           const next = recovery ? '请先查看原任务并确认恢复。'
-            : pending ? writing ? '请查询原修改任务。' : '请查询原读取任务。' : reread;
-          note = message+' · '+tr(next);
+            : pending ? writing ? '请查询原修改任务。' : '请查询原读取任务。'
+            : failedRead ? '请在「刷机记录」查看本次读取。确认 USB 已释放后，让板卡重新进入下载模式并重新检测。'
+            : reread;
+          note = detail+' · '+tr(next);
         }
       } finally {
         if (options.current(board,sequence)) {

@@ -2957,6 +2957,29 @@ test('a completed identity read from the other physical port never enables EEPRO
   assert.equal(h.take('/api/flash-target').payload.target_generation,target.target_generation);
 });
 
+test('failed identity reads explain how to inspect the original task without replaying it', async () => {
+  for (const [cause,recovery,hint] of [
+    ['flashing executor reported failure',false,/读取板载身份失败.*诊断 abcdef123456.*刷机记录.*下载模式/],
+    ['刷机 USB 接口正被占用。请检查其他刷机程序。',false,/USB 接口正被占用.*诊断 abcdef123456.*刷机记录/],
+    ['flashing executor reported failure',true,/读取板载身份失败.*诊断 abcdef123456.*确认恢复/],
+  ]) {
+    const h=harness(null,{isOwner:()=>true});
+    const target=await selectDuplicateSerialPort(h,{eeprom_identity_write_supported:false});
+    h.get('fl-identity-read').click();
+    const request=h.take('/api/flash-target');
+    request.resolve({task:{id:'failed-read',kind:'flash-inspect',state:'failed',request_id:request.payload.request_id,
+      error:cause+'（诊断 abcdef123456）',flash:{operation:'eeprom-read',target_id:target.target_id,
+        target_generation:target.target_generation,cleanup_confirmed:!recovery,recovery_required:recovery}}});
+    await drain();
+    const text=h.get('fl-identity-status').textContent;
+    assert.match(text,hint);
+    if (recovery) assert.doesNotMatch(text,/下载模式|重新检测/);
+    assert.doesNotMatch(text,/flashing executor|正在读取/);
+    assert.equal(h.get('fl-identity-save').disabled,true);
+    assert.equal(h.requests.filter(r=>r.url==='/api/flash-target').length,0);
+  }
+});
+
 test('read-only EEPROM keeps the original USB request after a lost acknowledgement', async () => {
   const h=harness(null,{isOwner:()=>true}), target=await selectDuplicateSerialPort(h, {eeprom_identity_write_supported:false});
   h.get('fl-identity-read').click();

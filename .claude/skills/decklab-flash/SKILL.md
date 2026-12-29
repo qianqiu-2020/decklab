@@ -31,6 +31,8 @@ description: 通过 DeckLab MCP 为指定开发板探盘、预览及刷写镜像
 2. 板号仍未知且 `eeprom_identity_supported=true` 时，工位所有人或持全设备维护授权的 Agent 可直接用上述 USB 目标调用 `read_board_eeprom(target, request_id)`，无需网页确认。不要猜填板号或借用其他板的预约。单板授权需要已核实的目标。读取可能运行临时加载器，不授予修改权限。准备身份读取用的临时加载器限时两分钟。取消、超时或丢失响应时，先查询原任务。确认已停止且 USB 占用已释放后，再重新探测。
 3. 读完重新探测本次回执的 `target_id` 和 `target_generation`，比较板号并核对 USB 路径交接。后续 target 加上 `serial`。调用 `flash_capabilities(target)` 读取当前 `binding_revision`。板号空白、不符或有占用疑问就停。板内刷机从下节查盘步骤继续。入口和故障提示见网页「仅接 USB 刷机」。
 
+读取身份失败时，先按原任务号用 `get_flash_events(task_id, compact=false, after=0)` 核对 `executor-error` 的 `code`、`boundary` 和 `diagnostic_id`。同一个 `loader-fsbl-timeout` 可能发生在 SPL 或临时 U-Boot 重连时。`loader` 标签或串口最后一行都不能证明 EEPROM 已可读。未确认原任务结束并释放 USB 前，不重复提交或重启板卡。
+
 ## 临时内存启动
 
 用户明确要求从内存运行系统时，先确认 `ram_boot_supported=true`。用原始镜像的 `artifact_id`、当前 USB 目标、`binding_revision` 和新请求号调用 `boot_ram`。临时加载器重连时，按原请求查进度，核对任务中的板号和 USB 代次，不能仅凭端口判断。
@@ -97,7 +99,7 @@ K3 从 BootROM 启动临时加载器时默认优先尝试 USB 3.0。若单独使
 - USB 代次变化且没有对应回执时重新核对板号、连接和原任务，不能用新代次强行确认旧计划。
 - 长时间等待用 `get_task(task_id, status_only=true, until="terminal", wait_seconds=45)`。超时继续查原任务，最后省略 `status_only` 读取完整回执。校验可能耗时数分钟。核对终态、`flash.write_result`、`flash.verify_result` 和恢复标记。包摘要校验与写后回读含义不同。
 - 只看刷机新增事件用 `get_flash_events(task_id, compact=true, after=0, limit=20, wait_seconds=45)`，后续从 `next_after` 续读。先读完 `has_more` 的分页，若有 `truncated_before` 或 `text_truncated`，按原任务与游标核对完整回执。空页不能作为成功依据。老工位没有这些选项时，省略精简参数，沿用原任务号和游标查询。
-- 查看启动进展用 `read_terminal(device, connection_id, limit=2048)`，续读带上原连接、`offset=上次返回的 off` 和 `wait_seconds=5`。看到目标或超时即停止。已知启动编号且只需结尾时用 `read_boot(device, boot_id, tail=true, limit=2048)`。逐行核对时省略 `tail`，读到末尾也保存 `off`，每轮只读新增字节。需要同时核对当前连接和公开占用时加 `connection_id` 和 `include_status=true`。换连接或换启动后重新核对。
+- 查看启动进展用 `read_terminal(device, connection_id, limit=2048)`，续读带上原连接、`mode=page` 和 `offset=上次返回的 off`，读完 `more=true` 的后续页再加 `wait_seconds=5` 等待。分页有 `gap` 或 `start_off` 大于请求偏移时，用原连接的归档补查。看到目标或超时即停止。已知启动编号且只需结尾时用 `read_boot(device, boot_id, tail=true, limit=2048)`。逐行核对时省略 `tail`，读到末尾也保存 `off`，每轮只读新增字节。需要同时核对当前连接和公开占用时加 `connection_id` 和 `include_status=true`。换连接或换启动后重新核对。
 - 取回备份时优先用 `get_artifact` 的 HTTPS 下载路径。代理保管令牌时用 `prepare_direct_download` 申请单文件凭证，在本地核对大小和 SHA-256。不要把密钥或文件正文传入对话。
 - 启动后核对实际启动盘和系统版本。已获准使用板端 SSH 时，调用 `execute_command` 分别读取 `findmnt -no SOURCE /`、`lsblk -o NAME,PKNAME,SIZE,MODEL` 和 `cat /etc/os-release`，检查退出码并把根分区对应到实际磁盘。缺少工具或证据时记录待核实项。测试 OTA 先记录旧版本，只在授权升级后执行并复查启动、版本和服务。
 - `cancel_task` 成功仅表示请求已处理。若 `cancel_requested=true` 且任务仍在运行，核对 `cancel_requested_at` 和进度，继续等原任务。长时间停滞请维护者检查进程。取消不能回滚已写数据。
