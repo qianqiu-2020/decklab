@@ -6,10 +6,13 @@
 
 ## [Unreleased]
 
+## [1.19.220] - 2026-12-29
+
 ### Fixed
 
-- 从托盘、菜单栏或桌面快捷方式打开 [DeckLab](docs/operations/first-run.md) 时，优先复用同一浏览器里已打开的工位页，保留正在填写的表单和当前工作台。手动打开的标签页不受影响。
+- 从托盘、菜单栏或桌面快捷方式打开 [DeckLab](docs/operations/first-run.md) 时，优先复用同一浏览器配置中相同地址的工位页，保留正在填写的表单和当前工作台。首次升级到本版后，请刷新原标签页一次。手动另开的标签页不受影响。
 - Windows 升级后静默恢复原工位，已停止的工位默认保持停止。Mac 覆盖安装后按回车可直接完成安装，无需再开网页。
+- Mac 内网版 1.19.215 和 1.19.216 用户仍需用 DMG [手动覆盖升级一次](docs/operations/macos-private-update.md)。
 
 ## [1.19.219] - 2026-12-28
 
@@ -1537,7 +1540,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.219...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.220...HEAD
+[1.19.220]: https://github.com/qianqiu-2020/decklab/compare/v1.19.219...v1.19.220
 [1.19.219]: https://github.com/qianqiu-2020/decklab/compare/v1.19.218...v1.19.219
 [1.19.218]: https://github.com/qianqiu-2020/decklab/compare/v1.19.217...v1.19.218
 [1.19.217]: https://github.com/qianqiu-2020/decklab/compare/v1.19.216...v1.19.217
