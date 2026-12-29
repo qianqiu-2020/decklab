@@ -402,6 +402,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         const [info, fleet] = await Promise.all([access.ok ? access.json() : null, enrollment.ok ? enrollment.json() : null]);
         if (!present() || generation !== accessGeneration) return;
         guide.httpsLocalOnly = info?.https_local_only === true;
+        guide.firewallPort = info?.windows_firewall?.port;
         const handoff = Array.isArray(info?.setup_https_origins);
         guide.httpsHandoff = handoff;
         const managed = managedOrigins(info?.managed_https_origins);

@@ -1,8 +1,9 @@
+import {firewallNotice} from '../windows-firewall';
 import {number, savedLocal, networkFallback, localSlotAvailable, canIdentifyLocal, canSaveLocal, wiringOptions, wiringLabel, fixedPort,
   controlSlot,
   initialAllowAgent, confirmingHandoff, wiringMode, localSlotKey,
   type Slot, type Inventory, type WiringGuide, type WiringState, type WiringActions} from './model';
-import {nextDiagram, WiringDiagram} from './wiring-diagram';
+import {nextDiagram, SlotGuide, WiringDiagram} from './wiring-diagram';
 import {layerNames} from './station-layout';
 import {RackAssembly, StationPlanner} from './station-planner';
 import {FirstBoard} from './first-board';
@@ -104,6 +105,7 @@ function SerialSource({state, actions, unrecognized}: {
                 fixedPort(board.serial) ? wiringLabel(inventory, board.serial) : [board.label, board.serial, board.uart].filter(Boolean).join(' · '))))) : null,
           h('label', {className:'ft-field'}, '槽位',
             h('select', {id:'wiring-local-slot', value:draft.slot === null ? '' : String(draft.slot), disabled:!controller,
+              'aria-describedby':state.guide ? 'wiring-slot-guide' : undefined,
               onChange:(event: SelectChange) => {
                 const value = event.currentTarget.value;
                 actions.local({slot:value === '' ? null : Number(value)});
@@ -286,7 +288,8 @@ function WorkstationAccess({guide, actions}: {guide: WiringGuide; actions: Wirin
   if (standalone && !guide.httpsOrigin && !guide.httpsBindPending && guide.httpsUnavailable !== 'failed' && !guide.certificateAttention) {
     return h('section', {className:'wiring-guide first-local', 'aria-labelledby':heading},
       h('h2', {id:heading, tabIndex:-1}, '远程访问（可选）'),
-      h('p', null, '本机可以直接使用。需要从其他电脑访问时，在系统配置中设置 HTTPS 或登记资源中心。'));
+      h('p', null, '本机可以直接使用。需要从其他电脑访问时，在系统配置中设置 HTTPS 或登记资源中心。'),
+      firewallNotice(guide.firewallPort));
   }
   const registration = guide.enrolled ? '已登记' : guide.enrolling ? '登记中' : guide.accessChecked ? '未登记' : '待检查';
   const unreachable = !!guide.httpsOrigin && !!guide.secureTries && !guide.secure && !guide.leaving;
@@ -340,7 +343,8 @@ function WorkstationAccess({guide, actions}: {guide: WiringGuide; actions: Wirin
       guide.httpsLocalOnly && guide.enrolled && !guide.httpsBindPending ? h('p', null, guide.httpsHandoff
         ? 'HTTPS 仅限本机访问。若需局域网访问，请在系统配置中检查监听地址。'
         : 'HTTPS 仅限本机访问。若刚设置管理员密码，请重启 DeckLab 后再打开工位域名。') : null,
-      guide.accessStatus ? h('p', {role:'status', 'data-attention':!!attention}, guide.accessStatus) : null));
+      guide.accessStatus ? h('p', {role:'status', 'data-attention':!!attention}, guide.accessStatus) : null,
+      firewallNotice(guide.firewallPort)));
 }
 
 const guideSteps = [
@@ -439,6 +443,7 @@ export function WiringDialog({title, state, actions, unrecognized, targetPort, b
       showWiring ? h(Fragment, null,
       guide ? h('section', {className:'wiring-guide'},
         h('h2', {id:'wiring-guide-step-title', tabIndex:-1}, serialOnly ? '识别日志串口' : '识别与绑定板卡'),
+        !serialOnly && h(SlotGuide, {advice:'沿控制线找实际插口。例如，插在左下的 Board3 就选槽位 3。'}),
         serialDiagram && !serialOnly && h('p', {className:'log-note'}, '已保留待核对的槽位。切换示意图不会清除接线选择。'),
         serialOnly ? h(ConsoleDetection, {state, actions}) : h('div', {className:'onboarding-board-detection'},
           guide.multiple && h(IdentifyPorts, {state, actions}),

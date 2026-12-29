@@ -2595,20 +2595,53 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .wiring-board-illustrated > * { min-width: 0; }
 .wiring-board-illustrated p { margin-block: .6rem 0; }
 .wiring-board-illustrated .wiring-board-photo { width: min(100%, var(--photo-max)); justify-self: center; }
-.wiring-board-photo { position: relative; min-width: 0; overflow: hidden; border: 1px solid var(--line, #d2dce7); border-radius: .45rem; background: #fff; }
+/* The crop and markers must share the exact aspect ratio, including on narrow screens. */
+.wiring-board-photo { position: relative; min-width: 0; overflow: hidden; outline: 1px solid var(--line, #d2dce7); outline-offset: -1px; border-radius: .45rem; background: #fff; }
 .wiring-board-photo img { position: absolute; max-width: none; display: block; height: auto; }
 .wiring-pin-list { margin-block: 0; padding-inline-start: 1.65rem; line-height: 1.65; }
+ul.wiring-pin-list { list-style: none; padding-inline-start: 0; }
+/* J14 has 12 pins, 12.77 px apart in the 169 px crop. */
+.wiring-board-photo[data-header=true] { min-width: min(100%, 17rem); container-type: inline-size; }
+.wiring-control-cable { display: block; width: 100%; margin-top: .6rem; border-radius: .45rem; background: #f1f6fb; }
+.wiring-prep { border-inline-start: 3px solid var(--accent); padding-inline-start: .65rem; }
+.wiring-j14-key { display: flex; align-items: center; gap: .7rem; margin-bottom: .4rem; }
+.wiring-j14-key a { flex: 0 0 5rem; }
+.wiring-j14-key .wiring-photo-port { width: 32%; height: 13%; border-width: 2px; outline-width: 1px; }
 .wiring-pin-list li { padding-block: .46rem; border-bottom: 1px solid var(--line); }
-.wiring-pin-target { font-weight: 570; }
-.wiring-wire-key { display: inline-flex; align-items: center; gap: .35rem; margin-inline-end: .45rem; white-space: nowrap; }
+.wiring-pad-photo { display: grid; gap: .45rem; }
+.wiring-pad-photo p { margin: 0; }
+.wiring-pad-list li { display: flex; align-items: center; gap: .5rem; }
+.wiring-pad-number { display: grid; place-items: center; flex: 0 0 1.35rem; height: 1.35rem; border-radius: 50%; color: white; background: #15528b; font: 700 .78rem/1 system-ui; }
+.wiring-wire-key { display: inline-flex; align-items: center; gap: .35rem; margin-inline-start: auto; white-space: nowrap; font-weight: 600; }
 .wiring-wire-key::before { content: ""; background: var(--wire-color); border: 1px solid #65788d; border-radius: 100%; width: .65rem; height: .65rem; }
-.wiring-photo-pin { position: absolute; display: grid; place-items: center; width: 1.12rem; height: 1.12rem; margin-top: -1.12rem; transform: translate(-50%, -50%); border-radius: 50%; background: var(--wire-color); border: 1px solid #182127; outline: 1px solid #fff; color: #fff; font: 700 .7rem/1 system-ui; }
-.wiring-photo-pin[data-wire="white"] { color: #182127; }
-.wiring-photo-pin::after { content: ""; position: absolute; top: 100%; left: 50%; width: 3px; height: .55rem; transform: translateX(-50%); background: var(--wire-color); box-shadow: 0 0 0 1px #182127; }
+.wiring-photo-pin, .wiring-unused-pad { position: absolute; display: grid; place-items: center; width: 1.12rem; height: 1.12rem; margin-top: -1.12rem; transform: translate(-50%, -50%); border-radius: 50%; background: #15528b; border: 1px solid #182127; outline: 1px solid #fff; color: #fff; font: 700 .7rem/1 system-ui; }
+.wiring-unused-pad { color: #59697c; background: #fff; border: 1px dashed #677c93; }
+.wiring-photo-pin::after { content: ""; position: absolute; top: 100%; left: 50%; width: 3px; height: .55rem; transform: translateX(-50%); background: #15528b; box-shadow: 0 0 0 1px #182127; }
+.wiring-board-photo[data-header=true] .wiring-photo-pin, .wiring-skip-pin {
+  --badge: min(1.24rem, 6.2cqi);
+  width: var(--badge); height: var(--badge); font-size: min(.76rem, 4cqi);
+  margin-top: calc(-1.35 * var(--badge));
+}
+.wiring-board-photo[data-header=true] .wiring-photo-pin::after { height: calc(.85 * var(--badge)); }
+.wiring-board-photo[data-outside=true] .wiring-photo-pin, .wiring-skip-pin { margin-top: calc(1.35 * var(--badge)); }
+.wiring-board-photo[data-outside=true] .wiring-photo-pin::after { top: auto; bottom: 100%; }
+.wiring-skip-pin { position: absolute; display: grid; place-items: center; transform: translate(-50%, -50%); color: #59697c; background: #fff; border: 1px dashed #677c93; border-radius: 50%; font: 600 .7rem/1 system-ui; }
 .wiring-photo-port { position: absolute; width: 1.5rem; height: 2.1rem; transform: translate(-50%, -50%); border: 3px solid #1760b5; outline: 2px solid white; border-radius: .3rem; }
 .wiring-jacks { display: grid; grid-template-columns: 1fr 1fr; gap: .44rem; max-width: 18rem; padding: .6rem; background: var(--surface-2); border: 1px solid var(--line); border-radius: .55rem; }
 .wiring-jacks span { border: 1px solid var(--line); border-radius: .35rem; padding: .48rem .2rem; color: var(--muted); text-align: center; }
 .wiring-jacks [data-match=true] { color: var(--accent); background: var(--surface); border-color: var(--accent); font-weight: 650; }
+.wiring-slot-guide { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .45rem 1rem; padding: .55rem .8rem; background: var(--surface-2); border-inline-start: 3px solid var(--accent); font-size: .86rem; line-height: 1.5; }
+.wiring-slot-guide > :first-child { flex: 1 1 26rem; }
+.wiring-slot-guide strong { display: block; text-wrap: balance; }
+.wiring-slot-guide p { margin: .15rem 0 0; }
+.wiring-slot-face { text-align: center; font-size: .8rem; color: var(--ink-2); }
+.wiring-slot-face .wiring-jacks { gap: .2rem; padding: .12rem 0 0; border: 0; }
+.wiring-slot-face .wiring-jacks span { padding: .12rem .4rem; color: var(--ink); background: var(--surface); }
+@media (max-width: 800px) {
+  .wiring-slot-guide { font-size: .82rem; padding: .45rem .55rem; line-height: 1.4; }
+  .wiring-slot-face { display: flex; flex: 1 1 auto; flex-wrap: wrap; gap: .2rem .5rem; align-items: center; justify-content: center; }
+  .wiring-slot-face .wiring-jacks { padding: 0; }
+}
 .wiring-photo-port[data-controller-slot] { width: 22%; height: 9%; }
 .wiring-polarity { border-inline-start: 3px solid #b52337; padding-inline-start: .65rem; }
 @media (max-height: 820px) {

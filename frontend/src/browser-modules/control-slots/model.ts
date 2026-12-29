@@ -226,6 +226,7 @@ export interface WiringGuide {
   refreshUntil?: number;
   certificateAttention?: boolean;
   httpsLocalOnly?: boolean;
+  firewallPort?: number;
   httpsBindPending?: boolean;
   enrollmentError?: string;
   /** Move to the HTTPS origin once this browser reaches it: only the first-run guide, until wiring starts. */

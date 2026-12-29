@@ -9838,6 +9838,38 @@ test('the initialization guide links to HTTPS and verifies two boards in success
   button('关闭').click();
 });
 
+test('the guide explains PCB1 before the first slot choice on each direct entry path', async () => {
+  for (const [step, id, advice] of [
+    ['overview', 'station-slot0', /只看日志无需板控.*按层选板型.*只有一块板.*空层.*自动/],
+    ['connect', 'wiring-diagram-slot', /手动修改.*只看日志.*只接日志串口.*实际插口/],
+    ['identify', 'wiring-local-slot', /实际插口.*左下的 Board3.*槽位 3/],
+  ]) {
+    const h = harness({wiring:true});
+    const inventory = {revision:'r1', connections:[], controllers:[], bindings:[], boards:[], serial_bindings:[],
+      serial_controllers:[{key:'pcb', connection_id:'ctl', port:'COM7', slots:[0,1,2,3], power_slots:[0]}]};
+    void h.wiring.openGuide();
+    h.requests.filter(item => item.url === '/api/access').forEach(item => item.resolve({managed_https_origins:[]}));
+    h.take('/api/fleet-node').resolve({enrolled:false});
+    h.take('/api/control-slots').resolve(inventory);
+    await drain();
+    const dialog = h.document.body.children.at(-1);
+    const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+    assert.equal(h.findId(dialog, 'wiring-slot-guide'), undefined);
+    children(dialog).find(node => node.getAttribute?.('data-guide-step') === step).click();
+    if (step === 'identify') h.take('/api/control-slots').resolve(inventory);
+    await drain();
+    const hint = h.findId(dialog, 'wiring-slot-guide');
+    const choice = h.findId(dialog, id);
+    assert.ok(children(dialog).indexOf(hint) < children(dialog).indexOf(choice));
+    assert.match(choice.getAttribute('aria-describedby'), /\bwiring-slot-guide\b/);
+    assert.match(hint.textContent, /Board0–3.*PCB1.*按键接口.*Board0 接电源键.*Board1–3 接复位键.*机架层号.*板号.*COM.*USB/);
+    assert.match(hint.textContent, /正对 PCB1.*左上 Board2.*右上 Board0.*左下 Board3.*右下 Board1/);
+    assert.match(hint.textContent, advice);
+    if (step === 'identify') assert.equal(choice.value, '', 'a wiring example must not select a real slot');
+    assert.ok(h.requests.filter(item => item.url === '/api/control-slots').every(item => item.body.action === 'list'));
+  }
+});
+
 test('direct wiring from access restores the saved rack without loading the 3D viewer or selecting a real slot', async () => {
   const key = 'decklab.u4f.layout.v1';
   const rack = {bays:['empty','empty','CoM260','empty'],acrylic:[false,false,false,true],slot0:3};
@@ -10166,14 +10198,14 @@ test('reordering and emptying rack bays changes diagrams and estimates without c
   await drain();
   step('connect');
   attr('data-photo','control').click();
-  assert.match(dialog.textContent,/第 5 针 · SYS_RST/);
+  assert.match(dialog.textContent,/左起第 5 根 · SYS_RST/);
   attr('data-photo','uart').click();
-  assert.match(dialog.textContent,/第 2 针 GND/);
+  assert.match(dialog.textContent,/左起第 2 根 · GND/);
   await choose(field('wiring-diagram-bay'),'4');
-  assert.match(dialog.textContent,/第 6 针 GND/);
+  assert.match(dialog.textContent,/左起第 6 根 · GND/);
   await choose(field('wiring-diagram-board'),'muse-pi-pro');
   assert.deepEqual(diagram(), [4,'muse-pi-pro','0']);
-  assert.match(dialog.textContent,/第 8 针 DEBUG_TX/);
+  assert.match(dialog.textContent,/右起第 4 根 · TX → 转串口 RX/);
   attr('data-photo','controller').click();
   assert.match(dialog.textContent,/第 4 层 → PCB1 · 右上 Board0/);
   await choose(field('wiring-diagram-slot'),'serial');
@@ -10238,9 +10270,9 @@ test('reordering and emptying rack bays changes diagrams and estimates without c
   assert.match(dialog.textContent,/从正上方放入板卡.*USB-C 在左，J24 在右.*四根短铜柱.*尺寸未经实测.*左前弹扣只锁抽屉，板卡未固定/);
   assert.deepEqual(downloads(),[['/static/wiring/u4f-tray.3mf','DeckLab-U4F-Tray.3mf']]);
   attr('data-photo','uart').click();
-  assert.match(dialog.textContent,/第 8 针 DEBUG_TX/);
+  assert.match(dialog.textContent,/右起第 4 根 · TX → 转串口 RX/);
   attr('data-photo','control').click();
-  assert.match(dialog.textContent,/白线不能接地/);
+  assert.match(dialog.textContent,/白线母头不能接地/);
   step('overview');
   for (const layer of [1,2,3,4]) await select(layer,'empty');
   assert.equal(Number(field('station-slot0').value),0);
@@ -10377,7 +10409,7 @@ test('the initialization guide registers by name and shows board-specific pin po
   assert.match(dialog.textContent, /通用托盘.*四脚对准外圈杯座/);
   assert.ok(children(dialog).some(node => node.getAttribute?.('download') === 'DeckLab-U4F-Tray.3mf'));
   advance('接日志串口');
-  assert.match(dialog.textContent, /白线板端 TX → 转串口 RX/);
+  assert.match(dialog.textContent, /USB 转串口线 · 只接三根.*板端 TX → 转串口 RX.*VCC 留空/);
   advance('接控制线');
   assert.equal(h.requests.length, beforePlan);
   enroll.resolve({enrolled:true});
@@ -10405,31 +10437,91 @@ test('the initialization guide registers by name and shows board-specific pin po
   field('wiring-diagram-slot').value = '0';
   field('wiring-diagram-slot').emit('change');
   photo('control');
-  assert.match(dialog.textContent, /PWR 左脚 · POWERKEY.*DC 转 ATX/);
-  field('wiring-diagram-board').value = 'com260';
-  field('wiring-diagram-board').emit('change');
-  assert.match(dialog.textContent, /第 3 针 · FC_REC.*第 1 针 · PWR_BTN.*四个 USB 口对面是 DC IN，侧边是 DC OUT.*DC OUT 用配套 DC 转 DC 线接 CoM260 的 DC IN/);
-  photo('uart');
-  assert.match(dialog.textContent, /黑线第 6 针 GND → 转串口 GND.*白线第 9 针 UART_TXD.*绿线第 10 针 UART_RXD/);
+  const pins = () => children(dialog).filter(node => node.getAttribute?.('data-wire'));
+  const pinLabels = () => Object.fromEntries(pins().map(node => [node.getAttribute('data-wire'), Number(node.textContent)]));
+  const sockets = () => children(dialog).map(node => node.getAttribute?.('data-contact')).filter(Boolean);
+  const checkHeader = (expected, direction = 1) => {
+    assert.deepEqual(pinLabels(), expected);
+    if (direction === 1) {
+      // The metal pins occupy y=190–221 in the source. Pads below J14 are not targets.
+      for (const node of pins()) {
+        const x = 485 + Number.parseFloat(node.style.left) * 169 / 100;
+        const y = 182 + Number.parseFloat(node.style.top) * 78 / 100;
+        assert.ok(Math.abs(x - (500 + (Number(node.textContent) - 1)*12.75)) < 1);
+        assert.ok(y > 190 && y < 221);
+      }
+    }
+    const row = pins().sort((a, b) => Number(a.textContent) - Number(b.textContent));
+    assert.equal(row[0].parentNode.getAttribute('data-header'), 'true');
+    // At the 17rem minimum (270px inside the border), badges including outlines span 20px.
+    const x = node => Number.parseFloat(node.style.left) * 270 / 100;
+    for (let i = 1; i < row.length; i++) {
+      assert.ok(direction * (x(row[i]) - x(row[i-1])) > 20, 'positions must be in order and legible');
+    }
+  };
+  const checkButtonPads = (expected, unused) => {
+    assert.deepEqual(pinLabels(), expected);
+    assert.deepEqual(sockets(), ['red','white','green','black']);
+    const labels = cls => children(dialog).filter(node => node.className === cls).map(node => Number(node.textContent));
+    assert.deepEqual(labels('wiring-unused-pad'), unused);
+    assert.deepEqual(labels('wiring-pad-number'), Object.values(expected).sort((a,b) => a-b));
+    assert.deepEqual(children(dialog).filter(node => node.getAttribute?.('data-contact')).map(node => Number(node.textContent)),
+      ['red','white','green','black'].map(color => expected[color]));
+    for (const node of pins()) assert.equal(node.style['--wire-color'], undefined);
+    assert.match(dialog.textContent, /板端飞线颜色和摆放顺序都不固定.*断电后从公头沿线找到焊点.*无法确认时先别接/);
+  };
+  checkButtonPads({red:4, white:3, green:1, black:2}, [5,6]);
+  assert.match(dialog.textContent, /ESP32 专用 USB 控制线.*四个母头.*日志串口另用一根线.*Board0.*公头.*FDL 下载键和 PWR 电源键各焊出两根/);
+  assert.match(dialog.textContent, /PWR 左脚 · POWERKEY绿线母头.*PWR 右脚 · GND黑线母头.*FDL 左脚 · GND白线母头.*FDL 右脚 · REC红线母头.*DC 转 ATX/);
   field('wiring-diagram-slot').value = '1-3';
   field('wiring-diagram-slot').emit('change');
-  assert.match(dialog.textContent, /黑线第 2 针 GND → 转串口 GND/);
+  checkButtonPads({red:4, white:3, green:5, black:6}, [1,2]);
+  assert.match(dialog.textContent, /FDL 左脚 · GND白线母头.*FDL 右脚 · REC红线母头.*RST 左脚 · RESET绿线母头.*RST 右脚 · GND黑线母头/);
+  field('wiring-diagram-slot').value = '0';
+  field('wiring-diagram-slot').emit('change');
+  field('wiring-diagram-board').value = 'com260';
+  field('wiring-diagram-board').emit('change');
+  checkHeader({red:3, white:4, green:1, black:2});
+  assert.deepEqual(sockets(), ['green','black','red','white'], 'J14 sockets follow the header from PWR_BTN');
+  assert.match(dialog.textContent, /CoM260 直接用 J14 公针，无需另焊引线/);
+  assert.match(dialog.textContent, /USB 口朝下，J14 从左往右数.*左端 PWR_BTN 算第 1 根.*核对信号名/);
+  assert.ok(children(dialog).some(node => node.getAttribute?.('href') === '/static/wiring/com260-header.png'));
+  assert.match(dialog.textContent, /左起第 1 根 · PWR_BTN绿线母头.*左起第 3 根 · FC_REC红线母头.*四个 USB 口对面是 DC IN，侧边是 DC OUT.*DC OUT 用配套 DC 转 DC 线接 CoM260 的 DC IN/);
+  photo('uart');
+  checkHeader({black:6, white:9, green:10});
+  assert.deepEqual(sockets(), []);
+  assert.doesNotMatch(dialog.textContent, /白线|绿线|黑线/);
+  assert.match(dialog.textContent, /左起第 6 根 · GND → 转串口 GND.*左起第 9 根 · UART_TXD.*左起第 10 根 · UART_RXD/);
+  field('wiring-diagram-slot').value = '1-3';
+  field('wiring-diagram-slot').emit('change');
+  checkHeader({black:2, white:9, green:10});
+  assert.match(dialog.textContent, /左起第 2 根 · GND → 转串口 GND/);
   photo('control');
-  assert.match(dialog.textContent, /黑线第 6 针 · GND/);
+  checkHeader({red:3, white:4, green:5, black:6});
+  assert.deepEqual(sockets(), ['red','white','green','black']);
+  assert.match(dialog.textContent, /左起第 6 根 · GND黑线母头/);
   field('wiring-diagram-slot').value = '0';
   field('wiring-diagram-slot').emit('change');
   field('wiring-diagram-board').value = 'muse-pi-pro';
   field('wiring-diagram-board').emit('change');
-  assert.match(dialog.textContent, /FDL 左脚 · 隔离触点.*PWR 右脚 · POWERKEY/);
-  assert.match(dialog.textContent, /白线不能接地/);
+  checkButtonPads({red:5, white:6, green:2, black:1}, [3,4]);
+  assert.match(dialog.textContent, /PWR 左脚 · GND黑线母头.*PWR 右脚 · POWERKEY绿线母头.*FDL 左脚 · 隔离触点红线母头.*FDL 右脚 · 隔离触点白线母头/);
+  assert.match(dialog.textContent, /白线母头不能接地/);
   photo('uart');
-  assert.match(dialog.textContent, /第 8 针 DEBUG_TX.*第 10 针 DEBUG_RX/);
+  checkHeader({black:3, white:4, green:5}, -1); // J24 outside row, counted from the mounting hole.
+  assert.match(dialog.textContent, /J24 靠板边的外排.*右侧螺丝孔往左数.*前两根留空.*第 3 根开始.*右起第 3 根 · GND/);
+  assert.doesNotMatch(dialog.textContent, /红线|绿线|黑线|白线|偶数排|公头|母头/);
+  assert.deepEqual(children(dialog).filter(node => node.className === 'wiring-skip-pin').map(node => node.textContent), ['1','2']);
+  assert.match(dialog.textContent, /右起第 4 根 · TX → 转串口 RX.*右起第 5 根 · RX → 转串口 TX/);
   photo('usb');
   assert.match(dialog.textContent, /供电与刷机共用的 USB-C 口/);
   photo('control');
   field('wiring-diagram-slot').value = '1-3';
   field('wiring-diagram-slot').emit('change');
-  assert.match(dialog.textContent, /RST 右脚 · RESET.*RST 左脚 · GND/);
+  checkButtonPads({red:5, white:6, green:4, black:3}, [1,2]);
+  assert.match(dialog.textContent, /RST 左脚 · GND黑线母头.*RST 右脚 · RESET绿线母头.*FDL 左脚 · 隔离触点红线母头.*FDL 右脚 · 隔离触点白线母头/);
+  photo('place');
+  assert.match(dialog.textContent, /4 根带公头的引线.*FDL 下载键和 RST 复位键各焊出两根.*板端飞线颜色和摆放顺序都不固定.*从正上方放入板卡/);
   step('identify');
   h.take('/api/control-slots').resolve({revision:'revision-0', connections:[], controllers:[], bindings:[],
     boards:[], serial_controllers:[controller], pending_uarts:[],
@@ -12079,17 +12171,20 @@ test('the wiring guide covers a board connected by its console alone', async () 
   // A station without a controller needs only placement and console wiring.
   button('直接放板接线').click();
   assert.equal(field('wiring-diagram-slot').value, 'serial');
+  assert.match(field('wiring-slot-guide').textContent, /只看日志选「只接日志串口」/);
+  assert.doesNotMatch(field('wiring-slot-guide').textContent, /手动修改/);
   assert.match(dialog.textContent, /通用托盘.*四脚对准外圈杯座.*仅供静置试装/);
   assert.doesNotMatch(dialog.textContent, /控制线依次接/);
   button('接日志串口').click();
   assert.equal(button('接控制线'), undefined);
-  assert.match(dialog.textContent, /白线板端 TX → 转串口 RX/);
+  assert.match(dialog.textContent, /USB 转串口线 · 只接三根.*板端 TX → 转串口 RX.*VCC 留空/);
   assert.doesNotMatch(dialog.textContent, /FDL 右脚|刷机 USB ·/);
   assert.equal(field('wiring-local-slot'), undefined);
   button('已接好，去识别').click();
   h.take('/api/control-slots').resolve(inventory([]));
   await drain();
   assert.match(dialog.textContent, /还没有检测到串口/);
+  assert.equal(field('wiring-slot-guide'), undefined, 'console-only identification needs no controller slot');
   button('重新检测连接').click();
   h.take('/api/control-slots').resolve(inventory(['COM8']));
   await drain();

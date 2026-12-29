@@ -4,6 +4,7 @@ import {bayPorts, baySupply, firstDiagramBay, initialRackPlan, layerNames, mixed
 
 import {StationMonitor, type Example} from './station-monitor';
 import {StationMarkers, placeMarkers} from './station-markers';
+import {SlotGuide} from './wiring-diagram';
 import type {Inspection, Target} from './station-status';
 
 const {h, Component, Fragment} = window.preact;
@@ -79,6 +80,7 @@ export class StationPlanner extends Component<Props, State> {
       state.monitor ? h(StationMonitor,{plan,focus,selection:guide,watch:guide.watchRack,example,locate:locate || (() => {}),
         preview:inspect => h(StationDisplay,{plan,focus:inspect.selected.layer,selectLayer,inspect})}) :
       h('div', {className:'station-overview', hidden:state.estimating},
+        h(SlotGuide, {advice:'只看日志无需板控。装架时按层选板型，只有一块板就把其余层设为「空层」。Board0 可先用「自动」。'}),
         h('div', {className:'station-workbench'},
           h(StationDisplay, {plan, focus, selectLayer}),
           h(RackSetup, {boards:plan.boards, focus, layout:state, selectLayer,
@@ -194,9 +196,9 @@ function portNote(angle: number, kind: Display['kind'], {focus, plan}: StationVi
   if (layer?.board === musePiPro) {
     if (kind === 'power' || kind === 'usb') return museSupply;
     if (kind === 'control') return layer.slot === 0
-      ? 'FDL 红白线接隔离常开触点，白线不能接地。绿黑线接 PWR 电源键。'
-      : 'FDL 红白线接隔离常开触点，白线不能接地。绿黑线接 RST 复位键。';
-    if (kind === 'uart') return 'J24 靠外侧偶数排。第 6 针接地，第 8 针接转接器 RX，第 10 针接 TX，VCC 留空。';
+      ? '公头按焊点核对，飞线颜色不限。ESP32 红白母头接 FDL 隔离常开触点，白线母头不能接地。绿黑母头接 PWR 电源键。'
+      : '公头按焊点核对，飞线颜色不限。ESP32 红白母头接 FDL 隔离常开触点，白线母头不能接地。绿黑母头接 RST 复位键。';
+    if (kind === 'uart') return 'J24 只看靠板边的外排。从 USB-C 端跳过两根，第 3、4、5 根依次接转接器 GND、RX、TX。VCC 留空。';
     if (kind === 'all') return ['网口与 USB-A 朝前，左侧 USB-C 供电及刷机，右侧 J24 接串口。', museModel];
   }
   if (angle === 4 && focus) {
@@ -204,18 +206,18 @@ function portNote(angle: number, kind: Display['kind'], {focus, plan}: StationVi
     if (layer.board === 'CoM260') {
       if (kind === 'usb') return 'CoM260 刷机线接网口右侧的 USB-C。';
       if (kind === 'power') return layer.switched ? 'CoM260 前面板左边的圆口接 PCB1 DC OUT。' : 'CoM260 前面板左边的圆口接独立适配器。';
-      if (kind === 'control') return layer.slot === 0 ? 'J14 第 1、2 针接电源键，第 3、4 针接下载键。' : 'J14 第 5、6 针接复位键，第 3、4 针接下载键。';
-      if (kind === 'uart') return layer.slot === 0 ? 'J14 第 6 针接地，第 9、10 针接日志串口。' : 'J14 第 2 针接地，第 9、10 针接日志串口。';
+      if (kind === 'control') return layer.slot === 0 ? 'J14 从 PWR_BTN 起数，第 1、2 根接电源键，第 3、4 根接下载键。' : 'J14 从 PWR_BTN 起数，第 5、6 根接复位键，第 3、4 根接下载键。';
+      if (kind === 'uart') return layer.slot === 0 ? 'J14 从 PWR_BTN 起数，第 6 根接地，第 9、10 根依次接转接器 RX、TX。' : 'J14 从 PWR_BTN 起数，第 2 根接地，第 9、10 根依次接转接器 RX、TX。';
       return 'CoM260 前面接圆口电源、网线和 OTG，后面 J14 接板控和串口。';
     }
     if (kind === 'control') return layer.slot === 0
-      ? '从散热器侧看，FDL 在左、PWR 在右。图中隐藏了散热器，实装时保留。'
-      : '从散热器侧看，RST 在左、FDL 在右。图中隐藏了散热器，实装时保留。';
+      ? '从散热器侧看，FDL 在左、PWR 在右。实装时保留散热器。公头按焊点核对，飞线颜色不限。'
+      : '从散热器侧看，RST 在左、FDL 在右。实装时保留散热器。公头按焊点核对，飞线颜色不限。';
     if (kind === 'uart') return '串口接白色电源座旁的三根排针。';
     if (kind === 'usb') return '面向机架，Pico 的两个 USB-C 中靠内侧的是 OTG。';
     return 'Pico 板底白色两针座接 DC 转 ATX。圆头靠近本层前沿，别垂进下层抽屉的路径。';
   }
-  if (kind === 'control') return '橙色线接按键。点「板端特写」查看焊脚或排针。';
+  if (kind === 'control') return '橙色路径是 ESP32 专用 USB 控制线。母头看线色，公头看焊点。点「板端特写」核对。';
   if (kind === 'power') {
     if (layer && !layer.switched) return layer.board === 'Pico' ? '本层由独立适配器经 DC 转 ATX 供电。' : 'CoM260 前面板左边的圆口接独立适配器。';
     return switched ? 'PCB1 DC OUT → '+source+' DC IN' : 'PCB1 的 DC IN 和 DC OUT 留空。';

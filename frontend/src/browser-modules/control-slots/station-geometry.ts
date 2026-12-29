@@ -1,7 +1,7 @@
 // U4 uses millimetres, +Y toward the back of the desk, +Z up.
 import * as T from 'three';
 import {RoundedBoxGeometry} from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import {rails, lineColor, musePiPro, pcb1, type BoardType, type LineKind, type Point3, type Route} from './station-plan';
+import {rails, lineColor, musePiPro, pcb1, headerPosition, type BoardType, type LineKind, type Point3, type Route} from './station-plan';
 import type {Plan} from './station-planner';
 
 export const position = ([x, y, z]: Point3) => new T.Vector3(x, z, -y);
@@ -94,19 +94,21 @@ const insulation = {red:'#e43b32', white:'#faf7ed', green:'#13ac72', black:'#192
 function splitEnd(g: T.Group, r: Route) {
   for (const {color, pin, points} of r.conductors) {
     const [x, y, z] = points[0];
-    wire(g, points, .52, insulation[color], pin);
+    // The J14 sockets belong to the ESP32 cable. Soldered board leads can be any color.
+    const jacket = r.kind === 'uart' ? lineColor.uart : pin.startsWith('J14.') ? insulation[color] : '#8796a6';
+    wire(g, points, .52, jacket, pin);
     if (pin.startsWith('J14.')) {
       box(g, [x, y+4.6, z], [2.3, 9.4, 2.4], dark, .24, pin+' sleeve');
-      box(g, [x, y+8.8, z], [2.3, 1.1, 2.45], insulation[color], .18);
-      textPlate(g, pin.split(' ')[0].slice(4), [x,y+4.5,z+1.22], 2.2, 3, 'white', dark).rotateZ(Math.PI);
+      box(g, [x, y+8.8, z], [2.3, 1.1, 2.45], jacket, .18);
+      textPlate(g, String(headerPosition(pin)), [x,y+4.5,z+1.22], 2.2, 3, 'white', dark).rotateZ(Math.PI);
     } else if (pin.startsWith('J24.')) {
       box(g, [x, y, z+.76], [2.4, 2.35, 8.3], dark, .22, pin+' sleeve');
-      box(g, [x, y, z+4.25], [2.43, 2.38, 1], insulation[color], .15);
-      // Put the pin number beside the header so the vertical lead cannot hide it.
-      textPlate(g, pin.split(' ')[0].slice(4), [x-6.8,y,z-7.15], 3, 2.2, 'white', dark);
+      box(g, [x, y, z+4.25], [2.43, 2.38, 1], jacket, .15);
+      // Mark positions beside the header so the vertical lead cannot hide them.
+      textPlate(g, String(headerPosition(pin)), [x-6.8,y,z-7.15], 3, 2.2, 'white', dark);
     } else if (r.kind === 'uart') {
       box(g, [x, y, z-.9], [2.3, 2.4, 8.3], dark, .22, pin+' sleeve');
-      box(g, [x, y, z-4.7], [2.3, 2.4, 1], insulation[color], .15);
+      box(g, [x, y, z-4.7], [2.3, 2.4, 1], jacket, .15);
     } else {
       // Soldered switch tails.
       disk(g, [x, y, z-.22], .77, 1.02, silver);

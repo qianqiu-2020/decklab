@@ -3951,12 +3951,12 @@
       'K1 uses the left USB-C port for power and flashing. Check the hub output and choose a cable rated for both data and the required power.',
     '先停任务、关机，拔下 USB-C、网线、串口和板控接头。理开长线后按住左前弹扣，托底水平抽出。':
       'Stop tasks and shut down. Unplug USB-C, Ethernet, UART and the switch lead. Move the cables aside and press the front left latch. Support the tray and pull it out level.',
-    'FDL 红白线接隔离常开触点，白线不能接地。绿黑线接 PWR 电源键。':
-      'Use isolated normally open contacts for the red and white FDL leads. Never ground white. Green and black go to PWR.',
-    'FDL 红白线接隔离常开触点，白线不能接地。绿黑线接 RST 复位键。':
-      'Use isolated normally open contacts for the red and white FDL leads. Never ground white. Green and black go to RST.',
-    'J24 靠外侧偶数排。第 6 针接地，第 8 针接转接器 RX，第 10 针接 TX，VCC 留空。':
-      'Use the outer row on J24. Connect pin 6 to ground, 8 to adapter RX and 10 to TX. Leave VCC disconnected.',
+    '公头按焊点核对，飞线颜色不限。ESP32 红白母头接 FDL 隔离常开触点，白线母头不能接地。绿黑母头接 PWR 电源键。':
+      'Trace each board lead to its pad regardless of color. Use isolated normally open contacts for the red and white FDL sockets. Keep white off ground. Connect green and black to the power button (PWR).',
+    '公头按焊点核对，飞线颜色不限。ESP32 红白母头接 FDL 隔离常开触点，白线母头不能接地。绿黑母头接 RST 复位键。':
+      'Trace each board lead to its pad regardless of color. Use isolated normally open contacts for the red and white FDL sockets. Keep white off ground. Connect green and black to the reset button (RST).',
+    'J24 只看靠板边的外排。从 USB-C 端跳过两根，第 3、4、5 根依次接转接器 GND、RX、TX。VCC 留空。':
+      'Use the outer row of J24. Skip two positions at the USB-C end. Connect positions 3, 4 and 5 to adapter GND, RX and TX. Leave VCC open.',
     '网口与 USB-A 朝前，左侧 USB-C 供电及刷机，右侧 J24 接串口。':
       'Ethernet and USB-A face forward. Use USB-C on the left for power and flashing, and J24 on the right for UART. ',
     '正在读取工位布局…': 'Loading the rack layout…',
@@ -3972,6 +3972,19 @@
     '布局仅保存在当前浏览器': 'Layout saved in this browser only',
     '浏览器无法保存布局，关闭后修改将丢失。': 'Browser storage unavailable. Changes will be lost when you close the guide.',
     '每层放什么板': 'Board layout', '恢复示例': 'Reset layout', '空层': 'Empty',
+    'Board0–3 是 ESP32 控制板 PCB1 的按键接口，每口接一块板。':
+      'Board0–3 are the button ports on the ESP32 controller (PCB1), one per board.',
+    'Board0 接电源键，Board1–3 接复位键。槽位号与机架层号、板号、COM 和 USB 口编号无关。':
+      'Board0 uses the power button, Board1–3 use reset. Slots, bays, board serials, COM and USB ports have separate numbers.',
+    '正对 PCB1 接口': 'Facing the PCB1 ports',
+    '只看日志无需板控。装架时按层选板型，只有一块板就把其余层设为「空层」。Board0 可先用「自动」。':
+      'Logs need no controller. Pick a model per bay. For one board, set the other bays to Empty. Start with Board0 on Auto.',
+    '展开「手动修改」选择接线方式。只看日志选「只接日志串口」，接板控按实际插口选槽位。':
+      'Open “Adjust wiring”. Choose “Log UART only” for logs or match the slot to the control cable’s port.',
+    '只看日志选「只接日志串口」。接板控时按实际插口选槽位。':
+      'For logs, choose “Log UART only”. For button control, select the slot matching the port.',
+    '沿控制线找实际插口。例如，插在左下的 Board3 就选槽位 3。':
+      'Trace the control cable to its port. For Board3 at the lower left, choose slot 3.',
     '按机架层查看': 'Use rack layout', '手动选板': 'Manual selection', '按层接线表': 'Connections by bay',
     '按层接线': 'Wire by bay', '上一层': 'Previous bay', '下一层': 'Next bay', '继续接线': 'Continue wiring',
     '手动修改': 'Adjust wiring', '本层已修改': 'Adjusted for this bay', '恢复本层': 'Reset this bay',
@@ -3993,10 +4006,12 @@
     'PCB1 的 DC IN 和 DC OUT 留空。': 'Leave DC IN and DC OUT on PCB1 free.',
     'CoM260 前面板左边的圆口接独立适配器。': 'Connect a separate adapter to the front left barrel jack on the CoM260.',
     '本层由独立适配器经 DC 转 ATX 供电。': 'Connect a separate adapter to this bay with a DC-to-ATX lead.',
-    'J14 第 5、6 针接复位键，第 3、4 针接下载键。': 'J14 pins 5 and 6 control reset. Pins 3 and 4 control recovery.',
-    'J14 第 2 针接地，第 9、10 针接日志串口。': 'J14 pin 2 is ground. Pins 9 and 10 carry the serial log.',
-    '从散热器侧看，FDL 在左、PWR 在右。图中隐藏了散热器，实装时保留。':
-      'From the cooler side, FDL is on the left and PWR on the right. The cooler is hidden in this view. Leave it installed.',
+    'J14 从 PWR_BTN 起数，第 5、6 根接复位键，第 3、4 根接下载键。':
+      'Count from PWR_BTN on J14. Use positions 5 and 6 for reset, 3 and 4 for recovery.',
+    'J14 从 PWR_BTN 起数，第 2 根接地，第 9、10 根依次接转接器 RX、TX。':
+      'Count from PWR_BTN on J14. Connect position 2 to ground, 9 to adapter RX and 10 to adapter TX.',
+    '从散热器侧看，FDL 在左、PWR 在右。实装时保留散热器。公头按焊点核对，飞线颜色不限。':
+      'Heatsink side, FDL left, PWR right. Leave the heatsink in place. Identify the board pins by the solder pads. Lead colors vary.',
     '识别日志串口': 'Identify serial ports', '批量选择串口': 'Select ports', '选择串口识别': 'Choose a port',
     '可一次勾选多个开发板串口。识别会尝试登录，不会复位。控制槽位仍需逐板核对。':
       'Select one or more board ports. Identification tries to sign in without a reset. Verify each control slot separately.',
@@ -4091,10 +4106,39 @@
     '断电接线，每块板标好串口。': 'Power off before wiring. Label each UART.',
     '日志串口可看日志、登录终端。': 'Use UART for logs and terminal access.',
     '断电接线 · 识别时再选实际槽位': 'Power off to wire · Choose the slot during identification',
-    '按 J14 丝印核对 TX、RX，黑线接空闲 GND。': 'Check TX and RX on J14. Connect black to a free GND.',
-    '以转接器丝印为准，VCC 留空。': 'Follow the adapter markings. Leave VCC open.',
-    '按控制板出线端辨色，红白接 REC。': 'Check colors at PCB1. Red and white go to REC.',
-    'Pico V1.1 · USB 朝下，PWR → FDL → RST，各接靠板内的两脚。': 'Pico V1.1 · USB facing down, PWR → FDL → RST. Use the two inner pins on each switch.',
+    '按转接器上的信号名接，不按线色接。VCC 留空并单独绝缘。':
+      'Follow the signal labels on the adapter, regardless of wire color. Leave VCC disconnected and insulate it separately.',
+    'ESP32 专用 USB 控制线': 'Dedicated ESP32 USB control cable',
+    '一个 Board 口接一根专用线，红、白、绿、黑四个母头按线色区分。日志串口另用一根线。':
+      'One dedicated cable per Board port. Identify the four sockets by wire color (red, white, green, black). Use a separate cable for serial logs.',
+    '板端飞线颜色和摆放顺序都不固定。': 'Board lead colors and order vary.',
+    '断电后从公头沿线找到焊点，按键名和左右脚做标记。无法确认时先别接。':
+      'Disconnect power. Trace each pin back to its pad. Mark it with the button name and side (left or right). Stop if unsure.',
+    '蓝色编号标焊点，虚线圈留空。': 'Use the pads marked in blue. Leave dashed circles unused.',
+    '母头看线色': 'Socket color',
+    '公头看焊点': 'Pin by pad',
+    'J14 看位置': 'J14 position',
+    'ESP32 专用线的四个母头按线色区分。板端公头按按键和焊脚位置区分，飞线颜色不限。':
+      'Identify the ESP32 sockets by wire color. Identify the board pins by button and pad position. Board lead colors vary.',
+    'ESP32 的一个 Board 口接一根专用 USB 控制线。红白绿黑四个母头分别插到 J14 对应的公针。':
+      'One dedicated cable from one ESP32 Board port. Match its red, white, green and black sockets to the indicated J14 pins.',
+    '只选一个 Board 口插 ESP32 专用 USB 控制线。另一端四个母头接开发板，勿插电脑或 USB 数据口。':
+      'Plug the dedicated ESP32 control cable into one Board port. Connect its four sockets to the board. Keep this cable away from computers and USB data ports.',
+    '先检查板端有没有 4 根带公头的引线。': 'Check for four board leads with male pins first.',
+    'CoM260 直接用 J14 公针，无需另焊引线。': 'Use the existing J14 pins on CoM260. No soldering is needed.',
+    'USB 转串口线 · 只接三根': 'USB to UART · three leads only',
+    '右起第 3 根 · GND → 转串口 GND': '3 from right · GND → adapter GND',
+    'J24 外排从 USB-C 端起 · 3–5': 'J24 outer row from USB-C · 3–5',
+    'J14 从 PWR_BTN 起 · 1–4': 'J14 from PWR_BTN · 1–4',
+    'J14 从 PWR_BTN 起 · 3–6': 'J14 from PWR_BTN · 3–6',
+    'J14 从 PWR_BTN 起 · 2 / 9 / 10': 'J14 from PWR_BTN · 2 / 9 / 10',
+    'J14 从 PWR_BTN 起 · 6 / 9 / 10': 'J14 from PWR_BTN · 6 / 9 / 10',
+    '还没引线时，断电拔线后请硬件人员从 FDL 下载键和 PWR 电源键各焊出两根，逐根标记并绝缘。':
+      'If missing, disconnect power and cables. Have a technician solder two leads each to FDL and PWR, then label and insulate each lead.',
+    '还没引线时，断电拔线后请硬件人员从 FDL 下载键和 RST 复位键各焊出两根，逐根标记并绝缘。':
+      'If missing, disconnect power and cables. Have a technician solder two leads each to FDL and RST, then label and insulate each lead.',
+    'Pico V1.1 · 元件面朝上，USB 朝下。从左到右为 PWR、FDL、RST，只看靠板内的两脚。':
+      'Pico V1.1 · Component side up, USB facing down. From left to right, PWR, FDL, RST. Use the two inner pads on each switch.',
     'CoM260 Kit 俯视图，USB 接口朝下，J14 针脚从画面左侧开始计数。': 'CoM260 Kit from above, USB facing down. Count the J14 pins from the left.',
     '控制器不匹配': 'Controller mismatch',
     '控制器未核实': 'Controller unverified',
@@ -4137,18 +4181,20 @@
     '正对接口，把网线插入 RJ45 口。交换机端口号与层号一致。': 'Connect the RJ45 Ethernet jack to the switch port matching the bay number.',
     'CoM260 刷机线接网口右侧的 USB-C。': 'Use the USB-C to the right of Ethernet for flashing the CoM260.',
     'CoM260 前面板左边的圆口接 PCB1 DC OUT。': 'Connect PCB1 DC OUT to the barrel jack on the front left of the CoM260.',
-    'J14 第 1、2 针接电源键，第 3、4 针接下载键。': 'J14 pins 1 and 2 control power. Pins 3 and 4 control recovery.',
-    'J14 第 6 针接地，第 9、10 针接日志串口。': 'J14 pin 6 is ground. Pins 9 and 10 carry the serial log.',
+    'J14 从 PWR_BTN 起数，第 1、2 根接电源键，第 3、4 根接下载键。':
+      'Count from PWR_BTN on J14. Use positions 1 and 2 for power, 3 and 4 for recovery.',
+    'J14 从 PWR_BTN 起数，第 6 根接地，第 9、10 根依次接转接器 RX、TX。':
+      'Count from PWR_BTN on J14. Connect position 6 to ground, 9 to adapter RX and 10 to adapter TX.',
     'CoM260 前面接圆口电源、网线和 OTG，后面 J14 接板控和串口。':
       'CoM260 power, Ethernet and OTG are at the front. Rear J14 carries control and serial.',
-    '从散热器侧看，RST 在左、FDL 在右。图中隐藏了散热器，实装时保留。':
-      'From the cooler side, RST is on the left and FDL on the right. The cooler is hidden in this view. Leave it installed.',
+    '从散热器侧看，RST 在左、FDL 在右。实装时保留散热器。公头按焊点核对，飞线颜色不限。':
+      'Heatsink side, RST left, FDL right. Leave the heatsink in place. Identify the board pins by the solder pads. Lead colors vary.',
     '串口接白色电源座旁的三根排针。': 'Use the three serial pins next to the white power socket.',
     '面向机架，Pico 的两个 USB-C 中靠内侧的是 OTG。': 'Facing the rack, use the inner Pico USB-C for OTG.',
     'Pico 板底白色两针座接 DC 转 ATX。圆头靠近本层前沿，别垂进下层抽屉的路径。':
       'Use the white two-pin socket on the underside of the Pico. Keep the DC-to-ATX coupling at the front, clear of the tray below.',
-    '橙色线接按键。点「板端特写」查看焊脚或排针。':
-      'Orange cables go to the switches. Select Board ports to see the solder pads or pins.',
+    '橙色路径是 ESP32 专用 USB 控制线。母头看线色，公头看焊点。点「板端特写」核对。':
+      'Orange shows the dedicated ESP32 USB cable. Match socket colors to solder pads. Check the board close-up.',
     '前两盘各有 2 只通用托盘。第三盘是底架、横梁、滑片和 10 枚楔销。第四盘是两块侧板。':
       'Plates 1 and 2 each hold two universal trays. Plate 3 holds the base, crossbars, slides and ten wedges. Plate 4 holds both side panels.',
     '补打通用托盘或加强左板': 'Print a universal tray or reinforced left panel',
@@ -4200,50 +4246,50 @@
     '面向四槽位控制器接口，左上 Board2、左下 Board3、右上 Board0、右下 Board1。':
       'Facing the four controller ports: Board2 upper left, Board3 lower left, Board0 upper right, Board1 lower right.',
     '右上': 'Upper right', '右下': 'Lower right', '左上': 'Upper left', '左下': 'Lower left',
-    '红线': 'Red wire', '白线': 'White wire', '绿线': 'Green wire', '黑线': 'Black wire',
+    '红线母头': 'Red socket', '白线母头': 'White socket', '绿线母头': 'Green socket', '黑线母头': 'Black socket',
     'FDL 右脚 · REC': 'FDL right pad · REC', 'FDL 左脚 · GND': 'FDL left pad · GND',
     'PWR 左脚 · POWERKEY': 'PWR left pad · POWERKEY', 'PWR 右脚 · GND': 'PWR right pad · GND',
     'RST 左脚 · RESET': 'RST left pad · RESET', 'RST 右脚 · GND': 'RST right pad · GND',
-    '第 1 针 · PWR_BTN': 'Pin 1 · PWR_BTN', '第 2 针 · GND': 'Pin 2 · GND',
-    '第 3 针 · FC_REC': 'Pin 3 · FC_REC', '第 4 针 · GND': 'Pin 4 · GND',
-    '第 5 针 · SYS_RST': 'Pin 5 · SYS_RST', '第 6 针 · GND': 'Pin 6 · GND',
+    '左起第 1 根 · PWR_BTN': '1 from left · PWR_BTN', '左起第 2 根 · GND': '2 from left · GND',
+    '左起第 3 根 · FC_REC': '3 from left · FC_REC', '左起第 4 根 · GND': '4 from left · GND',
+    '左起第 5 根 · SYS_RST': '5 from left · SYS_RST', '左起第 6 根 · GND': '6 from left · GND',
     '槽位 0 使用受控供电时，适配器接控制板 DC IN。DC OUT 用配套 DC 转 DC 线接 CoM260 的 DC IN。': 'For switched power on slot 0, connect the adapter to controller DC IN. Use a matching DC-to-DC cable from DC OUT to CoM260 DC IN.',
     '槽位 0 使用受控供电时，适配器接控制板 DC IN。Pico 端需要 DC 转 ATX 线，请核对与 DC OUT 的转接方式。': 'For switched power on slot 0, connect the adapter to controller DC IN. Check how the Pico DC-to-ATX lead connects to DC OUT.',
-    '线色按控制板出线端辨认。红白这一对用于 REC，按图接线即可，互换不影响触发。': 'Use the wire colors on the controller side. The red and white REC leads can be swapped.',
     'Pico-ITX V1.1：俯视板卡，USB 接口朝下，左上三个按键从左到右为 PWR、FDL、RST。使用每个按钮靠板内的两脚。':
       'Pico-ITX V1.1, viewed from above with the USB ports at the bottom. The top-left buttons are PWR, FDL, and RST, from left to right. Use the two pads facing the center of the board.',
-    'Pico-ITX 的绿黑线不能反接。断电后用万用表通断档复核黑线所接焊脚与板上 GND 导通。反接可能导致串口无输出，纠正后要重新插拔电源。':
-      'Check continuity between the black lead’s pad and board ground with power off. Reversing the green and black leads can silence the UART. Correct the wiring, then disconnect and reconnect power.',
+    'Pico-ITX 的绿线母头和黑线母头不能反接。断电后用万用表通断档复核黑线母头所接焊脚与板上 GND 导通。反接可能导致串口无输出，纠正后要重新插拔电源。':
+      'Keep the green and black sockets in the indicated positions on Pico-ITX. With power disconnected, check continuity from the pad for the black socket to GND. Reversing these connections may silence serial output. Correct the wiring and reconnect power.',
     '日志串口接线': 'Log UART wiring',
     '板端 TX → 转串口 RX': 'Board TX → adapter RX', '板端 RX → 转串口 TX': 'Board RX → adapter TX',
-    '板端 GND → 转串口 GND': 'Board GND → adapter GND', '第 6 针 GND → 转串口 GND': 'Pin 6 GND → adapter GND',
-    '第 2 针 GND → 转串口 GND': 'Pin 2 GND → adapter GND',
-    '第 9 针 UART_TXD → 转串口 RX': 'Pin 9 UART_TXD → adapter RX', '第 10 针 UART_RXD → 转串口 TX': 'Pin 10 UART_RXD → adapter TX',
-    '第 8 针 DEBUG_TX → 转串口 RX': 'Pin 8 DEBUG_TX → adapter RX', '第 10 针 DEBUG_RX → 转串口 TX': 'Pin 10 DEBUG_RX → adapter TX',
-    '线色沿用 CoM260 接线示例。不同转串口线请按转接器上的 TX、RX、GND 标识接线，VCC 留空。':
-      'Colors follow the CoM260 wiring example. Follow your adapter’s TX, RX, and GND labels, and leave VCC disconnected.',
+    '板端 GND → 转串口 GND': 'Board GND → adapter GND', '左起第 6 根 · GND → 转串口 GND': '6 from left · GND → adapter GND',
+    '左起第 2 根 · GND → 转串口 GND': '2 from left · GND → adapter GND',
+    '左起第 9 根 · UART_TXD → 转串口 RX': '9 from left · UART_TXD → adapter RX', '左起第 10 根 · UART_RXD → 转串口 TX': '10 from left · UART_RXD → adapter TX',
+    '右起第 4 根 · TX → 转串口 RX': '4 from right · TX → adapter RX', '右起第 5 根 · RX → 转串口 TX': '5 from right · RX → adapter TX',
     '图示为当前接线参考板。请按板上 UART_TXD / UART_RXD 丝印核对不同版次。':
       'The photo shows the reference board. Check the UART_TXD and UART_RXD labels on your revision.',
-    '串口黑线可接 J14 任一未占用的 GND。图中已避开当前槽位的控制线。':
-      'Connect UART ground to any free J14 ground pin. The diagram avoids the pins used by this slot’s control leads.',
-    '使用 J24 靠板边的偶数排，从靠 USB-C 的一端依次为 2、4、6、8、10。':
-      'Use the outer even-numbered row of J24. Starting at the end nearest USB-C, count 2, 4, 6, 8, 10.',
+    '只看 J24 靠板边的外排。从图右侧螺丝孔往左数，前两根留空，从第 3 根开始连续接三根。':
+      'Use the outer row of J24 closest to the board edge. Count left from the screw hole on the right. Skip the first two and connect the next three.',
     'Pico-ITX 按键放大图，接线焊脚位于各按钮靠板内的一侧。':
       'Pico-ITX button close-up. The connection pads face the center of the board.',
     'Pico-ITX 俯视图，USB 接口朝下。': 'Pico-ITX viewed from above with the USB ports at the bottom.',
     'CoM260 Kit 俯视图，USB 接口朝下。': 'CoM260 Kit viewed from above with the USB ports at the bottom.',
-    'CoM260 Kit J14 日志串口放大图。': 'Close-up of CoM260 Kit log UART header J14.',
+    'CoM260 Kit 的 J14 共 12 根，从左侧 PWR_BTN 开始数。':
+      'All 12 positions of J14 on the CoM260 Kit. Count from PWR_BTN on the left.',
+    '查看整板图': 'View the full board',
+    'USB 口朝下，J14 从左往右数。': 'With USB ports at the bottom, count J14 pins from the left.',
+    '左端 PWR_BTN 算第 1 根。图中数字按位置数，查手册请核对信号名。':
+      'PWR_BTN at the left is position 1 in this photo. Match signal names in the manual.',
     'Pico-ITX 日志串口放大图，从左到右为 TX、RX、GND。': 'Pico-ITX log UART close-up. Left to right: TX, RX, GND.',
-    'MUSE Pi Pro J24 排针放大图，使用靠板边的偶数排，从右端开始数。':
-      'MUSE Pi Pro J24 close-up. Use the outer even-numbered row and count from the right.',
+    'MUSE Pi Pro 的 J24 外排。从右侧螺丝孔往左，空两根，接第 3、4、5 根。':
+      'MUSE Pi Pro J24 outer row. Count left from the mounting hole, skip two and use positions 3, 4 and 5.',
     'MUSE Pi Pro 按键放大图，USB-A 接口在左侧。': 'MUSE Pi Pro button close-up with USB-A ports on the left.',
     'MUSE Pi Pro 俯视图，网口和 USB-A 接口朝左。': 'MUSE Pi Pro viewed from above with Ethernet and USB-A ports on the left.',
     'FDL 左脚 · 隔离触点': 'FDL left pad · isolated contact', 'FDL 右脚 · 隔离触点': 'FDL right pad · isolated contact',
     'PWR 右脚 · POWERKEY': 'PWR right pad · POWERKEY', 'PWR 左脚 · GND': 'PWR left pad · GND',
     'RST 右脚 · RESET': 'RST right pad · RESET', 'RST 左脚 · GND': 'RST left pad · GND',
     '网口和 USB-A 朝左，从上到下为 PWR、RST、FDL。': 'With Ethernet and USB-A on the left, the buttons are PWR, RST, FDL from top to bottom.',
-    'MUSE Pi Pro 的 FDL 需要隔离常开触点跨接两个焊脚。红白线须为隔离输出，白线不能接地。':
-      'MUSE Pi Pro FDL requires an isolated normally open contact across both pads. Use an isolated output for red and white. Keep white off ground.',
+    'MUSE Pi Pro 的 FDL 只接隔离常开触点。控制线的红白两路须隔离，白线母头不能接地。':
+      'Use isolated normally open contacts across FDL on MUSE Pi Pro. Both red and white must be isolated from ground. Never ground the white socket.',
     '槽位 0 使用与板卡匹配的 USB-C PD 供电。': 'Use a USB-C PD supply compatible with the board for slot 0.',
     '刷机 USB · 左下两个 USB-C 中靠右的 OTG 口': 'Flashing USB · the right-hand OTG port of the two lower-left USB-C ports',
     '刷机 USB · 网口右侧的 USB-C OTG 口': 'Flashing USB · the USB-C OTG port to the right of Ethernet',

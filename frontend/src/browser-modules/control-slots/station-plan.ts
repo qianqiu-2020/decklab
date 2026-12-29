@@ -1,3 +1,5 @@
+import {switchPads, wireColors} from './control-contacts';
+
 // All route geometry uses the U4 frame coordinates in mm (+Y rear, +Z up).
 export type Point3 = [number, number, number];
 export type LineKind = 'usb' | 'uart' | 'control' | 'controller' | 'host' | 'power' | 'dcIn' | 'hubPower' | 'lan';
@@ -102,7 +104,7 @@ function lengthOf(points: Point3[]) {
   return points.slice(1).reduce((sum, p, i) => sum + distance(p, points[i]), 0);
 }
 
-// J14 points towards the rear, pin 1 at the left with the front ports facing us.
+// J14 positions count from PWR_BTN, at the left with front ports facing us.
 // UART ground uses the GND pin left free by the selected control pair.
 function j14(end: Point3, leads: [number, Conductor['color'], string][]): Conductor[] {
   return leads.map(([pin, color, name]) => {
@@ -272,6 +274,31 @@ export function stationPlan(layout: Layout) {
   return {hub, pc, ports, switchX, lanPorts, acrylic, bays, slot0, boards, routes};
 }
 
+// J24 contact IDs follow the schematic. The outer row is the even pins only.
+export function headerPosition(pin: string) {
+  const number = Number(pin.split(' ')[0].slice(4));
+  return pin.startsWith('J24.') ? number / 2 : number;
+}
+
+function contactLabel({pin}: Conductor) {
+  if (pin.startsWith('J14.')) return 'J14 从 PWR_BTN 起第 '+headerPosition(pin)+' 根'+pin.slice(pin.indexOf(' '));
+  if (pin.startsWith('J24.')) return 'J24 外排从 USB-C 端第 '+headerPosition(pin)+' 根'+pin.slice(pin.indexOf(' '));
+  return pin;
+}
+
+function controlLabel(route: Route, board: BoardType) {
+  if (board === 'CoM260') {
+    return [...route.conductors].sort((a,b) => headerPosition(a.pin) - headerPosition(b.pin))
+      .map(c => contactLabel(c)+' → '+wireColors[c.color].name).join(' / ');
+  }
+  const pico = board === 'Pico';
+  const orientation = pico ? '元件面朝上，USB 朝下' : '网口和 USB-A 朝左';
+  const labels = switchPads(pico ? 'pico' : 'muse-pi-pro', route.port === 0)
+    .filter(pad => pad.connected)
+    .map(pad => pad.position+' '+pad.pin+' → '+wireColors[pad.wire].name);
+  return [orientation+'，按焊点认公头，飞线颜色不限', ...labels].join(' / ');
+}
+
 // Fixed labels and numeric planner values only. The downloaded rows use the
 // same routes (including the separate DC input) as the interactive preview.
 export function cableList(plan: ReturnType<typeof stationPlan>) {
@@ -281,7 +308,7 @@ export function cableList(plan: ReturnType<typeof stationPlan>) {
     const bay = plan.boards[layer-1];
     const pico = bay?.board === 'Pico';
     const hub = 'USB '+String(port).padStart(2,'0');
-    const pins = r.conductors.map(c => c.pin).join(' / ');
+    const pins = kind === 'control' ? controlLabel(r, bay.board) : r.conductors.map(contactLabel).join(' / ');
     const ends = {
       usb:bay?.board === musePiPro ? ['刷机及供电',hub+'（核对供电能力）','左侧 USB-C PD / OTG']
         : ['刷机',hub,pico ? '内侧 USB-C OTG' : '网口右侧 USB-C OTG'],

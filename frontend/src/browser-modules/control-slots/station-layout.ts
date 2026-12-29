@@ -75,7 +75,7 @@ export function RackSetup({boards, focus, layout, selectLayer, change}: SetupPro
     h('div', {className:'station-bay-foot'},
       h('button', {type:'button', 'data-layer':0, 'aria-pressed':!focus, onClick:() => selectLayer(0)}, '全部'),
       h('label', null, 'Board0', h('select', {value:slot0, id:'station-slot0', disabled:!occupied.length,
-        'aria-label':'Board0 对应层', onChange:(e: Event) => {
+        'aria-label':'Board0 对应层', 'aria-describedby':'wiring-slot-guide', onChange:(e: Event) => {
           const value = Number((e.currentTarget as HTMLSelectElement).value);
           change({bays, acrylic, slot0:value}, value);
         }},

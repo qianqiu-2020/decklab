@@ -171,7 +171,24 @@ for (let mask = 0; mask < variants.length**4; mask++) {
       const control = get('control').conductors;
       const uart = get('uart').conductors;
       assert.equal(switched,board === 'CoM260' && slot === 0);
-      assert.ok(csv.some(row => row.startsWith(layer+','+board+',板控,PCB1 Board'+slot+',')));
+      const cable = csv.find(row => row.startsWith(layer+','+board+',板控,PCB1 Board'+slot+','));
+      assert.ok(cable);
+      assert.doesNotMatch(csv.find(row => row.startsWith(layer+','+board+',日志串口,')), /母头|飞线/);
+      if (board === 'CoM260') {
+        assert.match(cable, slot === 0 ? /第 1 根 PWR_BTN → 绿线母头.*第 2 根 GND → 黑线母头/ :
+          /第 5 根 SYS_RST → 绿线母头.*第 6 根 GND → 黑线母头/);
+        assert.match(cable, /第 3 根 FC_REC → 红线母头.*第 4 根 GND → 白线母头/);
+      } else {
+        assert.match(cable, /按焊点认公头，飞线颜色不限/);
+        const key = slot === 0 ? 'PWR' : 'RST';
+        if (board === 'Pico') {
+          assert.match(cable, /3 FDL 左脚 · GND → 白线母头.*4 FDL 右脚 · REC → 红线母头/);
+          assert.ok(cable.includes(key+' 右脚 · GND → 黑线母头'));
+        } else {
+          assert.match(cable, /5 FDL 左脚 · 隔离触点 → 红线母头.*6 FDL 右脚 · 隔离触点 → 白线母头/);
+          assert.ok(cable.includes(key+' 左脚 · GND → 黑线母头'));
+        }
+      }
       for (const r of forBay) {
         assert.ok(r.path > 0 && r.needed === r.path + defaults.reserve && r.stock >= r.needed);
       }
@@ -185,6 +202,9 @@ for (let mask = 0; mask < variants.length**4; mask++) {
         const keys = jack(plan,{layer,kind:'control'},false);
         assert.ok(Math.abs(keys[1]-27.74)<.001 && Math.abs(keys[2]-rail-18.5)<.001);
         assert.equal(uart.map(c => c.pin).join('/'),'J24.6 GND/J24.8 DEBUG_TX/J24.10 DEBUG_RX');
+        const log = csv.find(row => row.startsWith(layer+','+board+',日志串口,'));
+        assert.match(log, /J24 外排从 USB-C 端第 3 根 GND.*第 4 根 DEBUG_TX.*第 5 根 DEBUG_RX/);
+        assert.doesNotMatch(log, /J24\./);
         assert.equal(control.slice(0,2).map(c => c.pin).join('/'),'FDL 隔离触点/FDL 隔离触点');
         assert.notDeepEqual(control[0].points[0],control[1].points[0]);
         assert.equal(control[2].pin,slot === 0 ? 'PWR POWERKEY' : 'RST RESET');
@@ -200,6 +220,9 @@ for (let mask = 0; mask < variants.length**4; mask++) {
         assert.ok(Math.abs(get('lan').points[0][2]-rail-25.4)<.001);
         assert.equal(uart[0].pin,slot === 0 ? 'J14.6 GND' : 'J14.2 GND');
         assert.equal(control[2].pin,slot === 0 ? 'J14.1 PWR_BTN' : 'J14.5 SYS_RST');
+        const log = csv.find(row => row.startsWith(layer+','+board+',日志串口,'));
+        assert.ok(log.includes('J14 从 PWR_BTN 起第 '+(slot === 0 ? 6 : 2)+' 根 GND'));
+        assert.match(log, /第 9 根 TX.*第 10 根 RX/);
         assert.equal(new Set([...control,...uart].map(c => c.pin.split(' ')[0])).size,7);
         for (const c of [...control,...uart]) assert.ok(Math.abs(c.points[0][2]-rail-19.94)<.001);
       } else {

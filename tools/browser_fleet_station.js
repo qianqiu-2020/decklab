@@ -352,12 +352,58 @@ module.exports = async function checkFleetStation({address, fixture, evaluate, r
       'highlight only the selected Board0 socket even before binding a controller');
     await click('.wiring-adjustments summary');
     assert.equal(await evaluate('document.querySelector("#wiring-diagram-board").checkVisibility()'), true);
-    await evaluate(`(() => {
-      const select = document.querySelector("#wiring-diagram-bay");
-      select.value = "1";
+    const chooseWiring = (field, value) => evaluate(`(() => {
+      const select = document.querySelector("#wiring-diagram-${field}");
+      select.value = "${value}";
       select.dispatchEvent(new Event("change", {bubbles:true}));
     })()`);
+    // Read the rendered tips in the original image, so the box model and
+    // responsive cropping are exercised alongside the position labels.
+    const checkHeader = async (signals, y, outside) => {
+      await wait('document.querySelector(".wiring-board-photo[data-header=true] img")?.naturalWidth > 0',
+        'load the header detail');
+      const tips = await evaluate(`(() => {
+        const header = document.querySelector('.wiring-board-photo[data-header=true]');
+        const image = header.querySelector('img');
+        const rect = image.getBoundingClientRect();
+        const scale = rect.width / image.naturalWidth;
+        return Array.from(header.querySelectorAll('.wiring-photo-pin'), mark => {
+          const box = mark.getBoundingClientRect();
+          const line = parseFloat(getComputedStyle(mark, '::after').height) - parseFloat(getComputedStyle(mark).borderTopWidth);
+          const tip = ${outside} ? box.top - line : box.bottom + line;
+          return [Number(mark.textContent), (box.left + box.width/2 - rect.left)/scale, (tip - rect.top)/scale];
+        });
+      })()`);
+      assert.deepEqual(tips.map(([n]) => n).sort((a,b) => a - b), Object.keys(signals).map(Number));
+      for (const [n, x, tip] of tips) {
+        assert.ok(Math.abs(x - signals[n]) < 1.5 && Math.abs(tip - y) < 2, `header position ${n} at ${x}, ${tip}`);
+      }
+    };
+    await click('[data-photo=control]');
+    await checkHeader({1:500, 2:513, 3:525, 4:538}, 207, false);
+    assert.ok(await evaluate('document.querySelector(".wiring-control-cable")?.checkVisibility()'));
+    assert.deepEqual(await evaluate(`(() => {
+      const header = document.querySelector('.wiring-j14-pins');
+      const center = el => {
+        const box = el.getBoundingClientRect();
+        return box.left + box.width / 2;
+      };
+      const plugs = [...document.querySelectorAll('.wiring-control-cable [data-contact]')];
+      return [header.querySelectorAll('[data-pin]').length, ...plugs.map(group => {
+        const pin = header.querySelector('[data-pin="' + group.textContent + '"]');
+        return Math.abs(center(pin) - center(group.querySelector('circle'))) < 1;
+      })];
+    })()`), [12, true, true, true, true]);
+    await chooseWiring('bay', '0');
+    await chooseWiring('board', 'muse-pi-pro');
+    await click('[data-photo=uart]');
+    await checkHeader({3:786, 4:767, 5:748}, 577.5, true);
+    assert.equal(await evaluate('document.querySelectorAll(".wiring-skip-pin").length'), 2);
+    assert.equal(await evaluate('!!document.querySelector(".wiring-control-cable")'), false);
+    await chooseWiring('bay', '1');
     await wait('document.querySelector("#wiring-diagram-board").value === "pico"', 'use the planned first bay for Pico photos');
+    // Returning from manual mode creates a new, collapsed bay selector.
+    await click('.wiring-adjustments summary');
     assert.equal(await evaluate('document.querySelector("#wiring-diagram-slot").checkVisibility()'), true);
     // A station without a configured controller can default to serial only.
     // The reset diagram must also be selectable before a controller is bound.
@@ -370,6 +416,19 @@ module.exports = async function checkFleetStation({address, fixture, evaluate, r
     await click('[data-photo=control]');
     await wait('document.querySelector("#wiring-diagram-slot").value === "1-3" && !!document.querySelector(".wiring-polarity")',
       'show the actual reset pins before choosing a serial connection');
+    // Only the cable sockets identify colors. All PCB callouts and male
+    // lead tags have the same finish even when their socket colors differ.
+    assert.deepEqual(await evaluate(`(() => {
+      const sameFinish = (selector, property) => {
+        const items = [...document.querySelectorAll(selector)];
+        return items.length === 4 && new Set(items.map(el => getComputedStyle(el)[property])).size === 1;
+      };
+      const sockets = [...document.querySelectorAll('.wiring-wire-key')];
+      return [sameFinish('.wiring-photo-pin', 'backgroundColor'),
+        sameFinish('.wiring-control-cable [data-contact] circle', 'fill'),
+        new Set(sockets.map(el => getComputedStyle(el, '::before').backgroundColor)).size,
+        document.querySelectorAll('.wiring-unused-pad').length];
+    })()`), [true, true, 4, 2]);
     assert.equal(await evaluate('!!document.querySelector("#wiring-guide-uart")'), false);
     await click('[data-guide-step=identify]');
     await wait('!!document.querySelector("#wiring-guide-uart") && !document.querySelector(".wiring-diagram")',

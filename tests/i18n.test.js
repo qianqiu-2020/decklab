@@ -134,6 +134,16 @@ assert.equal(english.translate('分区表之前的文件过大。极速刷机需
 assert.equal(english.translate('制卡回读校验未通过。请勿使用此介质启动或量产。'),
   'Readback failed. Do not boot or install from this media.');
 assert.equal(english.translate('补打通用托盘 · 1 件'), 'Print a universal tray · 1 part');
+assert.equal(english.translate('母头看线色'), 'Socket color');
+assert.equal(english.translate('公头看焊点'), 'Pin by pad');
+assert.equal(english.translate('白线母头'), 'White socket');
+assert.match(english.translate('板端飞线颜色和摆放顺序都不固定。'), /lead colors and order vary/);
+assert.match(english.translate('右起第 4 根 · TX → 转串口 RX'), /4 from right · TX → adapter RX/);
+assert.match(english.translate('左起第 9 根 · UART_TXD → 转串口 RX'), /9 from left · UART_TXD → adapter RX/);
+assert.match(english.translate('Board0–3 是 ESP32 控制板 PCB1 的按键接口，每口接一块板。'), /Board0–3.*button ports.*PCB1.*one per board/);
+assert.match(english.translate('Board0 接电源键，Board1–3 接复位键。槽位号与机架层号、板号、COM 和 USB 口编号无关。'),
+  /Board0.*power button.*Board1–3.*reset.*bays.*board serials.*COM.*USB/);
+assert.match(english.translate('沿控制线找实际插口。例如，插在左下的 Board3 就选槽位 3。'), /Board3.*lower left.*slot 3/);
 assert.match(english.translate('仅供静置试装。左前弹扣只锁抽屉，板卡未固定。'), /stationary fit checks.*holds the drawer.*board rests loose/);
 assert.match(english.translate('K1 样板未装散热器。模型中短铜柱约 6 mm，长铜柱约 13 mm。尺寸未经实测，请以实物为准。'),
   /no heatsink.*6 mm below and 13 mm above.*have not been measured/);
