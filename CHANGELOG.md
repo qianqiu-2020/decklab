@@ -6,6 +6,20 @@
 
 ## [Unreleased]
 
+## [1.19.221] - 2026-12-29
+
+### Changed
+
+- [ESP32 接线向导](docs/modules/hardware-control.md) 在选槽前显示 Board0 至 Board3 的实际位置。按板型和插口查看按键焊点、J14 针位和专用线母头的对应关系，板端飞线可用任意颜色。
+- Windows 安装完成、登记工位和分享链接时提示检查[局域网访问](docs/operations/install-windows.md)。主用户可查看当前监听端口和防火墙规则，检查过程不改系统设置。
+- 补充 [AI 分页续读串口日志](docs/modules/agent-access.md) 的说明，区分实时偏移、历史日志游标和重连后的新连接。
+
+### Fixed
+
+- 修复 Windows 上 K1、K3 在切换 USB 引导阶段时，接口短时未就绪可能导致读取板载身份失败的问题。工位会提示失败阶段，结果不明时可查询[原读取任务](docs/modules/flashing.md)。
+- 修复 [TitanX 上位机用例](docs/modules/titanx-integration.md) 已生效却被误判为待评审的问题。用例页、计划预检和执行均核对项目中的生效版本，待评草稿不参与执行。
+- Mac 内网版 1.19.215 和 1.19.216 用户仍需用 DMG [手动覆盖升级一次](docs/operations/macos-private-update.md)。
+
 ## [1.19.220] - 2026-12-29
 
 ### Fixed
@@ -1541,7 +1555,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.220...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.221...HEAD
+[1.19.221]: https://github.com/qianqiu-2020/decklab/compare/v1.19.220...v1.19.221
 [1.19.220]: https://github.com/qianqiu-2020/decklab/compare/v1.19.219...v1.19.220
 [1.19.219]: https://github.com/qianqiu-2020/decklab/compare/v1.19.218...v1.19.219
 [1.19.218]: https://github.com/qianqiu-2020/decklab/compare/v1.19.217...v1.19.218
