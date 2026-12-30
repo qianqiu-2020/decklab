@@ -91,9 +91,11 @@ function TurnCard({turn, source, actions}: {turn: ChatTurn; source: AgentSource;
     h('article', {className:'device-agent-answer'},
       h('header', null, h('strong', null, executor), h('time', null, timestamp(turn.completed || turn.started))),
       h(TurnTrace, {turn, actions}),
-      turn.answer ? h(TurnAnswer, {text:turn.answer, markdown:actions.renderMarkdown}) : null,
+      turn.answer && (source === 'web' && turn.state === 'failed'
+        ? h('p', {className:'device-agent-warning'}, turn.answer)
+        : h(TurnAnswer, {text:turn.answer, markdown:actions.renderMarkdown})),
       turn.state === 'running' ? h('p', {className:'log-note'}, turn.answer ? '正在生成…' : '正在处理…') :
-        states[turn.state] && (!turn.answer || (source === 'visual' && turn.state === 'interrupted')) &&
+        states[turn.state] && (!turn.answer || turn.state === 'interrupted') &&
           h('p', {className:'device-agent-warning'}, states[turn.state]),
       turn.allow_case_tools && turn.state==='running' && actions.resumeCase &&
         h('button', {type:'button',onClick:()=>actions.resumeCase?.(turn)}, '继续核对原用例请求'),
@@ -114,10 +116,13 @@ interface Timeline extends TurnActions {
 
 export function ChatTimeline(props: Timeline) {
   const {turns, source, cursor, notice, warnings, earlierPending, earlierError, loadEarlier} = props;
+  const last = turns[turns.length - 1];
   return h(Fragment, null, notice ? h('p', {className:notice.warning ? 'device-agent-warning' : 'device-agent-empty'}, notice.text) : [
     cursor ? h('button', {key:'before:' + cursor, type:'button', className:'device-agent-earlier',
       disabled:earlierPending, onClick:loadEarlier}, earlierError || '更早的消息') : null,
     turns.length === 0 && h('p', {className:'device-agent-empty'}, '开始一段新会话，或从「会话」继续。'),
     ...turns.map(turn => h(TurnCard, {key:turn.id, turn, source, actions:props})),
+    source === 'web' && last && (last.state === 'failed' || last.state === 'interrupted') &&
+      h('p', {className:'log-note'}, '在本会话发送「继续」，助手会参考原问题和已记录的步骤。'),
   ], warnings.map((warning, index) => h('p', {key:index, className:'device-agent-warning'}, warning)));
 }

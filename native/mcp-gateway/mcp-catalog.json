@@ -314,7 +314,7 @@
     },
     {
       "name": "send_device_agent_message",
-      "description": "Send a message to the station's built-in device assistant, in the same history as the Web panel. Supply a fresh 32-character lowercase hexadecimal request ID and reuse the chat ID for the same board or use a new one. Explicit switches allow serial output, desktop observation or control, starting graphical cases, board commands, and shared terminal viewing. With port_commands support and management_mode=port, supply the current connection_id and allow_board_commands=true for single-line serial input only. Use share_serial to verify output. A write receipt has no exit status. Use read_device_agent_turn with the original IDs for live text, tool steps or recovery after a lost response.",
+      "description": "Send a message to the station's built-in device assistant, in the same history as the Web panel. Supply a fresh 32-character lowercase hexadecimal request ID and reuse the chat ID for the same board or use a new one. Explicit switches allow serial output, desktop observation or control, starting graphical cases, board commands, and shared terminal viewing. With port_commands support and management_mode=port, supply the current connection_id and allow_board_commands=true for single-line serial input only. Use share_serial to verify output. A write receipt has no exit status. Use read_device_agent_turn with the original IDs for live text, tool steps or recovery after a lost response. To continue after failure or interruption, check the original receipt first. Send a new request in the same chat to include recent questions and progress summaries.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,

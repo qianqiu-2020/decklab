@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -129,6 +130,124 @@ func TestAgentChatMigrationReplayAndConflict(t *testing.T) {
 		}
 	}
 }
+func TestAgentContinueAfterMissingAnswer(t *testing.T) {
+	for _, state := range []string{"failed", "interrupted"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := t.Context()
+			base := t.TempDir()
+			c, err := OpenChats(ctx, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			turn := Object{"chat_id": NewID(), "turn_id": NewID(), "message": "check the installer", "source": "web", "board": "sample"}
+			if err := c.Begin(ctx, turn); err != nil {
+				t.Fatal(err)
+			}
+			id := str(turn["turn_id"])
+			for _, event := range []Object{
+				{"phase": "tool-start", "step": 0, "tool": "run_board_command"},
+				{"phase": "tool-end", "step": 0, "tool": "run_board_command", "id": "receipt-one", "channel": "serial", "exit_code": 0, "ok": true, "decision": "private-marker", "stdout": "private-marker"},
+				{"phase": "tool-end", "step": 1, "tool": "capture_desktop", "frame": Object{"id": "private-marker"}, "ok": true},
+				{"phase": "tool-start", "step": 2, "tool": "click_desktop", "input": "private-marker"},
+			} {
+				if err = c.Event(ctx, id, event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if state == "failed" {
+				err = c.Finish(ctx, id, Object{"error": "模型未在本轮工具调用次数内完成回答"}, 502)
+			} else if err = c.Partial(ctx, id, "private-marker"); err == nil {
+				_, err = c.db.Exec("UPDATE turns SET started=0 WHERE id=?", id)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = c.Close(); err != nil {
+				t.Fatal(err)
+			}
+			archive, err := OpenChats(ctx, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer archive.Close()
+			prior, history, err := archive.Start(ctx, turn)
+			if err != nil || prior["state"] != state || len(history) > 0 {
+				t.Fatal("lost original response", err)
+			}
+			turn["turn_id"], turn["message"] = NewID(), "继续"
+			for key, other := range (Object{"principal": "other", "board": "other", "source": "visual"}) {
+				bad := maps.Clone(turn)
+				bad[key] = other
+				if _, h, e := archive.Start(ctx, bad); e == nil || len(h) > 0 {
+					t.Fatal("shared across boundary", key)
+				}
+			}
+			_, history, err = archive.Start(ctx, turn)
+			if err != nil || len(history) != 2 || history[0]["role"] != "user" || history[0]["content"] != "check the installer" || history[1]["role"] != "assistant" {
+				t.Fatal("lost original question", history, err)
+			}
+			summary := str(history[1]["content"])
+			for _, key := range []string{id, state, "receipt-one", "serial", "exit_code", "click_desktop", "unknown"} {
+				if !strings.Contains(summary, key) {
+					t.Fatal("missing interrupted step", key, summary)
+				}
+			}
+			if strings.Contains(summary, "private-marker") || strings.Count(summary, "run_board_command") != 1 {
+				t.Fatal("duplicate or private tool data in continuation")
+			}
+		})
+	}
+}
+
+func TestAgentRecentHistoryKeepsLastUnresolvedStep(t *testing.T) {
+	ctx := t.Context()
+	c, chat, first := testChat(t, "web")
+	if err := c.Finish(ctx, first, Object{"answer": "old"}, 200); err != nil {
+		t.Fatal(err)
+	}
+	next := Object{"chat_id": chat, "source": "web", "board": "sample:actor"}
+	for _, question := range []string{"一", "二", "三", "四", "五", "六"} {
+		id := NewID()
+		next["turn_id"], next["message"] = id, question
+		if err := c.Begin(ctx, next); err != nil {
+			t.Fatal(err)
+		}
+		if question != "六" {
+			if err := c.Finish(ctx, id, Object{"answer": question}, 200); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		for i := 0; i < deviceToolLimit-1; i++ {
+			if err := c.Event(ctx, id, Object{"phase": "tool-end", "step": i, "tool": "run_board_command", "channel": "serial",
+				"id": NewID(), "request_id": NewID(), "state": "completed", "outcome": "completed", "exit_code": 0, "ok": true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := c.Event(ctx, id, Object{"phase": "tool-start", "step": deviceToolLimit - 1, "tool": "click_desktop"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Finish(ctx, id, Object{"error": "private-marker", "desktop_cleanup_confirmed": false}, 504); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Two requests can share the same clock tick. Preserve insertion order.
+	if _, err := c.db.Exec("UPDATE turns SET started=1"); err != nil {
+		t.Fatal(err)
+	}
+	next["turn_id"], next["message"] = NewID(), "继续"
+	_, history, err := c.Start(ctx, next)
+	if err != nil || len(history) != 12 || history[0]["content"] != "一" || history[10]["content"] != "六" {
+		t.Fatal("turn history order or limit", err)
+	}
+	last := str(history[11]["content"])
+	if len(last) > 2400 || !strings.Contains(last, "omitted") || !strings.Contains(last, "cleanup unconfirmed") ||
+		!strings.Contains(last, "click_desktop") || !strings.Contains(last, "unknown") || strings.Contains(last, "private-marker") {
+		t.Fatal("incomplete or excessive history summary")
+	}
+}
+
 func TestAgentOriginalFrameScopeAndBoundedReplay(t *testing.T) {
 	ctx := t.Context()
 	c, chat, id := testChat(t, "visual")

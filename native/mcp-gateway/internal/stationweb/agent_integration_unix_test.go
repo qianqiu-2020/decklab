@@ -326,15 +326,43 @@ func TestAgentMaintainerOrdinaryChat(t *testing.T) {
 		}})
 	})
 	var calls atomic.Int32
+	failed := stationagent.NewID()
 	provider := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
+		n := calls.Add(1)
 		d, _ := readObject(r.Body, 65536)
 		tools := agentBody(object{"tools": d["tools"]})
+		if n == 4 {
+			messages := agentBody(object{"messages": d["messages"]})
+			for _, want := range []string{"ready", "检查安装界面", failed, "failed", "get_device_status", "继续"} {
+				if !strings.Contains(messages, want) {
+					t.Error("continuation missing context", want)
+				}
+			}
+			if strings.Contains(messages, "serial_capture_paused") || strings.Contains(tools, "run_board_command") || strings.Contains(tools, "read_shared_terminal") {
+				t.Error("raw output or previous permissions carried over")
+			}
+			reply(w, 200, object{"choices": []object{{"message": object{"content": "continued"}}}})
+			return
+		}
 		if strings.Contains(tools, "start_visual_case_run") || strings.Contains(tools, "capture_desktop") ||
 			!strings.Contains(tools, "run_board_command") || !strings.Contains(tools, "read_shared_terminal") {
 			t.Error("unexpected ordinary chat tools")
 		}
-		reply(w, 200, object{"choices": []object{{"message": object{"content": "ready"}}}})
+		switch n {
+		case 1:
+			reply(w, 200, object{"choices": []object{{"message": object{"content": "ready"}}}})
+		case 2:
+			read := object{"id": "status", "function": object{"name": "get_device_status", "arguments": "{}"}}
+			reply(w, 200, object{"choices": []object{{"message": object{"tool_calls": []object{read}}}}})
+		case 3:
+			if !strings.Contains(agentBody(d), "serial_capture_paused") {
+				t.Error("missing observation before interruption")
+			}
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			t.Error("unexpected action after interruption")
+			w.WriteHeader(http.StatusBadRequest)
+		}
 	}))
 	defer provider.Close()
 	trustTestProvider(provider)
@@ -368,6 +396,30 @@ func TestAgentMaintainerOrdinaryChat(t *testing.T) {
 		t.Fatal("missing or duplicated turn")
 	}
 	call(t, s, bearer(request(trace, ""), issue(t, s, "device", "maintainer")), 404)
+
+	// The model fails after a tool finishes. Reload the original turn and
+	// continue in the same chat with a new ID and fewer permissions.
+	data["request_id"], data["message"] = failed, "检查安装界面"
+	next := post("", data, 202)
+	for i, method := range []string{"model", "tools/call", "model"} {
+		status := 200
+		if i == 2 {
+			status = 502
+		}
+		post("/step", object{"request_id": failed, "token": next["browser_token"], "step": i, "method": method}, status)
+	}
+	archived := path + "/chats?chat_id=" + chat + "&turn_id=" + failed
+	record := output(t, call(t, s, bearer(request(archived, ""), agent), 200))
+	if agentObject(record["turn"])["state"] != "failed" || !strings.Contains(agentBody(record), "get_device_status") {
+		t.Fatal("lost failed turn")
+	}
+	data["request_id"], data["message"] = stationagent.NewID(), "继续"
+	data["allow_board_commands"], data["share_terminal"], data["share_serial"] = false, false, false
+	next = post("", data, 202)
+	step = object{"request_id": data["request_id"], "token": next["browser_token"], "step": 0, "method": "model"}
+	if post("/step", step, 200)["answer"] != "continued" || calls.Load() != 4 {
+		t.Fatal("continuation did not use archived progress")
+	}
 }
 
 // An ordinary browser authenticates to Web. Case editing reuses its normal

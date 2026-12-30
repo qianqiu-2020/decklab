@@ -307,7 +307,7 @@ func (s *Server) agentStart(r *http.Request, p principal, id assistantIdentity, 
 	opts := stationagent.TurnOptions{
 		Message: v.message, Assertion: v.assertion, TurnID: v.turn, ConnectionID: b.ConnectionID,
 		History: history, Chats: c, Library: v.visual, Commands: b.Commands, PortCommands: b.Commands && b.Serial == "",
-		Terminal: b.ShareTerminal, Stream: v.stream, Check: b.Check, Call: b.Call,
+		Terminal: b.ShareTerminal, Stream: v.stream, Browser: v.browser, Check: b.Check, Call: b.Call,
 	}
 	if v.cases {
 		opts.Cases = &stationagent.CaseWorkspace{Session: s.planSession(r, p), Board: stationapi.Attachment{Key: b.Key, Serial: b.Serial, Connection: b.ConnectionID}}

@@ -696,7 +696,9 @@ export function mountDeviceAgent(browser: Window, selected: () => AgentBoard | n
       if (viewing()) {
         await loadChat(id);
         if (!current()) return;
-        appendChatWarning(errorMessage(error));
+        const message = errorMessage(error);
+        const archived = conversation?.turns.find(turn => turn.id === payload.request_id);
+        if (archived?.state !== 'failed' || archived.answer !== message) appendChatWarning(message);
         if (!conversation) { active = ''; remember(''); }
       }
     } finally {

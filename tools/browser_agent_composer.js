@@ -57,8 +57,8 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
           fixture.lost = false;
           return Promise.reject(new TypeError('lost response'));
         }
-        const chat = Object.values(fixture.chats).find(c => c.turns[0].id === body.request_id);
-        const turn = chat.turns[0];
+        const chat = Object.values(fixture.chats).find(c => c.turns.at(-1).id === body.request_id);
+        const turn = chat.turns.at(-1);
         turn.state = 'completed';
         turn.answer = body.decline_case ? '停止用例助手' : '已提交原计划';
         turn.events = [{step:'run',phase:'tool-end',tool:'run_test_plan',ok:!body.decline_case,
@@ -74,7 +74,17 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
           return Promise.resolve(Response.json({error}, {status:423}));
         }
         const chat = {id:payload.chat_id, board:fixture.board.serial || fixture.board.key+'@'+payload.connection_id, target:fixture.board.label, source:'web'};
-        fixture.posts.push(payload); fixture.chats[payload.chat_id] = {chat, turns:[turn], previous:''};
+        fixture.posts.push(payload);
+        const history = fixture.chats[payload.chat_id] ||= {chat, turns:[], previous:''};
+        history.turns.push(turn);
+        if (fixture.failAfterTool) {
+          fixture.failAfterTool = false;
+          turn.state = 'failed';
+          turn.answer = '模型未在本轮工具调用次数内完成回答';
+          turn.events = [{step:0, phase:'tool-end', tool:'run_board_command', ok:true,
+            id:'original-receipt', channel:'serial', written:8, outcome:'acknowledged'}];
+          return Promise.resolve(Response.json({error:turn.answer}, {status:502}));
+        }
         if (payload.allow_case_tools) {
           turn.allow_case_tools = true;
           const steps = [{kind:'shell',case_id:'example',case_revision:3,channels:['adb','serial']},
@@ -212,7 +222,7 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
   await evaluate('DeckLabI18n.setLocale("en")');
   if (saveScreenshot) await saveScreenshot('agent-cutover-warning.png');
   assert.equal(await evaluate(warning), 'DeckLab could not confirm the update status. Try again shortly.');
-  assert.equal(await evaluate(`document.querySelector('${log} .device-agent-user').textContent`), quoted);
+  assert.equal(await evaluate(`[...document.querySelectorAll('${log} .device-agent-user')].at(-1).textContent`), quoted);
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   assert.equal(await evaluate(warning), updateError);
 
@@ -251,6 +261,31 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
   await evaluate('composerFixture.finish.at(-1)()');
   await until(() => evaluate(`document.querySelector('${log}').textContent.includes('串口已写入')`), 'serial write receipt');
   assert.equal(await evaluate(`document.querySelector('${input('commands')}').checked`), false);
+
+  await click('#device-agent-new');
+  await click(input('commands'));
+  await evaluate('composerFixture.failAfterTool = true');
+  await draft('检查安装界面');
+  await click(send);
+  await until(() => evaluate(`document.querySelector('${log}').textContent.includes('模型未在本轮')`), 'failed answer archived');
+  assert.equal(await evaluate(`document.querySelector('${log}').textContent.split('模型未在本轮').length`), 2, 'display error only once');
+  assert.ok(await evaluate(`document.querySelector('${log}').textContent.includes('发送「继续」')`));
+  const failed = await evaluate('composerFixture.posts.at(-1)');
+  await click('#device-agent-close');
+  await click('#b-device-agent');
+  await until(() => evaluate(`document.querySelector('${log}').textContent.includes('original-receipt')`), 'failed tool receipt survives reopening');
+  if (saveScreenshot) await saveScreenshot('agent-continue.png');
+  await draft('继续');
+  await click(send);
+  await until(() => evaluate("composerFixture.posts.at(-1).message === '继续'"), 'continue in the same chat');
+  const next = await evaluate('composerFixture.posts.at(-1)');
+  assert.equal(next.chat_id, failed.chat_id);
+  assert.notEqual(next.request_id, failed.request_id);
+  assert.equal(next.allow_board_commands, false, 'a follow-up does not inherit serial input approval');
+  await evaluate('composerFixture.finish.at(-1)()');
+  await until(() => evaluate(`document.querySelector('${log}').textContent.includes('回复结束')`), 'new answer follows prior evidence');
+  assert.ok(await evaluate(`document.querySelector('${log}').textContent.includes('original-receipt')`));
+  assert.equal(await evaluate(`document.querySelector('${log}').textContent.includes('发送「继续」')`), false);
 
   for (const [name, access, mode, cases] of [
     ['owner', {desktop_available:true, visual_cases:true}, 'interact', true],
@@ -309,7 +344,7 @@ module.exports = async function agentComposer({evaluate, rpc, until, saveScreens
   await changePort('legacy-port', 'port');
   await click('#device-agent-new');
   assert.deepEqual(await context(), [[false,true],[true,false],[true,'none'],[true,false]]);
-  return {port_commands:true, case_assistant_review:true, same_step_retry:true, ime_and_keyboard:true, explicit_tool_permissions:true, stale_connection_grants_cleared:true,
+  return {port_commands:true, case_assistant_review:true, same_step_retry:true, failed_turn_continuation:true, ime_and_keyboard:true, explicit_tool_permissions:true, stale_connection_grants_cleared:true,
     streamed_turn_and_trace:true, shared_terminal_review:true, legacy_executor:true, graphical_archive_read_only:true,
     maintainer_chat:true, missing_desktop:true, missing_runner:true};
 };

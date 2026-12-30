@@ -2144,6 +2144,20 @@ Set `stream_answer: true` on a Web chat to receive updates in the saved turn's
 `answer` while its `state` is `running`. The final answer replaces the preview.
 Providers that only return a complete reply can still be used.
 
+Ordinary chats allow up to 16 tool calls per turn. The time limit is 180 seconds
+for browser steps and 120 seconds for a synchronous request. At the tool limit,
+or when at most 30 seconds remain, the assistant requests a final answer
+without tools. Pending actions that have yet to start are withheld. The
+case assistant and graphical assertions keep their own limits.
+
+To follow up after a failed or interrupted turn, read its original receipt first.
+Send a new `request_id` in the same chat. Web chats include up to six previous
+turns for that principal and board. A failed or interrupted turn contributes
+the question and a bounded summary of recorded steps in place of a final
+answer. A step without a result has an unknown outcome. The summary omits
+command text, output, screenshots and partial model text. A new turn uses its
+own tool permissions and does not replay the interrupted turn.
+
 An owner can select the case assistant for a browser turn when
 `case_tools` is advertised. Set `allow_case_tools:true`,
 `browser_execution:true`, `desktop:"none"`, the board key and its current

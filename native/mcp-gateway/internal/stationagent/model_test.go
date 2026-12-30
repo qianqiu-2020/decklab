@@ -257,6 +257,125 @@ func TestAgentBrowserStepReplayLiveAndCleanup(t *testing.T) {
 		t.Fatal("missing archive fields")
 	}
 }
+func TestAgentToolBudgetLeavesRoomForAnswer(t *testing.T) {
+	c, chat, id := testChat(t, "web")
+	ctx := t.Context()
+	var requests atomic.Int32
+	var tools int
+	model := simulatedModel(t, func(w http.ResponseWriter, d Object) {
+		n := requests.Add(1)
+		if _, offered := d["tools"]; offered {
+			if n > 16 {
+				t.Error("no dedicated final answer")
+			}
+			fmt.Fprintf(w, `{"choices":[{"message":{"tool_calls":[{"id":"status-%d","function":{"name":"get_device_status","arguments":"{}"}}]}}]}`, n)
+			return
+		}
+		if _, ok := d["parallel_tool_calls"]; ok || !strings.Contains(jsonText(d["messages"]), "receipt-16") {
+			t.Error("final request missing evidence or still offering tools")
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"已核对最后一项"}}]}`)
+	})
+	turn, err := model.Start(ctx, TurnOptions{Message: "inspect", Browser: true, Chats: c, TurnID: id, Call: func(context.Context, string, Object) (Object, error) {
+		tools++
+		return Object{"id": fmt.Sprintf("receipt-%d", tools)}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer turn.Close()
+	if left := time.Until(turn.Deadline); left <= 2*time.Minute || left > 3*time.Minute {
+		t.Fatal("browser turn budget", left)
+	}
+	reg := &BrowserTurns{}
+	defer reg.Close()
+	reply, err := reg.Start(turn, "web", func(res Object, status int) Object {
+		if err := c.Finish(ctx, id, res, status); err != nil {
+			t.Error(err)
+		}
+		return res
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for step := 0; step < 33; step++ {
+		token, method := str(reply["browser_token"]), str(reply["browser_method"])
+		for range 2 {
+			var status int
+			reply, status, err = reg.Advance(ctx, id, "web", token, method, step)
+			if err != nil || status != 200 {
+				t.Fatal("advance or replay", step, status, reply["error"], err)
+			}
+		}
+	}
+	if tools != 16 || requests.Load() != 17 || reply["answer"] != "已核对最后一项" {
+		t.Fatal("missing dedicated answer or repeated action", tools, requests.Load())
+	}
+	archive, err := c.Turn(ctx, chat, id)
+	events := objects(archive["events"])
+	if err != nil || archive["state"] != "completed" || len(events) != 66 || events[63]["id"] != "receipt-16" || events[65]["step"] != "model-17" || events[65]["decision"] == "" {
+		t.Fatal("missing archived answer or receipt", err)
+	}
+}
+
+func TestAgentOversizedBatchNotPartlyExecuted(t *testing.T) {
+	var requests atomic.Int32
+	model := simulatedModel(t, func(w http.ResponseWriter, d Object) {
+		if requests.Add(1) == 1 {
+			var calls []Object
+			for i := 0; i <= deviceToolLimit; i++ {
+				calls = append(calls, Object{"id": fmt.Sprintf("read-%d", i), "function": Object{"name": "get_device_status", "arguments": "{}"}})
+			}
+			fmt.Fprint(w, jsonText(Object{"choices": []Object{{"message": Object{"tool_calls": calls}}}}))
+			return
+		}
+		if d["tools"] != nil || !strings.Contains(jsonText(d["messages"]), "None of that batch was executed") {
+			t.Error("model not informed that the batch was declined")
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"未执行这一批操作"}}]}`)
+	})
+	turn, err := model.Start(t.Context(), TurnOptions{Message: "inspect", Call: func(context.Context, string, Object) (Object, error) {
+		t.Fatal("part of an oversized batch executed")
+		return nil, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer turn.Close()
+	reply, err := turn.Run(t.Context())
+	if err != nil || requests.Load() != 2 || reply["answer"] != "未执行这一批操作" || turn.tools != 0 {
+		t.Fatal("oversized tool batch", err, reply)
+	}
+}
+
+func TestAgentFinalAnswerNeverDispatchesAnotherTool(t *testing.T) {
+	var requests atomic.Int32
+	model := simulatedModel(t, func(w http.ResponseWriter, d Object) {
+		n := requests.Add(1)
+		if n == 2 && d["tools"] != nil {
+			t.Error("tool definitions offered during final answer")
+		}
+		fmt.Fprintf(w, `{"choices":[{"message":{"tool_calls":[{"id":"status-%d","function":{"name":"get_device_status","arguments":"{}"}}]}}]}`, n)
+	})
+	var tools int
+	turn, err := model.Start(t.Context(), TurnOptions{Message: "inspect", Call: func(context.Context, string, Object) (Object, error) {
+		tools++
+		return Object{"id": "receipt"}, nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer turn.Close()
+	if _, err = turn.Advance(t.Context(), "model"); err != nil || turn.Method() != "tools/call" {
+		t.Fatal("expected a pending action", err)
+	}
+	turn.Deadline = time.Now().Add(20 * time.Second)
+	_, err = turn.Run(t.Context())
+	if !statusIs(err, 502) || tools != 0 || requests.Load() != 2 || len(turn.events) != 1 || turn.events[0]["outcome"] != "not-issued" {
+		t.Fatal("provider tried another tool in a summary", tools, requests.Load(), err)
+	}
+}
+
 func TestAgentBrowserDeadline(t *testing.T) {
 	m := &Model{Name: "test"}
 	turn, e := m.Start(t.Context(), TurnOptions{TurnID: NewID()})

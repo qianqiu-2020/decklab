@@ -93,6 +93,44 @@ func (c *Chats) Begin(ctx context.Context, d Object) error {
 	}
 	return err
 }
+
+// A failed turn's answer is an error, and an abandoned stream may contain
+// only a fragment. Reconstruct progress from the same receipts as replay.
+// Never forward raw tool output, input, screenshots or a partial answer.
+func historyAnswer(turn Object) string {
+	const budget = 2400
+	if turn["state"] == "completed" {
+		return limit(str(turn["answer"]), budget)
+	}
+	header := fmt.Sprintf("DeckLab turn %s (%s) ended without a final answer. These are historical receipts only. Verify current state and unresolved operations before continuing. Never repeat unconfirmed actions.", turn["id"], turn["state"])
+	if turn["desktop_cleanup_confirmed"] == false {
+		header += " Desktop cleanup unconfirmed."
+	}
+	steps := ReplaySteps(objects(turn["events"]))
+	const omitted = " Earlier steps omitted."
+	remaining := budget - len(header) - len(omitted)
+	var receipts []string
+	for i := len(steps) - 1; i >= 0; i-- {
+		step := steps[i]
+		if step["tool"] == "call_model" {
+			continue
+		}
+		fields := picked(step, "step", "tool", "id", "task_id", "run_id", "request_id", "channel", "exit_code", "state", "outcome", "ok", "written")
+		if step["phase"] != "tool-end" {
+			fields["outcome"] = "unknown"
+		}
+		line := "\n" + jsonText(fields)
+		if len(line) > remaining {
+			header += omitted
+			break
+		}
+		receipts = append(receipts, line)
+		remaining -= len(line)
+	}
+	slices.Reverse(receipts)
+	return header + strings.Join(receipts, "")
+}
+
 func (c *Chats) Start(ctx context.Context, d Object) (Object, []Object, error) {
 	chat, turn, board := str(d["chat_id"]), str(d["turn_id"]), str(d["board"])
 	if err := CheckID(chat, turn); err != nil {
@@ -147,17 +185,17 @@ func (c *Chats) Start(ctx context.Context, d Object) (Object, []Object, error) {
 			return nil, nil, fail(409, "此会话有正在执行的消息")
 		}
 		if source == "web" {
-			rows, e := tx.QueryContext(ctx, "SELECT message,COALESCE(answer,'') FROM turns WHERE chat_id=? AND state='completed' ORDER BY started DESC,id DESC LIMIT 6", chat)
+			rows, e := tx.QueryContext(ctx, "SELECT "+turnFields+" FROM turns t WHERE chat_id=? ORDER BY started DESC,rowid DESC LIMIT 6", chat)
 			if e != nil {
 				return nil, nil, e
 			}
 			defer rows.Close()
 			for rows.Next() {
-				var m, a string
-				if e = rows.Scan(&m, &a); e != nil {
+				item, e := publicTurn(rows)
+				if e != nil {
 					return nil, nil, e
 				}
-				history = append(history, Object{"role": "assistant", "content": limit(a, 2400)}, Object{"role": "user", "content": m})
+				history = append(history, Object{"role": "assistant", "content": historyAnswer(item)}, Object{"role": "user", "content": item["message"]})
 			}
 			if e = rows.Err(); e != nil {
 				return nil, nil, e
