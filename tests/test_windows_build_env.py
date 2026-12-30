@@ -25,8 +25,20 @@ class BuildEnvironmentTests(unittest.TestCase):
             wrapper.write_text(r'''
 $ErrorActionPreference = 'Stop'
 $env:OS = 'Windows_NT'
-function Get-Command { return 'dependency' }
-function Test-Path { param($LiteralPath, $PathType) return $LiteralPath -eq $PSCommandPath }
+# Windows PowerShell loads Get-FileHash from Utility. Keep the real file comparison.
+Import-Module Microsoft.PowerShell.Utility
+function Get-Command {
+    param($Name, $CommandType, $ErrorAction)
+    if ($Name -in @('go.exe', 'openssl.exe')) { return $Name }
+    Microsoft.PowerShell.Core\Get-Command @PSBoundParameters
+}
+# A headless runner can have no desktop or startup folder.
+function Join-Path($Path, $ChildPath) {
+    if (!$Path -and $ChildPath -like '*.lnk') { $Path = $PSScriptRoot }
+    Microsoft.PowerShell.Management\Join-Path -Path $Path -ChildPath $ChildPath
+}
+$interpreter = $PSCommandPath
+function Test-Path { param($LiteralPath, $PathType) return $LiteralPath -eq $interpreter }
 function Start-Process { throw 'Preflight tried to run a program' }
 function Check([hashtable]$Options, [string]$Expected) {
     try { & ./tools/test_windows_installer.ps1 -PreflightOnly -BuildPython $PSCommandPath @Options }
