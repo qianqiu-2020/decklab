@@ -6,6 +6,24 @@
 
 ## [Unreleased]
 
+## [1.19.225] - 2026-12-30
+
+### Added
+
+- 工位网页标题显示登记名称。本机浏览器确认域名和 HTTPS 可用后提示切换，也可以留在当前页面。首次设置时选择自动填写的密码会保留到首次切换或当前本机登录失效，等待解析超过五分钟也可以继续。
+- 工位主用户可以从「运行状态」复制有效期 30 分钟的只读诊断链接，随时停止共享。无法从其他电脑访问时，可直接复制脱敏报告。
+
+### Changed
+
+- ESP32 控制器按首次接入顺序编号。原 USB 口换了控制器时，核对新旧身份后可沿用原槽位和接线。序列号重复时显示冲突端口。
+- 发布流程复用网页构建，分组运行工位测试，并行核对安装包。
+
+### Fixed
+
+- K3 预览和刷写配套固件时单独核对板载 NOR，不再根据系统盘推断固件介质。无法核实时会在写入前说明原因。
+- 修正 Board0 位于机架底层时槽位、板型和现场标记的对应关系。
+- 设备助手为最终答复留出时间。中断后继续提问时可参考上一轮的操作步骤和回执。
+
 ## [1.19.224] - 2026-12-30
 
 ### Added
@@ -1596,7 +1614,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.224...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.225...HEAD
+[1.19.225]: https://github.com/qianqiu-2020/decklab/compare/v1.19.224...v1.19.225
 [1.19.224]: https://github.com/qianqiu-2020/decklab/compare/v1.19.223...v1.19.224
 [1.19.223]: https://github.com/qianqiu-2020/decklab/compare/v1.19.222...v1.19.223
 [1.19.222]: https://github.com/qianqiu-2020/decklab/compare/v1.19.221...v1.19.222
