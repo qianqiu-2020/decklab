@@ -106,7 +106,17 @@ func testCutover(t *testing.T, localBuild bool) {
 					t.Fatal("dependency download behind admission gate")
 				}
 				downloads++
-			case slices.Contains(args, "--no-download"):
+			case !slices.Contains(args, "--no-download") && args[len(args)-2] == "install":
+				methods := filepath.Join(filepath.Dir(args[len(args)-1]), "methods")
+				entries, err := os.ReadDir(methods)
+				if err != nil || len(entries) != 2 || !slices.Contains(args, "Dir::Bin::Methods="+methods+"/") {
+					t.Fatal("cutover must allow APT to acquire only local files", args, err)
+				}
+				for _, name := range []string{"file", "copy"} {
+					if dest, err := os.Readlink(filepath.Join(methods, name)); err != nil || dest != "/usr/lib/apt/methods/"+name {
+						t.Fatal("unexpected APT method", dest, err)
+					}
+				}
 				select {
 				case <-released:
 					t.Fatal("lease released too early")
@@ -259,7 +269,7 @@ func TestUpdateStagedMigrationRechecksRemovals(t *testing.T) {
 	if err := s.aptDeb(t.Context(), "fixture.deb", true, "--download-only"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.aptDeb(t.Context(), "fixture.deb", true, "--no-download"); err == nil || plans != 2 || downloads != 1 {
+	if err := s.installCachedDeb(t.Context(), filepath.Join(t.TempDir(), "fixture.deb"), true); err == nil || plans != 2 || downloads != 1 {
 		t.Fatal("missing migration recheck")
 	}
 }

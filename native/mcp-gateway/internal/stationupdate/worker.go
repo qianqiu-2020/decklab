@@ -172,13 +172,14 @@ func (e *packageFailure) Error() string { return e.message }
 // The worker error goes both to the journal and to the owner's receipt.
 // Neither may contain repository URLs, credentials or maintainer script output.
 func packageError(name string, args []string, code int, stdout, stderr []byte) error {
+	cached := slices.ContainsFunc(args, func(s string) bool { return strings.HasPrefix(s, aptMethodsOption) })
 	phase := "安装"
 	switch {
 	case slices.Contains(args, "-s"):
 		phase = "模拟安装"
 	case slices.Contains(args, "--download-only"):
 		phase = "准备依赖"
-	case slices.Contains(args, "--no-download"):
+	case cached:
 		phase = "从缓存安装"
 	}
 	log := strings.ToLower(string(stderr) + "\n" + string(stdout))
@@ -193,7 +194,7 @@ func packageError(name string, args []string, code int, stdout, stderr []byte) e
 		reason = "磁盘空间不足，请检查系统盘和软件包缓存"
 	case has("read-only file system"):
 		reason = "文件系统为只读，请检查系统盘"
-	case has("unable to fetch some archives") && slices.Contains(args, "--no-download"), has("archives missing"):
+	case cached && (has("method driver") || has("failed to fetch") || has("unable to fetch some archives") || has("archives missing")):
 		reason = "本地依赖缓存不完整，请重新准备更新"
 	case has("could not resolve"), has("temporary failure resolving"):
 		reason = "无法解析软件源地址，请检查本机 DNS"
@@ -451,11 +452,31 @@ func (s *Service) installDeb(ctx context.Context, req request, p packages, mark 
 		}
 		defer c.Close()
 		if len(files) == 1 {
-			return s.aptDeb(ctx, files[0], migrate, "--no-download")
+			return s.installCachedDeb(ctx, files[0], migrate)
 		}
 	}
 	return s.applyDeb(ctx, files, migrate)
 }
+
+const aptMethodsOption = "Dir::Bin::Methods="
+
+// --no-download also disables APT's acquisition of the verified local .deb.
+// Allow local files and already cached dependencies during the cutover, but
+// never fetch a missing dependency over the network while holding the lease.
+func (s *Service) installCachedDeb(ctx context.Context, file string, migrate bool) error {
+	// installDeb owns this private temporary directory and removes it on return.
+	methods := filepath.Join(filepath.Dir(file), "methods")
+	if err := os.Mkdir(methods, 0700); err != nil {
+		return errors.New("无法创建 APT 本地安装目录")
+	}
+	for _, name := range []string{"file", "copy"} {
+		if err := os.Symlink("/usr/lib/apt/methods/"+name, filepath.Join(methods, name)); err != nil {
+			return errors.New("无法配置 APT 本地安装方式")
+		}
+	}
+	return s.aptDeb(ctx, file, migrate, "-o", aptMethodsOption+methods+"/")
+}
+
 func (s *Service) applyDeb(ctx context.Context, files []string, migrate bool) error {
 	if len(files) > 1 {
 		_, e := s.run(ctx, "/usr/bin/dpkg", append([]string{"-i"}, files...)...)
