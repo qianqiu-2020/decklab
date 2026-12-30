@@ -3,6 +3,7 @@ package stationupdate
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -282,5 +283,40 @@ func TestUpdateCLIRejectsInvalidInput(t *testing.T) {
 		if e := (&Service{}).cli(t.Context(), []string{name}, io.Discard); e == nil {
 			t.Fatal("accepted bad version")
 		}
+	}
+}
+
+func TestPackageFailureReceipt(t *testing.T) {
+	s := &Service{statusPath: filepath.Join(t.TempDir(), "status.json")}
+	for _, tt := range []struct{ option, err, want, phase string }{
+		{"--download-only", "Could not get lock", "被占用", "准备依赖"},
+		{"--download-only", "Temporary failure resolving", "DNS", "准备依赖"},
+		{"-s", "Unmet dependencies", "依赖未满足", "模拟安装"},
+		{"--no-download", "Archives missing", "本地依赖缓存", "从缓存安装"},
+		{"--no-download", "dpkg was interrupted", "dpkg --audit", "从缓存安装"},
+		{"install", "No space left on device", "磁盘空间不足", "安装"},
+		{"install", "Sub-process /usr/bin/dpkg returned an error code", "term.log", "安装"},
+		{"install", "unknown", "本机软件包日志", "安装"},
+	} {
+		err := packageError("apt-get", []string{tt.option, "private-fixture"}, 100, []byte("private-fixture"), []byte(tt.err+" private-fixture"))
+		if !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), tt.phase) || strings.Contains(err.Error(), "private-fixture") {
+			t.Fatal(tt, err)
+		}
+		if e := s.record(request{version: "1.2.3"}, "failed", err); e != nil {
+			t.Fatal(e)
+		}
+		failed := child(s.Receipt(true), "update_install_failure")
+		if failed["error"] != err.Error() || failed["exit_code"] != json.Number("100") || child(s.Receipt(false), "update_install_failure")["error"] != nil {
+			t.Fatal(failed)
+		}
+	}
+	// Invalid flags fail during option parsing, without reading or changing packages.
+	if _, statErr := os.Stat("/usr/bin/apt-get"); os.IsNotExist(statErr) {
+		return
+	}
+	_, err := execute(t.Context(), "/usr/bin/apt-get", "--decklab-invalid-option")
+	var f *packageFailure
+	if !errors.As(err, &f) || f.code != 100 || strings.Contains(err.Error(), "--decklab") {
+		t.Fatal(err)
 	}
 }

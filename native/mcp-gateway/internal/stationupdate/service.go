@@ -397,6 +397,10 @@ func (s *Service) recordDownload(req request, state string, reason error, setup 
 	if reason != nil {
 		m["exit_code"] = 1
 		m["error"] = reason.Error()
+		var failure *packageFailure
+		if errors.As(reason, &failure) {
+			m["exit_code"] = failure.code
+		}
 		var pathErr *os.PathError
 		if errors.As(reason, &pathErr) {
 			m["error"] = "更新文件读写失败，请查看本机诊断"

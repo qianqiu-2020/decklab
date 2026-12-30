@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -161,11 +162,65 @@ func (s *Service) finish(ctx context.Context, req request) error {
 
 type command func(context.Context, string, ...string) (string, error)
 
+type packageFailure struct {
+	code    int
+	message string
+}
+
+func (e *packageFailure) Error() string { return e.message }
+
+// The worker error goes both to the journal and to the owner's receipt.
+// Neither may contain repository URLs, credentials or maintainer script output.
+func packageError(name string, args []string, code int, stdout, stderr []byte) error {
+	phase := "安装"
+	switch {
+	case slices.Contains(args, "-s"):
+		phase = "模拟安装"
+	case slices.Contains(args, "--download-only"):
+		phase = "准备依赖"
+	case slices.Contains(args, "--no-download"):
+		phase = "从缓存安装"
+	}
+	log := strings.ToLower(string(stderr) + "\n" + string(stdout))
+	has := func(part string) bool { return strings.Contains(log, part) }
+	reason := "请查看本机软件包日志"
+	switch {
+	case has("could not get lock"), has("unable to acquire the dpkg frontend lock"), has("unable to lock"), has("database lock was locked"):
+		reason = "软件包管理器被占用，请等其他安装或更新结束"
+	case has("dpkg was interrupted"):
+		reason = "上次安装中断，请在本机运行 sudo dpkg --audit 检查"
+	case has("no space left"), has("not enough free space"):
+		reason = "磁盘空间不足，请检查系统盘和软件包缓存"
+	case has("read-only file system"):
+		reason = "文件系统为只读，请检查系统盘"
+	case has("unable to fetch some archives") && slices.Contains(args, "--no-download"), has("archives missing"):
+		reason = "本地依赖缓存不完整，请重新准备更新"
+	case has("could not resolve"), has("temporary failure resolving"):
+		reason = "无法解析软件源地址，请检查本机 DNS"
+	case has("certificate verification failed"), has("certificate verify failed"):
+		reason = "软件源证书校验失败，请检查系统时间和证书"
+	case has("failed to fetch"), has("unable to fetch some archives"):
+		reason = "无法下载依赖，请检查软件源和网络"
+	case has("packages need to be removed"):
+		reason = "升级需要移除其他软件包，已停止安装"
+	case has("unmet dependencies"), has("held broken packages"), has("dependency problems"), has("dependencies prevent"):
+		reason = "软件包依赖未满足，请检查本机软件源和依赖版本"
+	case has("post-installation script"), has("pre-installation script"), has("sub-process /usr/bin/dpkg"):
+		reason = "软件包安装出错，请查看 /var/log/apt/term.log 和 /var/log/dpkg.log"
+	}
+	return &packageFailure{code, fmt.Sprintf("%s %s失败（退出码 %d），%s", name, phase, code, reason)}
+}
+
 func execute(ctx context.Context, path string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C"}
 	output, e := cmd.Output()
 	if e != nil {
+		if path == "/usr/bin/apt-get" || path == "/usr/bin/dpkg" && slices.Contains(args, "-i") {
+			if ex, ok := e.(*exec.ExitError); ok && ex.ExitCode() > 0 {
+				return "", packageError(filepath.Base(path), args, ex.ExitCode(), output, ex.Stderr)
+			}
+		}
 		return "", fmt.Errorf("系统更新命令 %s 失败，请查看本机日志", filepath.Base(path))
 	}
 	return strings.TrimSpace(string(output)), nil

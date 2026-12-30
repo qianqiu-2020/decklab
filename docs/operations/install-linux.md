@@ -132,7 +132,16 @@ sudo systemctl start decklab.service
 
 有任务、终端、远程桌面、输入占用或恢复保留时，先等操作结束。若提示旁有「任务详情」，先核对原任务。关闭更新窗口不会取消已提交的请求。遇到断线，重新打开版本号查看进度，核对回执后再决定是否重试。切换服务时连接可能短暂中断，服务恢复后可刷新页面。
 
-远程访问或使用自定义采集器套接字时，请在控制机本机执行升级。将 `VERSION` 设为目标版本，再运行 `sudo decklab-update "$VERSION"`。网页和命令都使用安装包配置的更新源，核对 SHA-256、包名、版本和架构。单包更新由 APT 从控制机现有的软件源补齐所需依赖。仅检查更新可运行 `decklab-update`，无需 sudo。网页安装失败时可用 `journalctl -u 'decklab-update@*.service' -b` 查看系统日志。
+远程访问或使用自定义采集器套接字时，请在控制机本机执行升级。将 `VERSION` 设为目标版本，再运行 `sudo decklab-update "$VERSION"`。网页和命令都使用安装包配置的更新源，核对 SHA-256、包名、版本和架构。单包更新由 APT 从控制机现有的软件源补齐所需依赖。仅检查更新可运行 `decklab-update`，无需 sudo。网页更新失败时，先核对失败时间和已安装版本，再查看工位日志。以下命令不会触发安装。
+
+```sh
+dpkg-query -W decklab
+sudo journalctl -u 'decklab-update@*.service' --since '24 hours ago' -n 100 --no-pager
+sudo tail -n 120 /var/log/apt/term.log
+sudo dpkg --audit
+```
+
+从 1.19.226 发起的更新会在包管理命令异常退出时显示失败阶段、退出码和可识别的原因。旧版升级到此版本时仍由旧程序执行，可能只看到命令失败。若在准备依赖期间失败，APT 的终端日志里可能还没有记录。已有同渠道的目标安装包时，可运行 `apt-get -s --no-remove --no-install-recommends install ./实际文件名.deb` 查看完整包的依赖计划。模拟安装无法检查真实锁竞争或安装脚本。向他人提供日志前请去掉账号、凭据和私有下载地址。
 
 ### 安装可选的 TitanX 组件
 
