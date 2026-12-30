@@ -96,6 +96,10 @@
     color:var(--ink);background:var(--surface);border:1px solid var(--line-strong);border-radius:16px;
     padding:22px;box-shadow:0 24px 80px rgba(0,0,0,.28)}
   .agent-share-dialog::backdrop{background:rgba(9,23,25,.6)}
+  .diagnostics-support{background:var(--surface-2);padding:1px 14px 12px;border:1px solid var(--line);border-radius:8px}
+  .diagnostics-support p{margin:4px 0;font-size:13px;color:var(--ink-2)}
+  .diagnostics-support textarea{width:100%;margin-top:8px}
+  .diagnostics-support .agent-share-actions{justify-content:flex-start;flex-wrap:wrap;margin-top:10px}
   #diagnostics-body h3{font-size:14px;margin:16px 0 8px}
   #diagnostics-body dl{display:grid;grid-template-columns:minmax(98px, 1fr) minmax(0, 2fr);
     margin:0;overflow:hidden;border:1px solid var(--line);border-radius:8px;font-size:12px}
@@ -1319,6 +1323,7 @@
     gap:4px 12px;padding:5px clamp(12px,2vw,32px);background:var(--accent-soft);
     color:var(--ink);border-bottom:1px solid var(--accent-line);overflow-wrap:anywhere}
   .web-refresh-notice>button{background:var(--surface);border-color:var(--accent-line);color:var(--accent)}
+  #station-https-notice{justify-content:flex-start}#station-https-notice>strong{margin-right:auto}
   .directory-heading,.workspace:not(.selected){width:min(100%,1560px);margin-inline:auto;padding-inline:clamp(12px,3vw,48px)}
   .directory-heading{display:flex;align-items:center;flex-wrap:wrap;gap:10px 22px;padding-block:22px 14px}
   .directory-heading h2{font-size:clamp(21px,2vw,28px);letter-spacing:-.035em;line-height:1.25}

@@ -45,7 +45,7 @@ func startSetupBrowser(t *testing.T, input string) setupBrowser {
 	}
 	b.local, b.sealed = w.Result().Cookies()[0], w.Result().Cookies()[1]
 	c := b.sealed
-	if c.Name != setupPasswordCookie || c.Path != "/setup/https" || c.Domain != "" || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.MaxAge != 300 || c.Value == "" || strings.Contains(c.Value, input) {
+	if c.Name != setupPasswordCookie || c.Path != "/setup/https" || c.Domain != "" || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.MaxAge != b.local.MaxAge || c.MaxAge <= 300 || c.Value == "" || strings.Contains(c.Value, input) {
 		t.Fatal("incorrect initial enrollment cookie")
 	}
 	return b
@@ -65,11 +65,8 @@ func (b setupBrowser) issue(t *testing.T, origin string) string {
 	if len(msg) != 1 || len(str(msg, "ticket")) != 43 || strings.Contains(w.Body.String(), b.s.admin()) {
 		t.Fatal("local proof response")
 	}
-	if b.sealed != nil {
-		c := w.Result().Cookies()
-		if len(c) != 1 || c[0].Name != setupPasswordCookie || c[0].MaxAge != -1 {
-			t.Fatal("local envelope not discarded")
-		}
+	if b.s.setupSessions.waiting(b.local.Value) && len(w.Result().Cookies()) != 0 {
+		t.Fatal("discarded before HTTPS landing")
 	}
 	return str(msg, "ticket")
 }
@@ -195,7 +192,7 @@ func TestSetupPasswordMatchesExistingSinglePasswordForm(t *testing.T) {
 }
 
 func TestSetupPasswordContinueWithoutFill(t *testing.T) {
-	for _, mode := range []string{"missing", "altered", "expired", "replaced", "ip"} {
+	for _, mode := range []string{"missing", "altered", "expired", "ip"} {
 		t.Run(mode, func(t *testing.T) {
 			b := startSetupBrowser(t, "fixture enrollment")
 			origin := setupName
@@ -210,8 +207,6 @@ func TestSetupPasswordContinueWithoutFill(t *testing.T) {
 				b.s.setupSessions.mu.Unlock()
 			case "ip":
 				origin = setupIP
-			case "replaced":
-				b.issue(t, origin)
 			}
 			for range 2 {
 				ticket := b.issue(t, origin)
@@ -269,5 +264,45 @@ func TestSetupPasswordExpiryAndRevocation(t *testing.T) {
 			}
 			call(t, b.s, setupKeyRequest(setupName, challenge, secure), 403)
 		})
+	}
+}
+
+func TestSetupPasswordWaitForDomain(t *testing.T) {
+	b := startSetupBrowser(t, "delayed enrollment")
+	if time.Until(b.s.setupSessions.first.until) < time.Hour {
+		t.Fatal("fill expires before session")
+	}
+	proof := str(output(t, call(t, b.s, setupRequest(setupName, ""), 200)), "proof")
+	check := func(proof string, status int) {
+		data, _ := json.Marshal(object{"proof": proof, "origin": setupName, "check": true})
+		r := setupRequest("", string(data))
+		r.AddCookie(b.local)
+		r.AddCookie(b.sealed)
+		w := call(t, b.s, r, status)
+		if status == 200 && (output(t, w)["verified"] != true || strings.Contains(w.Body.String(), "ticket") || len(w.Result().Cookies()) != 0) {
+			t.Fatal("checks must not claim a ticket")
+		}
+	}
+	check("wrong", 403)
+	check(proof, 200)
+	if len(b.s.setupSessions.pending) != 0 {
+		t.Fatal("probe issued a ticket")
+	}
+	first := b.issue(t, setupName)
+	check(proof, 200)
+	r := request("/", "")
+	r.AddCookie(b.local)
+	if dest := b.s.defaultHTTPS(r); dest != "" {
+		t.Fatal("refresh jumped away before the confirmed switch")
+	}
+	challenge, secure := b.land(t)
+	call(t, b.s, setupRequest(setupName, "ticket="+first), 403)
+	call(t, b.s, setupKeyRequest(setupName, challenge, secure), 200)
+	if b.s.defaultHTTPS(r) != setupName {
+		t.Fatal("first switch did not restore normal navigation")
+	}
+	second := b.issue(t, setupName)
+	if strings.Contains(call(t, b.s, setupRequest(setupName, "ticket="+second), 200).Body.String(), "challenge") {
+		t.Fatal("second fill")
 	}
 }

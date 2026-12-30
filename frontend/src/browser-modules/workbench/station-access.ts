@@ -2,6 +2,11 @@ import type {Access as UpdateAccess} from '../package-update/model';
 import type {Access as SharingAccess} from '../sharing/model';
 
 export interface StationAccess extends UpdateAccess, SharingAccess {
+  station_name?: string;
+  support?: import('../diagnostics/report-model').SupportState;
+  setup_https_origins?: string[];
+  setup_https_check?: boolean;
+  managed_https_origins?: string[];
   grant_actor?: string | null;
   fleet_allocation_id?: string | null;
   board_recovery_authorized?: boolean;

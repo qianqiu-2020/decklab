@@ -8,7 +8,7 @@ import {controllerId, number, savedLocal, localDraft, canIdentifyLocal, controlS
   type SlotDiagnosis, type WiringDiagnosis, type Pairing, type WiringGuide} from './model';
 import {requestWiring, timedWiring} from './client';
 import {RackStorage, type RackPreferences} from './rack-storage';
-import {continueSetupHTTPS, probeSetupHTTPS} from './setup-https';
+import {continueSetupHTTPS, probeSetupHTTPS, verifySetupHTTPS, managedOrigins, isDomainOrigin} from './setup-https';
 import {createBatchPanel, type BatchReceipt} from './batch';
 import {WiringDialog} from './view';
 import {firstDiagramBay, initialRackPlan} from './station-layout';
@@ -63,7 +63,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
   }
 
   async function open(source?: string | Binding | {controlOnly:true} | null, unrecognized?: PendingDevice | null,
-    openTaskDetails?: ((id: string) => void) | null, targetPort?: string, guideStep?: 'access' | 'wiring' | 'status', secureAutomatically = false) {
+    openTaskDetails?: ((id: string) => void) | null, targetPort?: string, guideStep?: 'access' | 'wiring' | 'status', firstSetup = false) {
     if (active?.dialog.open) return;
     // close() clears open immediately, but the close event may follow a new click.
     active?.dispose();
@@ -85,7 +85,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       diagnoses:new Map(), pairings:new Map()};
     if (guideStep) state.guide = {...initialRackPlan(), watchRack, showRackStatus:guideStep === 'status',
       first:firstBoards ? {state:'loading'} : undefined,
-      autoSecure:secureAutomatically, step:guideStep === 'access' ? 'access' : 'overview',
+      firstSetup, step:guideStep === 'access' ? 'access' : 'overview',
       accessStatus:'正在查询中心登记和 HTTPS…', httpsOrigin:'', pendingKey:''};
     if (fixed) unrecognized = null;
     let sequence = 0, revisionRequest = 0, historyRequest = 0;
@@ -349,22 +349,6 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       });
     }
 
-    function managedOrigins(values: unknown): string[] {
-      if (!Array.isArray(values)) return [];
-      return [...new Set(values.filter((value): value is string => {
-        if (typeof value !== 'string') return false;
-        try {
-          const url = new URL(value);
-          return url.protocol === 'https:' && url.origin === value;
-        } catch (_) { return false; }
-      }))];
-    }
-
-    function isDomainOrigin(origin: string) {
-      const host = new URL(origin).hostname;
-      return !host.includes(':') && !/^[\d.]+$/.test(host);
-    }
-
     /* Older stations have no login handoff. Only test browser reachability
        there, keeping their existing HTTPS sign-in flow. */
     async function reaches(origin: string) {
@@ -385,7 +369,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
     /* Leave only from the access step with nothing in progress to lose. */
     function canLeave(origin: string) {
       const guide = state.guide;
-      return !!guide?.autoSecure && !!origin && global.location.protocol === 'http:' && guide.step === 'access'
+      return !!guide && !!(guide.firstSetup || guide.httpsHandoff) && !!origin && global.location.protocol === 'http:' && guide.step === 'access'
         && origin !== guide.retiredOrigin && guide.renameDraft === undefined && !guide.renaming
         && !state.busy && !state.changes.size && !guide.pendingKey && !guide.verified;
     }
@@ -430,7 +414,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
           guide.selfEnrolled = guide.enrolled && fleet.self_enrolled === true;
           guide.fleetRevision = typeof fleet.revision === 'number' ? fleet.revision : undefined;
         }
-        if (guide.httpsOrigin !== address) guide.secureTries = 0;
+        if (guide.httpsOrigin !== address) { guide.secureTries = 0; guide.httpsReady = false; }
         guide.httpsOrigin = address;
         guide.httpsBindPending = !address && info?.https_pending_listeners > 0;
         guide.secure = origins.includes(global.location.origin);
@@ -454,20 +438,18 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         else if (guide.enrolled) guide.accessStatus = certificateNotice || '工位已登记，正在申请 HTTPS 证书。';
         else if (guide.selfEnrollment) guide.accessStatus = '填写工位名称后，DeckLab 会用当前 IP 自动登记。';
         else guide.accessStatus = '可在系统配置的资源共享页登记中心。';
-        if (canLeave(address)) {
+        if (canLeave(address) && !guide.httpsReady) {
           const unreachable = handoff
             ? '暂时无法确认工位 HTTPS。请检查域名、网络、防火墙和浏览器对根证书的信任设置。可以先在本机接线。'
             : '证书已签发，但这个浏览器暂时打不开工位 HTTPS。请检查网络，并确认浏览器已信任组织的根证书。可以先在本机接线。';
-          // Allow the center’s 60 s negative DNS cache entry to expire,
-          // plus three more 4 s intervals before switching login origins.
-          const waiting = '证书已签发，正在等待工位域名生效。约一分钟后仍无法连接时，会尝试证书中的 IP 地址。';
-          const waitForName = origins.length > 1 && isDomainOrigin(address)
-            && (guide.secureTries ?? 0) < secureTryLimit - 1;
+          // Keep waiting for DNS on current stations. An IP handoff would
+          // consume the first switch without offering a domain login.
+          const waiting = handoff ? '正在等待工位域名生效，可以先在本机继续使用。' : '证书已签发，正在等待工位域名生效。约一分钟后仍无法连接时，会尝试证书中的 IP 地址。';
+          const waitForName = isDomainOrigin(address) && (handoff || origins.length > 1 && (guide.secureTries ?? 0) < secureTryLimit - 1);
           guide.accessStatus = guide.secureTries ? (waitForName ? waiting : unreachable)
             : handoff ? '正在确认 HTTPS 地址和本机是同一个工位…' : '证书已签发，正在确认这个浏览器能打开工位 HTTPS…';
           draw();
-          // A DNS name can still lead to the previous workstation. Try each
-          // signed fallback in turn so only one destination gets a ticket.
+          // Verify a newly resolved name without issuing a login ticket.
           const candidates = waitForName ? [address] : [address, ...origins.filter(origin => origin !== address)];
           let target = '';
           for (const origin of candidates) {
@@ -475,7 +457,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
             if (!current()) continue;
             if (handoff) {
               const proof = await probeSetupHTTPS(global, origin);
-              if (!proof || !await continueSetupHTTPS(global, proof, current)) continue;
+              if (!proof || !current() || info.setup_https_check && !await verifySetupHTTPS(global, proof)) continue;
             } else if (!await reaches(origin)) continue;
             target = origin;
             break;
@@ -483,13 +465,13 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
           if (!present() || generation !== accessGeneration) return;
           if (!canLeave(target || address)) guide.accessStatus = guide.httpsStandalone ? '工位 HTTPS 已启动。' : '中心签发的证书已加载。';
           else if (target) {
-            guide.leaving = true;
+            guide.httpsReady = true;
+            guide.secureTries = 0;
             guide.httpsOrigin = target;
-            guide.accessStatus = handoff ? '正在转到工位 HTTPS，保留本次登录。' : '正在转到工位 HTTPS，登录后继续接线。';
-            if (!handoff) global.location.assign(target + '/?setup=wiring');
+            guide.accessStatus = handoff ? 'HTTPS 已就绪。可切换到工位地址，保留本次登录。' : '工位 HTTPS 已启动。';
           } else {
             guide.secureTries = (guide.secureTries ?? 0) + 1;
-            guide.accessStatus = waitForName ? waiting : unreachable;
+            guide.accessStatus = waitForName && guide.secureTries < secureTryLimit ? waiting : unreachable;
           }
         }
       } catch (_) {
@@ -501,20 +483,20 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         checkingAccess = false;
         if (present() && !guide.enrolling && !guide.renaming && !guide.reopenStation) {
           draw();
-          const retrySecure = !!guide.secureTries && guide.secureTries < secureTryLimit && canLeave(guide.httpsOrigin);
+          const retrySecure = !!guide.secureTries && (guide.httpsHandoff || guide.secureTries < secureTryLimit) && canLeave(guide.httpsOrigin);
           const waitingForCertificate = !guide.httpsOrigin && !guide.httpsUnavailable &&
             (!guide.accessChecked || guide.enrolled && !guide.httpsLocalOnly);
           if (!guide.leaving && (waitingForCertificate || guide.httpsBindPending || guide.accessFailed || retrySecure
               || Date.now() < (guide.refreshUntil ?? 0))) {
-            accessTimer = global.setTimeout(refreshAccess, generation === accessGeneration ? 4000 : 0);
+            accessTimer = global.setTimeout(refreshAccess, generation !== accessGeneration ? 0 : (guide.secureTries ?? 0) >= secureTryLimit ? 20000 : 4000);
           }
         }
       }
     }
 
     function finishAccess() {
-      if (!state.guide?.autoSecure) return;
-      state.guide.autoSecure = false;
+      if (!state.guide?.firstSetup) return;
+      state.guide.firstSetup = false;
       if (!global.location.search) return;
       const entryURL = new URL(global.location.href);
       if (entryURL.searchParams.get('setup') !== 'workstation') return;
@@ -1266,8 +1248,21 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       guideRefreshConsole: () => {
         if (present() && state.guide?.step === 'access') firstBoards?.retry();
       },
-      guideRetryHTTPS: () => {
-        if (state.guide?.autoSecure && canLeave(state.guide.httpsOrigin)) void refreshAccess();
+      guideRetryHTTPS: async () => {
+        const guide = state.guide;
+        if (!guide || guide.leaving || !canLeave(guide.httpsOrigin)) return;
+        if (!guide.httpsReady) return refreshAccess();
+        const target = guide.httpsOrigin, generation = accessGeneration;
+        const current = () => present() && generation === accessGeneration && guide.httpsOrigin === target && canLeave(target);
+        guide.leaving = true;
+        guide.accessStatus = guide.httpsHandoff ? '正在转到工位 HTTPS，保留本次登录。' : '正在转到工位 HTTPS，登录后继续接线。';
+        draw();
+        if (!guide.httpsHandoff) return global.location.assign(target + '/?setup=wiring');
+        const proof = await probeSetupHTTPS(global, target);
+        if (proof && await continueSetupHTTPS(global, proof, current)) return;
+        guide.leaving = false;
+        guide.httpsReady = false;
+        if (current()) void refreshAccess();
       },
       guideMultiple: multiple => {
         if (!state.guide || state.busy) return;
@@ -1611,8 +1606,8 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       }
     }
   }
-  const openGuide = (details?: (id: string) => void, step: 'access' | 'wiring' | 'status' = 'access', secureAutomatically = false) =>
-    open(null, null, details, undefined, step, secureAutomatically);
+  const openGuide = (details?: (id: string) => void, step: 'access' | 'wiring' | 'status' = 'access', firstSetup = false) =>
+    open(null, null, details, undefined, step, firstSetup);
   return {open, openGuide, setDegraded(value: boolean) {
     if (degraded === value) return;
     degraded = value;

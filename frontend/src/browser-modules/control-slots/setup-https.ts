@@ -2,6 +2,22 @@
 // The only cross-origin fetch is anonymous and must not follow a redirect.
 const path = '/setup/https';
 
+export function managedOrigins(values: unknown): string[] {
+  if (!Array.isArray(values)) return [];
+  return [...new Set(values.filter((value): value is string => {
+    if (typeof value !== 'string') return false;
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' && url.origin === value;
+    } catch (_) { return false; }
+  }))];
+}
+
+export function isDomainOrigin(origin: string) {
+  const host = new URL(origin).hostname;
+  return host !== 'localhost' && !host.endsWith('.localhost') && !host.includes(':') && !/^[\d.]+$/.test(host);
+}
+
 async function request(browser: Window, url: string, options: RequestInit) {
   const controller = new AbortController();
   const timer = browser.setTimeout(() => controller.abort(), 5000);
@@ -19,6 +35,14 @@ export async function probeSetupHTTPS(browser: Window, origin: string) {
   const result = await request(browser, origin + path, {mode:'cors', credentials:'omit', referrerPolicy:'no-referrer'});
   if (typeof result?.proof !== 'string' || !/^[0-9a-f]{64}$/.test(result.proof)) return null;
   return {origin, proof:result.proof as string};
+}
+
+// This is safe to poll while DNS propagates. A valid certificate alone
+// does not identify the station behind the name.
+export async function verifySetupHTTPS(browser: Window, probe: {origin:string; proof:string}) {
+  const result = await request(browser, path, {method:'POST', mode:'same-origin', credentials:'same-origin',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify({...probe, check:true})});
+  return result?.verified === true;
 }
 
 export async function continueSetupHTTPS(browser: Window, probe: {origin:string; proof:string}, current: () => boolean) {

@@ -7806,6 +7806,54 @@ test('runtime diagnostics are on demand and separate the web and collector statu
   assert.equal(h.get('diagnostics-refresh').disabled, false);
 });
 
+test('runtime support only copies the selected projection and stops by the original id', async () => {
+  const h = harness();
+  const copies = [];
+  h.document.execCommand = command => {
+    if (command !== 'copy') return false;
+    const field = h.get('diagnostics-dialog').children.at(-1);
+    if (!field?.value) return false;
+    copies.push(field.value);
+    return true;
+  };
+  h.take('/api/access').resolve({support:{available:true}});
+  await drain();
+  h.get('b-system-diagnostics').click();
+  h.take('/healthz').resolve({version:'1.2.3'});
+  h.take('/api/health').resolve({});
+  h.take('/api/diagnostics').resolve({});
+  await drain();
+  assert.equal(h.requests.filter(req => req.url === '/api/support').length, 0);
+  h.get('diagnostics-support-share').click();
+  const share = h.take('/api/support'), link = 'https://station.example.test/support#sample';
+  assert.equal(share.body.action, 'share');
+  const support = {available:true, id:'one', expires:1893456000};
+  share.resolve({...support, link});
+  await drain();
+  assert.deepEqual(copies, [link]);
+  assert.doesNotMatch(h.get('diagnostics-body').textContent, /sample/);
+  assert.match(h.get('diagnostics-body').textContent, /停止诊断共享/);
+  h.get('diagnostics-support-report').click();
+  h.take('/api/support').resolve({support, report:{test:'sanitized'}});
+  await drain();
+  assert.deepEqual(JSON.parse(copies[1]), {test:'sanitized'});
+  h.get('diagnostics-support-stop').click();
+  const stop = h.take('/api/support');
+  assert.equal(stop.body.id, support.id);
+  assert.equal(stop.body.action, 'stop');
+  stop.resolve({}, 503);
+  await drain();
+  h.take('/api/access').resolve({support:{available:true}});
+  await drain();
+  assert.doesNotMatch(h.get('diagnostics-body').textContent, /停止诊断共享/);
+  assert.equal(h.requests.filter(req => req.url === '/api/support').length, 3);
+  h.get('diagnostics-support-share').click();
+  h.get('diagnostics-close').click();
+  h.take('/api/support').resolve({...support, link});
+  await drain();
+  assert.equal(copies.length, 2);
+});
+
 test('serial port exclusions round trip through workstation settings, independently of browser sorting', async () => {
   const h = harness();
   const descendants = node => [node, ...(node.children || []).flatMap(descendants)];
@@ -12083,6 +12131,8 @@ test('setup waits for the HTTPS listener independently of center renewal and the
     assert.equal(probe.options.credentials, 'omit');
     probe.resolve({ok:true});
     await drain();
+    assert.deepEqual(assigned, []);
+    chooseWorkstationHTTPS(dialog);
     assert.deepEqual(assigned, [origin + '/?setup=wiring']);
   }
 });
@@ -12109,7 +12159,12 @@ test('the initialization guide stays local when a retained certificate has no LA
   assert.deepEqual(assigned, []);
 });
 
-test('the initialization guide moves to HTTPS only after this browser reaches it', async () => {
+function chooseWorkstationHTTPS(dialog) {
+  const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+  children(dialog).find(node => node.tagName === 'button' && node.textContent.startsWith('切换到工位 HTTPS')).click();
+}
+
+test('the initialization guide offers HTTPS and waits for the user to click', async () => {
   const assigned = [];
   const h = harness({wiring:true, location:httpStation(assigned)});
   const origin = 'https://pico.stations.example.test:8443';
@@ -12136,6 +12191,8 @@ test('the initialization guide moves to HTTPS only after this browser reaches it
   await drain();
   probe().resolve({ok:true});
   await drain();
+  assert.deepEqual(assigned, []);
+  chooseWorkstationHTTPS(dialog);
   assert.deepEqual(assigned, [origin + '/?setup=wiring']);
   assert.match(dialog.textContent, /正在转到工位 HTTPS/);
   assert.equal(h.timer(4000), undefined);
@@ -12193,6 +12250,8 @@ test('first setup waits for DNS before trying the signed IP without trusting arb
     }
     assert.deepEqual(h.requests.filter(item => item.url.endsWith('/healthz')).map(item => item.url),
       [...Array(attempts).fill(name + '/healthz'), ...(ready ? [] : [ip + '/healthz'])]);
+    assert.deepEqual(assigned, []);
+    if (ready || outcome === 'ip') chooseWorkstationHTTPS(dialog);
     assert.deepEqual(assigned, ready ? [name + '/?setup=wiring'] : outcome === 'ip' ? [ip + '/?setup=wiring'] : []);
     if (outcome === 'untrusted') assert.match(dialog.textContent, /HTTPS 证书已签发.*暂时打不开工位 HTTPS.*根证书/);
   }
@@ -12287,6 +12346,8 @@ test('a renamed station does not move to the origin its rename retires', async (
   await drain();
   h.take(origin('bench') + '/healthz').resolve({ok:true});
   await drain();
+  assert.deepEqual(assigned, []);
+  chooseWorkstationHTTPS(dialog);
   assert.deepEqual(assigned, [origin('bench') + '/?setup=wiring']);
 });
 

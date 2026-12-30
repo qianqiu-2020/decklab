@@ -257,7 +257,7 @@ func (s *Server) defaultHTTPS(r *http.Request) string {
 		// A retained certificate can be ready before the setup POST returns.
 		// Let the authenticated guide verify the destination and carry the
 		// session across, instead of losing it to a cross-origin redirect.
-		if setupQuery(r) == "?setup=workstation" && s.canContinueSetup(r, s.resolve(r)) {
+		if (setupQuery(r) == "?setup=workstation" || s.setupSessions.waiting(cookie(r, s.cookieName(r, "admin")))) && s.canContinueSetup(r, s.resolve(r)) {
 			return ""
 		}
 		return stationfleet.PreferredOrigin(origins, "")

@@ -13,14 +13,16 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationaccess"
 )
 
 // Only the original setup form can opt into a single fill. Keep its sealed
-// input in the initiating browser and the short-lived key in this process.
+// input in the initiating browser and the one-use key in this process.
 // Never read a stored administrator password to populate a browser form.
 const (
 	setupPasswordCookie = "decklab_setup_fill"
-	setupPasswordTTL    = 5 * time.Minute
+	setupPasswordTTL    = stationaccess.AdminSessionSeconds * time.Second
 )
 
 type setupPassword struct {
@@ -47,19 +49,27 @@ func setSetupPasswordCookie(w http.ResponseWriter, value string, seconds int) {
 
 func (a *setupSessions) remember(w http.ResponseWriter, source, token, password string) {
 	f := &setupPassword{session: sha256.Sum256([]byte(token)), origin: source, until: time.Now().Add(setupPasswordTTL)}
-	rand.Read(f.key[:])
-	block, err := aes.NewCipher(f.key[:])
-	if err != nil {
-		return
+	// Keep the setup page local until the user chooses to switch, even
+	// when they declined autofill. In that case there is no key or cookie.
+	var sealed string
+	if password != "" {
+		rand.Read(f.key[:])
+		block, err := aes.NewCipher(f.key[:])
+		if err != nil {
+			return
+		}
+		// The first 12 bytes are the nonce, followed by ciphertext and tag.
+		box, err := cipher.NewGCMWithRandomNonce(block)
+		if err != nil {
+			return
+		}
+		sealed = base64.StdEncoding.EncodeToString(box.Seal(nil, nil, []byte(password), nil))
+		f.proof = sha256.Sum256([]byte(sealed))
 	}
-	// The first 12 bytes are the nonce, followed by ciphertext and tag.
-	box, err := cipher.NewGCMWithRandomNonce(block)
-	if err != nil {
-		return
-	}
-	sealed := base64.StdEncoding.EncodeToString(box.Seal(nil, nil, []byte(password), nil))
-	f.proof = sha256.Sum256([]byte(sealed))
 	a.mu.Lock()
+	if a.first != nil {
+		a.forgetLocked()
+	}
 	a.first = f
 	a.mu.Unlock()
 	time.AfterFunc(setupPasswordTTL, func() {
@@ -69,7 +79,9 @@ func (a *setupSessions) remember(w http.ResponseWriter, source, token, password 
 			a.forgetLocked()
 		}
 	})
-	setSetupPasswordCookie(w, sealed, int(setupPasswordTTL/time.Second))
+	if sealed != "" {
+		setSetupPasswordCookie(w, sealed, int(setupPasswordTTL/time.Second))
+	}
 }
 
 func (a *setupSessions) forgetLocked() {
@@ -85,34 +97,32 @@ func (a *setupSessions) forget(token string) {
 	}
 }
 
-// Bind to exactly one ticket. A lost switch may still continue the session,
-// but a reissued ticket, IP fallback or a later login cannot repeat the fill.
-func (a *setupSessions) bindLocked(x *setupSession, sealed string, ticket [32]byte) {
-	f := a.first
-	if f == nil || f.origin != x.source || f.session != sha256.Sum256([]byte(x.token)) {
-		return
-	}
-	if !time.Now().Before(f.until) || !setupPasswordDomain(x.target) || sealed == "" || f.proof != sha256.Sum256([]byte(sealed)) {
-		a.forgetLocked()
-		return
-	}
-	f.origin, f.proof = x.target, ticket
-	if x.until.Before(f.until) {
-		f.until = x.until
-	}
-	x.sealed = sealed
-}
-
-// After the top-level POST, only the HTTPS document has the fresh challenge.
-// It also needs the Strict session cookie, which is unavailable on the
-// original cross-site navigation. Do not put the key in the landing HTML.
-func (a *setupSessions) challenge(x setupSession, ticket string) string {
+// The local session can wait for DNS and retry a lost ticket. Neither
+// polling nor issuing a ticket consumes the first-login input.
+func (a *setupSessions) waiting(token string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	f := a.first
-	if x.sealed == "" || f == nil || f.origin != x.target || !time.Now().Before(f.until) ||
-		f.session != sha256.Sum256([]byte(x.token)) || f.proof != sha256.Sum256([]byte(ticket)) {
+	return f != nil && !f.ready && f.session == sha256.Sum256([]byte(token)) && time.Now().Before(f.until)
+}
+
+// Only the first accepted top-level POST may claim the fill. The HTTPS
+// page must also prove possession of the original Strict session cookie.
+func (a *setupSessions) challenge(x setupSession) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	f := a.first
+	if f == nil || f.ready || f.origin != x.source || f.session != sha256.Sum256([]byte(x.token)) {
 		return ""
+	}
+	if x.sealed == "" || f.proof != sha256.Sum256([]byte(x.sealed)) || !setupPasswordDomain(x.target) ||
+		!time.Now().Before(f.until) || !time.Now().Before(x.until) {
+		a.forgetLocked()
+		return ""
+	}
+	f.origin = x.target
+	if x.until.Before(f.until) {
+		f.until = x.until
 	}
 	var nonce [32]byte
 	rand.Read(nonce[:])

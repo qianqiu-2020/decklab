@@ -29,7 +29,15 @@ export interface Report {
   readingWindow?: boolean;
   windowLog?: WindowLog;
 }
+export interface SupportState {
+  available: boolean;
+  id?: string;
+  expires?: number;
+}
 export interface View {
+  support?: SupportState;
+  supportBusy?: boolean;
+  manualCopy?: string;
   label: string;
   status: string;
   busy: boolean;

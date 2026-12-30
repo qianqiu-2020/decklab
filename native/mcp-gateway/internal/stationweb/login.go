@@ -200,6 +200,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, p principal) {
 			return
 		}
 		s.setupSessions.forget(cookie(r, admin))
+		s.support.logout(cookie(r, admin))
+		if direct(r) {
+			setSetupPasswordCookie(w, "", -1)
+		}
 		s.setCookie(w, r, admin, "", -1)
 		if s.secure(r) {
 			s.setCookie(w, r, fleetCookie, "", -1)
@@ -258,7 +262,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, p principal) {
 		return
 	}
 	s.setCookie(w, r, admin, token, stationaccess.AdminSessionSeconds)
-	if allowFill && !s.secure(r) && s.setupSource("http://"+r.Host) && privateHeaders(r) {
+	if path == "/setup" && !s.secure(r) && s.setupSource("http://"+r.Host) && privateHeaders(r) {
+		if !allowFill {
+			password = ""
+		}
 		s.setupSessions.remember(w, "http://"+r.Host, token, password)
 	}
 	redirect(w, location)

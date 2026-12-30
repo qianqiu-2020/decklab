@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工位诊断 · DeckLab</title>
+<style nonce="SCRIPT_NONCE">
+:root{font:15px/1.55 system-ui,sans-serif;color:#192637;background:#f4f6f9;color-scheme:light}
+main{max-width:46rem;margin:5vh auto;padding:0 1rem}
+header,section{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
+h1{font-size:1.35rem;margin:0 auto 0 0}h2{font-size:1rem;margin:1.4rem 0 .45rem}
+button{padding:.5rem .9rem;border-radius:.4rem;background:white;border:1px solid #b0c2d6;color:#285588;cursor:pointer}
+button:disabled{opacity:.55}p,dt{color:#4f637d}
+dl{background:white;border:1px solid #d2dce7;border-radius:.5rem;margin:0;padding:.6rem 1rem;display:grid;grid-template-columns:auto 1fr;gap:.35rem 1rem}
+dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+code{font-size:.93rem;overflow-wrap:anywhere} [hidden]{display:none}
+</style>
+<main>
+<header><h1>DeckLab 工位诊断</h1><button id="refresh">刷新</button><button id="copy" disabled>复制脱敏报告</button></header>
+<p id="status" role="status">正在核对临时链接…</p>
+<div id="result"></div>
+</main>
+<script nonce="SCRIPT_NONCE">
+'use strict';
+const token = location.hash.slice(1);
+history.replaceState(null, '', '/support');
+const byId = id => document.getElementById(id);
+const output = byId('result'), statusLine = byId('status'), refresh = byId('refresh'), copy = byId('copy');
+const stamp = value => value ? new Date(value * 1000).toLocaleString() : '未知';
+const size = value => typeof value === 'number' ? (value / 1073741824).toFixed(1) + ' GiB' : '未知';
+const yes = value => value == null ? '未知' : value ? '正常' : '异常';
+function append(host, tag, text) {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  host.appendChild(el);
+  return el;
+}
+function group(name, rows) {
+  if (name) append(output, 'h2', name);
+  const fields = append(output, 'dl', '');
+  for (const [label, value] of rows) {
+    if (value == null) continue;
+    append(fields, 'dt', label);
+    append(fields, 'dd', value);
+  }
+}
+let snapshot = '', expiration;
+function clear(message) {
+  output.replaceChildren();
+  snapshot = '';
+  statusLine.textContent = message;
+  copy.disabled = true;
+}
+async function load() {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
+    clear('请打开同事发来的完整诊断链接。刷新页面后需重新打开原链接。');
+    return;
+  }
+  refresh.disabled = true;
+  try {
+    const response = await fetch('/api/support', {credentials:'omit', mode:'same-origin', redirect:'error',
+      cache:'no-store', referrerPolicy:'no-referrer', headers:{Authorization:'DeckLab-Support ' + token}});
+    if (!response.ok) {
+      clear(response.status === 429 ? '请稍等 3 秒再刷新。' : '诊断链接已撤销或过期，请联系工位管理员。');
+      return;
+    }
+    const {report, expires} = await response.json();
+    const {collector:c, https:tls} = report;
+    clearTimeout(expiration);
+    expiration = setTimeout(() => clear('诊断链接已过期。'), Math.max(0, (expires - report.time) * 1000));
+    clear('只读 · 采集于 ' + stamp(report.time) + ' · 链接有效至 ' + stamp(expires));
+    group('工位服务', [['版本', report.version + ' · ' + report.platform], ['采集器', c.reachable ? '在线' : '无法连接'],
+      ['运行时长', c.uptime != null ? Math.floor(c.uptime / 60) + ' 分钟' : null], ['注册库', c.registry],
+      ['在线 / 待识别 / 离线', c.devices != null ? [c.online,c.pending,c.offline].join(' / ') : null],
+      ['日志写入', yes(c.logging_ok)], ['可用空间 / 总计', size(c.disk_free) + ' / ' + size(c.disk_total)]]);
+    group('HTTPS', [['状态', tls.state || '未知'], ['端口', tls.port], ['阶段', tls.phase], ['等待监听', tls.pending_listeners],
+      ['证书', tls.certificate], ['签发状态', tls.certificate_status], ['证书有效至', tls.certificate_expires ? stamp(tls.certificate_expires) : null]]);
+    append(output, 'h2', '最近失败的任务');
+    if (!report.receipts_available) append(output, 'p', '无法读取任务记录。');
+    else if (!report.failures.length) append(output, 'p', '最近 20 条记录中没有失败任务。');
+    else for (const task of report.failures) {
+      group('', [['任务 ID', task.id], ['类型', task.kind], ['时间', stamp(task.updated)], ['错误代码', task.code], ['诊断号', task.diagnostic]]);
+    }
+    snapshot = JSON.stringify(report, null, 2);
+    copy.disabled = false;
+  } catch (_) {
+    clear('无法获取诊断，请检查到工位的连接后刷新。');
+  } finally {
+    refresh.disabled = false;
+  }
+}
+refresh.addEventListener('click', load);
+copy.addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(snapshot); copy.textContent = '已复制'; }
+  catch (_) { copy.textContent = '复制失败'; }
+  setTimeout(() => { copy.textContent = '复制脱敏报告'; }, 1800);
+});
+load();
+</script>
+</html>

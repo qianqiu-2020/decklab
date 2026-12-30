@@ -51,8 +51,7 @@ func (a *setupSessions) issue(source, target, token, sealed string) string {
 			delete(a.pending, old)
 		}
 	}
-	x := setupSession{source: source, target: target, token: token, until: time.Now().Add(setupLifetime)}
-	a.bindLocked(&x, sealed, key)
+	x := setupSession{source: source, target: target, token: token, sealed: sealed, until: time.Now().Add(setupLifetime)}
 	a.pending[key] = x
 	time.AfterFunc(setupLifetime, func() {
 		a.mu.Lock()
@@ -160,16 +159,23 @@ func (s *Server) setupHTTPS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		target := str(body, "origin")
-		if len(body) != 2 || !one(target, s.setupOrigins()...) ||
+		check := len(body) == 3 && body["check"] == true
+		if (!check && len(body) != 2) || !one(target, s.setupOrigins()...) ||
 			!hmac.Equal([]byte(str(body, "proof")), []byte(s.setupProof(source, target))) {
 			deny()
 			return
 		}
+		token := cookie(r, s.cookieName(r, "admin"))
 		sealed := cookie(r, setupPasswordCookie)
-		ticket := s.setupSessions.issue(source, target, cookie(r, s.cookieName(r, "admin")), sealed)
-		if sealed != "" {
+		if sealed != "" && !s.setupSessions.waiting(token) {
 			setSetupPasswordCookie(w, "", -1)
+			sealed = ""
 		}
+		if check {
+			reply(w, 200, object{"verified": true})
+			return
+		}
+		ticket := s.setupSessions.issue(source, target, token, sealed)
 		reply(w, 200, object{"ticket": ticket})
 		return
 	}
@@ -225,7 +231,7 @@ func (s *Server) setupHTTPS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.setCookie(w, r, s.cookieName(r, "admin"), x.token, seconds)
-	if challenge := s.setupSessions.challenge(x, fields.Get("ticket")); challenge != "" {
+	if challenge := s.setupSessions.challenge(x); challenge != "" {
 		s.firstLoginPage(w, r, x.sealed, challenge)
 		return
 	}

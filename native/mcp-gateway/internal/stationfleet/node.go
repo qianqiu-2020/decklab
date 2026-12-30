@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -30,6 +31,7 @@ import (
 type Collector func(ctx context.Context, route, actor string, query, body object) (object, int, error)
 
 type Node struct {
+	displayName             atomic.Value // registered name only, also used by the Web access poll
 	base, version           string
 	defaults                deployment
 	collector               Collector
@@ -61,10 +63,12 @@ func Open(ctx context.Context, base, root, version, public string, collector Col
 		return nil, errors.New("missing station registration settings")
 	}
 	n := &Node{base: base, version: version, defaults: deploymentCenter(root), collector: collector, publicOrigin: public, wake: make(chan struct{}, 1), refresh: make(chan struct{}, 1), done: make(chan struct{})}
-	if _, err := n.config(ctx); err != nil {
+	cfg, err := n.config(ctx)
+	if err != nil {
 		n.closeDB()
 		return nil, err
 	}
+	n.rememberName(cfg)
 	ctx, n.cancel = context.WithCancel(ctx)
 	go n.run(ctx)
 	return n, nil
@@ -172,7 +176,26 @@ func (n *Node) save(ctx context.Context, c settings) error {
 		return err
 	}
 	_, err = db.ExecContext(ctx, "INSERT OR REPLACE INTO settings VALUES(1,?)", string(b))
+	if err == nil {
+		n.rememberName(c)
+	}
 	return err
+}
+
+func (n *Node) rememberName(c settings) {
+	name := ""
+	if c.Enrolled {
+		name = c.Name
+	}
+	n.displayName.Store(name)
+}
+
+func (n *Node) DisplayName() string {
+	if n == nil {
+		return ""
+	}
+	name, _ := n.displayName.Load().(string)
+	return name
 }
 func (n *Node) automatic() bool {
 	return n.defaults.internal && strings.HasPrefix(n.defaults.url, "https://") && n.defaults.problem == ""

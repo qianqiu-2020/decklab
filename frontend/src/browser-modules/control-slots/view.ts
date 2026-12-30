@@ -346,9 +346,9 @@ function WorkstationAccess({guide, actions}: {guide: WiringGuide; actions: Wirin
         h('div', {className:'onboarding-rename-actions'},
           h('button', {type:'submit', className:'pri', disabled:guide.renaming}, guide.renaming ? '正在修改…' : '保存名称'),
           h('button', {type:'button', disabled:guide.renaming, onClick:() => actions.guideRenameDraft(null)}, '取消'))) : null,
-      guide.httpsOrigin && !guide.secure && guide.httpsHandoff && guide.autoSecure
-        ? h('button', {className:'onboarding-https-link', type:'button', disabled:!unreachable, onClick:actions.guideRetryHTTPS},
-          h('strong', null, unreachable ? '重新检查 HTTPS' : '工位 HTTPS'), h('span', {'data-i18n-ignore':''}, guide.httpsOrigin))
+      guide.httpsOrigin && !guide.secure && (guide.httpsHandoff || guide.firstSetup)
+        ? h('button', {className:'onboarding-https-link', type:'button', disabled:guide.leaving || !guide.httpsReady && !unreachable, onClick:actions.guideRetryHTTPS},
+          h('strong', null, guide.httpsReady ? '切换到工位 HTTPS' : unreachable ? '重新检查 HTTPS' : '工位 HTTPS'), h('span', {'data-i18n-ignore':''}, guide.httpsOrigin))
         : guide.httpsOrigin && !guide.secure ? h('a', {className:'onboarding-https-link', href:guide.httpsOrigin, target:'_blank', rel:'noopener noreferrer'},
         h('strong', null, '打开工位 HTTPS'), h('span', {'data-i18n-ignore':''}, guide.httpsOrigin)) : null),
     h('div', {className:'onboarding-access-state'},

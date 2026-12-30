@@ -72,7 +72,10 @@ func TestSetupHTTPSContinueBrowserSession(t *testing.T) {
 			call(t, s, setupRequest(origin, ""), 403)
 			first := call(t, s, firstPassword(), 303)
 			local := first.Result().Cookies()[0]
-			for _, path := range []string{first.Header().Get("Location"), "/api/access"} {
+			if len(first.Result().Cookies()) != 1 || s.setupSessions.first == nil || s.setupSessions.first.key != [32]byte{} {
+				t.Fatal("declining autofill must not retain a password or issue an envelope")
+			}
+			for _, path := range []string{first.Header().Get("Location"), "/", "/api/access"} {
 				r := request(path, "")
 				r.AddCookie(local)
 				w := call(t, s, r, 200)

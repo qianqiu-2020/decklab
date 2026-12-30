@@ -2,7 +2,7 @@
 import type {CaptureEvent} from '../device-directory/model';
 import {serialWarning, shortGap, type SerialConflict} from '../device-directory/serial-conflict';
 import {time, translate, known, errorText, sideError, addTo, type Field, type Section,
-  type Report, type WindowLog, type View as ReportView} from './report-model';
+  type SupportState, type Report, type WindowLog, type View as ReportView} from './report-model';
 import {draw as drawReport} from './report-view';
 import {load as stationReport} from './station-report';
 import {createRequest} from '../tasks/client';
@@ -73,7 +73,7 @@ interface DiagnosticsOptions {
   byId: (id: string) => HTMLElement;
   fetch: typeof fetch;
   formatBytes: (bytes: number) => string;
-  copyText: (text: string) => void;
+  copyText: Window['DeckLabUI']['copyText'];
   getBoard: (key: string) => Board | undefined;
   isCurrent: (context: DeviceContext) => boolean;
   controllerName: (controller?: Controller | null) => string;
@@ -109,6 +109,16 @@ export function create(options: DiagnosticsOptions) {
   const dialog = options.byId('diagnostics-dialog') as HTMLDialogElement;
   const requestTask = createRequest(options.fetch);
   let active: OpenReport | null = null;
+  let support: SupportState | undefined, supportRevision = 0;
+  function updateSupport(next?: SupportState) {
+    // A share response also carries the private link. Never put it in a report.
+    support = next && {available:next.available, id:next.id, expires:next.expires};
+    if (active?.label === '运行状态' && !active.supportBusy) {
+      if (active.support?.id !== support?.id) active.manualCopy = undefined;
+      active.support = support;
+      draw();
+    }
+  }
   let pollTimer: number | undefined;
 
   async function request<T>(url: string): Promise<T> {
@@ -240,9 +250,54 @@ export function create(options: DiagnosticsOptions) {
     drawReport(dialog, view, {close, loadSerial, recoverTask, terminateTask,
       refresh:() => { if (view) void refresh(view); },
       copy:() => { if (view) copyReport(view); },
+      support:action => { if (view) void shareSupport(view, action); },
       copyText:text => {
         if (view && current(view) && view.report === report) options.copyText(text);
       }});
+  }
+
+  async function shareSupport(view: OpenReport, action: 'share' | 'report' | 'stop') {
+    if (!current(view) || !view.support || view.supportBusy) return;
+    const id = view.support.id, revision = ++supportRevision;
+    const latest = () => revision === supportRevision && current(view);
+    view.supportBusy = true;
+    view.manualCopy = undefined;
+    view.status = '';
+    draw();
+    try {
+      const response = await options.fetch('/api/support', action === 'report' ? {cache:'no-store'} : {
+        method:'POST', redirect:'error', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(action === 'stop' ? {action, id} : {action}),
+      });
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      if (revision !== supportRevision) return;
+      updateSupport(action === 'report' ? data.support : data);
+      if (!latest()) return;
+      if (action === 'stop') {
+        view.status = translate('已停止诊断共享');
+      } else {
+        const value = action === 'report' ? JSON.stringify(data.report, null, 2) : data.link;
+        if (typeof value !== 'string' || !value) throw new Error();
+        if (options.copyText(value, true, dialog)) {
+          view.status = translate(action === 'report' ? '已复制脱敏报告' : '已复制临时诊断链接');
+        } else {
+          view.manualCopy = value;
+          view.status = translate('浏览器未允许复制，请手动复制。');
+        }
+      }
+    } catch (_) {
+      // A lost response may already have created or revoked the link.
+      // Read the original state, never repeat the write automatically.
+      try {
+        const access = await request<{support?:SupportState}>('/api/access');
+        if (revision === supportRevision) updateSupport(access.support);
+      } catch (_) { /* A later access poll will reconcile the state. */ }
+      if (latest()) view.status = translate('未收到诊断结果，请核对共享状态。');
+    } finally {
+      view.supportBusy = false;
+      if (latest()) { view.support = support; draw(); }
+    }
   }
 
   async function recoverTask(view: Report) {
@@ -372,6 +427,7 @@ export function create(options: DiagnosticsOptions) {
   function open(label: string, context: DeviceContext | null, load: OpenReport['load']) {
     stopPolling();
     const view: OpenReport = {label, context, load, revision:0, status:'', busy:false, report:null};
+    if (label === '运行状态') view.support = support;
     active = view;
     draw();
     if (!dialog.open) dialog.showModal();
@@ -403,6 +459,7 @@ export function create(options: DiagnosticsOptions) {
   });
   draw();
   return {
+    updateSupport,
     system: () => open('运行状态', null, () => stationReport(request, window.location.origin, options.formatBytes)),
     activation: () => open('配置应用详情', null, activation),
     device: (ctx: DeviceContext | null) => { if (ctx) open('设备诊断', ctx, () => device(ctx)); },

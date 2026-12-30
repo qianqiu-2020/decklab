@@ -25,6 +25,7 @@ import {mountTitanXSetup} from '../titanx-setup/controller';
 import {createUseCaseLibraryEntry} from './board-tests';
 import {createWorkbenchFlashEntry} from './flashing';
 import {stationAccess} from './station-access';
+import {stationIdentity} from './station-identity';
 import {mountWorkbenchTasks} from './task-navigation';
 import {mountWorkbenchToolbar} from './toolbar';
 import {desktopOpen} from '../../../../native/mcp-gateway/internal/desktopentry/open.js';
@@ -95,7 +96,10 @@ function startWorkbench(browser: Window) {
   const wiringEntry = mountWiringEntry(window, $('wiring-entry'),
     inspect => { void openWiringGuide(inspect ? 'status' : 'wiring'); }, () => { void openWiringGuide('access'); });
   let setupOpened = false, localWorkbench = false;
+  const updateStation = stationIdentity(window, $('station-https-notice'));
   const access = stationAccess(fetch, result => {
+    void updateStation(result);
+    diagnostics.updateSupport(result.support);
     localWorkbench = (result.admin_browser_session === true || result.open_access === true) &&
       !result.maintenance_browser_session && !result.grant_actor && !result.collaborator && !result.fleet_allocation_id;
     const firewallPort = result.windows_firewall?.port;
@@ -176,7 +180,7 @@ function startWorkbench(browser: Window) {
         entryURL.searchParams.delete('setup');
         window.history.replaceState(window.history.state, '', entryURL);
       }
-      // Only the guide right after first-run setup moves itself to HTTPS. Elsewhere other drafts may be open.
+      // First run checks HTTPS, then waits for the user to switch.
       void openWiringGuide('access', setup === 'workstation');
     }
   });
@@ -656,8 +660,8 @@ function startWorkbench(browser: Window) {
   const openShortcuts = deviceDirectoryModule.bindShortcuts($, function (direction, position) {
     if (deviceDirectory.jump(direction, position)) boardNavigation.focusTerminal();
   });
-  const openWiringGuide = (step?: 'access' | 'wiring' | 'status', secureAutomatically = false) =>
-    controlSlots.openGuide(id => diagnostics.task(null, id), step, secureAutomatically);
+  const openWiringGuide = (step?: 'access' | 'wiring' | 'status', firstSetup = false) =>
+    controlSlots.openGuide(id => diagnostics.task(null, id), step, firstSetup);
   const openWiring = () => controlSlots.open(null, null, id => diagnostics.task(null, id));
   const openSettings = () => openWorkbenchSettings({refreshAccess:access.refresh, openWiring, openWiringGuide: () => openWiringGuide(),
     openTitanX: caseOwner ? titanx?.open : undefined,

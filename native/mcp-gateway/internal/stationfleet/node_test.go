@@ -333,6 +333,9 @@ func TestFleetWorkerCancelsIdleWait(t *testing.T) {
 	defer n.Close()
 	_, err = n.Apply(ctx, object{"action": "enroll", "center_url": server.URL, "registration_code": token(20), "name": "Demo"})
 	checked(t, err)
+	if n.DisplayName() != "Demo" {
+		t.Fatalf("unexpected registered name %q", n.DisplayName())
+	}
 	wait := func() {
 		t.Helper()
 		select {

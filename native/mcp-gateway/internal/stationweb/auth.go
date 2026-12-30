@@ -62,6 +62,7 @@ type Server struct {
 	https         *webTLS
 	afterSetup    func()
 	setupSessions setupSessions
+	support       supportLinks
 	cfg           Config
 	passwordMu    sync.RWMutex
 	password      string

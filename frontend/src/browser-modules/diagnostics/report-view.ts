@@ -14,6 +14,7 @@ interface DialogProps extends Omit<ReportProps, 'report'> {
   close(): void;
   refresh(): void;
   copy(): void;
+  support(action: 'share' | 'report' | 'stop'): void;
 }
 
 function ReportSection({title, fields}: Section) {
@@ -96,13 +97,32 @@ function ReportContent(props: ReportProps) {
         h(ReportSection, {...section, key:section.title}))));
 }
 
-function DiagnosticsDialog({view, close, refresh, copy, copyText, loadSerial, recoverTask, terminateTask}: DialogProps) {
+function SupportActions({view, support}: {view:View; support:DialogProps['support']}) {
+  const state = view.support;
+  if (!state) return null;
+  const button = (action:'share'|'report'|'stop', label:string) =>
+    h('button', {id:'diagnostics-support-' + action, type:'button', disabled:view.supportBusy, onClick:() => support(action)}, label);
+  return h('section', {className:'diagnostics-support'},
+    h('h3', null, '远程排查'),
+    h('p', null, '仅包含版本、服务、证书状态和最近失败任务的编号与错误代码。'),
+    state.available ? h('p', null, state.id
+      ? [translate('只读链接有效至'), ' ', time(state.expires)]
+      : '持链接者可在 30 分钟内刷新查看，随时可以停止共享。')
+      : h('p', null, '工位 HTTPS 地址暂不可用，请复制脱敏报告。'),
+    h('div', {className:'agent-share-actions'},
+      state.available && button('share', '复制临时诊断链接'),
+      button('report', '复制脱敏报告'),
+      state.id && button('stop', '停止诊断共享')),
+    view.manualCopy && h('textarea', {readOnly:true, value:view.manualCopy, 'aria-label':'手动复制', onFocus:(e:Event) => (e.currentTarget as HTMLTextAreaElement).select()}));
+}
+
+function DiagnosticsDialog({view, close, refresh, copy, support, copyText, loadSerial, recoverTask, terminateTask}: DialogProps) {
   const report = view?.report;
   return h(Fragment, null,
     h('div', {className:'agent-share-head'},
       h('strong', {id:'diagnostics-title'}, view?.label || '诊断详情'),
       h('button', {id:'diagnostics-close', type:'button', onClick:close}, '关闭')),
-    h('div', {id:'diagnostics-body'}, report
+    h('div', {id:'diagnostics-body'}, view?.support && h(SupportActions, {view, support}), report
       ? h(ReportContent, {report, copyText, loadSerial, recoverTask, terminateTask}) : null),
     h('p', {id:'diagnostics-status', role:'status'}, view?.status || ''),
     h('div', {className:'agent-share-actions'},

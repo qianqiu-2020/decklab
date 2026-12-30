@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "abcbffaee92c485a6b07546383ae45e67b32368fa5d3a198e63e99e40dbd9ad1",
+ "catalog_sha256": "2c3fe6404d0490aca2c6ee388ec6a83cbcefbc01105f6885dab0783302289fad",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -131,6 +131,7 @@
   "/api/share-link",
   "/api/ssh-connect",
   "/api/ssh-enable",
+  "/api/support",
   "/api/switch-mode",
   "/api/task",
   "/api/task-cancel",

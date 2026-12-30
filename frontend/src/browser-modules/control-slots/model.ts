@@ -211,6 +211,7 @@ export interface WiringGuide {
   accessFailed?: boolean;
   httpsOrigin: string;
   httpsHandoff?: boolean;
+  httpsReady?: boolean;
   httpsStandalone?: boolean;
   httpsUnavailable?: 'failed' | 'disabled';
   selfEnrollment?: boolean;
@@ -232,7 +233,7 @@ export interface WiringGuide {
   httpsBindPending?: boolean;
   enrollmentError?: string;
   /** Move to the HTTPS origin once this browser reaches it: only the first-run guide, until wiring starts. */
-  autoSecure?: boolean;
+  firstSetup?: boolean;
   /** The page already runs on the station's HTTPS origin. */
   secure?: boolean;
   /** Failed attempts to open the HTTPS origin from this browser. */

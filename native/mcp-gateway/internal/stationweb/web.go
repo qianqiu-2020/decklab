@@ -127,7 +127,8 @@ func (s *Server) access(r *http.Request, p principal) object {
 		origins = []string{}
 	}
 	payload := object{
-		"version": s.cfg.Version, "package_version": s.cfg.PackageVersion,
+		"station_name": s.cfg.Fleet.DisplayName(),
+		"version":      s.cfg.Version, "package_version": s.cfg.PackageVersion,
 		"grant_scope": nil, "grant_role": nil, "grant_actor": nil, "grant_expires": nil, "fleet_allocation_id": nil,
 		"share_enabled": admin, "collaboration_enabled": admin, "board_recovery_authorized": p.owner,
 		"maintainer_recovery_authorized": p.recovery(), "usb_topology_enabled": p.owner,
@@ -144,6 +145,9 @@ func (s *Server) access(r *http.Request, p principal) object {
 	if p.owner {
 		payload["internal_image_catalog"] = s.cfg.internalImageCatalog
 		payload["prefer_internal_images"] = s.cfg.internalImageCatalog && s.cfg.Updates.InternalEdition()
+	}
+	if admin && p.session && privateHeaders(r) && (direct(r) || s.hostAllowed(r) && r.TLS != nil) {
+		payload["support"], _ = s.supportState(s.supportOrigin(), "", "", "")
 	}
 	if admin {
 		payload["log_share_role"] = "observer"
@@ -163,6 +167,7 @@ func (s *Server) access(r *http.Request, p principal) object {
 		payload["share_https_port"] = tlsStatus["port"]
 	}
 	if s.canContinueSetup(r, p) {
+		payload["setup_https_check"] = true
 		payload["setup_https_origins"] = append([]string{}, s.setupOrigins()...)
 		payload["setup_https_state"] = tlsStatus["state"]
 	}
@@ -241,6 +246,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	get := method == "GET"
 	if r.URL.IsAbs() || strings.ContainsAny(path, "\\\x00") || strings.Contains(path, "..") || strings.Contains(path, "//") || r.URL.RawPath != "" {
 		failure(w, 400, "bad path", "")
+		return
+	}
+	if path == "/support" || path == "/api/support" {
+		s.serveSupport(w, r)
 		return
 	}
 	if path == "/setup/https" && (get || method == "POST") {

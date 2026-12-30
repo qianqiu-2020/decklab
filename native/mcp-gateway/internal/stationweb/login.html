@@ -80,7 +80,7 @@ details code span{white-space:nowrap}
 <input id="confirm" name="confirm" type="password" autocomplete="new-password" required minlength="12" maxlength="512" aria-describedby="match">
 <small id="match" role="status"></small>
 <label class="check"><input id="reveal" type="checkbox" autocomplete="off">{{t . "显示密码，方便核对和保存" "Show passwords"}}</label>
-<label class="check"><input name="fill" type="checkbox" value="domain" checked autocomplete="off">{{t . "在已验证的工位域名自动填入一次（5 分钟内）" "Fill once on the verified workstation domain within 5 minutes"}}</label>
+<label class="check"><input name="fill" type="checkbox" value="domain" checked autocomplete="off">{{t . "本次本机登录期间，首次切换到已验证的工位域名时填入一次" "Fill once on the first switch to the verified domain during this local session"}}</label>
 <script nonce="{{.nonce}}">
 const reveal = document.getElementById('reveal');
 const password = document.getElementById('password');
