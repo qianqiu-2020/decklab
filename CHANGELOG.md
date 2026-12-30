@@ -6,6 +6,19 @@
 
 ## [Unreleased]
 
+## [1.19.226] - 2026-12-30
+
+### Added
+
+- [Arch Linux x86_64](docs/operations/install-linux.md#arch-linux-x86_64) 可用 pacman 安装完整工位，接入串口、ESP32 和刷机 USB。
+- 工位主用户可在只读诊断链接中选定刷机任务和串口日志，供协助人员查看。默认不分享日志，原链接到期或停止共享后无法再查看。
+
+### Fixed
+
+- 刷机预览受阻时区分板号不一致、配对不唯一和串口未核实。换板遇到恢复占用时可直接查看原任务并核对状态。
+- 修复 Ubuntu 保留数据重装后串口输入审计目录权限异常，以及冷启动时的服务依赖循环。
+- 从本版发起更新时，APT 失败会显示出错阶段、退出码和可识别的原因。
+
 ## [1.19.225] - 2026-12-30
 
 ### Added
@@ -1614,7 +1627,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.225...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.226...HEAD
+[1.19.226]: https://github.com/qianqiu-2020/decklab/compare/v1.19.225...v1.19.226
 [1.19.225]: https://github.com/qianqiu-2020/decklab/compare/v1.19.224...v1.19.225
 [1.19.224]: https://github.com/qianqiu-2020/decklab/compare/v1.19.223...v1.19.224
 [1.19.223]: https://github.com/qianqiu-2020/decklab/compare/v1.19.222...v1.19.223
