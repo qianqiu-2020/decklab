@@ -95,6 +95,9 @@ func TestProbeUSBEcho(t *testing.T) {
 			}
 			want := map[string]int{"ok": 200, "ambiguous": 409, "changed": 409, "wrong-id": 409, "shape": 502, "unknown-cleanup": 503}[kind]
 			result := f.call(t, "flash-target", usbParams(target), want)
+			if kind == "ambiguous" && result["error"] != stationflash.ConsoleAmbiguous {
+				t.Fatalf("expected multiple echoes, got %v", result)
+			}
 			if calls.Load() != 1 || f.s.echo.active.Load() {
 				t.Fatal("unexpected dispatch or pending echo")
 			}
@@ -136,6 +139,49 @@ func TestProbeUSBEcho(t *testing.T) {
 		})
 	}
 }
+func TestUSBProbeAfterSwappingBoardOnSameConsole(t *testing.T) {
+	f := apiStation(t, true)
+	original := f.a.serial()
+	f.s.config.Flash = func(ctx context.Context, op string, m object, _ stationflash.EventSink) (object, error) {
+		if op != "discover" {
+			t.Errorf("unexpected operation %s", op)
+		}
+		if m["probe"] == false {
+			return singleUSB(testUSB(20, "")), nil
+		}
+		dev := testUSB(20, "OTHER-BOARD")
+		f.v.feed(t, "WARNING: decklab-link-"+text(m, "link_token")+"\n")
+		dev["link_sent"] = true
+		return singleUSB(dev), nil
+	}
+	target := f.discoverOne(t)
+	result := f.call(t, "flash-target", usbParams(target), 409)
+	if result["error"] != stationflash.ConsoleMismatch || original == "" || f.a.serial() != original {
+		t.Fatalf("unexpected mismatch result %v, console %q", result, f.a.serial())
+	}
+	if again := f.discoverOne(t); again["serial"] != "" || again["supported"] == true {
+		t.Fatalf("conflict attached a flash target: %v", again)
+	}
+	f.call(t, "switch-mode", f.switchBody(), 200)
+}
+
+func TestSwitchReportsUSBRecoveryBlocker(t *testing.T) {
+	f := apiStation(t, true)
+	f.s.config.Flash = func(ctx context.Context, op string, m object, _ stationflash.EventSink) (object, error) {
+		if m["probe"] == false {
+			return singleUSB(testUSB(20, "")), nil
+		}
+		return nil, &stationflash.Failure{CleanupUnknown: true, Status: 503, Message: "mock"}
+	}
+	target := f.discoverOne(t)
+	failed := f.call(t, "flash-target", usbParams(target), 503)
+	original := f.a.serial()
+	blocked := f.call(t, "switch-mode", f.switchBody(), 423)
+	if text(failed, "task_id") == "" || blocked["blocking_task_id"] != failed["task_id"] || original == "" || f.a.serial() != original {
+		t.Fatalf("wrong recovery reference: %v / %v", failed, blocked)
+	}
+}
+
 func TestProbeUSBKnown(t *testing.T) {
 	f := apiStation(t, true)
 	serial := f.a.serial()

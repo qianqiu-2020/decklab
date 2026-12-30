@@ -5,6 +5,7 @@ package stationcore
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -27,6 +28,19 @@ type terminalInputHistory struct {
 }
 
 var errInputRepeated = problem(409, "terminal input already submitted; inspect the original terminal")
+
+func (h *terminalInputHistory) auditRejected(r request, cause error) (object, error) {
+	// This attempt stopped before begin. A previous attempt with the same
+	// request ID may already have reached the terminal.
+	if r.path == "session-send" && slices.Contains(h.recent, terminalInputKey{r.actor, r.client, text(r.data, "request_id")}) {
+		return object{"outcome": "unknown"}, errInputRepeated
+	}
+	var failure *stationtask.QueueFailure
+	if errors.As(cause, &failure) && failure.Status < 500 {
+		return object{"outcome": "not-issued"}, cause
+	}
+	return object{"code": "input-audit-unavailable", "outcome": "not-issued"}, problem(503, "input audit unavailable; nothing was sent")
+}
 
 func (h *terminalInputHistory) begin(r request) error {
 	id := text(r.data, "request_id")
@@ -270,7 +284,7 @@ func (h *shell) apply(r request) (object, error) {
 		}
 		audit, e := h.s.prepareInput(r.ctx, h.v.serial(), r.actor, h.sid)
 		if e != nil {
-			return nil, e
+			return h.inputs.auditRejected(r, e)
 		}
 		if e = h.authorize(r); e != nil {
 			return nil, e

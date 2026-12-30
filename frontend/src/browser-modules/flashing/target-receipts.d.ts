@@ -51,6 +51,7 @@ interface FlashBoard extends FlashTargetSnapshot {
   usb_companion_path?: number[];
   usb_wiring?: {flash?: {state?: string; path?: string}};
   discoveryGeneration?: string;
+  pairingIssue?: {generation?: string; hint: string};
   serialIdentity?: string | null;
   observingTask?: boolean;
   recoveryStorage?: string;

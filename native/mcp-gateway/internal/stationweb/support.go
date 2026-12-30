@@ -21,19 +21,25 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/hostnetwork"
+	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationfleet"
 )
 
 // A support link is deliberately not a station principal. Only this handler
 // understands it. The capability cannot open a Web session or select an API.
 type supportLinks struct {
-	mu     sync.Mutex
-	active *supportLink
+	mu      sync.Mutex
+	active  *supportLink
+	pending *supportLink
 }
 type supportLink struct {
-	id, origin, capability string
-	session                [32]byte
-	until, next            time.Time
+	id, origin, capability      string
+	session                     [32]byte
+	until, next                 time.Time
+	logs                        supportLogs
+	archive                     string
+	readingFlash, readingSerial bool
+	revoked                     bool
 }
 
 func (s *Server) supportOrigin() string {
@@ -66,9 +72,33 @@ func (a *supportLinks) current(origin string) *supportLink {
 func (a *supportLinks) logout(token string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.active != nil && a.active.session == sha256.Sum256([]byte(token)) {
+	session := sha256.Sum256([]byte(token))
+	if a.pending != nil && a.pending.session == session {
+		// Keep the slot until preparation returns so a late lookup cannot
+		// replace the next grant's archive.
+		a.pending.revoked = true
+	}
+	if a.active != nil && a.active.session == session {
 		a.active = nil
 	}
+}
+
+func newSupportLink(origin, session string) *supportLink {
+	var b [32]byte
+	rand.Read(b[:])
+	return &supportLink{id: loginNonce(), origin: origin, capability: base64.RawURLEncoding.EncodeToString(b[:]),
+		session: sha256.Sum256([]byte(session)), until: time.Now().Add(30 * time.Minute)}
+}
+
+func (x *supportLink) state(copyLink bool) object {
+	out := object{"available": true, "id": x.id, "expires": x.until.Unix()}
+	if copyLink {
+		out["link"] = x.origin + "/support#" + x.capability
+	}
+	if x.logs != (supportLogs{}) {
+		out["logs"] = x.logs
+	}
+	return out
 }
 
 // Re-copying a live link does not extend it. Revocation must refer to the
@@ -81,17 +111,16 @@ func (s *Server) supportState(origin, action, id, session string) (object, int) 
 	out := object{"available": origin != ""}
 	switch action {
 	case "share":
-		if origin == "" {
+		// Older clients must never copy a log-bearing capability while
+		// showing the summary-only description.
+		if origin == "" || a.pending != nil || id != "" && (x == nil || id != x.id) ||
+			id == "" && x != nil && x.logs != (supportLogs{}) {
 			return nil, 409
 		}
 		if x == nil {
-			var b [32]byte
-			rand.Read(b[:])
-			x = &supportLink{id: loginNonce(), origin: origin, capability: base64.RawURLEncoding.EncodeToString(b[:]),
-				session: sha256.Sum256([]byte(session)), until: time.Now().Add(30 * time.Minute)}
+			x = newSupportLink(origin, session)
 			a.active = x
 		}
-		out["link"] = origin + "/support#" + x.capability
 	case "stop":
 		if x != nil && id != x.id {
 			return nil, 409
@@ -100,7 +129,7 @@ func (s *Server) supportState(origin, action, id, session string) (object, int) 
 		return out, 200
 	}
 	if x != nil {
-		out["id"], out["expires"] = x.id, x.until.Unix()
+		return x.state(action == "share"), 200
 	}
 	return out, 200
 }
@@ -117,6 +146,11 @@ func (s *Server) serveSupport(w http.ResponseWriter, r *http.Request) {
 	}
 	origin := s.supportOrigin()
 	remote := r.TLS != nil && origin != "" && origin == "https://"+r.Host
+	logRequest := len(r.Header.Values(supportLogHeader)) != 0 || len(r.Header.Values(supportAfterHeader)) != 0
+	if logRequest && (r.URL.Path != "/api/support" || len(r.Header.Values("Authorization")) == 0) {
+		deny()
+		return
+	}
 	if r.URL.Path == "/support" {
 		if r.Method != "GET" || !remote {
 			deny()
@@ -143,6 +177,11 @@ func (s *Server) serveSupport(w http.ResponseWriter, r *http.Request) {
 			deny()
 			return
 		}
+		if logRequest {
+			a.mu.Unlock()
+			s.serveSupportLog(w, r, x)
+			return
+		}
 		if time.Now().Before(x.next) {
 			a.mu.Unlock()
 			w.Header().Set("Retry-After", "3")
@@ -159,7 +198,11 @@ func (s *Server) serveSupport(w http.ResponseWriter, r *http.Request) {
 			deny()
 			return
 		}
-		reply(w, 200, object{"expires": x.until.Unix(), "report": report})
+		out := object{"expires": x.until.Unix(), "report": report}
+		if x.logs != (supportLogs{}) {
+			out["logs"] = x.logs
+		}
+		reply(w, 200, out)
 		return
 	}
 	if !privateHeaders(r) || (!direct(r) && !(s.hostAllowed(r) && r.TLS != nil)) || !s.resolve(r).session {
@@ -175,16 +218,21 @@ func (s *Server) serveSupport(w http.ResponseWriter, r *http.Request) {
 		deny()
 		return
 	}
-	body := fleetBody(w, r, 512)
+	body := fleetBody(w, r, 1024)
 	if body == nil {
 		return
 	}
 	action, id := str(body, "action"), str(body, "id")
-	if !(action == "share" && len(body) == 1 || action == "stop" && len(body) == 2 && id != "") {
+	session := cookie(r, s.cookieName(r, "admin"))
+	if action == "share" && len(body) == 2 && has(body, "logs") {
+		s.shareSupportLogs(w, r, origin, session, body["logs"])
+		return
+	}
+	if !(action == "share" && len(body) == 1 || one(action, "share", "stop") && len(body) == 2 && id != "") {
 		failure(w, 400, "invalid support request", "")
 		return
 	}
-	result, code := s.supportState(origin, action, id, cookie(r, s.cookieName(r, "admin")))
+	result, code := s.supportState(origin, action, id, session)
 	if code != 200 {
 		failure(w, code, "诊断链接状态已变化，请刷新", "support-changed")
 		return
@@ -194,6 +242,10 @@ func (s *Server) serveSupport(w http.ResponseWriter, r *http.Request) {
 
 var supportTaskID = regexp.MustCompile("^[a-f0-9]{24}$")
 var supportDiagnostic = regexp.MustCompile("诊断 ([a-f0-9]{12})[）)]")
+
+func supportTaskKind(kind string) bool {
+	return one(kind, "flash", "flash-preview", "flash-inspect", "ram-boot", "identify", "control", "serial-command", "ssh-command", "adb-command", "case", "case-plan", "file-transfer")
+}
 
 // Build a new projection. Do not pass through even a redacted collector
 // document: task output, filenames, command lines and board labels are free text.
@@ -206,7 +258,7 @@ func recentFailures(tasks object) []object {
 			continue
 		}
 		f := object{"id": t["id"]}
-		if k := str(t, "kind"); one(k, "flash", "flash-preview", "flash-inspect", "ram-boot", "identify", "control", "serial-command", "ssh-command", "adb-command", "case", "case-plan", "file-transfer") {
+		if k := str(t, "kind"); supportTaskKind(k) {
 			f["kind"] = k
 		}
 		if ts, ok := t["updated"].(json.Number); ok {
@@ -218,6 +270,16 @@ func recentFailures(tasks object) []object {
 		flash, _ := t["flash"].(object)
 		if code := str(flash, "error_code"); one(code, "system-disk-selection-required", "system-disk-unavailable", "nor-storage-unavailable", "ec-target-unavailable", "verify-unavailable", "capacity-mismatch", "target-changed", "image-invalid") {
 			f["code"] = code
+		} else if f["kind"] == "flash-inspect" {
+			// Pairing is checked in the collector after the executor returns.
+			switch str(t, "error") {
+			case stationflash.ConsoleMismatch:
+				f["code"] = "usb-console-mismatch"
+			case stationflash.ConsoleAmbiguous:
+				f["code"] = "usb-console-ambiguous"
+			case stationflash.ConsoleUnverified:
+				f["code"] = "usb-console-unverified"
+			}
 		}
 		failures = append(failures, f)
 		if len(failures) == 5 {
@@ -243,7 +305,9 @@ func (s *Server) supportReport(parent context.Context) object {
 		}
 	}
 	report := object{"time": time.Now().Unix(), "version": s.cfg.Version, "platform": runtime.GOOS + "/" + runtime.GOARCH, "https": https}
-	health, status, err := s.cfg.Backend.query(ctx, "/api/health", nil, nil)
+	headers := http.Header{}
+	headers.Set("X-DeckLab-Support-Holds", "1")
+	health, status, err := s.cfg.Backend.query(ctx, "/api/health", nil, headers)
 	collector := object{"reachable": err == nil && status == 200}
 	if collector["reachable"] == true {
 		for _, k := range []string{"online", "devices", "pending", "offline", "disk_free", "disk_total", "uptime"} {
@@ -254,12 +318,33 @@ func (s *Server) supportReport(parent context.Context) object {
 		if ok, known := health["logging_ok"].(bool); known {
 			collector["logging_ok"] = ok
 		}
+		if issue := str(health, "input_audit_issue"); one(issue, "directory-permissions", "directory-unavailable") {
+			collector["input_audit_issue"] = issue
+		}
 		if registry, ok := health["registry"].(object); ok && one(str(registry, "state"), "ok", "degraded") {
 			collector["registry"] = registry["state"]
 		}
+		if rows, ok := health["holds"].([]any); ok {
+			holds := []object{}
+			for _, raw := range rows {
+				row, _ := raw.(object)
+				if !supportTaskID.MatchString(str(row, "id")) || !one(str(row, "state"), "active", "recovery") {
+					continue
+				}
+				hold := object{"id": row["id"], "state": row["state"]}
+				if supportTaskKind(str(row, "kind")) {
+					hold["kind"] = row["kind"]
+				}
+				holds = append(holds, hold)
+				if len(holds) == 5 {
+					break
+				}
+			}
+			collector["holds"] = holds
+		}
 	}
 	report["collector"] = collector
-	headers := http.Header{}
+	headers = http.Header{}
 	headers.Set("X-DeckLab-Actor", "web")
 	tasks, status, err := s.cfg.Backend.query(ctx, "/api/tasks", url.Values{"limit": {"20"}}, headers)
 	report["receipts_available"] = err == nil && status == 200

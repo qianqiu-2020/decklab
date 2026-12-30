@@ -33,10 +33,12 @@ export interface SupportState {
   available: boolean;
   id?: string;
   expires?: number;
+  logs?: import('./support-logs').SupportLogs;
 }
 export interface View {
   support?: SupportState;
   supportBusy?: boolean;
+  picker?: import('./support-logs').SupportPicker;
   manualCopy?: string;
   label: string;
   status: string;

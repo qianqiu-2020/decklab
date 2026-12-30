@@ -5,6 +5,7 @@ import {time, translate, known, errorText, sideError, addTo, type Field, type Se
   type SupportState, type Report, type WindowLog, type View as ReportView} from './report-model';
 import {draw as drawReport} from './report-view';
 import {load as stationReport} from './station-report';
+import {SupportPicker} from './support-logs';
 import {createRequest} from '../tasks/client';
 import {confirm, terminate} from '../tasks/recovery';
 import {describeTask, type Task} from './task-report';
@@ -112,9 +113,10 @@ export function create(options: DiagnosticsOptions) {
   let support: SupportState | undefined, supportRevision = 0;
   function updateSupport(next?: SupportState) {
     // A share response also carries the private link. Never put it in a report.
-    support = next && {available:next.available, id:next.id, expires:next.expires};
+    support = next && {available:next.available, id:next.id, expires:next.expires, logs:next.logs};
     if (active?.label === '运行状态' && !active.supportBusy) {
       if (active.support?.id !== support?.id) active.manualCopy = undefined;
+      if (support?.id || !support?.available) active.picker = undefined;
       active.support = support;
       draw();
     }
@@ -250,26 +252,51 @@ export function create(options: DiagnosticsOptions) {
     drawReport(dialog, view, {close, loadSerial, recoverTask, terminateTask,
       refresh:() => { if (view) void refresh(view); },
       copy:() => { if (view) copyReport(view); },
+      toggleLogs:() => { if (view) toggleLogs(view); },
+      redraw:() => { if (view && current(view)) draw(); },
       support:action => { if (view) void shareSupport(view, action); },
       copyText:text => {
         if (view && current(view) && view.report === report) options.copyText(text);
       }});
   }
 
+  function toggleLogs(view:OpenReport) {
+    if (!current(view) || !view.support?.available || view.support.id || view.supportBusy) return;
+    view.manualCopy = undefined;
+    if (view.picker) {
+      view.picker = undefined;
+      draw();
+      return;
+    }
+    const picker = new SupportPicker(request, () => {
+      if (view.picker === picker && current(view)) draw();
+    }, options.formatBytes);
+    view.picker = picker;
+    void picker.loadTasks();
+    void picker.loadDevices();
+  }
+
   async function shareSupport(view: OpenReport, action: 'share' | 'report' | 'stop') {
     if (!current(view) || !view.support || view.supportBusy) return;
+    const logs = view.picker?.selection;
+    if (action === 'share' && view.picker && !logs) return;
     const id = view.support.id, revision = ++supportRevision;
     const latest = () => revision === supportRevision && current(view);
     view.supportBusy = true;
     view.manualCopy = undefined;
     view.status = '';
     draw();
+    let problem = '';
     try {
       const response = await options.fetch('/api/support', action === 'report' ? {cache:'no-store'} : {
         method:'POST', redirect:'error', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(action === 'stop' ? {action, id} : {action}),
+        body:JSON.stringify(id ? {action, id} : {action, logs}),
       });
-      if (!response.ok) throw new Error();
+      if (!response.ok) {
+        if (logs && response.status === 404) problem = '未找到所选任务或串口归档。可单独选择刷机日志。';
+        if (response.status === 409) problem = '共享状态已变化，请核对当前链接。';
+        throw new Error();
+      }
       const data = await response.json();
       if (revision !== supportRevision) return;
       updateSupport(action === 'report' ? data.support : data);
@@ -293,10 +320,14 @@ export function create(options: DiagnosticsOptions) {
         const access = await request<{support?:SupportState}>('/api/access');
         if (revision === supportRevision) updateSupport(access.support);
       } catch (_) { /* A later access poll will reconcile the state. */ }
-      if (latest()) view.status = translate('未收到诊断结果，请核对共享状态。');
+      if (latest()) view.status = translate(problem || '未收到诊断结果，请核对共享状态。');
     } finally {
       view.supportBusy = false;
-      if (latest()) { view.support = support; draw(); }
+      if (latest()) {
+        view.support = support;
+        if (support?.id || !support?.available) view.picker = undefined;
+        draw();
+      }
     }
   }
 

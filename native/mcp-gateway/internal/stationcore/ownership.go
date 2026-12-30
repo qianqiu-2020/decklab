@@ -440,7 +440,7 @@ func (s *Station) control(r request, v view) (object, error) {
 	guard := func(ctx context.Context) error { return s.serialAllowed(ctx, r, v, true) }
 	audit, e := s.prepareInput(ctx, v.serial(), r.actor, "serial")
 	if e != nil {
-		return object{"code": "input-audit-unavailable"}, problem(503, "input audit unavailable; nothing was sent")
+		return a.inputs.auditRejected(r, e)
 	}
 	a.preventProbe()
 	var before int64

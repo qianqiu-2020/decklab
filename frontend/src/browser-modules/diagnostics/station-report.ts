@@ -13,6 +13,7 @@ interface CollectorHealth {
   pending?: number;
   offline?: number;
   logging_ok?: boolean;
+  input_audit_issue?: string;
   storage?: {free?: number; total?: number};
   log_errors?: unknown[];
 }
@@ -63,7 +64,10 @@ export async function load(
     ['读取失败', sideError(results[0])]]);
   section('采集与归档', [['当前版本', collector.version], ['启动时间', time(collector.started)],
     ['在线设备', collector.online], ['待识别串口', collector.pending], ['历史设备', collector.offline],
-    ['日志写入', collector.logging_ok == null ? '' : translate(collector.logging_ok ? '正常' : '有写入错误')],
+    ['串口日志写入', collector.logging_ok == null ? '' : translate(collector.logging_ok ? '正常' : '有写入错误'),
+      collector.logging_ok === false ? 'error' : undefined],
+    ['终端输入审计', collector.input_audit_issue === 'directory-permissions' ? translate('目录权限过宽，已阻止输入') :
+      collector.input_audit_issue === 'directory-unavailable' ? translate('无法访问审计目录') : '', 'error'],
     ['日志磁盘剩余', size(storage.free)], ['日志磁盘容量', size(storage.total)],
     ['日志错误数', Array.isArray(collector.log_errors) ? collector.log_errors.length : ''],
     ['读取失败', sideError(results[1])]]);

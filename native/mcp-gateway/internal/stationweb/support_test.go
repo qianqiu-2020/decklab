@@ -10,7 +10,25 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationflash"
 )
+
+func TestSupportConsolePairingFailures(t *testing.T) {
+	for _, tc := range []struct{ kind, message, code string }{
+		{"flash-inspect", stationflash.ConsoleMismatch, "usb-console-mismatch"},
+		{"flash-inspect", stationflash.ConsoleAmbiguous, "usb-console-ambiguous"},
+		{"flash-inspect", stationflash.ConsoleUnverified, "usb-console-unverified"},
+		{"flash-inspect", stationflash.ConsoleMismatch + " private", ""},
+		{"serial-command", stationflash.ConsoleMismatch, ""},
+	} {
+		row := object{"state": "failed", "kind": tc.kind, "id": strings.Repeat("a", 24), "error": tc.message}
+		got := recentFailures(object{"tasks": []any{row}})
+		if len(got) != 1 || str(got[0], "code") != tc.code || got[0]["error"] != nil {
+			t.Fatalf("unexpected diagnostic: %v", got)
+		}
+	}
+}
 
 func supportFixture(t *testing.T) (*Server, func(string) *http.Request, *atomic.Int32) {
 	t.Helper()
@@ -25,8 +43,21 @@ func supportFixture(t *testing.T) (*Server, func(string) *http.Request, *atomic.
 		}
 		switch r.URL.RequestURI() {
 		case "/api/health":
-			reply(w, 200, object{"devices": 3, "online": 2, "disk_free": 4242, "log_errors": []any{"SENSITIVE"}, "uptime": "SENSITIVE", "registry": object{"state": "ok", "path": "SENSITIVE"}})
+			if r.Header.Get("X-DeckLab-Support-Holds") != "1" {
+				t.Error("missing hold diagnostic request")
+			}
+			reply(w, 200, object{"devices": 3, "online": 2, "disk_free": 4242, "log_errors": []any{"SENSITIVE"}, "uptime": "SENSITIVE", "registry": object{"state": "ok", "path": "SENSITIVE"},
+				"holds": []object{
+					{"id": "333333333333333333333333", "kind": "identify", "state": "recovery", "resource": "SENSITIVE"},
+					{"id": "444444444444444444444444", "kind": "SENSITIVE", "state": "active"},
+					{"id": "SENSITIVE", "state": "active"},
+					{"id": "555555555555555555555555", "state": "SENSITIVE"},
+				},
+				"input_audit_issue": "directory-permissions", "input_audit_path": "SENSITIVE"})
 		case "/api/tasks?limit=20":
+			if r.Header.Get("X-DeckLab-Support-Holds") != "" {
+				t.Error("unexpected hold diagnostic request")
+			}
 			if r.Header.Get("X-DeckLab-Actor") != "web" {
 				t.Error("wrong scope")
 			}
@@ -130,6 +161,12 @@ func TestSupportReadOnly(t *testing.T) {
 	}
 	remote := call(t, s, supportRemote(u.Fragment), 200)
 	for _, body := range []string{remote.Body.String(), call(t, s, owner(""), 200).Body.String()} {
+		if !strings.Contains(body, `"input_audit_issue":"directory-permissions"`) {
+			t.Fatal("missing input audit diagnostic")
+		}
+		if !strings.Contains(body, `"holds":[{"id":"333333333333333333333333","kind":"identify","state":"recovery"},{"id":"444444444444444444444444","state":"active"}]`) {
+			t.Fatal("missing or unfiltered operation holds")
+		}
 		if strings.Contains(body, "SENSITIVE") || strings.Contains(body, u.Fragment) || strings.Contains(body, "222222222222222222222222") || !strings.Contains(body, "012345abcdef") || !strings.Contains(body, "nor-storage-unavailable") || !strings.Contains(body, "4242") {
 			t.Fatal("unsafe or incomplete projection")
 		}

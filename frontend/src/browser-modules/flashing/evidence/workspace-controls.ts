@@ -264,6 +264,8 @@ export const {createWorkspaceControls} = (function (browser: Window) {
         ramReady:(canResolve || !!capabilities?.ram_boot_supported) && options.isRamImage(primary) && compatible,
         ramReason:capabilities?.ram_boot_reason || '', previewPending:!!state.previewRequestId && busy,
         hidePlan:targetMissing || canReadPartitions || readingStorage,
+        pairingHint:board?.pairingIssue && board.pairingIssue.generation === board.target_generation
+          && !available && !preparable && !canResolve ? board.pairingIssue.hint : '',
         cardMode:purpose,
         planReady:purpose ? !!medium && !missingDisk && !targetMissing && !observing && !!primary && readyImage && compatible
           : !targetMissing && !unsupportedK1Nor && !missingDisk && !observing && (available || preparable || canResolve)

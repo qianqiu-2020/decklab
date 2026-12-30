@@ -490,6 +490,8 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 | `list_visual_case_runs` / `get_visual_case_replay` | 按授权板卡查询历史运行，按运行和用例编号读取正在执行或已归档的步骤、截图和输入回执 |
 | `run_board_visual_test` / `get_board_visual_test` | 在原占用下执行临时图形检查，用原设备授权读取执行步骤、输入回执、判定和原图 |
 
+如果 `send_input` 返回 `input-audit-unavailable` 且 `outcome=not-issued`，工位在写入前已拦截本次输入。请联系工位管理员查看「运行状态」中的「终端输入审计」。遇到 `input-audit-unconfirmed`、`outcome=unknown`、回执矛盾或丢失时，先用 `read_terminal` 核对原终端，不要自动重发。
+
 ### 在同一块板上打开两个交互终端
 
 需要保持工作目录、前台进程或交互输入时，按终端编号 `sid` 操作。比如，在一个 SSH 终端观察日志，在另一个 SSH 终端检查服务状态。

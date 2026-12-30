@@ -1,4 +1,5 @@
 import {errorMessage} from '../../tasks/client';
+import {pairingHint} from '../target-scope';
 import type {mountImageInputs} from './image-inputs';
 import type {mountProgress} from './progress';
 
@@ -84,6 +85,8 @@ export const {createTaskPresentation, failedBeforeWriting} = (function (browser:
 
     function taskError(task: Task) {
       const error = task.error || '', evidence = task.flash, phase = task.progress?.phase;
+      const hint = task.kind === 'flash-inspect' && pairingHint(error);
+      if (hint) return translate(hint);
       const written = writeOutcome(task.result?.write_result) || writeOutcome(evidence?.write_result);
       const diagnostic = error.match(/（诊断 [a-f0-9]+）/)?.[0];
       // A failed step or a lost USB target alone says nothing about earlier storage writes.

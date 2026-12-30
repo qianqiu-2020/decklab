@@ -3351,7 +3351,51 @@ test('a console pairing that names another board asks for an explicit board swap
   h.take('/api/tasks').resolve({tasks: []}); await drain();
   h.take('/api/flash-target').resolve({target: {...target, serial: 'NEW-SN', console_link: {state: 'mismatch',
     serial: 'OLD-SN', serial_label: 'old', usb_serial: 'NEW-SN'}}, capabilities}); await drain();
-  assert.match(h.get('fl-status').textContent, /old · SN OLD-SN.*SN NEW-SN.*准备换板/);
+  assert.match(h.get('fl-status').textContent, /old · SN OLD-SN.*SN NEW-SN.*「换板」.*重新检测 USB/);
+});
+
+test('a failed USB pairing stays visible after EEPROM read and image selection until a fresh probe', async () => {
+  for (const [error, message] of [
+    ["USB board serial does not match the paired console's board serial", /板号与串口记录不一致.*「换板」/],
+    ['USB pairing echo was received on multiple serial ports', /多个串口.*检查目标板/],
+    ['USB probe could not confirm the selected board console link', /未能确认 USB.*「换板」/]
+  ]) {
+    const h = harness(null, {isOwner:()=>true});
+    const target = {target_id:'usb-c', target_generation:'first', mode:'loader', usb:{port_path:[1,4]}, eeprom_identity_supported:true};
+    h.api.discover();
+    h.take('/api/flash-discover').resolve({targets:[target]}); await drain();
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    h.take('/api/flash-target').resolve({error},409); await drain();
+    const blocked = () => {
+      assert.match(h.get('fl-pairing-hint').textContent, message);
+      assert.equal(h.get('fl-plan').disabled,true);
+      assert.equal(h.get('fl-start').disabled,true);
+    };
+    blocked();
+    h.get('fl-identity-read').click();
+    const result = {...target, operation:'eeprom-read', serial:'NEW-SN', mac:'02:01:02:03:04:05'};
+    h.take('/api/flash-target').resolve({task:{id:'read-1', state:'completed', result}}); await drain();
+    assert.match(h.get('fl-identity').textContent, /NEW-SN/);
+    blocked();
+    h.get('fl-files').files = [{name:'os.tar.gz', size:1, slice:() => ({arrayBuffer:async () => new Uint8Array([1]).buffer})}];
+    h.get('fl-files').emit('change');
+    const image = {...artifact, name:'os.tar.gz', size:1};
+    h.take('/api/image-workspace').resolve({artifact:image}); await drain();
+    h.take('/api/artifact-append').resolve({artifact:{received:1}}); await drain();
+    h.take('/api/artifact-seal').resolve({artifact:image, preparation_task:{id:'prepare',state:'completed'}}); await drain();
+    blocked();
+    h.get('fl-plan').click();
+    assert.equal(h.requests.some(r => r.url === '/api/flash-plan' || r.url === '/api/task-start'),false);
+    h.get('fl-discover').click();
+    const next = {...target, target_generation:'second', serial:'NEW-SN'};
+    h.take('/api/flash-discover').resolve({targets:[next]}); await drain();
+    h.take('/api/tasks').resolve({tasks:[]}); await drain();
+    h.take('/api/flash-target').resolve({target:next, capabilities}); await drain();
+    assert.equal(h.get('fl-pairing-hint').textContent,'');
+    assert.equal(h.get('fl-artifact').value, image.id);
+    assert.equal(h.get('fl-plan').disabled,false);
+    assert.equal(h.get('fl-start').disabled,true);
+  }
 });
 
 test('late USB discovery does not replace another board and absent devices keep an actionable explanation', async () => {

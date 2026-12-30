@@ -248,6 +248,9 @@ func (s *Session) runShell(ctx context.Context, a Attachment, sid, line, nonce s
 				captured = nil
 				r["sent"], r["output"] = true, ""
 				if _, err = s.Post(ctx, a, "/api/session-send", Object{"sid": sid, "data": line}); err != nil {
+					if InputNotIssued(err) {
+						r["sent"] = false
+					}
 					return err
 				}
 			}

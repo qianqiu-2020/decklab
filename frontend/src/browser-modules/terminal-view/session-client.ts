@@ -21,6 +21,20 @@ export function createSessionClient(fetch: typeof window.fetch) {
     const response = await post(view, '/api/session-send', {data, request_id: taskRequestId()}, signal);
     const receipt: SendReceipt = await response.json();
     if (response.ok === false) {
+      if (response.status === 503 && receipt.code === 'input-audit-unavailable') {
+        // Older collectors returned the pre-write code without an outcome.
+        if (receipt.ok === false && receipt.written === undefined &&
+            (receipt.outcome === undefined || receipt.outcome === 'not-issued')) {
+          receipt.outcome = 'not-issued';
+          receipt.error = '工位输入审计不可用，本次未发送。请打开「运行状态」检查审计目录。';
+        } else {
+          receipt.outcome = 'unknown';
+          receipt.error = '请先查看原终端，勿重复发送。';
+        }
+      } else if (receipt.code === 'input-audit-unconfirmed') {
+        receipt.outcome = 'unknown';
+        receipt.error = '终端可能已收到输入，审计未确认。请先查看原终端，勿重复发送。';
+      }
       receipt.ok = false;
       if (response.status >= 500 && !receipt.outcome) receipt.outcome = 'unknown';
     }

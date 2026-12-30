@@ -34,7 +34,7 @@ import {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadReview,
 import {createWriteConfirmation} from './evidence/write-confirmation';
 import {mountReview} from './evidence/write-review';
 import type {FlashImageArtifact, FlashImageVerification} from './evidence/image-inputs';
-import {scope, query, taskQuery} from './target-scope';
+import {pairingHint, scope, query, taskQuery} from './target-scope';
 import type {USBOnlyTask, USBOnlyTaskResult} from './evidence/usb-only-download';
 
 
@@ -411,6 +411,7 @@ function create(options: FlashingOptions) {
           status('USB 设备身份已变化，请检查当前开发板的接线。', true);
           return false;
         }
+        delete selected.pairingIssue;
         Object.assign(selected, target);
         capabilities = inspected;
         downloadTargets.update(target.target_id, target);
@@ -419,7 +420,12 @@ function create(options: FlashingOptions) {
         connectedTarget.showAttachment(selected);
         return true;
       } catch (error) {
-        if (same(selected, seq)) status(error instanceof Error ? error.message : String(error), true);
+        if (same(selected, seq) && selected.target_generation === generation) {
+          const message = error instanceof Error ? error.message : String(error);
+          const hint = pairingHint(message);
+          if (hint) selected.pairingIssue = {generation, hint};
+          else status(message, true);
+        }
         return false;
       }
     }

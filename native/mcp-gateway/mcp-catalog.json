@@ -2754,7 +2754,7 @@
     },
     {
       "name": "send_input",
-      "description": "Send literal terminal input. For port mode and unidentified devices supply the current connection_id from list_devices. A port alias alone never authorizes a write. After a handoff supply the original connection_id and the same control_id. enter appends CR. Confirms bytes only, not execution. For a batch, replace single-target fields with targets=[{device,connection_id}].",
+      "description": "Send literal terminal input. For port mode and unidentified devices supply the current connection_id from list_devices. A port alias alone never authorizes a write. After a handoff supply the original connection_id and the same control_id. enter appends CR. Confirms bytes only, not execution. An input-audit-unavailable rejection stops input before writing. If the outcome is unknown, inspect the original terminal before sending more. For a batch, replace single-target fields with targets=[{device,connection_id}].",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,

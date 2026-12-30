@@ -19,7 +19,7 @@ export interface FlashWorkspaceView {
   retryBeforeWriting: boolean; mediaMismatch: boolean; reenter: boolean;
   fallback: boolean; builtinLayout: boolean;
   fastReady: boolean; fastPrepareDevice: boolean; fastPrepare: boolean; fastPrepared: boolean; ramReady: boolean; ramReason: string;
-  previewPending: boolean; hidePlan: boolean; planReady: boolean; hasImage: boolean; prepareDevice: boolean; preparable: boolean;
+  previewPending: boolean; hidePlan: boolean; planReady: boolean; pairingHint?: string; hasImage: boolean; prepareDevice: boolean; preparable: boolean;
   cardMode?: FlashCardMode; fullMode: boolean; unsupportedK1NOR: boolean; missingDisk: string; systemPlan: boolean; prepareOnly: boolean;
   nor: boolean; chooseDisk: boolean; needsCatalogue: boolean; packageReview: boolean; selectionReady: boolean;
   reviewedSelection: FlashWorkspacePlan | null; reviewAvailable: boolean; previewInSelection: boolean; norBackupSupported: boolean;
@@ -55,6 +55,7 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
   }
 
   function planLabel(v: View) {
+    if (v.pairingHint && !v.planReady) return '请先核对接线';
     if (!v.hasImage) return '请先选择镜像';
     if (v.unsupportedK1NOR) return '当前不支持 K1 NOR 单分区';
     if (v.missingDisk) return v.missingDisk;
@@ -129,7 +130,8 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
     return h(Fragment, null, props.actions.map(action => {
       const button = props.state[action];
       return h('button', {key:action, id:'fl-' + action, type:'button', class:button.primary ? 'pri' : undefined,
-        hidden:!!button.hidden, disabled:!!button.disabled, title:button.title || undefined, onClick:() => {
+        hidden:!!button.hidden, disabled:!!button.disabled, title:button.title || undefined,
+        'aria-describedby':action === 'plan' && button.disabled ? 'fl-pairing-hint fl-status' : undefined, onClick:() => {
           if (!button.hidden && !button.disabled) props.handlers[action]();
         }}, tr(button.label));
     }));
@@ -265,7 +267,8 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
         h('fieldset', {id:'fl-recovery-field', class:'fl-alert', hidden:true}),
         h('details', {id:'fl-task-details', class:'fl-details', hidden:true})),
       h('div', {id:'fl-footer', class:'ft-actions fl-actions'},
-        h('div', {class:'fl-messages'}, h('p', {id:'fl-status', role:'status'}),
+        h('div', {class:'fl-messages'}, h('p', {id:'fl-pairing-hint', role:'status'}),
+          h('p', {id:'fl-status', role:'status'}),
           h('p', {id:'fl-task-status', role:'status'}),
           h('p', {id:'fl-bound-run', role:'status', hidden:true})),
         h('span', {id:'fl-edit-actions', style:'display:contents'}),
@@ -325,6 +328,7 @@ export const {mountWorkspaceFrame, mountWorkspace, mountRecovery, mountDownloadR
         byId('fl-stage-body').scrollTop = 0;
       }
       render(h(StageSteps, {stage:phase.stage}), navigation);
+      render(!buttons.plan.hidden && !v.planReady && v.pairingHint ? tr(v.pairingHint) : null, byId('fl-pairing-hint'));
       render(h(Buttons, {actions:editActions, state:buttons, handlers}), edit);
       render(h(Buttons, {actions:runActions, state:buttons, handlers}), run);
       showPanels(v, phase);

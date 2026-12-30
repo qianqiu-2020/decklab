@@ -6,7 +6,9 @@ import (
 	"context"
 	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/stationtask"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -183,6 +185,56 @@ func TestIdentifyDamagedProbeHeldUntilExplicitRecovery(t *testing.T) {
 	f.expect(t, "")
 	f.call(t, "session-send", input, 200)
 	f.expect(t, "\x03")
+}
+
+func TestSwitchBlockedByFailedIdentify(t *testing.T) {
+	f := apiStation(t, false)
+	args := f.identifyParams()
+	id := text(f.call(t, "task-start", args, 202)["task"].(object), "id")
+	f.readWire(t, id, "\r")
+	f.v.feed(t, "root@fixture:~# ")
+	f.stagedProbe(t, id, true)
+	row := f.waitJob(t, id)
+	if row["state"] != "failed" || row["outcome"] != "unknown" {
+		t.Fatalf("unexpected probe result: %v", row["state"])
+	}
+	original := f.a.serial()
+	blocked := f.call(t, "switch-mode", f.switchBody(), 423)
+	if blocked["blocking_task_id"] != id || original == "" || f.a.serial() != original {
+		t.Fatalf("missing original identification task %s: %v", id, blocked)
+	}
+	if _, ok := f.call(t, "health", nil, 200)["holds"]; ok {
+		t.Fatal("normal health response exposed holds")
+	}
+	supportHolds := func() []object {
+		t.Helper()
+		req, err := http.NewRequest("GET", f.server.URL+"/api/health", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-DeckLab-Support-Holds", "1")
+		resp, err := f.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var report struct{ Holds []object }
+		if err := json.NewDecoder(resp.Body).Decode(&report); err != nil || report.Holds == nil {
+			t.Fatalf("missing support holds: %d, %v", resp.StatusCode, err)
+		}
+		return report.Holds
+	}
+	if holds := supportHolds(); len(holds) != 1 || len(holds[0]) != 3 || holds[0]["id"] != id || holds[0]["kind"] != "identify" || holds[0]["state"] != "recovery" {
+		t.Fatal("expected one sanitized recovery task", holds)
+	}
+	f.expect(t, "")
+	f.call(t, "task-recovery", object{"id": id, "expected_updated": row["updated"], "process_stopped_confirmed": true, "reason": "fixture probe stopped"}, 200)
+	if holds := supportHolds(); len(holds) != 0 {
+		t.Fatal("stale support holds", holds)
+	}
+	f.expect(t, "")
+	f.call(t, "switch-mode", f.switchBody(), 200)
+	f.expect(t, "")
 }
 
 func TestIdentifyTransaction(t *testing.T) {

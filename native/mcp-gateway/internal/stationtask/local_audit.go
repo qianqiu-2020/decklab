@@ -5,8 +5,29 @@ package stationtask
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"os"
 	"time"
 )
+
+// InputAuditIssue reports only directory problems visible without opening
+// any database. The directory is created lazily on the first audited input.
+func (r *LocalRegistry) InputAuditIssue() string {
+	if r == nil || r.audit == nil || !r.audit.writeShards {
+		return ""
+	}
+	info, err := os.Lstat(r.audit.files.directory)
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil || !info.IsDir() {
+		return "directory-unavailable"
+	}
+	if terminalAuditWritableByOthers(info) {
+		return "directory-permissions"
+	}
+	return ""
+}
 
 // Resolve the immutable audit route and reserve its position on the pinned
 // writer. The caller then performs the file I/O synchronously, without holding

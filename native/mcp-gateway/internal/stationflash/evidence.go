@@ -15,6 +15,14 @@ import (
 	"time"
 )
 
+// Pairing failures are stored as fixed text in inspection receipts. They
+// never include either board serial or the temporary echo token.
+const (
+	ConsoleMismatch   = "USB board serial does not match the paired console's board serial"
+	ConsoleAmbiguous  = "USB pairing echo was received on multiple serial ports"
+	ConsoleUnverified = "USB probe could not confirm the selected board console link"
+)
+
 type evidenceKey struct{}
 
 // WithEvidence enables per-process receipts for a task's journal. Discovery

@@ -1132,6 +1132,13 @@ writes. Inspect `logging_ok`, `log_errors` and `storage.warning`. If disk status
 cannot be read, `storage.available=false`, `reason=unavailable` and the legacy
 `disk_total`/`disk_free` fields are zero; zero here is not a capacity measurement.
 
+On stations with per-board audit files, `input_audit_issue` can report
+`directory-permissions` (group or other users may write) or
+`directory-unavailable` (the path cannot be inspected or is not a directory).
+The same codes can appear in the read-only support summary. This check
+only inspects directory metadata. The directory is created on first use.
+An absent field does not confirm database writes.
+
 Device entries and live serial reads may include `serial_conflict`. Its
 `kind` is `reader` for a verified external read handle, `lock` for an
 advisory lock with limited process visibility, `busy` for an open conflict,
@@ -1457,6 +1464,9 @@ mode with `POST /api/switch-mode`. Use `management_mode="port"` or `"board"` and
 `key`, `serial`, `connection_id` and `by_path`. Omit `management_mode` to swap
 the board while retaining the current mode. Read `device_key` and `connection_id`
 from the reply and refresh the inventory before writing again.
+If a resource hold blocks the switch, the owner's HTTP 423 response can include
+`blocking_task_id`. Inspect the original task via `GET /api/task?id=…` and
+confirm that the operation has stopped before using the relevant recovery action.
 
 Single-board and all-device maintainers can inspect the login policy for a
 current UART via `GET /api/probe-settings`. Only the all-device grant may
@@ -1524,6 +1534,15 @@ For each live serial connection or shell session, the collector remembers the
 retry returns HTTP 409 with `outcome="unknown"` without a second write.
 These IDs expire with the live terminal and are not task receipts. Check
 the original terminal if a response is lost or incomplete.
+
+HTTP 503 with `code="input-audit-unavailable"` and `outcome="not-issued"`
+means the collector rejected this input before writing. Older versions can
+omit the outcome on that rejection. A conflicting byte count makes delivery
+uncertain. Check the station's input audit directory.
+If the audit fails after a write, `code="input-audit-unconfirmed"` and
+`outcome="unknown"` mean the terminal may have received the input. Inspect
+the original session before taking further action. Never automatically
+resend buffered input.
 
 The browser's multi-terminal send uses up to four concurrent `POST /api/session-send`
 requests. Each request pins the selected key, serial, connection and session.
@@ -2617,8 +2636,8 @@ and command examples; do not call the collector's internal revocation endpoint.
 | Control route | Payload / response |
 | --- | --- |
 | GET `/api/access` | `version` (application), `package_version` (installation package or `null`), `share_enabled`, `agent_share_enabled`, `board_recovery_authorized`, `open_access`, `loopback_open` (false), `lan_hosts`, `share_local_only` (true when listeners are local only, so no LAN address is suggested), `public_origin` (configured HTTPS address or empty, takes precedence for sharing), `local_origin` (station loopback listener), `share_host_allowed` (the presented Host is recognized), `default_language` (`en`, `zh-CN` or empty), `mcp_enabled`, `mcp_url`, `mcp_error`. For the primary user, `internal_image_catalog` indicates a configured organization catalog independently of network reachability. For the primary user, `prefer_internal_images` is true when the internal edition has a configured catalog. An absent field keeps the public default. For an Agent grant, `grant_scope` is `all`, `device` or `connection` and `grant_expires` is its Unix expiry in seconds when set. Both are `null` for browser and owner access. |
-| GET / POST `/api/support` | A direct loopback or HTTPS administrator browser can GET a sanitized `report` and `support` state, or POST JSON `{"action":"share"}` to create or copy a 30-minute read-only link. POST `{"action":"stop","id":"<current id>"}` to revoke. Recheck `support` in `/api/access` after a lost response. State includes `available` and optionally `id` and `expires`, never the link. Only one active link per station. |
-| GET `/support` | Direct workstation HTTPS viewer. The browser removes the fragment and requests only `GET /api/support` with `Authorization: DeckLab-Support <fragment>`, omitting cookies. Returns version, platform, HTTPS and collector status and up to five failure summaries among the last 20 tasks. No raw logs or device access. The link expires on revocation, issuer logout, address change or Web restart. |
+| GET / POST `/api/support` | A direct loopback or HTTPS administrator browser can GET a sanitized `report` and `support` state, or POST JSON `{"action":"share"}` to create a summary-only 30-minute read-only link. To attach logs, include `logs` when creating the link. Recheck `support` in `/api/access` after a lost response. State includes `available` and optionally `id`, `expires` and `logs`, never the link. POST `{"action":"share","id":"<current id>"}` to copy again without extending expiry or `{"action":"stop","id":"<current id>"}` to revoke. Revoke before changing scope. Only one active link per station. |
+| GET `/support` | Direct workstation HTTPS viewer. The browser removes the fragment and requests only `GET /api/support` with `Authorization: DeckLab-Support <fragment>`, omitting cookies. Returns version, platform, HTTPS and collector status and up to five failure summaries among the last 20 tasks. When available, `collector.holds` lists up to five current task IDs, known kinds and hold states (`recovery` first, then `active`) regardless of task age. The optional `logs` selection is separate from the sanitized report. No terminal or device control. The link expires on revocation, issuer logout, address change or Web restart. |
 | GET / POST `/setup` | First-run password form on the direct loopback listener. The optional `fill=domain` checkbox allows a single fill of the newly submitted password on the first accepted switch to the verified HTTPS name during the original local administrator session (up to 48 hours, lost on sign-out or Web restart). The browser receives an HttpOnly, SameSite=Strict cookie containing encrypted form input scoped to `/setup/https`. The temporary key stays in memory. Omit the field to continue with the session alone. |
 | GET / POST `/setup/https` | Browser-only continuation after local setup. A direct loopback administrator session receives `setup_https_origins` and `setup_https_state` in `/api/access`. With `https_center_managed=true`, only active center-issued origins qualify. An anonymous TLS GET proves the selected origin belongs to this Web process. When `setup_https_check` is true, a same-origin JSON POST on loopback with `origin`, `proof` and `check:true` verifies the destination without issuing a ticket or consuming the fill. On explicit navigation, omit `check` to verify the proof again and issue a single-use ticket valid for 30 seconds. Reissuing replaces a lost ticket. Only the ticket goes in the cross-origin form POST. For an eligible DNS name, the HTTPS document can POST its one-time `challenge` as same-origin JSON using the original active browser session to receive the temporary `key` once, within the ticket's remaining lifetime. IP destinations only continue the session. No credentials in URLs. |
 | GET / POST `/login` | Administrator sign-in from the station or over the network. The form submits `password` and starts a browser session. The initial HTTPS form at `/login?setup=wiring` verifies the password and keeps the existing session and expiry. Users may skip saving and continue to quick start. |
@@ -2632,6 +2651,36 @@ and command examples; do not call the collector's internal revocation endpoint.
 | POST `/api/agent-share` with `scope=team-cases` | HTTPS owner session only. `role=author` grants definition creation. `role=debugger` requires `confirmed=true` and the live `serial`, `key` and `connection_id` of an identified board. Optional `case_code` selects one existing case. `pc_script_sha256` requires that code and pins the approved host file. Both roles expire in one hour and work over MCP only. |
 | POST `/api/agent-revoke` | Grant `id` (16 lowercase hex characters); returns `id`, `revocation_generation`, `sessions_closed` and `revocation_pending`; repeat calls query/reconcile the same revocation |
 | POST `/api/share-link` | No payload required; primary credential only; returns relative `path` and `expires_in` |
+
+**Optional diagnostic logs.** The administrator selects at most one flash
+task and one serial source in the `logs` object of a support share request.
+Omit `logs` for the default summary. The following scopes are available.
+
+- `{"task_id":"<flash task id>"}` shares retained flash events, including
+  preview and inspection tasks. The same task can be read again as it advances.
+- `{"task_id":"<flash task id>","serial":"<board serial>"}` also shares
+  archived serial lines for that board between task creation and the last
+  update (or link creation for an active task), inclusive to the second.
+- `{"serial":"<board serial>","file":"serial-20260105.log"}` shares one
+  entire archive. For an unidentified port, use its exact `connection_id`
+  in place of `serial`. Either form accepts an optional `task_id` to attach
+  a flash log independently. A file can contain other tasks.
+
+On the same authenticated viewer GET, send `X-DeckLab-Support-Log: flash` or
+`X-DeckLab-Support-Log: serial` and `X-DeckLab-Support-After: 0`. Use the
+returned `next` as the next cursor while `more` is true, even if the current
+page has no matching lines. Keep a separate cursor for each log. Responses
+include `kind`, `after`, `next`, `more` and either `events` with task metadata
+and a retention `gap` flag, or UTF-8 serial `data`. Flash events with a
+`received_ms` timestamp also include `station_time` with the UTC offset at
+that instant for comparison with local serial timestamps. The viewer cannot
+supply selectors or access the collector. Serial reads stop at the original file
+sizes and require the same files and collector process. Protected serial
+intervals and recognized credentials are masked. Other sensitive content
+may remain. Revocation blocks further reads but cannot retract downloads.
+The internal `GET /api/support-serial` route resolves a selection and reads
+the pinned archive for Web. External HTTP, MCP and CLI clients have no access
+to that route.
 
 The browser waits for its first successful `GET /api/access` response before
 showing flash actions. Older stations can omit `flashing_enabled`. Observers

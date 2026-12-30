@@ -1,5 +1,6 @@
 /* Device controls are shared with discovery and translation. */
 import {reconnection, serialWarning, type ReconnectedPort, type SerialConflict} from '../device-directory/serial-conflict';
+import {errorMessage} from '../tasks/client';
 
 interface View {key: string; serial?: string; connectionId?: string; byPath?: string}
 interface Board extends ReconnectedPort {
@@ -21,6 +22,7 @@ function noSerialData(view: View, board?: Board) {
 }
 
 interface Options {
+  openBlockingTask(id: string): void;
   managePorts(): boolean;
   identify(): void;
   setPortMode(enabled: boolean): void;
@@ -42,6 +44,7 @@ interface DeviceMenuOptions {
   diagnostics(view: View): void;
 }
 interface Receipt {
+  blocking_task_id?: string;
   management_mode?: string; by_path?: string;
   ok?: boolean; error?: string; label?: string; attachment_label?: string; device_key?: string;
   serial?: string; old_serial?: string; connection_id?: string; recovered?: boolean; note?: string; hint?: string;
@@ -366,7 +369,12 @@ function bind(options: Options) {
         ...(portAction ? {by_path:path, management_mode:mode} : {})});
       if (!options.isCurrent(view)) return;
       if (!result.ok || !result.device_key) {
-        if (target.matches()) showTerminalStatus(' 进入换板模式失败：' + (result.error || ''));
+        if (!target.matches()) return;
+        const blocker = result.blocking_task_id;
+        if (blocker && /^[a-f0-9]{24}$/.test(blocker)) {
+          showTerminalStatus(h('span', null, translate('原任务仍占用板卡或 USB。'), ' ',
+            h('button', {type:'button', onClick:() => options.openBlockingTask(blocker)}, translate('查看占用任务'))));
+        } else showTerminalStatus(' 进入换板模式失败：' + translate(errorMessage(result.error) || ''));
         return;
       }
       if (portAction) {

@@ -256,12 +256,24 @@ func (r Reader) Search(ctx context.Context, boots []Boot, q url.Values, offset, 
 	return result, nil
 }
 
-func (r Reader) Interval(ctx context.Context, start, end float64, hidden ...[2]float64) (Row, error) {
-	lo, hi := time.Unix(int64(start), 0).Format(Clock), time.Unix(int64(end), 0).Format(Clock)
+func protectedTimes(hidden [][2]float64) [][2]string {
 	ranges := make([][2]string, len(hidden))
 	for i, span := range hidden {
 		ranges[i] = [2]string{time.Unix(int64(span[0]), 0).Format(Clock), time.Unix(int64(span[1]), 0).Format(Clock)}
 	}
+	return ranges
+}
+
+// Filter a complete, timestamped record before any paging or preview clipping.
+// Wireless commands can echo across several otherwise innocuous lines.
+func protectedTime(raw []byte, ranges [][2]string) bool {
+	at := string(raw[:19])
+	return slices.ContainsFunc(ranges, func(span [2]string) bool { return span[0] <= at && at <= span[1] })
+}
+
+func (r Reader) Interval(ctx context.Context, start, end float64, hidden ...[2]float64) (Row, error) {
+	lo, hi := time.Unix(int64(start), 0).Format(Clock), time.Unix(int64(end), 0).Format(Clock)
+	ranges := protectedTimes(hidden)
 	limited := false
 	var collected []byte
 	for _, f := range slices.Backward(r.Files) {
@@ -285,11 +297,7 @@ func (r Reader) Interval(ctx context.Context, start, end float64, hidden ...[2]f
 			}
 			raw, e := in.ReadBytes('\n')
 			if len(raw) >= 21 && raw[19] == ' ' && raw[20] == ' ' && lo <= string(raw[:19]) && string(raw[:19]) <= hi {
-				// A task window is a preview. Filter complete lines before clipping
-				// so an echoed password cannot survive at the beginning of a page.
-				stamp := string(raw[:19])
-				if slices.ContainsFunc(ranges, func(span [2]string) bool { return span[0] <= stamp && stamp <= span[1] }) ||
-					stationshell.WirelessCredentials(string(raw[21:])) {
+				if protectedTime(raw, ranges) || stationshell.WirelessCredentials(string(raw[21:])) {
 					collected = append(collected, raw[:21]...)
 					collected = append(collected, stationshell.HiddenWirelessCommand+"\n"...)
 				} else {

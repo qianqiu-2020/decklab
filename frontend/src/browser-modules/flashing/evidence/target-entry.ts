@@ -1,6 +1,6 @@
 import type {FlashImageMode} from './image-inputs';
 import {sameFlashImage} from './firmware-inputs';
-import {query} from '../target-scope';
+import {pairingHint, query} from '../target-scope';
 
 export function streamTargetHint(capabilities: FlashCapabilities | null) {
   if (capabilities?.stream_prepare_only && (capabilities.stream_active_only || capabilities.k1_disk_write))
@@ -152,7 +152,7 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
       if (link?.state === 'mismatch') {
         status(translate('该 USB 口对应的串口记录为') + ' ' + name(link.serial, link.serial_label) + '，'
           + translate('USB 读到') + ' ' + name(link.usb_serial, link.usb_label) + '。'
-          + translate('若已换板，请在该串口设备上点“准备换板”后重新检测。'), true);
+          + translate('若已换板，请在对应串口点「换板」，再重新检测 USB。'), true);
       } else if (link?.state === 'ambiguous') {
         status(translate('USB 配对暗号同时出现在多个串口上，未自动关联；请检查串口接线。'), true);
       } else if (link?.state === 'bind-failed') {
@@ -229,12 +229,18 @@ export const {createTargetEntry, createConnectedTarget} = (function (browser: Wi
         }
         if (current()) {
           const page = options.view().page || manualPage;
+          const hint = pairingHint(errorText(error));
           if (page?.serial && errorStatus(error) === 409
               && (alreadyInspected || errorText(error) === 'USB probe did not verify the selected board serial')) {
             // A returned BootROM attachment may still carry the registry's previous serial.
             options.rejectIdentity(selected, page);
             options.restorePage(page, manualPage);
-            status('USB 尚未核实为当前开发板，请重新准备设备。');
+            status(hint || 'USB 尚未核实为当前开发板，请重新准备设备。', !!hint);
+          } else if (hint) {
+            // Image preparation and EEPROM reads may finish independently.
+            // Neither confirms the console link for this USB attachment.
+            selected.pairingIssue = {generation, hint};
+            status(options.view().flow === 'normal' ? '' : hint, true);
           } else status(errorText(error));
         }
       } finally {

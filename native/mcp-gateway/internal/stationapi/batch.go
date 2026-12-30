@@ -157,7 +157,9 @@ func (s *Session) Batch(ctx context.Context, name string, args Object) ([]BatchR
 				reply, e := run(ctx, item.attachment, name, item.args)
 				if e != nil {
 					var f *Failure
-					if errors.As(e, &f) && f.Attempted && !f.Rejected {
+					if name == "send_input" && InputNotIssued(e) {
+						rows[i].Data["outcome"] = "not-issued"
+					} else if errors.As(e, &f) && f.Attempted && !f.Rejected {
 						rows[i].Data["outcome"] = "unknown"
 					}
 					rows[i].Err = e

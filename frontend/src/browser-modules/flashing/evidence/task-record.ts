@@ -1,3 +1,4 @@
+import {boardSerials, finiteTime, historyTitle, runningStates} from './history-label';
 import {cardLabel, cardMode, cardName, cardWarning, matchesCardRequest, unconfirmedCardTask} from './media';
 /* Flash task records and protocol history for all three flashing workflows. */
 import {sshRestoreText} from '../../tasks/ssh-restore';
@@ -115,11 +116,7 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
     'package-digests':'包内文件摘要校验通过', 'partial-package-digests':'包内文件摘要未全部核实',
     'archive-sha256':'整包 SHA-256 校验通过', 'archive-md5':'整包 MD5 校验通过',
     'partial-or-unknown':'可能部分写入，结果待确认', 'unknown-or-partial':'写入结果未知或可能部分完成'};
-  const runningStates: Record<string, string> = {
-    queued:'排队中', running:'运行中', completed:'已完成', failed:'失败', cancelled:'已取消', interrupted:'已中断',
-  };
-  const historyStates: Record<string, string> = {...runningStates, queued:'等待执行', running:'执行中'};
-  const historyKinds: Record<string, string> = {'ram-boot':'内存启动', 'flash-inspect':'刷机预检', 'flash-preview':'预览写入范围', flash:'刷机'};
+
   const commandErrors: Record<string, string> = {'issuing':'发送中', 'send-error':'发送失败',
     'read-error':'未收到完整应答', 'invalid-reply':'应答格式无效'};
 
@@ -129,14 +126,6 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
     if (typeof value === 'string') return outcomes[value] || value;
     return value.message || outcomes[value.status || ''] || value.status || JSON.stringify(value);
   }
-  function finiteTime(seconds: number | undefined) {
-    return seconds && Number.isFinite(Number(seconds)) ? new Date(Number(seconds) * 1000).toLocaleString() : '';
-  }
-
-  function boardSerials(task: FlashTask) {
-    return (task.board_targets || []).map(value => typeof value === 'string' ? value : value.serial).filter(Boolean).join(', ');
-  }
-
   function attachmentLabel(task: FlashTask) {
     const target = task.flash_targets?.[0];
     const generation = task.flash?.target_generation || target?.generation || target?.target_generation;
@@ -297,11 +286,7 @@ export const {mountFlashTaskRecord} = (function (global: Window) {
   function HistoryRow({entry, actions}: {entry: HistoryEntry; actions: HistoryActions}) {
     const record = entry.record;
     const restore = record.result?.ssh_key_restore || record.flash?.ssh_key_restore;
-    const operation = record.flash?.operation;
-    const title = [finiteTime(record.created), translate(operation === 'fastboot-sequence' ? '自定义 Fastboot'
-      : operation === 'eeprom-read' ? '读取板载身份' : historyKinds[record.kind] || ''),
-      translate(entry.awaitingLayout ? '等待确认分区表' : historyStates[record.state] || record.state),
-      boardSerials(record)].filter(Boolean).join(' · ');
+    const title = historyTitle(record, translate, entry.awaitingLayout);
     return h('details', {onToggle:(event: import('preact').TargetedEvent<HTMLDetailsElement>) => {
       if (event.currentTarget.open && !entry.loaded) actions.read(entry);
     }},

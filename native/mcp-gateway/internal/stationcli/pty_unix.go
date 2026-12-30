@@ -151,6 +151,9 @@ func readPTY(ctx context.Context, api *stationapi.Session, a stationapi.Attachme
 		}
 		reply, err := api.Post(ctx, a, "/api/session-send", data)
 		if err != nil {
+			if stationapi.InputNotIssued(err) {
+				return err
+			}
 			return fmt.Errorf("terminal input not confirmed, inspect the original session before retrying: %w", err)
 		}
 		count, ok := reply["written"].(json.Number)

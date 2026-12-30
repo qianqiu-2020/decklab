@@ -1,5 +1,6 @@
 /* Render the shared diagnostics dialog from an already loaded report. */
 import {time, translate, type Report, type Section, type TaskReport, type View} from './report-model';
+import {SupportLogChoices} from './support-logs';
 
 const {h, render, Fragment} = window.preact;
 interface ReportProps {
@@ -15,12 +16,14 @@ interface DialogProps extends Omit<ReportProps, 'report'> {
   refresh(): void;
   copy(): void;
   support(action: 'share' | 'report' | 'stop'): void;
+  toggleLogs(): void;
+  redraw(): void;
 }
 
 function ReportSection({title, fields}: Section) {
   return h(Fragment, null, h('h3', null, title), h('dl', null,
-    fields.map(([label, value], index) => h(Fragment, {key: index},
-      h('dt', null, label), h('dd', {'data-i18n-ignore':''}, String(value))))));
+    fields.map(([label, value, tone], index) => h(Fragment, {key: index},
+      h('dt', null, label), h('dd', {'data-i18n-ignore':'', 'data-tone':tone}, String(value))))));
 }
 
 function TaskOverview({task}: {task: TaskReport}) {
@@ -97,32 +100,42 @@ function ReportContent(props: ReportProps) {
         h(ReportSection, {...section, key:section.title}))));
 }
 
-function SupportActions({view, support}: {view:View; support:DialogProps['support']}) {
+function SupportActions({view, support, toggleLogs, redraw}: {view:View} & Pick<DialogProps, 'support'|'toggleLogs'|'redraw'>) {
   const state = view.support;
   if (!state) return null;
+  const logs = state.logs;
   const button = (action:'share'|'report'|'stop', label:string) =>
-    h('button', {id:'diagnostics-support-' + action, type:'button', disabled:view.supportBusy, onClick:() => support(action)}, label);
+    h('button', {id:'diagnostics-support-' + action, type:'button',
+      disabled:view.supportBusy || action === 'share' && !!view.picker && !view.picker.selection, onClick:() => support(action)}, label);
   return h('section', {className:'diagnostics-support'},
     h('h3', null, '远程排查'),
-    h('p', null, '仅包含版本、服务、证书状态和最近失败任务的编号与错误代码。'),
+    h('p', null, '脱敏报告包含版本、服务和证书状态、当前占用任务的编号与状态，以及最近失败任务的编号与错误代码。'),
     state.available ? h('p', null, state.id
       ? [translate('只读链接有效至'), ' ', time(state.expires)]
       : '持链接者可在 30 分钟内刷新查看，随时可以停止共享。')
       : h('p', null, '工位 HTTPS 地址暂不可用，请复制脱敏报告。'),
+    logs?.task_id && h('p', null, translate('刷机日志') + ' · ' + logs.task_id),
+    (logs?.serial || logs?.connection_id) && h('p', null, [translate('串口日志'), logs.serial || logs.connection_id,
+      logs.file || translate('整个刷机任务时段')].join(' · ')),
+    state.id && h('p', null, logs ? '链接含日志。更改范围前请先停止共享。' : '当前仅共享脱敏报告。附带日志前请先停止共享。'),
+    state.available && !state.id && h('label', {className:'diagnostics-log-toggle'},
+      h('input', {type:'checkbox', id:'diagnostics-support-logs', checked:!!view.picker, disabled:view.supportBusy, onChange:toggleLogs}),
+      '附带刷机或串口日志'),
+    view.picker && h(SupportLogChoices, {picker:view.picker, disabled:view.supportBusy, redraw}),
     h('div', {className:'agent-share-actions'},
-      state.available && button('share', '复制临时诊断链接'),
+      state.available && button('share', view.picker || logs ? '复制含日志的诊断链接' : '复制临时诊断链接'),
       button('report', '复制脱敏报告'),
       state.id && button('stop', '停止诊断共享')),
     view.manualCopy && h('textarea', {readOnly:true, value:view.manualCopy, 'aria-label':'手动复制', onFocus:(e:Event) => (e.currentTarget as HTMLTextAreaElement).select()}));
 }
 
-function DiagnosticsDialog({view, close, refresh, copy, support, copyText, loadSerial, recoverTask, terminateTask}: DialogProps) {
+function DiagnosticsDialog({view, close, refresh, copy, support, toggleLogs, redraw, copyText, loadSerial, recoverTask, terminateTask}: DialogProps) {
   const report = view?.report;
   return h(Fragment, null,
     h('div', {className:'agent-share-head'},
       h('strong', {id:'diagnostics-title'}, view?.label || '诊断详情'),
       h('button', {id:'diagnostics-close', type:'button', onClick:close}, '关闭')),
-    h('div', {id:'diagnostics-body'}, view?.support && h(SupportActions, {view, support}), report
+    h('div', {id:'diagnostics-body'}, view?.support && h(SupportActions, {view, support, toggleLogs, redraw}), report
       ? h(ReportContent, {report, copyText, loadSerial, recoverTask, terminateTask}) : null),
     h('p', {id:'diagnostics-status', role:'status'}, view?.status || ''),
     h('div', {className:'agent-share-actions'},

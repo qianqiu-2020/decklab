@@ -278,6 +278,29 @@ func TestTerminalInputShardMergeRenamedBoardAndOpaqueTicket(t *testing.T) {
 	}
 }
 
+func TestTerminalInputAuditIssueOnlyInspectsActiveDirectory(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		r := &LocalRegistry{audit: terminalAuditFixture(t, 17, enabled)}
+		dir := r.audit.files.directory
+		if issue := r.InputAuditIssue(); issue != "" {
+			t.Fatalf("diagnostic before first input: %q", issue)
+		}
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("diagnostic created the directory: %v", err)
+		}
+		if err := os.WriteFile(dir, []byte("not a directory"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		want := ""
+		if enabled {
+			want = "directory-unavailable"
+		}
+		if issue := r.InputAuditIssue(); issue != want {
+			t.Fatalf("invalid directory reported as %q, want %q", issue, want)
+		}
+	}
+}
+
 func TestTerminalInputRejectsMissingSwappedAndLinkedShard(t *testing.T) {
 	audit := terminalAuditFixture(t, 17, true)
 	ctx := context.Background()

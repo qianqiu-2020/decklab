@@ -10,7 +10,7 @@ function fixture() {
   const fast = {target_id:'usb-fast', target_generation:'generation-b', label:'Fixture B',
     chip:'k3', serial:'FIXTURE-B', mode:'loader', usb:{port_path:[2,4]}, usb_link_speed:4, present:true};
   const targets = [slow, fast], enumerations = [], probes = [], capabilityReads = [];
-  let pending = null, nextTarget = null, readTask = null;
+  let pending = null, nextTarget = null, readTask = null, probeError = '';
   const identity = {starts:[], cancels:[], polls:[]};
   function capabilities(target) {
     return {supported:target.supported !== false, can_upload:target.supported !== false, chip:target.chip,
@@ -57,6 +57,12 @@ function fixture() {
         readTask = {id:'fixture-read',request_id:body.request_id,kind:'flash-inspect',state:'running',
           progress:{phase:'preparing-loader',done:3,total:4},
           flash:{operation:body.action,target_id:body.target_id,target_generation:body.target_generation}};
+        if (body.target_generation === 'replacement') {
+          const target = targets.find(row => row.target_id === body.target_id);
+          readTask = {...readTask, id:'fixture-new-read', state:'completed', result:{
+            operation:body.action, target_id:body.target_id, target_generation:body.target_generation,
+            usb:target.usb, serial:'FIXTURE-NEW', mac:'02:00:00:00:00:01'}};
+        }
         json({task:readTask});
         return;
       }
@@ -65,6 +71,12 @@ function fixture() {
       if (!target) {
         res.statusCode = 409;
         json({error:'Simulated attachment changed'});
+        return;
+      }
+      if (probeError) {
+        res.statusCode = 409;
+        json({error:probeError,task_id:'fixture-probe',cleanup_confirmed:true});
+        probeError = '';
         return;
       }
       const result = {target:structuredClone(target), capabilities:capabilities(target)};
@@ -77,6 +89,7 @@ function fixture() {
     return true;
   }
   return {targets, slow, fast, enumerations, probes, capabilityReads, serve, identity,
+    rejectPairing() {probeError = "USB board serial does not match the paired console's board serial";},
     unexpectedTarget(fields) {nextTarget = fields;},
     hold(id) {pending = {id}; return pending;}
   };
@@ -289,6 +302,28 @@ async function run({evaluate, rpc, out, mock, posts}) {
   assert.ok(mock.identity.polls.length >= 2 && mock.identity.polls.every(id => id === bare.target_id));
   await click('fl-close');
   await rpc('Emulation.clearDeviceMetricsOverride');
+  const replacement = {...bare, mode:'loader', target_generation:'replacement', chip:'', label:'USB'};
+  mock.targets.splice(0, mock.targets.length, slow, replacement);
+  await open('normal');
+  mock.rejectPairing();
+  await choose(replacement);
+  const pairing = () => evaluate("document.querySelector('#fl-pairing-hint').innerText");
+  await until(async () => (await pairing()).includes('板号与串口记录不一致'), 'explain the blocked preview');
+  await until(() => evaluate("!!document.querySelector('#fl-identity:not([hidden]) #fl-identity-read:enabled')"), 'replacement identity read available');
+  if (!await evaluate("document.querySelector('#fl-identity').open")) {
+    await evaluate("document.querySelector('#fl-identity summary').click()");
+  }
+  await click('fl-identity-read');
+  await until(() => evaluate("document.querySelector('#fl-identity-current').textContent.includes('FIXTURE-NEW')"), 'read the replacement EEPROM');
+  await waitPaint();
+  assert.match(await pairing(), /「换板」.*重新检测 USB/);
+  assert.equal((await read()).planning,false);
+  assert.ok(await evaluate("document.querySelector('#fl-pairing-hint').getBoundingClientRect().height > 0"));
+  await frame('usb-console-mismatch');
+  await choose(slow);
+  await settled(slow);
+  assert.equal(await pairing(), '');
+  await click('fl-close');
   persist({passed:true, unexpectedProbeReplyRejected:true, closedBootromDiscoveryStopsProbing:true, identity:mock.identity});
   console.log('USB target selection, live link details, reordering and stale capabilities passed.');
 }

@@ -835,7 +835,7 @@ test('interface mode is per port, skips identification and rotates the selected 
 
 test('batch input pins each UART, limits concurrency, skips swapped boards and never retries a missing receipt', async () => {
   const h=harness();
-  const devices=Array.from({length:6},(_,i)=>portRow(i));
+  const devices=Array.from({length:7},(_,i)=>portRow(i));
   devices.push(portRow(10,{controller:{provider:'esphome-board'}}),portRow(11,{busy:true}));
   h.take('/api/access').resolve({board_recovery_authorized:true});
   h.take('/api/devices').resolve({devices});
@@ -863,17 +863,19 @@ test('batch input pins each UART, limits concurrency, skips swapped boards and n
   sends()[2].resolve({ok:true,written:1});
   sends()[3].resolve({ok:true,written:Buffer.byteLength('echo 你好\r')});
   await drain();
-  assert.equal(sends().length,5);
+  assert.equal(sends().length,6);
   sends()[4].resolve({ok:true,written:Buffer.byteLength('echo 你好\r')});
+  sends()[5].resolve({ok:false,code:'input-audit-unavailable',outcome:'not-issued'},503);
   await drain();
   for (const {body} of sends()) {
     assert.equal(body.sid,'serial');
     assert.equal(body.data,'echo 你好\r');
     assert.equal(body.connection_id,body.key.replace('interface-','uart-'));
   }
-  assert.equal(new Set(sends().map(r=>r.body.key)).size,5);
+  assert.equal(new Set(sends().map(r=>r.body.key)).size,6);
   assert.ok(!sends().some(r=>r.body.key==='interface-4'));
-  assert.match(dialog.textContent,/已发送 2 \/ 6/);
+  assert.match(dialog.textContent,/已发送 2 \/ 7/);
+  assert.match(dialog.textContent,/发送失败工位输入审计不可用，本次未发送/);
   assert.match(dialog.textContent,/已跳过/);
   assert.match(dialog.textContent,/locked/);
   assert.match(dialog.textContent,/结果未知/);
@@ -3659,6 +3661,28 @@ test('historical confirmed boards can be renamed without a live UART', async () 
   assert.equal(h.get('d-key').textContent, 'SN SN-ARCHIVE');
 });
 
+test('a blocked board replacement opens its original task without another switch request', async () => {
+  const h = await sshCredentialFixture(sshBoards(), {confirm:true});
+  h.take('/api/access').resolve({board_recovery_authorized:true});
+  await drain();
+  const blocker = 'b'.repeat(24), error = 'board operation or recovery hold is active';
+  h.get('b-switch').click();
+  h.take('/api/switch-mode').resolve({error, blocking_task_id:blocker}, 423); await drain();
+  const open = h.get('d-status').children[0]?.children.find(button => button.textContent === '查看占用任务');
+  assert.ok(open);
+  open.click();
+  const detail = h.take('/api/task', req => new URL(req.url, 'https://example.test').searchParams.get('id') === blocker);
+  detail.resolve({task:{id:blocker, kind:'identify', actor:'web', state:'failed', updated:10, outcome:'unknown',
+    flash:{identify_attachment:{path:'fixture'}}, result:{cleanup_confirmed:false}}}); await drain();
+  assert.ok(h.get('diagnostics-body').textContent.includes(blocker));
+  assert.match(h.get('diagnostics-body').textContent, /确认停止并释放串口/);
+  assert.equal(h.requests.filter(r => r.url === '/api/task-recovery').length, 0);
+  assert.equal(h.requests.filter(r => r.url === '/api/switch-mode').length, 1);
+  h.get('b-switch').click();
+  h.take('/api/switch-mode').resolve({error}, 423); await drain();
+  assert.match(h.get('d-status').textContent, /等待恢复/);
+});
+
 test('a replaced UART excludes stale rename, switch and rescue replies and binds each request to the original connection', async () => {
   for (const [button, route, receipt] of [
     ['d-name','/api/label',{ok:true,label:'wrong',device_key:'wrong',serial:'SN-A'}],
@@ -3931,6 +3955,34 @@ test('a rejected, incomplete or lost terminal write cancels the queued tail and 
     h.take('/api/session-send').resolve({ok:true, written:3});
     await drain();
     assert.deepEqual(h.sends().map(r => r.body.data), ['字', '新', '行']);
+  }
+});
+
+test('only a pre-write audit rejection confirms no delivery and stops queued keys', async () => {
+  const rejected = {ok:false, code:'input-audit-unavailable', error:'input audit unavailable; nothing was sent'};
+  for (const [reply, refused] of [
+    [rejected, true], // Older collectors do not return an outcome.
+    [{...rejected, outcome:'not-issued'}, true],
+    [{...rejected, written:1}, false],
+    [{...rejected, outcome:'unknown'}, false],
+    [{ok:false, error:'station registry unavailable'}, false],
+    [{ok:false, code:'input-audit-unconfirmed', outcome:'unknown', written:1,
+      error:'input audit unconfirmed; inspect the original terminal'}, false],
+  ]) {
+    const h = await setup(), term = h.select('A');
+    term.data('A'); term.data('\r');
+    h.take('/api/session-send').resolve({...reply}, 503);
+    await drain();
+    const message = h.get('d-status').textContent;
+    if (refused) {
+      assert.match(message, /输入审计.*未发送/);
+      assert.doesNotMatch(message, /未确认|nothing was sent/);
+    } else {
+      assert.match(message, /写入结果未确认/);
+      assert.doesNotMatch(message, /未发送|nothing was sent/);
+    }
+    assert.match(message, /停止发送/);
+    assert.deepEqual(h.sends().map(r => r.body.data), ['A']);
   }
 });
 
@@ -7806,6 +7858,16 @@ test('runtime diagnostics are on demand and separate the web and collector statu
   assert.equal(h.get('diagnostics-refresh').disabled, false);
 });
 
+test('station diagnostics separate audit directory errors from serial logging', async () => {
+  const h = harness();
+  h.get('b-system-diagnostics').click();
+  h.take('/healthz').resolve({});
+  h.take('/api/health').resolve({logging_ok:true, input_audit_issue:'directory-permissions'});
+  h.take('/api/diagnostics').resolve({});
+  await drain();
+  assert.match(h.get('diagnostics-body').textContent, /日志写入正常.*输入审计.*目录权限/);
+});
+
 test('runtime support only copies the selected projection and stops by the original id', async () => {
   const h = harness();
   const copies = [];
@@ -7852,6 +7914,105 @@ test('runtime support only copies the selected projection and stops by the origi
   h.take('/api/support').resolve({...support, link});
   await drain();
   assert.equal(copies.length, 2);
+});
+
+async function supportLogPicker(h) {
+  h.take('/api/access').resolve({support:{available:true}});
+  await drain();
+  h.get('b-system-diagnostics').click();
+  h.take('/healthz').resolve({version:'1.2.3'});
+  h.take('/api/health').resolve({});
+  h.take('/api/diagnostics').resolve({});
+  await drain();
+  assert.ok(!h.requests.some(r => r.url.includes('category=flashing')));
+  const start = h.requests.length;
+  h.check('diagnostics-support-logs', true);
+  assert.equal(h.get('diagnostics-support-share').disabled, true);
+  const tasks = h.take('/api/tasks', r => r.url.includes('category=flashing'));
+  const devices = h.take('/api/devices', r => h.requests.indexOf(r) >= start);
+  const change = (field, value) => {
+    const input = h.get('diagnostics-support-' + field);
+    input.value = value;
+    input.emit('change');
+  };
+  return {tasks, devices, change};
+}
+
+test('support link pins the chosen flash and task interval even after a lost reply', async () => {
+  const h = harness(), {tasks, devices, change} = await supportLogPicker(h);
+  devices.resolve({devices:[]});
+  tasks.resolve({tasks:Array.from({length:11}, (_,i) => ({kind:'flash', id:'new-' + i, state:'completed'}))});
+  await drain();
+  h.get('diagnostics-support-more').click();
+  const task = {kind:'flash-preview', state:'failed', id:'d'.repeat(24), board_targets:['BOARD-A'], error:'failed（诊断 1234567abcde）'};
+  h.take('/api/tasks', r => r.url.includes('offset=10')).resolve({tasks:[task]});
+  await drain();
+  assert.match(h.get('diagnostics-support-task').textContent, /1234567abcde/);
+  change('task', task.id);
+  assert.match(h.get('diagnostics-support-source').textContent, /整个刷机任务时段.*BOARD-A/);
+  change('source','task');
+  h.get('diagnostics-support-share').click();
+  const req = h.take('/api/support');
+  const logs = {task_id:task.id, serial:'BOARD-A'};
+  assert.deepEqual(req.body, {action:'share', logs});
+  req.resolve({}, 502);
+  await drain();
+  const support = {available:true, id:'original', expires:1893456000, logs};
+  h.take('/api/access').resolve({support});
+  await drain();
+  assert.equal(h.requests.filter(r => r.url === '/api/support').length, 1);
+  assert.match(h.get('diagnostics-body').textContent, /链接含日志/);
+  assert.match(h.get('diagnostics-body').textContent, /BOARD-A/);
+  h.get('diagnostics-support-share').click();
+  const again = h.take('/api/support');
+  assert.deepEqual(again.body,{action:'share',id:support.id});
+  again.resolve({...support,link:'https://station.example.test/support#sample'});
+  await drain();
+  h.get('diagnostics-support-stop').click();
+  const stop = h.take('/api/support');
+  assert.deepEqual(stop.body,{action:'stop',id:support.id});
+  stop.resolve({available:true});
+  await drain();
+  assert.doesNotMatch(h.get('diagnostics-body').textContent,/BOARD-A|链接含日志/);
+});
+
+test('support archive ignores late or mismatched connections and never shares SSH or ADB', async () => {
+  const h = harness(), {tasks, devices, change} = await supportLogPicker(h);
+  const conn = 'a'.repeat(24);
+  devices.resolve({devices:[{key:'a',serial:'BOARD-A'},{key:'b',connection_id:conn},{key:'c',controller:true,serial:'CONTROL'}]});
+  tasks.resolve({tasks:[{id:'usb',state:'failed',kind:'flash-preview'}]});
+  await drain();
+  assert.doesNotMatch(h.get('diagnostics-support-source').textContent,/CONTROL/);
+  change('source','device-0');
+  const old = h.take('/api/logs', r=>r.url.includes('serial=BOARD-A'));
+  change('source','device-1');
+  h.take('/api/logs',r=>r.url.includes('connection_id='+conn)).resolve({archive_connection:'stale',files:[]});
+  await drain();
+  assert.equal(h.get('diagnostics-support-share').disabled,true);
+  assert.match(h.get('diagnostics-body').textContent,/请核对连接/);
+  change('source','device-1');
+  const file = 'serial-20260103.log';
+  h.take('/api/logs').resolve({archive_connection:conn,files:[
+    {kind:'serial',name:file,size:200},{kind:'ssh',name:'ssh-20260103.log',size:4},{kind:'adb',name:'adb-20260103.log',size:4}]});
+  await drain();
+  old.resolve({serial:'BOARD-A',files:[{kind:'serial',name:'serial-20260105.log',size:5}]});
+  await drain();
+  const choices = h.get('diagnostics-support-file').textContent;
+  assert.match(choices,/serial-20260103\.log/);
+  assert.doesNotMatch(choices,/20260105|ssh|adb/);
+  assert.equal(h.get('diagnostics-support-share').disabled,true);
+  change('file',file);
+  h.get('diagnostics-support-share').click();
+  const req = h.take('/api/support');
+  assert.deepEqual(req.body,{action:'share',logs:{connection_id:conn,file}});
+  req.resolve({},404);
+  await drain();
+  h.take('/api/access').resolve({support:{available:true}});
+  await drain();
+  change('task','usb');
+  assert.doesNotMatch(h.get('diagnostics-support-source').textContent,/整个刷机任务时段/);
+  h.get('diagnostics-support-share').click();
+  assert.deepEqual(h.take('/api/support').body,{action:'share',logs:{task_id:'usb'}});
 });
 
 test('serial port exclusions round trip through workstation settings, independently of browser sorting', async () => {

@@ -115,6 +115,7 @@ type Station struct {
 	db             *stationdb.Database
 	registry       *stationtask.LocalRegistry
 	logs           *os.Root
+	supportLog     atomic.Pointer[supportArchive]
 	prior          handoff
 	callouts       calloutObserver
 	readUSB        func(context.Context) (*usbSnapshot, error)

@@ -10,6 +10,7 @@ Install DeckLab on the computer connected to the board. This computer is the **w
 | --- | --- |
 | [Windows x64](install-windows.md) | Run the full installer under your usual account. For serial logs you can skip the flashing driver and container software. Open **DeckLab** from Start or click the DeckLab icon in the system tray. |
 | Ubuntu amd64 | In the download directory, type `sudo apt install ./decklab_`, press Tab to complete the file name and check the version before installing. If the browser stays closed, open **DeckLab** from the application menu or run `decklab-open` as your usual user. |
+| [Arch Linux x86_64](install-linux.md#arch-linux-x86_64) | Install the full `.pkg.tar.zst` package with `sudo pacman -U ./<filename>.pkg.tar.zst`. Run `decklab-open` or open [local setup](http://127.0.0.1:8898/setup). |
 | [Mac with Apple silicon](install-macos.md) | Open the DMG, double-click **Install DeckLab** and choose **Install and Start**. Use the menu bar to manage the station. It starts when you sign in to this Mac account. |
 
 Opening DeckLab from the tray, menu bar or desktop shortcut checks for an existing tab at the same address in the same browser profile. If the browser blocks switching tabs, select your original DeckLab tab. To open a second workbench, paste the station address into a new tab.

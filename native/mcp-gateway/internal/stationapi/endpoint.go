@@ -97,6 +97,9 @@ func (s *Session) Post(ctx context.Context, a Attachment, path string, fields Ob
 	}
 	result, _, f := s.command(ctx, path, data)
 	if f != nil {
+		if path == "/api/session-send" {
+			normalizeInputFailure(f)
+		}
 		return nil, f
 	}
 	return result, nil

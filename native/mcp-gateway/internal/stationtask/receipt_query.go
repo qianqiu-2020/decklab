@@ -181,8 +181,7 @@ func queryOne(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRepl
 		}
 	}
 	if req.FlashEventsAfter != nil {
-		if (record.Kind != "flash" && record.Kind != "flash-inspect" && record.Kind != "ram-boot" && record.Kind != flashPreviewKind) ||
-			len(record.Flash) == 0 || req.ConnectionID != nil || req.ConnectionScope {
+		if !record.IsFlashTask() || req.ConnectionID != nil || req.ConnectionScope {
 			return readFailure(404, "task not found")
 		}
 		events, err := readFlashEvents(ctx, conn, record.ID, *req.FlashEventsAfter)
@@ -204,6 +203,15 @@ type flashEventsPage struct {
 type journalReader interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+// IsFlashTask identifies the receipts used by flash history and support logs.
+func (t *TaskReceipt) IsFlashTask() bool {
+	switch t.Kind {
+	case flashPrepareKind, flashProbeKind, ramBootKind, flashPreviewKind:
+		return len(t.Flash) != 0
+	}
+	return false
 }
 
 func readFlashEvents(ctx context.Context, db journalReader, id string, after int64) (flashEventsPage, error) {

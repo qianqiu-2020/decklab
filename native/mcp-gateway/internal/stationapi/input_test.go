@@ -12,10 +12,47 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
+func TestTerminalInputIndependentSSHRejection(t *testing.T) {
+	for _, tt := range []struct {
+		code, outcome string
+		uncertain     bool
+	}{
+		{"input-audit-unavailable", "not-issued", false},
+		{"input-audit-unavailable", "unknown", true},
+		{"input-audit-unconfirmed", "unknown", true},
+	} {
+		t.Run(tt.code+"/"+tt.outcome, func(t *testing.T) {
+			var sends int
+			s := InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/ssh-connect":
+					io.WriteString(w, `{"sid":"ssh1"}`)
+				case "/api/session":
+					io.WriteString(w, `{"key":"demo","sid":"ssh1","off":2,"alive":true,"data_b64":"IyA="}`)
+				case "/api/session-send":
+					sends++
+					w.WriteHeader(http.StatusServiceUnavailable)
+					json.NewEncoder(w).Encode(Object{"ok": false, "code": tt.code, "outcome": tt.outcome})
+				case "/api/session-result", "/api/session-close":
+					io.WriteString(w, `{"ok":true}`)
+				default:
+					t.Error(r.URL.Path)
+				}
+			})).Session("Bearer test", "web", "owner")
+			got, err := s.Execute(t.Context(), Attachment{Key: "demo"}, "date", time.Second, nil)
+			if err != nil || sends != 1 || got["session_closed"] != true || got["sent"] != tt.uncertain ||
+				got["completed"] != false || got["may_still_be_running"] != tt.uncertain {
+				t.Fatalf("sends=%d, result=%v, error=%v", sends, got, err)
+			}
+		})
+	}
+}
+
 func TestSharedShellFramingAndLoss(t *testing.T) {
-	for _, mode := range []string{"ok", "readonly", "wrong", "lost", "gap", "closed"} {
+	for _, mode := range []string{"ok", "readonly", "wrong", "lost", "gap", "closed", "audit-blocked", "audit-unknown"} {
 		t.Run(mode, func(t *testing.T) {
 			var writes atomic.Int32
 			var nonce atomic.Value
@@ -51,6 +88,15 @@ func TestSharedShellFramingAndLoss(t *testing.T) {
 						t.Error("unscoped input")
 					}
 					nonce.Store(regexp.MustCompile("[0-9a-f]{24}").FindString(str(data, "data")))
+					if mode == "audit-blocked" || mode == "audit-unknown" {
+						w.WriteHeader(503)
+						if mode == "audit-blocked" {
+							io.WriteString(w, `{"ok":false,"code":"input-audit-unavailable","outcome":"not-issued"}`)
+						} else {
+							io.WriteString(w, `{"ok":false,"code":"input-audit-unconfirmed","outcome":"unknown"}`)
+						}
+						return
+					}
 					if mode == "lost" {
 						c, _, _ := w.(http.Hijacker).Hijack()
 						c.Close()
@@ -77,6 +123,9 @@ func TestSharedShellFramingAndLoss(t *testing.T) {
 				if result["exit_code"] != 3 || result["stdout"] != "example" {
 					t.Errorf("frame: %v", result)
 				}
+			}
+			if mode == "audit-blocked" {
+				want = "not-issued"
 			}
 			if mode == "readonly" {
 				want = "not-issued"

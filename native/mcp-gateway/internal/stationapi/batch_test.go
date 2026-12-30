@@ -94,6 +94,17 @@ func TestBatchInputBoundedAndIndependent(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Error("input was serialized")
 		}
+		if fields["key"] == "board-3" {
+			w.WriteHeader(503)
+			json.NewEncoder(w).Encode(Object{"ok": false, "code": "input-audit-unavailable"})
+			return
+		}
+		if fields["key"] == "board-4" {
+			w.WriteHeader(503)
+			json.NewEncoder(w).Encode(Object{"ok": false, "code": "input-audit-unavailable", "outcome": "not-issued",
+				"error": "input audit unavailable; nothing was sent", "written": 1})
+			return
+		}
 		written := 4
 		if fields["key"] == "board-2" {
 			written--
@@ -106,13 +117,21 @@ func TestBatchInputBoundedAndIndependent(t *testing.T) {
 		t.Fatalf("rows=%d reads=%d sends=%d err=%v", len(rows), reads.Load(), sends.Load(), err)
 	}
 	for i, row := range rows {
-		if row.Data["device"] != targets[i].(Object)["device"] || (row.Err == nil) != (i != 2 && i != 17) {
+		wantError := i == 2 || i == 3 || i == 4 || i == 17
+		if row.Data["device"] != targets[i].(Object)["device"] || (row.Err != nil) != wantError {
 			t.Errorf("unexpected row %d: %v %v", i, row.Data, row.Err)
 		}
 	}
 	var f *Failure
 	if !errors.As(rows[2].Err, &f) || f.Detail["outcome"] != "unknown" || rows[2].Data["written"] != int64(3) {
 		t.Error("short write not preserved")
+	}
+	if !errors.As(rows[3].Err, &f) || !f.Rejected || rows[3].Data["outcome"] != "not-issued" {
+		t.Error("pre-write rejection reported as uncertain")
+	}
+	if !errors.As(rows[4].Err, &f) || f.Rejected || f.Detail["outcome"] != "unknown" || rows[4].Data["outcome"] != "unknown" ||
+		strings.Contains(f.Error(), "nothing was sent") || strings.Contains(str(f.Detail, "error"), "nothing was sent") {
+		t.Error("conflicting receipt reported as safe to retry")
 	}
 }
 

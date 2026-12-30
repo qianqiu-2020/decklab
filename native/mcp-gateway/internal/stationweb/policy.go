@@ -64,7 +64,7 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 			m["actor"] = "web"
 		}
 	}
-	if one(n, "case-plan-journal", "backend-settings", "settings-health", "settings-activate", "local-update-lease", "agent-revoke", "agent-grants", "agent-share", "collaborators", "access-password", "share-link") || strings.HasPrefix(n, "desktop/reserved-") {
+	if one(n, "case-plan-journal", "backend-settings", "settings-health", "settings-activate", "local-update-lease", "agent-revoke", "agent-grants", "agent-share", "collaborators", "access-password", "share-link", "support-serial") || strings.HasPrefix(n, "desktop/reserved-") {
 		return nil, missing
 	}
 	if g := p.grant; g != nil && g.Scope == stationaccess.CaseScope {

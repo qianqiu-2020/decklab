@@ -95,12 +95,21 @@ case "$1" in
     fi
     adduser decklab dialout
     install -d -o decklab -g decklab -m 2770 /data/decklab-data
+    audits=/data/decklab-data/terminal-input-audits
     if [ -z "${2:-}" ] || dpkg --compare-versions "$2" lt 1.3.2; then
-      find /data/decklab-data -xdev -type d -exec chown decklab:decklab {} + -exec chmod 2770 {} +
-      find /data/decklab-data -xdev -type f -exec chown decklab:decklab {} +
+      # The collector rejects group-writable audit directories and files.
+      # Keep the private subtree intact when reinstalling over retained data.
+      find /data/decklab-data -xdev -path "$audits" -prune -o -type d -exec chown decklab:decklab {} + -exec chmod 2770 {} +
+      find /data/decklab-data -xdev -path "$audits" -prune -o -type f -exec chown decklab:decklab {} +
       # Retained owner-only data may contain credentials, including after a
       # purge/fresh install. Do not widen its permissions during legacy repair.
-      find /data/decklab-data -xdev -type f -perm /0077 -exec chmod 0660 {} +
+      find /data/decklab-data -xdev -path "$audits" -prune -o -type f -perm /0077 -exec chmod 0660 {} +
+    fi
+    # Older reinstalls applied the shared data mode to this directory.
+    # Repair that exact mode as the service user, without opening any database.
+    if [ -d "$audits" ] && [ ! -L "$audits" ]; then
+      find "$audits" -maxdepth 0 -type d -user decklab -group decklab -perm 2770 \
+        -exec /usr/sbin/runuser -u decklab -- /usr/bin/chmod go-rwx -- {} +
     fi
     # Tighten old registries and snapshots before starting any service. Backups
     # may already contain SSH passwords and are not reopened by Store startup.

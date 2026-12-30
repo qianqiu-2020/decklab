@@ -300,6 +300,73 @@ func TestCollectorIdentityHeaders(t *testing.T) {
 	}
 }
 
+func TestTerminalInputAuditRejection(t *testing.T) {
+	for _, kind := range []string{"serial", "ssh", "adb"} {
+		t.Run(kind, func(t *testing.T) {
+			f := apiStation(t, true)
+			sid := "serial"
+			var input <-chan string
+			if kind != sid {
+				f.ip()
+				input = f.interactive().input
+				sid = f.openShell(t, f.openArgs(kind))
+			}
+			expect := func(data string) {
+				t.Helper()
+				if input == nil {
+					f.expect(t, data)
+					return
+				}
+				select {
+				case got := <-input:
+					if got != data || data == "" {
+						t.Fatalf("unexpected PTY input %q", got)
+					}
+				default:
+					if data != "" {
+						t.Fatal("no PTY input")
+					}
+				}
+			}
+			health := func(want any) {
+				t.Helper()
+				h := f.call(t, "health", nil, 200)
+				if h["logging_ok"] != true || h["input_audit_issue"] != want {
+					t.Fatalf("serial logging %v, input audit %v, want %v", h["logging_ok"], h["input_audit_issue"], want)
+				}
+			}
+			dir := filepath.Join(f.s.config.Base, "terminal-input-audits")
+			health(nil) // First use creates the private directory.
+			args := object{"serial": "BOARD-1", "client_id": "first", "connection_id": f.a.id,
+				"sid": sid, "data": "date\r", "request_id": "previous-send"}
+			f.call(t, "session-send", args, 200)
+			expect("date\r")
+			if err := os.Chmod(dir, os.ModeSetgid|0770); err != nil {
+				t.Fatal(err)
+			}
+			health("directory-permissions")
+			// Losing the previous receipt must not make a retry look safe.
+			if got := f.call(t, "session-send", args, 409); got["outcome"] != "unknown" {
+				t.Fatal(got)
+			}
+			args["request_id"], args["data"] = "blocked-send", "whoami\r"
+			got := f.call(t, "session-send", args, 503)
+			if got["code"] != "input-audit-unavailable" || got["outcome"] != "not-issued" || got["written"] != nil {
+				t.Fatal(got)
+			}
+			expect("")
+			if err := os.Chmod(dir, os.ModeSetgid|0700); err != nil {
+				t.Fatal(err)
+			}
+			health(nil)
+			args["request_id"], args["data"] = "after-repair", "uptime\r"
+			f.call(t, "session-send", args, 200)
+			expect("uptime\r")
+			expect("")
+		})
+	}
+}
+
 func TestTerminalInputLostReply(t *testing.T) {
 	for _, kind := range []string{"serial", "ssh", "adb"} {
 		t.Run(kind, func(t *testing.T) {

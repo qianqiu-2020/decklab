@@ -6,6 +6,7 @@
 <style nonce="SCRIPT_NONCE">
 :root{font:15px/1.55 system-ui,sans-serif;color:#192637;background:#f4f6f9;color-scheme:light}
 main{max-width:46rem;margin:5vh auto;padding:0 1rem}
+main:has(article){max-width:72rem}
 header,section{display:flex;gap:.6rem;align-items:center;flex-wrap:wrap}
 h1{font-size:1.35rem;margin:0 auto 0 0}h2{font-size:1rem;margin:1.4rem 0 .45rem}
 button{padding:.5rem .9rem;border-radius:.4rem;background:white;border:1px solid #b0c2d6;color:#285588;cursor:pointer}
@@ -13,6 +14,14 @@ button:disabled{opacity:.55}p,dt{color:#4f637d}
 dl{background:white;border:1px solid #d2dce7;border-radius:.5rem;margin:0;padding:.6rem 1rem;display:grid;grid-template-columns:auto 1fr;gap:.35rem 1rem}
 dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 code{font-size:.93rem;overflow-wrap:anywhere} [hidden]{display:none}
+article{background:white;border:1px solid #d2dce7;border-radius:.5rem;margin:.8rem 0;padding:1rem}
+article h2{margin-top:0}article section{margin-top:.75rem}
+article p{margin:.5rem 0 0;overflow-wrap:anywhere}article p:empty{display:none}
+article p.failed,dd.failed{color:#a62a23}
+dd.failed{font-weight:600}
+small:not(:empty){display:block;color:#4f637d;margin-top:.6rem}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;max-height:50vh;padding:.8rem;margin-bottom:0;
+  line-height:1.5;border-radius:.4rem;background:#152236;color:#f4f6f9;font-size:.85rem}
 </style>
 <main>
 <header><h1>DeckLab 工位诊断</h1><button id="refresh">刷新</button><button id="copy" disabled>复制脱敏报告</button></header>
@@ -37,18 +46,148 @@ function append(host, tag, text) {
 function group(name, rows) {
   if (name) append(output, 'h2', name);
   const fields = append(output, 'dl', '');
-  for (const [label, value] of rows) {
+  for (const [label, value, failed] of rows) {
     if (value == null) continue;
     append(fields, 'dt', label);
-    append(fields, 'dd', value);
+    const cell = append(fields, 'dd', value);
+    if (failed) cell.className = 'failed';
   }
 }
 let snapshot = '', expiration;
+const readers = new Set();
 function clear(message) {
+  for (const reader of readers) reader.abort();
   output.replaceChildren();
   snapshot = '';
   statusLine.textContent = message;
   copy.disabled = true;
+}
+function fetchSupport(headers = {}, signal) {
+  return fetch('/api/support', {credentials:'omit', mode:'same-origin', redirect:'error', signal,
+    cache:'no-store', referrerPolicy:'no-referrer', headers:{Authorization:'DeckLab-Support ' + token, ...headers}});
+}
+
+function flashDownload(page) {
+  const {task_id, state, error, outcome, details} = page;
+  const header = JSON.stringify({task_id, state, error, outcome, details});
+  const rows = page.events.map(event => JSON.stringify(event));
+  if (!page.after) rows.unshift(header);
+  if (page.gap) rows.unshift(JSON.stringify({warning:'有较早的事件已不在保留范围内。'}));
+  return rows.length ? rows.join('\n') + '\n' : '';
+}
+
+// Keep every field in the JSONL export. Show protocol replies next to
+// commands on screen so a failure can be compared with serial output.
+function flashLine(event) {
+  const {cursor, received_ms, station_time, operation, phase, event:name, command, status, code, boundary,
+    diagnostic_id, message, error, reply, elapsed_ms, ...extra} = event;
+  const time = new Date(received_ms);
+  const fields = ['#' + cursor, station_time || (Number.isFinite(time.getTime()) && time.toISOString()), operation,
+    phase, name, command, status, code, boundary, diagnostic_id && '诊断 ' + diagnostic_id, message,
+    error, reply, elapsed_ms != null && '+' + elapsed_ms + ' ms'];
+  for (const [key, value] of Object.entries(extra)) {
+    fields.push(key + '=' + (typeof value === 'object' ? JSON.stringify(value) : value));
+  }
+  return fields.filter(Boolean).join(' · ');
+}
+
+function logView(kind, label, source) {
+  const card = append(output, 'article', '');
+  append(card, 'h2', label);
+  append(card, 'code', source);
+  const overview = append(card, 'p', '');
+  const actions = append(card, 'section', '');
+  const view = append(actions, 'button', '查看' + label);
+  const back = append(actions, 'button', '上一页');
+  const next = append(actions, 'button', '下一页');
+  const save = append(actions, 'button', '下载全部');
+  const cancel = append(actions, 'button', '取消读取');
+  const info = append(card, 'small', '');
+  info.setAttribute('role', 'status');
+  const body = append(card, 'pre', '');
+  body.tabIndex = 0;
+  back.hidden = next.hidden = cancel.hidden = body.hidden = true;
+  let cursors = [], following;
+  async function read(start, index, download) {
+    const job = new AbortController();
+    readers.add(job);
+    const {signal} = job;
+    cancel.onclick = () => job.abort();
+    cancel.hidden = false;
+    for (const b of [view, back, next, save]) b.disabled = true;
+    let after = start, pages = 0, gap = false;
+    const parts = [];
+    try {
+      for (;;) {
+        info.textContent = (download ? '正在准备下载' : '正在读取') + '… ' + (++pages);
+        const response = await fetchSupport({'X-DeckLab-Support-Log':kind, 'X-DeckLab-Support-After':String(after)}, signal);
+        if (signal.aborted) return;
+        if (response.status === 403) { clear('诊断链接已撤销或过期。'); return; }
+        if (!response.ok) {
+          info.textContent = response.status === 429 ? '正在读取日志，请稍后重试。' : '未能读取完整日志，请检查连接和原始记录。';
+          return;
+        }
+        const page = await response.json();
+        if (signal.aborted) return;
+        if (page.kind !== kind || page.after !== after || !Number.isSafeInteger(page.next) ||
+            (page.more && page.next <= after)) throw new Error();
+        gap ||= !!page.gap;
+        let text = page.data;
+        if (kind === 'flash') {
+          const detail = page.details || {};
+          overview.className = page.state === 'failed' ? 'failed' : '';
+          overview.textContent = [detail.resolved_serial || detail.board_serial || detail.serial || detail.request_serial,
+            detail.target_id, detail.target_generation, detail.system_disk || detail.media_written?.system?.target,
+            detail.operation, page.state, detail.error_code, page.error,
+            detail.diagnostic_id && '诊断 ' + detail.diagnostic_id].filter(Boolean).join(' · ');
+          text = download ? flashDownload(page) : page.events.map(flashLine).join('\n');
+        }
+        after = page.next;
+        if (download) {
+          if (text) parts.push(new Blob([text]));
+          if (page.more) continue;
+          if (!parts.length) { info.textContent = '所选范围没有日志。'; return; }
+          const link = document.createElement('a');
+          link.download = 'decklab-' + kind + (kind === 'flash' ? '.jsonl' : '.log');
+          link.href = URL.createObjectURL(new Blob(parts, {type:'text/plain;charset=utf-8'}));
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+          info.textContent = gap ? '已下载保留的记录，较早事件存在缺失。' : '已生成下载文件。';
+          return;
+        }
+        // Task windows may span archive pages with no matching lines.
+        if (!text && page.more) continue;
+        if (!text && index > 0) {
+          next.hidden = true;
+          info.textContent = '已到所选范围末尾。';
+          return;
+        }
+        cursors[index] = start;
+        cursors.length = index + 1;
+        following = after;
+        back.hidden = index < 1;
+        next.hidden = !page.more;
+        view.textContent = '从头查看';
+        body.textContent = text;
+        body.hidden = !text;
+        body.scrollTop = 0;
+        info.textContent = !text ? '所选范围没有日志。' :
+          '第 ' + (index + 1) + ' 页' + (page.more ? '' : ' · 已到末尾') + (gap ? ' · 较早事件存在缺失' : '');
+        return;
+      }
+    } catch (_) {
+      info.textContent = '读取中断，请从当前页重试。';
+    } finally {
+      readers.delete(job);
+      if (signal.aborted) info.textContent = '已取消读取。';
+      cancel.hidden = true;
+      for (const b of [view, back, next, save]) b.disabled = false;
+    }
+  }
+  view.onclick = () => read(0, 0, false);
+  next.onclick = () => read(following, cursors.length, false);
+  back.onclick = () => read(cursors.at(-2), cursors.length - 2, false);
+  save.onclick = () => read(0, 0, true);
 }
 async function load() {
   if (!/^[A-Za-z0-9_-]{43}$/.test(token)) {
@@ -56,22 +195,46 @@ async function load() {
     return;
   }
   refresh.disabled = true;
+  clear('正在刷新…');
+  const job = new AbortController();
+  readers.add(job);
   try {
-    const response = await fetch('/api/support', {credentials:'omit', mode:'same-origin', redirect:'error',
-      cache:'no-store', referrerPolicy:'no-referrer', headers:{Authorization:'DeckLab-Support ' + token}});
+    const response = await fetchSupport({}, job.signal);
+    if (job.signal.aborted) return;
     if (!response.ok) {
       clear(response.status === 429 ? '请稍等 3 秒再刷新。' : '诊断链接已撤销或过期，请联系工位管理员。');
       return;
     }
-    const {report, expires} = await response.json();
+    const {report, expires, logs} = await response.json();
+    if (job.signal.aborted) return;
+    readers.delete(job);
     const {collector:c, https:tls} = report;
     clearTimeout(expiration);
     expiration = setTimeout(() => clear('诊断链接已过期。'), Math.max(0, (expires - report.time) * 1000));
     clear('只读 · 采集于 ' + stamp(report.time) + ' · 链接有效至 ' + stamp(expires));
+    if (logs) {
+      append(output, 'p', '所选日志可能含敏感信息。串口截至创建链接时，复制脱敏报告不会包含日志。');
+      if (logs.task_id) logView('flash', '刷机日志', logs.task_id);
+      if (logs.serial || logs.connection_id) logView('serial', '串口日志',
+        (logs.serial || logs.connection_id) + ' · ' + (logs.file || '整个刷机任务时段'));
+    }
     group('工位服务', [['版本', report.version + ' · ' + report.platform], ['采集器', c.reachable ? '在线' : '无法连接'],
       ['运行时长', c.uptime != null ? Math.floor(c.uptime / 60) + ' 分钟' : null], ['注册库', c.registry],
       ['在线 / 待识别 / 离线', c.devices != null ? [c.online,c.pending,c.offline].join(' / ') : null],
-      ['日志写入', yes(c.logging_ok)], ['可用空间 / 总计', size(c.disk_free) + ' / ' + size(c.disk_total)]]);
+      ['串口日志写入', yes(c.logging_ok), c.logging_ok === false],
+      ['终端输入审计', c.input_audit_issue === 'directory-permissions' ? '目录权限过宽，已阻止输入' :
+        c.input_audit_issue === 'directory-unavailable' ? '无法访问审计目录' : null, true],
+      ['可用空间 / 总计', size(c.disk_free) + ' / ' + size(c.disk_total)]]);
+    if (c.holds?.length) {
+      append(output, 'h2', '设备操作占用（最多 5 条）');
+      for (const hold of c.holds) {
+        group('', [['任务 ID', hold.id], ['类型', hold.kind === 'identify' ? '串口识别' : hold.kind],
+          ['状态', hold.state === 'recovery' ? '待恢复' : '占用中', hold.state === 'recovery']]);
+      }
+      if (c.holds.some(h => h.kind === 'identify' && h.state === 'recovery')) {
+        append(output, 'p', '请工位主用户打开原串口的「任务详情」。核实识别已停止后，点「确认停止并释放串口」。');
+      }
+    }
     group('HTTPS', [['状态', tls.state || '未知'], ['端口', tls.port], ['阶段', tls.phase], ['等待监听', tls.pending_listeners],
       ['证书', tls.certificate], ['签发状态', tls.certificate_status], ['证书有效至', tls.certificate_expires ? stamp(tls.certificate_expires) : null]]);
     append(output, 'h2', '最近失败的任务');
@@ -83,11 +246,13 @@ async function load() {
     snapshot = JSON.stringify(report, null, 2);
     copy.disabled = false;
   } catch (_) {
-    clear('无法获取诊断，请检查到工位的连接后刷新。');
+    if (!job.signal.aborted) clear('无法获取诊断，请检查到工位的连接后刷新。');
   } finally {
+    readers.delete(job);
     refresh.disabled = false;
   }
 }
+window.addEventListener('pagehide', () => clear('请重新打开诊断链接。'));
 refresh.addEventListener('click', load);
 copy.addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(snapshot); copy.textContent = '已复制'; }

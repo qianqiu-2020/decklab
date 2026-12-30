@@ -662,7 +662,79 @@ async function existingCaseGrants() {
   assert.equal(h.count('/api/agent-share'), 0);
 }
 
+async function diagnosticViewer() {
+  // Run the embedded support page outside an administrator's workbench.
+  const html = readAsset('native/mcp-gateway/internal/stationweb/support.html').toString();
+  const script = html.match(/<script nonce="SCRIPT_NONCE">([\s\S]+?)<\/script>/)[1];
+  const elements = {}, requests = [], copied = [], downloads = [];
+  const document = {
+    getElementById:id => elements[id],
+    createTextNode:textContent => ({textContent, remove() {}}),
+    createElement:tag => new Element(tag, document),
+  };
+  for (const name of ['status', 'result', 'refresh', 'copy']) elements[name] = document.createElement('div');
+  elements.result.replaceChildren = () => { elements.result.textContent = ''; };
+  const token = 'a'.repeat(43);
+  const view = {
+    AbortController, Blob, document, location:{hash:'#' + token}, addEventListener() {},
+    setTimeout() {}, clearTimeout() {}, history:{replaceState(a,b,path) { view.path = path; }},
+    navigator:{clipboard:{writeText:text => copied.push(text)}},
+    URL:{createObjectURL(blob) { downloads.push(blob); return 'blob:demo'; }},
+    fetch(url, options) {
+      const request = deferred();
+      requests.push({...request, url, options});
+      return request.promise;
+    },
+  };
+  async function respond(kind, after, data, status = 200) {
+    const {url, options, resolve} = requests.shift();
+    assert.equal(url, '/api/support');
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.headers.Authorization, 'DeckLab-Support ' + token);
+    assert.equal(options.headers['X-DeckLab-Support-Log'], kind);
+    assert.equal(options.headers['X-DeckLab-Support-After'], kind ? String(after) : undefined);
+    resolve({ok:status === 200, status, json:async () => ({kind, after, ...data})});
+    await tick();
+  }
+  view.window = view;
+  vm.runInNewContext(script, view, {filename:'support.html'});
+  assert.equal(view.path, '/support');
+  const report = {collector:{}, https:{}, time:100, version:'demo'};
+  await respond(undefined, 0, {report, expires:200, logs:{task_id:'task', serial:'board'}});
+  assert.equal(requests.length, 0);
+  const [flash, serial] = elements.result.children.filter(el => el.tagName === 'article');
+  const button = (card, name) => card.children.find(el => el.tagName === 'section')
+    .children.find(el => el.textContent === name);
+  button(flash, '查看刷机日志').onclick();
+  await respond('flash', 0, {state:'failed', gap:true, next:3, more:true,
+    events:[{cursor:3, event:'executor-error', code:'image-invalid', message:'<test>'}]});
+  assert.match(flash.textContent, /较早事件存在缺失/);
+  assert.match(flash.textContent, /#3 .*image-invalid.*<test>/);
+  button(flash, '下一页').onclick();
+  await respond('flash', 3, {next:4, more:false, events:[{cursor:4, message:'finished'}]});
+  assert.match(flash.textContent, /#4 .*finished/);
+  assert.doesNotMatch(flash.textContent, /<test>/);
+  button(serial, '下载全部').onclick();
+  await respond('serial', 0, {next:70, more:true, data:''});
+  await respond('serial', 70, {next:125, more:true, data:'line one\n'});
+  await respond('serial', 125, {next:180, more:false, data:'line two\n'});
+  assert.equal(await downloads[0].text(), 'line one\nline two\n');
+  elements.copy.click();
+  assert.deepEqual(JSON.parse(copied[0]), report);
+  button(serial, '下载全部').onclick();
+  button(serial, '取消读取').onclick();
+  assert.equal(requests[0].options.signal.aborted, true);
+  await respond('serial', 0, {next:125, more:false, data:'late'});
+  assert.equal(downloads.length, 1);
+  button(flash, '上一页').onclick();
+  await respond('flash', 0, {}, 403);
+  assert.equal(elements.result.textContent, '');
+  assert.equal(elements.copy.disabled, true);
+  assert.match(elements.status.textContent, /撤销/);
+}
+
 async function main() {
+  await diagnosticViewer();
   await existingCaseGrants();
   await grantLifecycle();
   await stationGrantInstructions();

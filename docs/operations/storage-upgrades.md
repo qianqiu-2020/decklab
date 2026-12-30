@@ -58,6 +58,29 @@ uses its own SQLite database under `terminal-input-audits/` in the data
 directory. An existing audit keeps its file through a verified serial
 correction. Earlier registry audit and command history remain available.
 
+On Linux, keep `terminal-input-audits/` private to the collector account.
+The collector rejects group or other write access to the directory or its
+audit databases. Check the data directory on the host running the collector,
+regardless of the browser's operating system. For a custom installation,
+check the actual service account and `DECKLAB_BASE` before changing modes.
+
+Older Ubuntu installers could set this directory to mode `2770` on reinstall over
+retained data. This blocks audited input on serial, SSH and ADB even when
+serial logs are still arriving. The installer now leaves this subtree
+alone and removes group access from a `2770` directory owned by
+`decklab:decklab` on upgrade. Mode `2700` retains group inheritance
+without granting group access. The collector rechecks permissions on the
+next input. Never delete an existing audit database to restore input.
+
+To repair this specific installer error before upgrading, run the following
+on the affected Ubuntu workstation. The command only changes the matching
+directory. It skips symlinks and leaves all files inside untouched.
+
+```sh
+sudo -u decklab find /data/decklab-data/terminal-input-audits -maxdepth 0 \
+  -type d -user decklab -group decklab -perm 2770 -exec chmod go-rwx -- {} +
+```
+
 Discrete task request comparison uses a random private key in
 `.task-request-hmac.key` beside `registry.sqlite3`. Preserve this private file
 with private runtime backups and restores. Request records contain only an HMAC,

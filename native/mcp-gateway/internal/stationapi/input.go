@@ -10,6 +10,34 @@ import (
 )
 
 func shellID(sid string) bool { return sid != "serial" && terminalID.MatchString(sid) }
+
+func normalizeInputFailure(f *Failure) {
+	switch f.Detail["code"] {
+	case "input-audit-unavailable":
+		// Older collectors omitted the pre-write outcome. Never infer it
+		// from a conflicting byte count or an unconfirmed receipt.
+		if f.Status == 503 && f.Detail["ok"] == false && !has(f.Detail, "written") &&
+			(!has(f.Detail, "outcome") || f.Detail["outcome"] == "not-issued") {
+			f.Rejected = true
+			f.Detail["outcome"] = "not-issued"
+			return
+		}
+		// Text-only clients must not repeat a contradictory "nothing was sent".
+		f.Message = "terminal input unconfirmed; inspect the original terminal"
+		f.Detail["error"] = f.Message
+		fallthrough
+	case "input-audit-unconfirmed":
+		f.Rejected = false
+		f.Detail["outcome"] = "unknown"
+	}
+}
+
+// InputNotIssued requires a definite rejection from the original terminal.
+func InputNotIssued(err error) bool {
+	var f *Failure
+	return errors.As(err, &f) && f.Rejected && f.Detail["outcome"] == "not-issued"
+}
+
 func (s *Session) terminalArgs(args Object, requireConn bool) (Object, error) {
 	if (requireConn || str(args, "control_id") != "") && str(args, "connection_id") == "" {
 		return nil, errors.New("Use the current connection_id from list_terminal_sessions")
@@ -256,6 +284,9 @@ func (s *Session) sharedCommand(ctx context.Context, a Attachment, args Object) 
 	r["outcome"], fields["data"] = "unknown", line
 	sent, e := s.Post(ctx, a, "/api/session-send", fields)
 	if e != nil {
+		if InputNotIssued(e) {
+			r["outcome"] = "not-issued"
+		}
 		return stop(e)
 	}
 	if sent["ok"] != true {

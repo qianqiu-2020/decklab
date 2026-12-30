@@ -39,18 +39,19 @@ func terminalAuditURI(path, mode string) string {
 	return value.String()
 }
 
+func terminalAuditWritableByOthers(info os.FileInfo) bool {
+	return runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0
+}
+
 func terminalAuditFileInfo(path string, directory bool) (os.FileInfo, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
-	if directory && !info.IsDir() || !directory && !info.Mode().IsRegular() {
+	if directory && !info.IsDir() || !directory && !info.Mode().IsRegular() || terminalAuditWritableByOthers(info) {
 		return nil, terminalAuditUnavailable
 	}
 	if runtime.GOOS != "windows" {
-		if info.Mode().Perm()&0o022 != 0 {
-			return nil, terminalAuditUnavailable
-		}
 		// Closing an unrelated fd can release SQLite's POSIX process locks.
 		return info, nil
 	}
@@ -79,7 +80,7 @@ func checkTerminalSidecar(path string) error {
 	if err != nil {
 		return err
 	}
-	if !stationpath.Regular(info) || runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0 {
+	if !stationpath.Regular(info) || terminalAuditWritableByOthers(info) {
 		return terminalAuditUnavailable
 	}
 	return nil

@@ -588,6 +588,7 @@ function startWorkbench(browser: Window) {
   }
   /* ---------- 动作 ---------- */
   const boardHeading = boardActions.bind({
+    openBlockingTask: id => diagnostics.task(null, id),
     current: function () { return terminalView.current; }, isCurrent: isCurrent,
     managePorts: () => boardRecoveryAuthorized, renamePort: deviceDirectory.renamePort,
     identify: () => identity.identifyCurrent(), replacement:deviceDirectory.replacement,

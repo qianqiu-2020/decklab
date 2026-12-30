@@ -114,8 +114,15 @@ func (s *Station) inspectUSB(ctx context.Context, row flashRow, want probeExpect
 			return probeFacts{}, e
 		}
 		if link != nil {
-			if link["state"] == "ambiguous" || link["state"] == "mismatch" || !want.unbound && link["state"] == "pending-bind" {
-				return probeFacts{}, problem(409, "USB probe could not confirm the selected board console link")
+			switch link["state"] {
+			case "mismatch":
+				return probeFacts{}, problem(409, stationflash.ConsoleMismatch)
+			case "ambiguous":
+				return probeFacts{}, problem(409, stationflash.ConsoleAmbiguous)
+			case "pending-bind":
+				if !want.unbound {
+					return probeFacts{}, problem(409, stationflash.ConsoleUnverified)
+				}
 			}
 			doc["uart_link"] = link
 		}

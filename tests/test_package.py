@@ -114,6 +114,12 @@ class LauncherTests(unittest.TestCase):
             self.assertNotIn('titanx-boards.json', unit)
             if name.endswith('.path'):
                 self.assertEqual([line for line in unit.splitlines() if line.startswith('Path')], ['PathChanged=' + profile])
+                # The watcher is ordered before paths.target and basic.target.
+                # Waiting for a regular service here drops jobs during cold boot.
+                self.assertNotRegex(unit, r'(?m)^After=.*\bdecklab\.service\b')
+                self.assertIn('WantedBy=decklab.service', unit)
+            elif name == 'decklab-titanx-boards.service':
+                self.assertIn('After=decklab.service', unit)
             elif name == 'decklab-titanx.service':
                 self.assertIn('ConditionPathExists=' + profile, unit)
                 self.assertIn('Requires=decklab-titanx-prepare.service', unit)
@@ -758,6 +764,60 @@ class PackageTests(unittest.TestCase):
             helpers.symlink_to(root / 'elsewhere')
             self.assertEqual(configure(), 0)
             self.assertEqual(helpers.stat().st_mode & 0o777, 0o775)
+
+    def test_package_preserves_private_terminal_audits_and_repairs_reinstall(self):
+        script = (ROOT / 'packaging/postinst').read_text()
+        start = script.index('    install -d -o decklab -g decklab -m 2770')
+        end = script.index('    # Tighten old registries', start)
+        # Run the real data migration on an unprivileged scratch tree.
+        uid, gid = os.getuid(), os.getgid()
+        setup = (script[start:end].replace('/data/decklab-data', './data')
+                 .replace('-o decklab -g decklab', f'-o {uid} -g {gid}')
+                 .replace('decklab:decklab', f'{uid}:{gid}')
+                 .replace('-user decklab -group decklab', f'-uid {uid} -gid {gid}')
+                 .replace('/usr/sbin/runuser -u decklab -- ', ''))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+
+            def configure(*previous):
+                subprocess.run(['sh', '-ec', setup, 'postinst', 'configure', *previous], cwd=root, check=True)
+
+            audits = root / 'data/terminal-input-audits'
+            configure()
+            self.assertFalse(audits.exists())
+            audits.mkdir(mode=0o700)
+            shard = audits / ('a' * 32 + '.sqlite3')
+            shard.write_bytes(b'retained')
+            shard.chmod(0o600)
+            retained = audits / 'retained'
+            retained.write_bytes(b'unchanged')
+            retained.chmod(0o640)
+            sibling = root / 'data/logs'
+            sibling.mkdir(mode=0o700)
+            for previous in [(), ('1.2.0',), ('1.19.225',)]:
+                with self.subTest(previous=previous):
+                    # A new install after purge retains the private audit folder.
+                    audits.chmod(0o700)
+                    configure(*previous)
+                    self.assertEqual(audits.stat().st_mode & 0o7777, 0o700)
+                    self.assertEqual(sibling.stat().st_mode & 0o7777, 0o2770)
+                    # An earlier postinst may already have widened this directory.
+                    audits.chmod(0o2770)
+                    configure(*previous)
+                    self.assertEqual(audits.stat().st_mode & 0o7777, 0o2700)
+                    self.assertEqual(shard.stat().st_mode & 0o777, 0o600)
+                    self.assertEqual(shard.read_bytes(), b'retained')
+                    self.assertEqual(retained.stat().st_mode & 0o777, 0o640)
+            for custom in (0o750, 0o770):
+                audits.chmod(custom)
+                configure()
+                self.assertEqual(audits.stat().st_mode & 0o7777, custom)
+            target = root / 'outside'
+            audits.rename(target)
+            target.chmod(0o2770)
+            audits.symlink_to(target)
+            configure()
+            self.assertEqual(target.stat().st_mode & 0o7777, 0o2770)
 
     def test_package_upgrade_removes_only_legacy_bytecode(self):
         script = (ROOT / 'packaging/postinst').read_text()

@@ -34,6 +34,7 @@ type request struct {
 	maintainerScope                               string
 	initialRun                                    string
 	caseMember                                    bool
+	supportHolds                                  bool
 	caseSerial                                    string
 	generation                                    int64
 	owner, scoped, maintainLabel, flashMaintainer bool
@@ -198,6 +199,11 @@ func parseRequest(r *http.Request) (request, error) {
 	req.allFlash = req.flashMaintainer && !req.maintainLabel && req.connection == "" && r.Header.Get("X-DeckLab-Flash-All") == "1"
 	req.scoped = r.Header.Get("X-DeckLab-Owner") == "0"
 	req.owner = req.member == nil && req.share == "" && req.actor == "web" && req.connection == "" && r.Header.Get("X-DeckLab-Grant-Generation") == "" && r.Header.Get("X-DeckLab-Owner") == "1"
+	// Only the internal report request asks for holds. Regular health
+	// checks, including those proxied from a browser, keep their old scope.
+	req.supportHolds = req.path == "health" && r.Header.Get("X-DeckLab-Support-Holds") == "1" &&
+		req.actor == "web" && req.member == nil && req.share == "" && req.connection == "" &&
+		r.Header.Get("X-DeckLab-Grant-Generation") == "" && r.Header.Get("X-DeckLab-Owner") == ""
 	if scope := r.Header.Get("X-DeckLab-Maintainer-Scope"); scope != "" {
 		if !caseAgent.MatchString(req.actor) || req.actor != r.Header.Get("X-DeckLab-Actor") || req.maintainLabel ||
 			r.Header.Get("X-DeckLab-Grant-Generation") == "" || r.Header.Get("X-DeckLab-Owner") == "1" ||
@@ -446,6 +452,12 @@ func (s *Station) handle(r request) (int, object, error) {
 	}
 	if r.data == nil {
 		switch r.path {
+		case "support-serial":
+			if !r.owner {
+				return 403, nil, problem(403, "owner required")
+			}
+			data, e := s.supportSerial(r)
+			return 200, data, logError(e)
 		case "usb-topology", "usb-throughput":
 			if !r.owner {
 				return 403, nil, problem(403, "USB 诊断仅限主访问")
@@ -462,7 +474,13 @@ func (s *Station) handle(r request) (int, object, error) {
 			d, e := s.flashCapabilities(r)
 			return 200, d, e
 		case "health":
-			return 200, s.health(), nil
+			health := s.health()
+			if r.supportHolds {
+				if holds, err := s.registry.SupportHolds(r.ctx); err == nil {
+					health["holds"] = holds
+				}
+			}
+			return 200, health, nil
 		case "diagnostics":
 			return 200, s.settingsDiagnostics(), nil
 		case "board-usage-history":
@@ -580,6 +598,13 @@ func (s *Station) handle(r request) (int, object, error) {
 			return 200, data, e
 		case "switch-mode":
 			data, err := s.prepareSwitch(r)
+			// An unbound USB hold may belong to a different board. Only
+			// the station owner can inspect that task without board scope.
+			if r.owner && err != nil {
+				if id := stationtask.BlockingTask(err); id != "" {
+					data = object{"blocking_task_id": id}
+				}
+			}
 			return 200, data, err
 		case "label":
 			data, err := s.rename(r)
@@ -634,7 +659,11 @@ func (s *Station) health() object {
 		registry = "degraded"
 	}
 	store := s.storage()
-	return object{"role": "collector", "pid": os.Getpid(), "registry_owner": "go", "registry": object{"state": registry}, "version": s.config.Version, "started": float64(s.started.UnixNano()) / 1e9, "uptime": time.Since(s.started).Seconds(), "devices": len(rows), "online": online, "pending": pending, "offline": len(rows) - pending - online, "disk_total": store["total"], "disk_free": store["free"], "storage": store, "retention": s.retentionStatus(), "logging_ok": len(failures) == 0, "log_errors": failures}
+	health := object{"role": "collector", "pid": os.Getpid(), "registry_owner": "go", "registry": object{"state": registry}, "version": s.config.Version, "started": float64(s.started.UnixNano()) / 1e9, "uptime": time.Since(s.started).Seconds(), "devices": len(rows), "online": online, "pending": pending, "offline": len(rows) - pending - online, "disk_total": store["total"], "disk_free": store["free"], "storage": store, "retention": s.retentionStatus(), "logging_ok": len(failures) == 0, "log_errors": failures}
+	if issue := s.registry.InputAuditIssue(); issue != "" {
+		health["input_audit_issue"] = issue
+	}
+	return health
 }
 
 func (s *Station) revoke(r request) (object, error) {
