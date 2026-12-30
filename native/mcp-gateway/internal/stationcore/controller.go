@@ -3,6 +3,7 @@
 package stationcore
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,14 +13,17 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"decklab/mcp-gateway/internal/esphomeboard"
+	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationshell"
+	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationuart"
 	"decklab/mcp-gateway/internal/strictjson"
 )
@@ -83,6 +87,91 @@ func (s *Station) controllerNumber(identity string) int {
 	return 0
 }
 
+// Automatic and manual numbering both run under scan. Never write settings
+// from the UART reader. Publish a new immutable snapshot only after saving it.
+func (s *Station) editNumbers(guard func() error, change func(controllerNumbers) error) error {
+	file := s.numbersFile()
+	lock, err := stationowner.AcquireFile(file + ".lock")
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	values, err := s.loadNumbers()
+	if err != nil {
+		return err
+	}
+	if err = change(values); err != nil {
+		return err
+	}
+	if err = stationowner.ReplacePrivate(file, stationconfig.Canonical(values), func() error {
+		if s.degrading() {
+			return stationtask.ErrRegistryLost
+		}
+		return guard()
+	}); err != nil {
+		return err
+	}
+	s.numbers.Store(&values)
+	return nil
+}
+
+func (s *Station) numberNewControllers() {
+	saved := s.numbers.Load()
+	if saved == nil || len(*saved) >= 9999 {
+		return
+	}
+	counts := map[string]int{}
+	var pending []*attachment
+	for _, a := range s.ports {
+		if a.controller == nil || a.board != nil || a.stopping.Load() {
+			continue
+		}
+		id := a.controller.identity
+		counts[id]++
+		if a.controllerReady() && (*saved)[id] == 0 && controllerID.MatchString(id) && a.conflict.Load() == nil {
+			pending = append(pending, a)
+		}
+	}
+	pending = slices.DeleteFunc(pending, func(a *attachment) bool { return counts[a.controller.identity] != 1 })
+	if len(pending) == 0 {
+		return
+	}
+	slices.SortFunc(pending, func(a, b *attachment) int {
+		return cmp.Or(cmp.Compare(a.started, b.started), strings.Compare(a.port.Key, b.port.Key))
+	})
+	// Offline controllers keep their numbers. A busy settings file or a
+	// disconnect must not stop collection. Retry on the next healthy scan.
+	_ = s.editNumbers(func() error {
+		for _, a := range pending {
+			if a.stopping.Load() || !stationuart.Attached(s.config.Directory, a.port) {
+				return staleWiring()
+			}
+		}
+		return nil
+	}, func(values controllerNumbers) error {
+		var used [10000]bool
+		for _, n := range values {
+			used[n] = true
+		}
+		n := 1
+		for _, a := range pending {
+			id := a.controller.identity
+			if values[id] != 0 {
+				continue
+			}
+			for n < len(used) && used[n] {
+				n++
+			}
+			if n == len(used) {
+				break
+			}
+			values[id] = n
+			n++
+		}
+		return nil
+	})
+}
+
 type controllerProbe struct {
 	// USB evidence is immutable. Only the serial reader updates tail.
 	identity          string
@@ -130,14 +219,18 @@ func (p *controllerProbe) observe(data []byte) {
 	}
 	p.tail = tail
 }
-func (s *Station) controllerLabel(a *attachment) string {
-	if n := s.controllerNumber(a.controller.identity); n != 0 {
+func (s *Station) controllerName(identity, fallback string) string {
+	if n := s.controllerNumber(identity); n != 0 {
 		return fmt.Sprintf("ESPHome #%d", n)
 	}
-	if name := a.attachmentName(); name != "" {
-		return name
+	return fallback
+}
+func (s *Station) controllerLabel(a *attachment) string {
+	name := a.attachmentName()
+	if name == "" {
+		name = "ESPHome · " + filepath.Base(a.port.Device)
 	}
-	return "ESPHome · " + filepath.Base(a.port.Device)
+	return s.controllerName(a.controller.identity, name)
 }
 func (s *Station) inspectController(a *attachment) {
 	// The console reader is never handed over. An unsolicited help line works

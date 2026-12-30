@@ -571,7 +571,6 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       const guide = state.guide;
       if (!guide || !present()) return;
       const selected = state.local.controller;
-      const selectedNumber = state.local.controllerNumber;
       clearScan();
       state.status = status;
       unrecognized = null;
@@ -589,7 +588,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
       state.controllers = inventory.controllers.filter(item => item.origin === state.origin);
       const controller = inventory.serial_controllers?.find(item => item.key === selected);
       state.local = localDraft(inventory, '');
-      if (controller) state.local = {...state.local, controller:controller.key, controllerNumber:selectedNumber};
+      if (controller) state.local = {...state.local, controller:controller.key, controllerNumber:controller.number?.toString() || ''};
     }
 
     function clearScan() {

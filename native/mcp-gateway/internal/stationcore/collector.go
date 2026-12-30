@@ -774,6 +774,7 @@ func (s *Station) Scan(ctx context.Context) (result error) {
 		s.retention.once.Do(s.startRetention)
 	}
 	if !s.degrading() {
+		s.numberNewControllers()
 		for _, a := range s.ports {
 			if a.portID == "" && a.conflict.Load() == nil && !a.stopping.Load() && a.roundTrip.claim(time.Now()) {
 				v := view{a, a.board}

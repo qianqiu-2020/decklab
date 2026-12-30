@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationconfig"
-	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationtask"
 	"decklab/mcp-gateway/internal/stationuart"
 )
@@ -451,31 +450,17 @@ func (s *Station) editController(r request, tx *stationconfig.Transaction, w *wi
 		if !ok || !fieldsOnly(m, "action", "actor", "revision", "client_id", "number", "controller_key", "connection_id") {
 			return nil, problem(400, "请输入 1 到 9999 之间的控制器编号")
 		}
-		file := s.numbersFile()
-		lock, e := stationowner.AcquireFile(file + ".lock")
-		if e != nil {
-			return nil, e
-		}
-		defer lock.Close()
-		values, e := s.loadNumbers()
-		if e != nil {
-			return nil, e
-		}
-		for id, v := range values {
-			if v == n && id != c.controller.identity {
-				return nil, problem(409, "此编号已用于另一块控制器")
+		if e := s.editNumbers(guard, func(values controllerNumbers) error {
+			for id, v := range values {
+				if v == n && id != c.controller.identity {
+					return problem(409, "此编号已用于另一块控制器")
+				}
 			}
-		}
-		values[c.controller.identity] = n
-		if e = stationowner.ReplacePrivate(file, stationconfig.Canonical(values), func() error {
-			if s.degrading() {
-				return stationtask.ErrRegistryLost
-			}
-			return guard()
+			values[c.controller.identity] = n
+			return nil
 		}); e != nil {
 			return nil, e
 		}
-		s.numbers.Store(&values)
 		return object{"ok": true, "revision": w.revision}, nil
 	}
 	assigning := action == "save-serial"

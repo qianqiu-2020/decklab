@@ -107,7 +107,8 @@ function SerialSource({state, actions, unrecognized}: {
               h('input', {id:'wiring-controller-number', type:'number', min:1, max:9999, step:1,
                 value:draft.controllerNumber, onInput:event => actions.local({controllerNumber:event.currentTarget.value})})),
             h('button', {type:'button', disabled:state.degraded || !validNumber || Number(draft.controllerNumber) === controller.number
-              || state.busy || !!state.changes.size, onClick:actions.saveNumber}, '保存编号')) : null),
+              || state.busy || !!state.changes.size, onClick:actions.saveNumber}, '保存编号'),
+            h('span', {className:'log-note'}, '首次识别时自动编号，换 USB 口后沿用原编号。')) : null),
         h('fieldset', {className:'wiring-source'},
           !state.controlOnly && !state.serial && !recognizing ? h('label', {className:'ft-field'}, '开发板',
             h('select', {id:'wiring-local-board', value:draft.serial,

@@ -11316,7 +11316,7 @@
     },
     {
       "name": "number_serial_controller",
-      "description": "Owner only. Save the local label number (1 through 9999) for a verified serial controller. Use the key, attachment ID and revision from list_control_slots.",
+      "description": "Owner only. Change the local label number (1 through 9999) assigned on first recognition of a unique serial controller. Use the key, attachment ID and revision from list_control_slots. Changing a label does not change slot bindings.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,

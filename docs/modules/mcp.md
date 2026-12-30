@@ -708,7 +708,7 @@ SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用�
 | `configure_fleet_sharing` / `unenroll_fleet_station` | 按当前配置版本选板共享、暂停、恢复或退出中心。用 `synced_revision` 核对同步版本。退出回执中的 `domain_released=true` 表示原托管域名也已立即释放。响应丢失时先核对原登记 |
 | `list_control_slots` | 查询工位接线、控制器、已绑定的槽位及当前配置版本。可选的 `rack_layout` 仅供参考，不能代替实板绑定 |
 | `control_serial_slot` | 主用户按物理槽位复位或进入下载模式，无需先识别日志串口，不刷写 |
-| `bind_serial_control_slot` / `unbind_serial_control_slot` / `number_serial_controller` | 保存或移除串口接线，设置本地控制器编号 |
+| `bind_serial_control_slot` / `unbind_serial_control_slot` / `number_serial_controller` | 保存或移除串口接线，修改工位首次识别时自动分配的控制器编号 |
 | `replace_serial_controller` | 工位所有者核对实物后，将一组原槽位接线迁到同一 USB 口的新控制器 |
 | `scan_home_assistant_slots` / `save_home_assistant_slots` | 查询 Home Assistant 控制器、读取槽位并保存已核对的接线。首次接入时用 `controller=""` 和 `access_token` 列出控制器，选定控制器后再带令牌读取槽位。确认保存时才将新令牌写入工位。后续调用可沿用该控制器的令牌，也可按同一流程轮换。结果中不含令牌 |
 | `identify_board_at_control_slot` | 使用已核对的槽位让待识别板卡进入下载模式，按原任务查询 USB 和串口核对结果 |

@@ -89,7 +89,8 @@ func (s *Station) boardWiring(doc *object, serial string) object {
 		if b != nil {
 			spec = []any{provider, []any{url, key, b}}
 		}
-		return object{"name": "USB 串口控制器", "number": provider["slot"], "revision": fingerprint(stationconfig.ASCIIJSON(spec))}
+		name := s.controllerName(text(provider, "controller_identity"), "USB 串口控制器")
+		return object{"name": name, "number": provider["slot"], "revision": fingerprint(stationconfig.ASCIIJSON(spec))}
 	}
 	if b == nil {
 		if src, ok := savedRefs(network)[serial]; ok {

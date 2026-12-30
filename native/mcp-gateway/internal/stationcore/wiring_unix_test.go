@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationuart"
 	"github.com/gorilla/websocket"
 )
@@ -45,7 +46,10 @@ func TestControllerRecognitionAndSave(t *testing.T) {
 	p, a := f.consolePort(t, "unit", "UsbTest")
 	p.feed(t, help[:9])
 	awaitBytes(t, a, help[:9])
-	if a.controllerReady() {
+	if e := f.s.Scan(t.Context()); e != nil {
+		t.Fatal(e)
+	}
+	if a.controllerReady() || f.s.controllerNumber(a.controller.identity) != 0 {
 		t.Fatal("partial help")
 	}
 	p.feed(t, help[9:])
@@ -53,10 +57,16 @@ func TestControllerRecognitionAndSave(t *testing.T) {
 	if !a.controllerReady() || a.controller.identity != fingerprint("303a:1001:usbtest") {
 		t.Fatal("controller not recognized")
 	}
+	if e := f.s.Scan(t.Context()); e != nil {
+		t.Fatal(e)
+	}
 	list := func() object { return f.call(t, "control-slots", object{"action": "list"}, 200) }
 	items := list()
 	if len(items["pending_uarts"].([]any)) != 0 || len(items["serial_controllers"].([]any)) != 1 {
 		t.Fatal("wrong classification")
+	}
+	if row := items["serial_controllers"].([]any)[0].(object); row["number"] != float64(1) || row["label"] != "ESPHome #1" {
+		t.Fatal("first verified controller did not receive a number", row)
 	}
 	id := view{a: a}.key()
 	body := object{"action": "number-serial", "controller_key": id, "connection_id": a.id, "revision": items["revision"], "number": 4}
@@ -85,6 +95,9 @@ func TestControllerRecognitionAndSave(t *testing.T) {
 	if b["serial"] != "BOARD-1" || b["allow_agent"] != false || b["controller_key"] != id || b["controller_current"] != true || b["slot"] != float64(2) {
 		t.Fatal(b)
 	}
+	if hw := child(f.call(t, "hardware?serial=BOARD-1", nil, 200), "wiring"); hw["name"] != "ESPHome #4" || hw["number"] != float64(2) {
+		t.Fatal("controller number and slot must remain distinct", hw)
+	}
 	q, c := f.consolePort(t, "duplicate", "USBtest")
 	if !c.controllerReady() {
 		t.Fatal("saved number did not restore")
@@ -106,6 +119,99 @@ func TestControllerRecognitionAndSave(t *testing.T) {
 		t.Fatal("binding survived removal")
 	}
 	f.expect(t, "")
+}
+
+func TestControllerNumberOrderAndReplug(t *testing.T) {
+	f := apiStation(t, false)
+	scan := func() {
+		t.Helper()
+		if err := f.s.Scan(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The later port sorts first and answers first in the same scan interval.
+	p, first := f.consolePort(t, "z", "unit-one")
+	q, second := f.consolePort(t, "a", "unit-two")
+	q.feed(t, help)
+	awaitBytes(t, second, help)
+	p.feed(t, help)
+	awaitBytes(t, first, help)
+	scan()
+	if f.s.controllerLabel(first) != "ESPHome #1" || f.s.controllerLabel(second) != "ESPHome #2" {
+		t.Fatal("numbers must follow attachment order", f.s.numbers.Load())
+	}
+	if err := os.Remove(filepath.Join(f.s.config.Directory, p.port.Key)); err != nil {
+		t.Fatal(err)
+	}
+	scan()
+	r, replacement := f.consolePort(t, "z", "unit-three")
+	if replacement.controllerReady() {
+		t.Fatal("a USB port is not controller identity")
+	}
+	r.feed(t, help)
+	awaitBytes(t, replacement, help)
+	scan()
+	_, moved := f.consolePort(t, "m", "UNIT-ONE")
+	if !moved.controllerReady() || f.s.controllerLabel(moved) != "ESPHome #1" || f.s.controllerLabel(replacement) != "ESPHome #3" {
+		t.Fatal("offline number reused or original renumbered", f.s.numbers.Load())
+	}
+	saved, err := f.s.loadNumbers()
+	if err != nil || len(saved) != 3 || saved[first.controller.identity] != 1 || saved[second.controller.identity] != 2 || saved[replacement.controller.identity] != 3 {
+		t.Fatal("unstable numbers on disk", saved, err)
+	}
+	f.expect(t, "")
+}
+
+func TestControllerNumberNeedsUniqueIdentity(t *testing.T) {
+	f := apiStation(t, false)
+	p, first := f.consolePort(t, "p", "same")
+	q, duplicate := f.consolePort(t, "q", "SAME")
+	r, missing := f.consolePort(t, "r", "")
+	for a, port := range map[*attachment]testPort{first: p, duplicate: q, missing: r} {
+		port.feed(t, help)
+		awaitBytes(t, a, help)
+	}
+	if err := f.s.Scan(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if saved, err := f.s.loadNumbers(); err != nil || len(saved) != 0 {
+		t.Fatal("ambiguous controllers consumed a number", saved, err)
+	}
+	if err := os.Remove(filepath.Join(f.s.config.Directory, q.port.Key)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Scan(t.Context()); err != nil || f.s.controllerLabel(first) != "ESPHome #1" {
+		t.Fatal("first usable unique controller should get the first number", err)
+	}
+	f.expect(t, "")
+}
+
+func TestControllerNumberRetryAndRestart(t *testing.T) {
+	opts, port := prepareAPIStation(t, false, 0)
+	f := openAPIStation(t, opts, port)
+	p, first := f.consolePort(t, "controller", "original")
+	p.feed(t, help)
+	awaitBytes(t, first, help)
+	file := f.s.numbersFile()
+	lock, err := stationowner.AcquireFile(file + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.s.Scan(t.Context())
+	lock.Close()
+	if err != nil || f.s.controllerNumber(first.controller.identity) != 0 {
+		t.Fatal("published before saving", err)
+	}
+	if err = f.s.Scan(t.Context()); err != nil || f.s.controllerNumber(first.controller.identity) != 1 {
+		t.Fatal("did not retry after lock release", err)
+	}
+	if err = f.s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened := newTestStation(t, opts)
+	if reopened.controllerNumber(first.controller.identity) != 1 {
+		t.Fatal("saved number not restored on startup")
+	}
 }
 
 func TestWiringControllerMovesAndReplacement(t *testing.T) {

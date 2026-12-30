@@ -214,9 +214,14 @@ async function test() {
       assert.deepEqual(usbRequests.slice(4), [{action:'list', serial:'A'}, {action:'remove-serial', revision:'v1', serial:'A'}]);
       assert.equal(await evaluate('window.wiringSaved'), 3);
       assert.equal(await evaluate('window.confirmCalls'), 1);
+      usbController.number = 2;
+      usbController.label = 'ESPHome #2';
       await evaluate(`DeckLabControlSlots.open(null, ${JSON.stringify({key:usbController.key,connection_id:usbController.connection_id})})`);
       await wait(`!!${select('board')}`);
       assert.equal(await evaluate(select('controller') + '.value'), usbController.key);
+      assert.match(await evaluate(select('controller') + '.selectedOptions[0].textContent'), /ESPHome #2 · COM14/);
+      assert.equal(await evaluate('document.querySelector("#wiring-controller-number").value'), '2');
+      assert.equal(await evaluate('document.querySelector("#wiring-controller-number").closest(".wiring-source").querySelector("button").disabled'), true);
       assert.equal(await evaluate('document.querySelector(".wiring-network").open'), false);
       await choose('#wiring-local-board','A');
       await choose('#wiring-local-slot','0');

@@ -2272,6 +2272,7 @@
     '控制器已确认，正在等待下载 USB 并核对原串口…': 'Controller confirmed. Waiting for download USB and verifying the original serial port…',
     '串口控制器': 'Serial controller', '请选择控制器': 'Select a controller',
     '控制板本地编号': 'Local controller number', '保存编号': 'Save number',
+    '首次识别时自动编号，换 USB 口后沿用原编号。': 'Assigned on first detection and kept when you change USB ports.',
     '已保存控制板编号': 'Controller number saved', '电源按键': 'Power button',
     '请选择开发板': 'Select a board', '请选择槽位': 'Select a slot', '槽位': 'Slot',
     '仅操作槽位，无需选择开发板': 'Control a slot without selecting a board',
