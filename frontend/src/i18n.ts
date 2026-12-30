@@ -1491,6 +1491,7 @@
     "刷新列表": "Refresh list",
     "接口": "Port",
     "ESPHome 槽位": "ESPHome slot",
+    "ESPHome · USB 序列号重复 · ": "ESPHome · Duplicate USB serial number · ",
     "序列号": "Serial number",
     "串口在线": "Serial console online",
     "只有 USB": "USB only",

@@ -106,6 +106,7 @@ func TestControllerRecognitionAndSave(t *testing.T) {
 	if len(duplicate["serial_controllers"].([]any)) != 0 || duplicate["serial_bindings"].([]any)[0].(object)["controller_current"] != false {
 		t.Fatal("duplicate identity resolved")
 	}
+	checkDuplicateControllerLabels(t, f, a, c)
 	body["revision"] = next["revision"]
 	f.call(t, "control-slots", body, 409)
 	if e := os.Remove(filepath.Join(f.s.config.Directory, q.port.Key)); e != nil {
@@ -114,11 +115,33 @@ func TestControllerRecognitionAndSave(t *testing.T) {
 	if e := f.s.Scan(t.Context()); e != nil {
 		t.Fatal(e)
 	}
+	if f.s.controllerLabel(a) != "ESPHome #4" || list()["serial_bindings"].([]any)[0].(object)["controller_current"] != true {
+		t.Fatal("the conflict changed the original number or binding")
+	}
 	f.call(t, "control-slots", object{"action": "remove-serial", "revision": next["revision"], "serial": "BOARD-1"}, 200)
 	if len(list()["serial_bindings"].([]any)) != 0 {
 		t.Fatal("binding survived removal")
 	}
 	f.expect(t, "")
+}
+
+func checkDuplicateControllerLabels(t *testing.T, f *apiFixture, first, second *attachment) {
+	t.Helper()
+	ports := map[string]string{first.id: filepath.Base(first.port.Device), second.id: filepath.Base(second.port.Device)}
+	for _, device := range f.call(t, "devices", nil, 200)["devices"].([]any) {
+		row := device.(object)
+		id := text(row, "connection_id")
+		if port, ok := ports[id]; ok {
+			label := text(row, "label")
+			if !strings.Contains(label, port) || !strings.Contains(label, "USB 序列号重复") || strings.Contains(label, "#") {
+				t.Fatalf("duplicate identity indistinguishable on %s: %q", port, label)
+			}
+			delete(ports, id)
+		}
+	}
+	if len(ports) != 0 {
+		t.Fatal("missing controller ports")
+	}
 }
 
 func TestControllerNumberOrderAndReplug(t *testing.T) {
@@ -177,6 +200,7 @@ func TestControllerNumberNeedsUniqueIdentity(t *testing.T) {
 	if saved, err := f.s.loadNumbers(); err != nil || len(saved) != 0 {
 		t.Fatal("ambiguous controllers consumed a number", saved, err)
 	}
+	checkDuplicateControllerLabels(t, f, first, duplicate)
 	if err := os.Remove(filepath.Join(f.s.config.Directory, q.port.Key)); err != nil {
 		t.Fatal(err)
 	}

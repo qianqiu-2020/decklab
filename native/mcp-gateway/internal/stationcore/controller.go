@@ -226,6 +226,12 @@ func (s *Station) controllerName(identity, fallback string) string {
 	return fallback
 }
 func (s *Station) controllerLabel(a *attachment) string {
+	// Keep the saved number, but don't display it on two live controllers.
+	if id := a.controller.identity; id != "" {
+		if _, state := s.controllerStatus(id, ""); state == "duplicate" {
+			return "ESPHome · USB 序列号重复 · " + filepath.Base(a.port.Device)
+		}
+	}
 	name := a.attachmentName()
 	if name == "" {
 		name = "ESPHome · " + filepath.Base(a.port.Device)
