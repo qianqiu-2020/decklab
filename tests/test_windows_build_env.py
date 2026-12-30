@@ -25,12 +25,15 @@ class BuildEnvironmentTests(unittest.TestCase):
             wrapper.write_text(r'''
 $ErrorActionPreference = 'Stop'
 $env:OS = 'Windows_NT'
-# Windows PowerShell loads Get-FileHash from Utility. Keep the real file comparison.
-Import-Module Microsoft.PowerShell.Utility
-function Get-Command {
-    param($Name, $CommandType, $ErrorAction)
-    if ($Name -in @('go.exe', 'openssl.exe')) { return $Name }
-    Microsoft.PowerShell.Core\Get-Command @PSBoundParameters
+function Get-Command { return 'dependency' }
+# Do not depend on module auto-loading with Test-Path and Get-Command replaced.
+# Compare the actual files, including a byte-for-byte copy at another path.
+function Get-FileHash([string]$LiteralPath) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = $sha.ComputeHash([IO.File]::ReadAllBytes($LiteralPath))
+        return @{ Hash = [BitConverter]::ToString($digest).Replace('-', '') }
+    } finally { $sha.Dispose() }
 }
 # A headless runner can have no desktop or startup folder.
 function Join-Path($Path, $ChildPath) {
