@@ -6,11 +6,16 @@ import {firstPorts, type FirstBoards, type FirstSnapshot} from './first-board';
 
 const {h, render} = window.preact;
 
-function WiringEntry({free, connected, bound, open, start}: {
-  free: number; connected: boolean; bound: boolean; open: (inspect?:boolean) => void;
+function WiringEntry({inventory, connected, open, start}: {
+  inventory: Inventory | null; connected: boolean; open: (inspect?:boolean) => void;
   start?:() => void;
 }) {
-  const note = free ? h('p', null, h('strong', null, String(free), ' 个控制槽位空闲')) :
+  const bound = !!inventory?.serial_bindings?.length;
+  const pending = inventory?.serial_bindings?.filter(row => row.controller_current === false &&
+    inventory.serial_controllers?.some(c => c.key === row.controller_key)).length;
+  const free = inventory ? freeSlots(inventory) : 0;
+  const note = pending ? h('p', null, h('strong', null, String(pending), ' 处控制接线待核对')) :
+    free ? h('p', null, h('strong', null, String(free), ' 个控制槽位空闲')) :
     connected ? null : h('p', null, h('strong', null, '还没有接入板卡'));
   return h('div', {className:'wiring-entry', 'data-attention':note ? '' : undefined},
     note,
@@ -92,8 +97,7 @@ export function mountWiringEntry(browser: Window, host: HTMLElement | null, open
 
   function draw() {
     if (!host) return;
-    render(authorized ? h(WiringEntry, {free:inventory ? freeSlots(inventory) : 0, connected,
-      bound:!!inventory?.serial_bindings?.length, open, start}) : null, host);
+    render(authorized ? h(WiringEntry, {inventory, connected, open, start}) : null, host);
   }
 
   function invalidate() {

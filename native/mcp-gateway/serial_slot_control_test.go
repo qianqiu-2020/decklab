@@ -11,6 +11,57 @@ import (
 	"decklab/mcp-gateway/internal/stationapi"
 )
 
+func TestReplaceSerialControllerMCP(t *testing.T) {
+	const name = "replace_serial_controller"
+	var c catalog
+	raw, err := os.ReadFile("mcp-catalog.json")
+	if err != nil || json.Unmarshal(raw, &c) != nil || !slices.Contains(c.OwnerTools, name) {
+		t.Fatal("missing owner restriction", err)
+	}
+	for scope, hidden := range c.ToolExclusions {
+		if slices.Contains(hidden, name) != slices.Contains(hidden, "bind_serial_control_slot") {
+			t.Error("unexpected controller access", scope)
+		}
+	}
+	type doc = map[string]any
+	var posts int
+	server := stationapi.InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts++
+		var body doc
+		if r.Method != "POST" || r.URL.Path != "/api/control-slots" || json.NewDecoder(r.Body).Decode(&body) != nil ||
+			body["actor"] != "web" || body["action"] != "replace-serial" || body["controller_key"] != "usb" ||
+			body["connection_id"] != "replacement" || body["revision"] != "r1" || body["allow_agent"] != nil {
+			t.Fatal("unexpected wiring change", body)
+		}
+		if slots, _ := body["replacement_slots"].(doc); len(slots) != 2 || slots["0"] != "BOARD-1" || slots["3"] != "BOARD-2" {
+			t.Fatal("wrong slot assignments", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(doc{"ok": true, "revision": "r2"})
+	}))
+	h := http.Header{}
+	h.Set("X-DeckLab-MCP-Caller", "mcpc-123456789abcdef0")
+	h.Set("Authorization", "Bearer fixture")
+	args := doc{"controller_key": "usb", "controller_connection_id": "replacement", "revision": "r1",
+		"replacement_slots": doc{"0": "BOARD-1", "3": "BOARD-2"}}
+	call := func(success bool) {
+		t.Helper()
+		data, _ := json.Marshal(args)
+		if result := stationTool(t.Context(), server, h, name, data); result == nil || result.IsError == success {
+			t.Fatal(result)
+		}
+	}
+	call(false)
+	h.Set("X-DeckLab-MCP-Owner", "1")
+	args["allow_agent"] = true
+	call(false)
+	delete(args, "allow_agent")
+	call(true)
+	if posts != 1 {
+		t.Fatal("expected one owner save", posts)
+	}
+}
+
 func TestSerialSlotMCP(t *testing.T) {
 	const tool = "control_serial_slot"
 	var c catalog

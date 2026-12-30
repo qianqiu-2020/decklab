@@ -458,6 +458,8 @@
   .board-driver-actions .icon{flex:none;width:20px;height:20px;color:var(--accent)}
   .board-driver-actions small{color:var(--ink-2);font-size:12px;margin-inline-start:auto}
   #board-control-status:empty{display:none}
+  #board-controller-conflict{line-height:1.55;margin:.7rem 0}
+  #board-controller-conflict,.wiring-replacement{padding:.7rem .85rem;border-radius:6px;border-inline-start:3px solid var(--accent);background:var(--accent-soft);color:var(--ink)}
   .console-layout{position:relative;display:grid;grid-template-columns:minmax(0,1fr);min-width:0;min-height:0;flex:1;overflow:hidden}
   .console-layout.records-open{grid-template-columns:minmax(0,1fr) clamp(300px,var(--records-width,var(--records-default,360px)),calc(100% - 260px))}
   .console-layout:has(#record-panel-logs:not([hidden]) #boot-search-results:not([hidden])){--records-default:612px}
@@ -2214,6 +2216,10 @@ dialog :is(button,input,textarea,select){max-width:100%}
 .wiring-source-help { flex-basis: 100%; color: var(--ink-2); }
 .wiring-local { padding-bottom: .8rem; }
 .wiring-local h3 { margin: 0 0 .7rem; font-size: 1rem; }
+.wiring-replacement { margin-bottom: .8rem; line-height: 1.5; overflow-wrap: anywhere; }
+.wiring-replacement p, .wiring-replacement ul { margin: .35rem 0; }
+.wiring-replacement ul { padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
+.wiring-replacement button { margin-top: .3rem; white-space: normal; }
 .wiring-onboarding { width: min(65rem, calc(100% - 16px)); max-height: calc(100dvh - 24px); padding: 0; overflow: hidden; background: var(--surface); color: var(--ink); border: 1px solid var(--line); }
 .wiring-onboarding[open] { display: flex; flex-direction: column; }
 .wiring-onboarding > .agent-share-head { padding: .75rem 1.25rem .35rem; }

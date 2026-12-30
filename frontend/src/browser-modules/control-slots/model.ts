@@ -36,6 +36,7 @@ interface SerialController {
   slots: number[];
   power_slots: number[];
   number?: number;
+  replacement_slots?: Record<string, string>;
 }
 interface SerialBinding {
   serial: string;
@@ -43,6 +44,7 @@ interface SerialBinding {
   controller_key: string;
   slot: number;
   allow_agent: boolean;
+  fallback?: boolean;
 }
 export interface PendingUART {key: string; connection_id: string; port: string}
 interface ManagedPort {key: string; connection_id: string; port_ref: string; label: string; uart: string}
@@ -303,6 +305,7 @@ export interface WiringActions {
   save: () => void;
   local: (patch: Partial<SerialDraft>) => void;
   saveLocal: () => void;
+  replaceController: () => void;
   saveNumber: () => void;
   removeLocal: () => void;
   network: (open: boolean) => void;
@@ -398,6 +401,40 @@ export function canUseLocalSlot(inventory: Inventory, draft: SerialDraft) {
 export function canSaveLocal(inventory: Inventory, draft: SerialDraft) {
   const board = wiringOptions(inventory).find(item => item.serial === draft.serial);
   return !!(board && (board.uart || board.flash_usb) && canUseLocalSlot(inventory, draft));
+}
+
+// Offer the group only for an untouched row from the station's preview.
+// In particular, a USB key alone never identifies the controller.
+export function replacementGroup(inventory: Inventory, draft: SerialDraft) {
+  const controller = inventory.serial_controllers?.find(item => item.key === draft.controller);
+  const slots = controller?.replacement_slots;
+  if (!controller || !slots || !canSaveLocal(inventory, draft) || draft.slot === null
+      || draft.controllerNumber !== (controller.number?.toString() || '')
+      || slots[draft.slot] !== draft.serial || savedLocal(inventory, draft.serial)?.allow_agent !== draft.allowAgent) return;
+  const rows = Object.entries(slots);
+  if (rows.length < 2 || rows.length > 4) return;
+  for (const [slot, serial] of rows) {
+    const binding = savedLocal(inventory, serial);
+    if (!binding || binding.controller_current !== false || binding.controller_key !== controller.key
+        || String(binding.slot) !== slot || !controller.slots.includes(binding.slot)
+        || !inventory.boards.some(board => board.serial === serial && board.uart)) return;
+  }
+  const labels = rows.map(([slot, serial]) => {
+    const label = inventory.boards.find(board => board.serial === serial)?.label;
+    return 'Board' + slot + ' · ' + (label && label !== serial ? label + ' · ' : '') + serial;
+  });
+  return {controller, slots, labels};
+}
+
+export function replacementConfirmed(before: Inventory, after: Inventory, group: NonNullable<ReturnType<typeof replacementGroup>>) {
+  const {controller, slots} = group;
+  return !!after.revision && after.revision !== before.revision &&
+    after.serial_controllers?.some(c => c.key === controller.key && c.connection_id === controller.connection_id)
+    && Object.entries(slots).every(([slot, serial]) => {
+      const old = savedLocal(before, serial), current = savedLocal(after, serial);
+      return old && current?.controller_current === true && current.controller_key === controller.key
+        && String(current.slot) === slot && current.allow_agent === old.allow_agent && current.fallback === old.fallback;
+    });
 }
 
 /** Slots on attached USB controllers that no board is bound to. */

@@ -1,6 +1,6 @@
 import {firewallNotice} from '../windows-firewall';
 import {number, savedLocal, networkFallback, localSlotAvailable, canIdentifyLocal, canSaveLocal, wiringOptions, wiringLabel, fixedPort,
-  controlSlot,
+  controlSlot, replacementGroup,
   initialAllowAgent, confirmingHandoff, wiringMode, localSlotKey,
   type Slot, type Inventory, type WiringGuide, type WiringState, type WiringActions} from './model';
 import {nextDiagram, SlotGuide, WiringDiagram} from './wiring-diagram';
@@ -68,6 +68,9 @@ function SerialSource({state, actions, unrecognized}: {
   const recognizing = unrecognized && !state.serial;
   const target = controlSlot(inventory, draft);
   const blocked = state.degraded || state.busy || !!state.changes.size || !!state.resetReceipt?.unknown;
+  const changed = binding?.controller_current === false && controller?.key === binding.controller_key;
+  const group = changed && !state.controlOnly && !state.guide && !recognizing && !inventory.handoff
+    && replacementGroup(inventory, draft);
   const validNumber = /^[1-9][0-9]{0,3}$/.test(draft.controllerNumber);
   const slotKey = localSlotKey(draft.controller, draft.slot);
   const diagnosis = slotKey ? state.diagnoses?.get(slotKey) : undefined;
@@ -78,6 +81,16 @@ function SerialSource({state, actions, unrecognized}: {
   const paired = pairing || localPairing;
   return h('section', {className:'wiring-local', 'aria-labelledby':state.controlOnly ? 'wiring-title' : 'wiring-local-title'},
     !state.controlOnly && h('h3', {id:'wiring-local-title'}, 'USB 串口接线'),
+    changed && !state.controlOnly && h('div', {className:'wiring-replacement'},
+      h('strong', null, '原接线与当前控制器不匹配'),
+      group ? h(Fragment, null,
+        h('p', null, '请核对以下控制线是否按原顺序接到了新控制器。'),
+        h('b', {'data-i18n-ignore':''}, group.controller.label, ' · ', group.controller.port),
+        h('ul', {'data-i18n-ignore':''}, group.labels.map(label => h('li', {key:label}, label))),
+        h('p', null, '沿用原槽位会保留各板的 AI 权限和网络备用接线。'),
+        h('button', {id:'wiring-replace-controller', type:'button', className:'pri',
+          disabled:blocked, onClick:actions.replaceController}, '在新控制器上沿用以上接线'))
+      : h('p', null, '请核对新控制器和槽位，确认无误后保存本板接线。')),
     h(Fragment, null,
         h('fieldset', {className:'wiring-source'},
           h('label', {className:'ft-field'}, '串口控制器',
@@ -147,14 +160,14 @@ function SerialSource({state, actions, unrecognized}: {
           : '需要识别板号时，直接选择「进入下载模式并识别」，无需先进入下载模式。'),
         !state.controlOnly && h('div', {className:'ft-actions'},
           state.changes.size ? h('small', {className:'log-note'}, '请先保存或撤销网络接线变更。') : null,
-          binding ? h('button', {type:'button', disabled:state.degraded || !!state.changes.size,
+          binding ? h('button', {type:'button', disabled:blocked,
             onClick:actions.removeLocal}, '移除串口接线') : null,
           recognizing
             ? h('button', {type:'button', className:'pri', disabled:blocked || !canIdentifyLocal(inventory, draft),
                 onClick:actions.identifyLocal}, paired ? '重新识别' : '进入下载模式并识别')
             : paired || !draft.serial && inventory.serial_slot_control === true ? null
-            : h('button', {type:'button', className:'pri', disabled:state.degraded || !canSaveLocal(inventory, draft) || !!state.changes.size,
-                onClick:actions.saveLocal}, '保存串口接线'))));
+            : h('button', {type:'button', className:group ? '' : 'pri', disabled:blocked || !canSaveLocal(inventory, draft),
+                onClick:actions.saveLocal}, changed ? '仅保存本板接线' : '保存串口接线'))));
 }
 
 function SlotRow({row, inventory, state, actions, unrecognized}: {
@@ -263,7 +276,9 @@ function SavedWiring({state, actions}: {state: WiringState; actions: WiringActio
           h('small', null, [fixedPort(serial) ? (window.DeckLabI18n?.translate('接口模式') ?? '接口模式') : board?.label && board.label !== serial ? serial : '', board?.uart, board?.flash_usb].filter(Boolean).join(' · '))),
         h('div', {className:'wiring-overview-links'},
           local ? h('div', {className:'wiring-overview-link'},
-            h('span', null, 'USB 串口', ' · ', h('span', {'data-i18n-ignore':''}, controller?.label || local.controller_key),
+            h('span', null, 'USB 串口', ' · ', controller && local.controller_current === false
+              ? h('strong', null, '控制器不匹配，待重新绑定')
+              : h('span', {'data-i18n-ignore':''}, controller?.label || local.controller_key),
               ' · ', '槽位 ' + local.slot, controller?.port && ' · ' + controller.port,
               !controller && ' · ' + '控制器未连接', local.allow_agent && ' · ' + '允许 AI'),
             h('button', {type:'button', disabled:state.busy || !!state.changes.size,

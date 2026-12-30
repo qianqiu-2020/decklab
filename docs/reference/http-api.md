@@ -1493,6 +1493,29 @@ an explicit true value and the same current controller connection in the
 device list. A missing field on older stations leaves the binding unverified.
 Hub numbers and rack positions come from the local diagram.
 
+For USB controller bindings, `GET /api/hardware` reports
+`wiring.controller_state`. A unique match is `connected`, even after a USB
+port change. An empty original port is `offline` and may permit the configured
+network fallback. A different controller (`replaced`), an unidentified device
+on that port (`unverified`) or a duplicate identity (`duplicate`) blocks the
+USB route and its fallback. When that route would enter download mode,
+both the hardware and flash capability responses set
+`controlled_download_supported` to false. Manual USB flashing is independent
+of this check. An older server may omit `controller_state`.
+
+When the original controller is absent and the same USB port has a unique
+replacement, the owner's `action="list"` response may include
+`serial_controllers[].replacement_slots`, for example
+`{"0":"BOARD-1","2":"BOARD-3"}`. Check the physical wiring first. Send
+`POST /api/control-slots` with `action="replace-serial"`, the current
+`revision`, the controller's `key` as `controller_key`, its `connection_id`
+and the exact `replacement_slots` map. The collector updates the controller
+identity in one transaction for all listed boards, preserving slots, Agent
+access and fallback bindings. No device action is sent. A changed connection,
+stale revision or partial map rejects the entire change. If the response is
+lost, list again and compare the connection, serials, slots and
+`controller_current` flags. If no map is supplied, use individual bindings.
+
 The Web terminal attaches a fresh `request_id` to every intentional
 `POST /api/session-send`, including another press of the same key. Older
 clients can omit it. Use 8 to 100 ASCII letters, digits, hyphens or underscores.

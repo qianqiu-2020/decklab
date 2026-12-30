@@ -709,6 +709,7 @@ SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用�
 | `list_control_slots` | 查询工位接线、控制器、已绑定的槽位及当前配置版本。可选的 `rack_layout` 仅供参考，不能代替实板绑定 |
 | `control_serial_slot` | 主用户按物理槽位复位或进入下载模式，无需先识别日志串口，不刷写 |
 | `bind_serial_control_slot` / `unbind_serial_control_slot` / `number_serial_controller` | 保存或移除串口接线，设置本地控制器编号 |
+| `replace_serial_controller` | 工位所有者核对实物后，将一组原槽位接线迁到同一 USB 口的新控制器 |
 | `scan_home_assistant_slots` / `save_home_assistant_slots` | 查询 Home Assistant 控制器、读取槽位并保存已核对的接线。首次接入时用 `controller=""` 和 `access_token` 列出控制器，选定控制器后再带令牌读取槽位。确认保存时才将新令牌写入工位。后续调用可沿用该控制器的令牌，也可按同一流程轮换。结果中不含令牌 |
 | `identify_board_at_control_slot` | 使用已核对的槽位让待识别板卡进入下载模式，按原任务查询 USB 和串口核对结果 |
 | `identify_boards_at_control_slots` | 通过已保存的 Home Assistant 控制器识别 1 到 4 个槽位，绑定后逐槽保存。可选择复位回系统 |
@@ -853,6 +854,10 @@ SSH 会话仍可能被其他客户端使用，操作前应协调操作者，避�
 批量识别从发起到查询、取消和恢复都需要主访问。即使只勾选一个槽位，批次及其逐槽读号任务和事件也遵循同一规则。设备授权的任务列表仍可按权限查看普通单板下载。
 
 串口接线先调用 `list_control_slots`，从返回结果选板卡序列号、控制器、该控制器的当前 `connection_id` 和槽位。保存或移除时传入刚读到的 `revision`。`bind_serial_control_slot` 要显式传入布尔值 `allow_agent`。调整已有接线时，除非用户要求变更授权，否则沿用 `serial_bindings` 中该板的原值。之后再读取一次，核对实际绑定和授权。
+
+`hardware_actions` 的 `wiring.controller_state` 为 `connected` 时，工位找到了唯一匹配的串口控制器。原口空闲且控制器离线时为 `offline`，可按原配置使用网络备用接线。若为 `replaced`（已换控制器）、`unverified`（身份未核实）或 `duplicate`（身份重复），先核对接线，不要发送对应控制动作。这时工位也不会通过该控制器自动进入下载模式。旧版可能缺少此字段。
+
+换 ESP32 后，工位所有者可从 `list_control_slots` 选择带 `replacement_slots` 的新控制器。向操作者核对每根控制线接的 Board 口和板号后，用 `replace_serial_controller` 提交原样的 `replacement_slots`、`revision` 及该控制器的 `key` 和 `connection_id`，后两项分别传为 `controller_key` 和 `controller_connection_id`。该操作只更新控制器身份，保留原槽位、授权和网络接线。回执丢失时先重新列出接线，逐条核对控制器本次连接、板号、槽位及 `controller_current=true`。未提供整组预览时逐板核对接线。
 
 网络接线先用 `scan_home_assistant_slots` 读取选定控制器。首次只读扫描仍要传 `revision`，可以传空字符串以使用当前版本。保存时带上原 `scan`、`revision` 和逐槽位的改动。每项改动包含 `serial` 和 `allow_agent`，空序列号表示解除绑定。跨控制器移交时还需要原接线的 `move_from`，其中包含 `origin` 和 `key`。首次配置或更换 Home Assistant 凭据在网页「工位接线」中完成。
 

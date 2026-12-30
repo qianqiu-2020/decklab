@@ -154,6 +154,27 @@ func TestHardwareDownloadCapability(t *testing.T) {
 	control.expect(t, "")
 }
 
+func TestDownloadControllerConflict(t *testing.T) {
+	for _, variant := range []string{"serial", "swap", "duplicate"} {
+		t.Run(variant, func(t *testing.T) {
+			f := apiStation(t, false)
+			control, _ := f.resetFixture(t, variant)
+			f.s.config.Flash = func(context.Context, string, object, stationflash.EventSink) (object, error) {
+				t.Error("an availability check must not probe USB")
+				return nil, nil
+			}
+			for _, path := range []string{"hardware", "flash-capabilities"} {
+				data := f.call(t, path+"?serial=BOARD-1&connection_id="+f.a.id, nil, 200)
+				if got := data["controlled_download_supported"]; got != (variant == "serial") {
+					t.Errorf("%s: controlled download = %v", path, got)
+				}
+			}
+			control.expect(t, "")
+			f.expect(t, "")
+		})
+	}
+}
+
 func TestResolvedBoardDownload(t *testing.T) {
 	for _, scenario := range []string{"echo", "bootrom-echo", "wrong", "swapped", "adb", "moved", "retry-enumeration", "duplicate", "usb-only", "unverified", "ram-reader", "ram-wrong", "driver", "driver-wrong"} {
 		t.Run(scenario, func(t *testing.T) {

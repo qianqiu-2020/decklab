@@ -879,13 +879,13 @@ func TestNativeTasksPolicy(t *testing.T) {
 		args := taskFields{"action": "start", "kind": "identify", "wait_seconds": float64(5)}
 		modes[taskMode(tool.Name, args)]++
 	}
-	if modes[collectorTask] != 34 || modes[webTask] != 4 || modes[synchronous] != 153 {
+	if modes[collectorTask] != 34 || modes[webTask] != 4 || modes[synchronous] != 154 {
 		t.Fatalf("review the tool inventory and docs/development/mcp-tasks.md: %v", modes)
 	}
 	for name, args := range map[string]taskFields{
 		"start_task": {"kind": "hardware-reset"}, "run_test_plan": {"action": "preview"}, "download_controller_image": {"lookup_only": true},
 		"get_task": {"wait_seconds": float64(0)}, "get_flash_events": {}, "read_terminal": {}, "execute_command": {"timeout": float64(10)},
-		"execute_terminal_command": {"timeout": float64(900)}, "list_devices": {}, "cancel_task": {},
+		"execute_terminal_command": {"timeout": float64(900)}, "list_devices": {}, "cancel_task": {}, "replace_serial_controller": {},
 	} {
 		if taskMode(name, args) != synchronous {
 			t.Errorf("%s must keep its immediate result", name)

@@ -3,7 +3,7 @@ import type {Hardware} from '../board-control/model';
 import type {DeviceReply} from '../device-directory/model';
 import type {SerialIdentify} from '../device-directory/serial-identify';
 import {controllerId, number, savedLocal, localDraft, canIdentifyLocal, controlSlot, canSaveLocal, confirmingHandoff, groupSlots, wiringMode,
-  initialAllowAgent, portConnections, wiringLabel, fixedPort,
+  initialAllowAgent, portConnections, wiringLabel, fixedPort, replacementGroup, replacementConfirmed,
   localSlotKey, type Binding, type Slot, type Inventory, type Scan, type ScanSource, type WiringState, type WiringActions,
   type SlotDiagnosis, type WiringDiagnosis, type Pairing, type WiringGuide} from './model';
 import {requestWiring, timedWiring} from './client';
@@ -1047,7 +1047,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
 
     async function applyLocal(remove: boolean) {
       const {inventory, local: draft} = state;
-      if (!writable(inventory) || state.busy || state.changes.size) return;
+      if (!writable(inventory) || state.busy || state.changes.size || state.resetReceipt?.unknown) return;
       let payload: object;
       if (remove) {
         if (!savedLocal(inventory, draft.serial)
@@ -1076,6 +1076,50 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         state.busy = false;
         if (present()) draw();
       }
+    }
+
+    async function replaceController() {
+      const {inventory, local: draft} = state;
+      const blocked = () => state.busy || batch.state.busy || state.changes.size || state.resetReceipt?.unknown;
+      if (!writable(inventory) || state.guide || state.controlOnly || inventory.handoff || blocked()) return;
+      const group = replacementGroup(inventory, draft);
+      if (!group) return;
+      const {controller, slots, labels} = group;
+      if (!global.confirm([tr('确认将以下接线迁到新控制器？'), controller.label + ' · ' + controller.port,
+        ...labels].join('\n')) || !writable(inventory) || state.local !== draft || blocked()) return;
+      const generation = ++sequence;
+      state.busy = true;
+      state.status = '正在保存接线…';
+      draw();
+      const fetcher = global.DeckLabUI.fetch.bind(global.DeckLabUI);
+      try {
+        const result = await timedWiring<{ok: boolean; revision: string}>(fetcher, {
+          action:'replace-serial', revision:inventory.revision, controller_key:controller.key,
+          connection_id:controller.connection_id, replacement_slots:slots,
+        }, 15000);
+        if (!result?.ok || !result.revision || result.revision === inventory.revision) throw new Error();
+      } catch (error) {
+        if (!present() || generation !== sequence) return;
+        const status = (error as {status?: number})?.status;
+        if (status && status >= 400 && status < 500) {
+          state.status = errorText(error);
+          return;
+        }
+        // The write may already be committed. Only read the original wiring.
+        const current = await timedWiring<Inventory>(fetcher, {action:'list', serial:state.serial}, 8000)
+          .then(after => replacementConfirmed(inventory, after, group)).catch(() => false);
+        if (!present() || generation !== sequence) return;
+        if (!current) {
+          state.inventory = null;
+          state.status = '无法确认是否保存成功，请重新打开接线核对。';
+          return;
+        }
+      } finally {
+        state.busy = false;
+        if (present()) draw();
+      }
+      onSaved();
+      if (writable(inventory)) dialog.close();
     }
 
     async function saveNumber() {
@@ -1170,6 +1214,7 @@ export function createControlSlots(browser: Window, onSaved: () => void, serialI
         draw();
       },
       saveLocal: () => applyLocal(false),
+      replaceController,
       saveNumber,
       removeLocal: () => applyLocal(true),
       editSerial: serial => {

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"decklab/mcp-gateway/internal/stationconfig"
@@ -46,6 +47,7 @@ type wiring struct {
 	ports             map[string]view
 	aliases           map[string]string
 	controllers       map[string]*attachment
+	attachedIDs       map[string]int
 	pending           []object
 }
 
@@ -56,6 +58,7 @@ func (s *Station) wiringSnapshot(cfg *stationconfig.Snapshot) (*wiring, error) {
 	}
 	w := &wiring{revision: cfg.Revision, hardware: doc, network: child(doc, "home_assistant"), boards: map[string]view{}, controllers: map[string]*attachment{}, pending: []object{}}
 	w.ports, w.aliases = map[string]view{}, s.portAliases()
+	w.attachedIDs = map[string]int{}
 	byID := map[string]int{}
 	rows, _ := s.views()
 	for _, v := range rows {
@@ -66,6 +69,9 @@ func (s *Station) wiringSnapshot(cfg *stationconfig.Snapshot) (*wiring, error) {
 		}
 		if !v.live() {
 			continue
+		}
+		if a.controller != nil && a.controller.identity != "" {
+			w.attachedIDs[a.controller.identity]++
 		}
 		if a.controllerReady() {
 			id := a.controller.identity
@@ -169,6 +175,9 @@ func (s *Station) listSlots(w *wiring, serial string) object {
 		if n := s.controllerNumber(id); n != 0 {
 			row["number"] = n
 		}
+		if slots := w.replacementSlots(k); slots != nil {
+			row["replacement_slots"] = slots
+		}
 		current[id] = k
 		serialControllers = append(serialControllers, row)
 	}
@@ -235,7 +244,7 @@ func (s *Station) slots(r request) (object, error) {
 		}
 		return s.listSlots(w, text(r.data, "serial")), nil
 	}
-	if action != "number-serial" && action != "save-serial" && action != "remove-serial" && action != "save" {
+	if action != "number-serial" && action != "save-serial" && action != "remove-serial" && action != "replace-serial" && action != "save" {
 		return nil, problem(400, "未知接线操作")
 	}
 	return s.editSlots(r, rev, func(tx *stationconfig.Transaction, w *wiring) (object, error) {
@@ -341,6 +350,83 @@ func serialDigest(binding object) string {
 	n, _ := boundedInt(binding["slot"], 0, 3)
 	return espDigest(text(binding, "controller_identity"), n)
 }
+
+// A group can be transferred only from one absent controller at this
+// location. A controller that moved retains all its own bindings. Single
+// boards and fixed ports still use the individual wiring editor.
+func (w *wiring) replacementSlots(key string) object {
+	c := w.controllers[key]
+	if c == nil || w.attachedIDs[c.controller.identity] != 1 {
+		return nil
+	}
+	old := ""
+	slots, occupied := object{}, map[string]bool{}
+	for serial := range child(w.hardware, "boards") {
+		b := serialBinding(w.hardware, serial)
+		if b == nil {
+			continue
+		}
+		n, _ := boundedInt(b["slot"], 0, 3)
+		slot, id := strconv.Itoa(n), text(b, "controller_identity")
+		if id == c.controller.identity {
+			occupied[slot] = true
+		} else if b["controller_key"] == key {
+			if old != "" && old != id || w.attachedIDs[id] != 0 || !w.boards[serial].live() {
+				return nil
+			}
+			old, slots[slot] = id, serial
+		}
+	}
+	if len(slots) < 2 {
+		return nil
+	}
+	for slot := range slots {
+		if occupied[slot] {
+			return nil
+		}
+	}
+	return slots
+}
+
+func (s *Station) replaceController(r request, tx *stationconfig.Transaction, w *wiring, c *attachment, guard func() error) (object, error) {
+	if !fieldsOnly(r.data, "action", "actor", "client_id", "revision", "controller_key", "connection_id", "replacement_slots") {
+		return nil, problem(400, "更换控制器时只能沿用原接线")
+	}
+	slots := w.replacementSlots(text(r.data, "controller_key"))
+	if slots == nil || !maps.Equal(slots, child(r.data, "replacement_slots")) {
+		return nil, staleWiring()
+	}
+	edited := stationconfig.Clone(w.hardware)
+	targets := map[string]bool{}
+	var digests []string
+	for _, slot := range keys(slots) {
+		serial := text(slots, slot)
+		targets[serial] = true
+		b := serialBinding(edited, serial)
+		digests = append(digests, serialDigest(b))
+		b["controller_identity"] = c.controller.identity
+		digests = append(digests, serialDigest(b))
+		if origin, k, active := activeSlot(w.network, serial); active != nil {
+			digests = append(digests, slotDigest(origin, k))
+		}
+	}
+	return s.commitWiring(r, tx, edited, targets, digests, "", func() error {
+		if err := guard(); err != nil {
+			return err
+		}
+		if c.input.owner() != nil || c.operation.Load() != nil || c.transfer.Load() != nil {
+			return problem(423, "控制器端口正在使用")
+		}
+		for serial := range targets {
+			v := w.boards[serial]
+			if !v.live() || !s.current(v) || !stationuart.Attached(s.config.Directory, v.a.port) {
+				return staleWiring()
+			}
+		}
+		return nil
+	})
+}
+
 func (s *Station) editController(r request, tx *stationconfig.Transaction, w *wiring) (object, error) {
 	m := r.data
 	action, key, serial := text(m, "action"), text(m, "controller_key"), text(m, "serial")
@@ -356,6 +442,9 @@ func (s *Station) editController(r request, tx *stationconfig.Transaction, w *wi
 		if e := guard(); e != nil {
 			return nil, e
 		}
+	}
+	if action == "replace-serial" {
+		return s.replaceController(r, tx, w, c, guard)
 	}
 	if action == "number-serial" {
 		n, ok := boundedInt(m["number"], 1, 9999)

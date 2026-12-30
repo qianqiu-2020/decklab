@@ -42,7 +42,7 @@ func managementTool(name string) bool {
 		return true
 	}
 	switch name {
-	case "save_home_assistant_slots", "bind_serial_control_slot", "unbind_serial_control_slot", "number_serial_controller",
+	case "save_home_assistant_slots", "bind_serial_control_slot", "replace_serial_controller", "unbind_serial_control_slot", "number_serial_controller",
 		"get_workbench_access", "get_device_preferences", "change_device_preferences", "get_probe_settings", "set_probe_settings",
 		"list_agent_grants", "create_agent_grant", "revoke_agent_grant", "create_web_share_link", "set_log_alias", "confirm_task_recovery":
 		return true
@@ -91,7 +91,7 @@ func (s *Session) manage(ctx context.Context, a Attachment, name string, args Ob
 		return s.settings(ctx, name, args)
 	}
 	switch name {
-	case "bind_serial_control_slot", "unbind_serial_control_slot", "number_serial_controller", "save_home_assistant_slots":
+	case "bind_serial_control_slot", "replace_serial_controller", "unbind_serial_control_slot", "number_serial_controller", "save_home_assistant_slots":
 		var d Object
 		switch name {
 		case "save_home_assistant_slots":
@@ -101,6 +101,13 @@ func (s *Session) manage(ctx context.Context, a Attachment, name string, args Ob
 			d = pick(args, "serial", "controller_key", "slot", "allow_agent")
 			d["connection_id"] = args["controller_connection_id"]
 			d["action"] = "save-serial"
+		case "replace_serial_controller":
+			if len(args) != 4 || str(args, "controller_key") == "" || str(args, "controller_connection_id") == "" || len(obj(args, "replacement_slots")) < 2 {
+				return nil, errors.New("Confirm the original slot assignments from list_control_slots")
+			}
+			d = pick(args, "controller_key", "replacement_slots")
+			d["connection_id"] = args["controller_connection_id"]
+			d["action"] = "replace-serial"
 		case "unbind_serial_control_slot":
 			d = pick(args, "serial")
 			d["action"] = "remove-serial"

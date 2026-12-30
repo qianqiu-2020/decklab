@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "c0864b3ec43769078a7f8a9614d5d9eff183bd1db84a5487ab390b935f045382",
+ "catalog_sha256": "0bd4e95a92bd641578c460a72be3d0aab6cf1078a3840c20baee3d15d9cff459",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -7526,6 +7526,68 @@
      "title": "renew_boardDictOutput"
     }
    },
+   "replace_serial_controller": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "controller_key": {
+       "type": "string",
+       "title": "Controller Key"
+      },
+      "controller_connection_id": {
+       "type": "string",
+       "title": "Controller Connection Id"
+      },
+      "revision": {
+       "type": "string",
+       "title": "Revision"
+      },
+      "replacement_slots": {
+       "type": "object",
+       "properties": {
+        "0": {
+         "type": "string",
+         "minLength": 1
+        },
+        "1": {
+         "type": "string",
+         "minLength": 1
+        },
+        "2": {
+         "type": "string",
+         "minLength": 1
+        },
+        "3": {
+         "type": "string",
+         "minLength": 1
+        }
+       },
+       "minProperties": 2,
+       "additionalProperties": false,
+       "title": "Original slots and board serials"
+      }
+     },
+     "additionalProperties": false,
+     "title": "replace_serial_controllerArguments",
+     "required": [
+      "controller_key",
+      "controller_connection_id",
+      "revision",
+      "replacement_slots"
+     ]
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "replace_serial_controllerDictOutput"
+    }
+   },
    "resize_terminal": {
     "annotations": {
      "readOnlyHint": false,
@@ -11342,6 +11404,7 @@
    "read_device_agent_chat",
    "read_device_agent_turn",
    "reconnect_serial",
+   "replace_serial_controller",
    "retry_device_agent_runtime",
    "revoke_agent_grant",
    "save_board_eeprom",
@@ -11460,6 +11523,7 @@
     "read_device_agent_chat",
     "read_device_agent_turn",
     "reconnect_serial",
+    "replace_serial_controller",
     "retry_device_agent_runtime",
     "revoke_agent_grant",
     "save_board_eeprom",
@@ -11593,6 +11657,7 @@
     "remove_visual_login_account",
     "rename_device",
     "renew_board",
+    "replace_serial_controller",
     "resize_terminal",
     "retry_device_agent_runtime",
     "revoke_agent_grant",
@@ -11735,6 +11800,7 @@
     "recover_board_lease",
     "remove_visual_login_account",
     "rename_device",
+    "replace_serial_controller",
     "retry_device_agent_runtime",
     "revoke_agent_grant",
     "run_board_visual_test",
@@ -11985,6 +12051,7 @@
     "recover_board_lease",
     "remove_visual_login_account",
     "rename_device",
+    "replace_serial_controller",
     "retry_device_agent_runtime",
     "revoke_agent_grant",
     "run_board_visual_test",
@@ -12149,6 +12216,7 @@
     "remove_visual_login_account",
     "rename_device",
     "renew_board",
+    "replace_serial_controller",
     "resize_terminal",
     "retry_device_agent_runtime",
     "revoke_agent_grant",
@@ -12307,6 +12375,7 @@
     "recover_board_lease",
     "remove_visual_login_account",
     "rename_device",
+    "replace_serial_controller",
     "retry_device_agent_runtime",
     "revoke_agent_grant",
     "run_board_visual_test",
@@ -12448,6 +12517,7 @@
     "read_device_agent_chat",
     "read_device_agent_turn",
     "reconnect_serial",
+    "replace_serial_controller",
     "retry_device_agent_runtime",
     "revoke_agent_grant",
     "save_board_eeprom",
@@ -12583,6 +12653,7 @@
     "remove_visual_login_account",
     "rename_device",
     "renew_board",
+    "replace_serial_controller",
     "resize_terminal",
     "retry_device_agent_runtime",
     "revoke_agent_grant",
@@ -12726,6 +12797,7 @@
     "recover_board_lease",
     "remove_visual_login_account",
     "rename_device",
+    "replace_serial_controller",
     "retry_device_agent_runtime",
     "revoke_agent_grant",
     "run_board_visual_test",

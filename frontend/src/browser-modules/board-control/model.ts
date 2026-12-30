@@ -2,7 +2,10 @@
 export const actions = ['reset', 'enter-download', 'power-on', 'power-off', 'wake'] as const;
 export type Action = typeof actions[number];
 export interface View {registryDegraded?: boolean; key: string; serial?: string; connectionId?: string}
-interface Wiring {name: string; number: number; revision?: string}
+interface Wiring {
+  name: string; number: number; revision?: string;
+  controller_state?: 'connected' | 'offline' | 'replaced' | 'unverified' | 'duplicate';
+}
 export interface Management {
   provider: string;
   reachable?: boolean;
@@ -53,6 +56,14 @@ export function customActions(driver: Driver) {
 
 export function canOperate(capability: Capability) {
   return capability.owner || !!capability.actions.length || !!capability.drivers?.some(d => customActions(d).length);
+}
+
+// Keep unrelated drivers usable. An absent controller can still have a
+// network fallback, but a conflict on the saved USB port must not use it.
+export function blockedByController(capability: Capability, action: Action) {
+  const state = capability.wiring?.controller_state;
+  return capability.routes?.[action]?.[0] === 'esphome-board'
+    && (state === 'replaced' || state === 'unverified' || state === 'duplicate');
 }
 
 // A board can have an unrelated slot as well as a serial instrument. Keep a

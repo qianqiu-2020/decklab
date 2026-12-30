@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -115,6 +116,18 @@ func TestHardwareDispatch(t *testing.T) {
 				}
 			}
 			data := f.call(t, "hardware?serial=BOARD-1", nil, 200)
+			wantController := "connected"
+			switch name {
+			case "swap":
+				wantController = "replaced"
+			case "duplicate":
+				wantController = "duplicate"
+			case "network", "lost", "offline":
+				wantController = ""
+			}
+			if got := text(child(data, "wiring"), "controller_state"); got != wantController {
+				t.Errorf("hardware controller %q, want %q", got, wantController)
+			}
 			revision := child(data, "wiring")["revision"]
 			if revision == nil {
 				t.Fatal("missing revision")
@@ -161,6 +174,9 @@ func TestHardwareDispatch(t *testing.T) {
 				want, outcome, press = "failed", "unknown", 1
 			case "swap", "duplicate":
 				want, outcome = "failed", "not-issued"
+				if name == "swap" && !strings.Contains(text(receipt, "error"), "重新绑定") {
+					t.Errorf("expected actionable replacement error, got %v", receipt["error"])
+				}
 			case "timeout":
 				outcome = "issued"
 			case "busy":

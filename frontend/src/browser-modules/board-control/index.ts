@@ -2,7 +2,7 @@
 import {createClient} from '../tasks/client';
 import type {Task} from '../tasks/model';
 import {configuredControlRoute, controlTransportLabel, driverReceipt, phaseLabel, taskControlTransport} from '../tasks/presentation';
-import {actionDriver, actions as supportedActions, canOperate, type Action, type DriverAction, type Capability, type FormActions,
+import {actionDriver, actions as supportedActions, blockedByController, canOperate, type Action, type DriverAction, type Capability, type FormActions,
   type Hardware, type Selection, type View} from './model';
 import {draw as drawControls, launchers} from './view';
 
@@ -94,9 +94,9 @@ function create<CurrentView extends View>(options: BoardControlOptions<CurrentVi
     const view = options.getView(), capability = observed;
     if (!view?.connectionId || !capability || active || !current(capability) || pending.has(view.connectionId)
         || !canOperate(capability)) return;
-    // A meter or relay can reconnect independently of the board's own UART.
+    // A controller, meter or relay can reconnect independently of the board's own UART.
     // Do not accept a click until this opening has seen the current revision.
-    const recheck = !!capability.drivers?.length;
+    const recheck = !!capability.drivers?.length || !!capability.wiring?.controller_state;
     const selection: Selection = {view:{key:view.key, serial:view.serial, connectionId:view.connectionId}, capability,
       phase:recheck ? 'running' : 'ready', verifyUSB:!!capability.verifyUSB,
       status:recheck ? '正在更新…' : '', transport:'', taskId:''};
@@ -139,7 +139,7 @@ function create<CurrentView extends View>(options: BoardControlOptions<CurrentVi
     if (!present(selection) || selection.phase !== 'ready' || pending.has(view.connectionId)) return;
     const custom = typeof action !== 'string';
     const driver = capability.drivers?.find(d => d.actions.some(a => custom ? a === action : a.id === action));
-    if (custom ? !driver : !capability.actions.includes(action)) return;
+    if (custom ? !driver : !capability.actions.includes(action) || blockedByController(capability, action)) return;
     const selected = custom ? action.id : action;
     selection.phase = 'running';
     selection.status = '正在执行…';

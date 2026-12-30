@@ -67,6 +67,40 @@ function harness({owner = false} = {}) {
     switchView(value) { ctx = value; }, select(value) { ctx = value; control.refresh(ctx); }, ctx};
 }
 (async () => {
+  for (const state of ['replaced', 'duplicate', 'unverified', 'connected', 'offline']) {
+    const panel = harness({owner:state !== 'duplicate'});
+    const hardware = controller_state => ({supported:true, controlled_download_supported:true,
+      actions:['reset','enter-download','wake'], wiring:{name:'USB', number:0, revision:'saved', controller_state},
+      routes:{reset:['esphome-board','home-assistant'], 'enter-download':['esphome-board'], wake:['bmc']}});
+    panel.select(panel.ctx);
+    panel.requests[0].reply(hardware('connected'));
+    await drain();
+    panel.get('b-board-control').click();
+    assert.equal(panel.requests[1].url, panel.requests[0].url);
+    assert.equal(panel.get('board-control-reset').disabled, true);
+    panel.requests[1].reply(hardware(state));
+    await drain();
+    const blocked = !['connected', 'offline'].includes(state);
+    assert.equal(panel.get('board-control-reset').disabled, blocked);
+    assert.equal(panel.get('board-control-verify-usb').disabled, blocked);
+    assert.equal(panel.get('board-control-wake').disabled, false);
+    if (blocked) {
+      panel.get('board-control-reset').click();
+      assert.equal(panel.requests.length, 2);
+      assert.match(panel.get('board-controller-conflict').textContent, /控制器/);
+      if (state === 'duplicate') assert.equal(panel.get('board-slot-bind').hidden, true);
+      if (state === 'replaced') {
+        assert.equal(panel.get('board-slot-bind').textContent, '重新绑定控制器');
+        panel.get('board-slot-bind').click();
+        assert.deepEqual(panel.bindings, [['SN-A', null]]);
+        panel.get('board-control-close').click();
+        panel.get('b-board-control').click();
+        panel.requests[2].reply(hardware('connected'));
+        await drain();
+        assert.equal(panel.get('board-control-reset').disabled, false);
+      }
+    }
+  }
   for (const scenario of ['read', 'lost', 'no-ack', 'other-unit', 'other-driver', 'no-result', 'reconnect', 'unknown']) {
     const meter = harness({owner:true});
     meter.select(meter.ctx);

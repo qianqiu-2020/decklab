@@ -46,6 +46,7 @@
     "read_device_agent_chat",
     "read_device_agent_turn",
     "reconnect_serial",
+    "replace_serial_controller",
     "retry_device_agent_runtime",
     "revoke_agent_grant",
     "save_board_eeprom",
@@ -5706,7 +5707,7 @@
     },
     {
       "name": "hardware_actions",
-      "description": "Read board control actions, configured routes, wiring revision and the latest stored management observation. When present, serial_drivers lists each driver, its revision, and the action IDs, labels and measurement units it exposes. Pass connection_id from list_devices to check the same attachment before starting a task. Does not trigger hardware calls.",
+      "description": "Read board control actions, configured routes, wiring revision and the latest stored management observation. When present, serial_drivers lists each driver, its revision, and the action IDs, labels and measurement units it exposes. Pass connection_id from list_devices to check the same attachment before starting a task. Does not trigger hardware calls. Check wiring.controller_state for serial controllers. If replaced, unverified or duplicate, resolve the wiring before using that controller.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -11037,7 +11038,7 @@
     },
     {
       "name": "list_control_slots",
-      "description": "Owner only. Read station wiring, available serial controllers and attachment IDs, saved Home Assistant bindings, and the current wiring revision. The optional rack_layout is a drawing only and cannot identify a physical board. Optionally include the suspended slot matching one board. No action is sent to any board. When serial_slot_control is true, inspect serial_controllers and serial_bindings before using control_serial_slot.",
+      "description": "Owner only. Read station wiring, available serial controllers and attachment IDs, saved Home Assistant bindings, and the current wiring revision. The optional rack_layout is a drawing only and cannot identify a physical board. Optionally include the suspended slot matching one board. No action is sent to any board. When serial_slot_control is true, inspect serial_controllers and serial_bindings before using control_serial_slot. A matching port does not prove controller_current. Only a serial controller with replacement_slots offers a group replacement.",
       "annotations": {
         "readOnlyHint": true,
         "destructiveHint": false,
@@ -11213,6 +11214,70 @@
         "type": "object",
         "additionalProperties": true,
         "title": "bind_serial_control_slotDictOutput"
+      }
+    },
+    {
+      "name": "replace_serial_controller",
+      "description": "Owner only. Move the exact set of saved board slots to a replacement USB controller at the same port after confirming the physical wiring. Copy replacement_slots, key as controller_key, connection_id as controller_connection_id and revision from list_control_slots. Preserves Agent permissions and network fallback. No board action. If the result is unknown, read list_control_slots again instead of repeating the change.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "controller_key": {
+            "type": "string",
+            "title": "Controller Key"
+          },
+          "controller_connection_id": {
+            "type": "string",
+            "title": "Controller Connection Id"
+          },
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "replacement_slots": {
+            "type": "object",
+            "properties": {
+              "0": {
+                "type": "string",
+                "minLength": 1
+              },
+              "1": {
+                "type": "string",
+                "minLength": 1
+              },
+              "2": {
+                "type": "string",
+                "minLength": 1
+              },
+              "3": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "minProperties": 2,
+            "additionalProperties": false,
+            "title": "Original slots and board serials"
+          }
+        },
+        "additionalProperties": false,
+        "title": "replace_serial_controllerArguments",
+        "required": [
+          "controller_key",
+          "controller_connection_id",
+          "revision",
+          "replacement_slots"
+        ]
+      },
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": true,
+        "title": "replace_serial_controllerDictOutput"
       }
     },
     {
@@ -11931,6 +11996,7 @@
       "remove_visual_login_account",
       "rename_device",
       "renew_board",
+      "replace_serial_controller",
       "resize_terminal",
       "retry_device_agent_runtime",
       "revoke_agent_grant",
@@ -12073,6 +12139,7 @@
       "recover_board_lease",
       "remove_visual_login_account",
       "rename_device",
+      "replace_serial_controller",
       "retry_device_agent_runtime",
       "revoke_agent_grant",
       "run_board_visual_test",
@@ -12153,6 +12220,7 @@
       "read_device_agent_chat",
       "read_device_agent_turn",
       "reconnect_serial",
+      "replace_serial_controller",
       "retry_device_agent_runtime",
       "revoke_agent_grant",
       "save_board_eeprom",
@@ -12286,6 +12354,7 @@
       "remove_visual_login_account",
       "rename_device",
       "renew_board",
+      "replace_serial_controller",
       "resize_terminal",
       "retry_device_agent_runtime",
       "revoke_agent_grant",
@@ -12429,6 +12498,7 @@
       "recover_board_lease",
       "remove_visual_login_account",
       "rename_device",
+      "replace_serial_controller",
       "retry_device_agent_runtime",
       "revoke_agent_grant",
       "run_board_visual_test",
@@ -12513,6 +12583,7 @@
       "read_device_agent_chat",
       "read_device_agent_turn",
       "reconnect_serial",
+      "replace_serial_controller",
       "retry_device_agent_runtime",
       "revoke_agent_grant",
       "save_board_eeprom",
@@ -12653,6 +12724,7 @@
       "remove_visual_login_account",
       "rename_device",
       "renew_board",
+      "replace_serial_controller",
       "resize_terminal",
       "retry_device_agent_runtime",
       "revoke_agent_grant",
@@ -12811,6 +12883,7 @@
       "recover_board_lease",
       "remove_visual_login_account",
       "rename_device",
+      "replace_serial_controller",
       "retry_device_agent_runtime",
       "revoke_agent_grant",
       "run_board_visual_test",
@@ -12961,6 +13034,7 @@
       "recover_board_lease",
       "remove_visual_login_account",
       "rename_device",
+      "replace_serial_controller",
       "retry_device_agent_runtime",
       "revoke_agent_grant",
       "run_board_visual_test",

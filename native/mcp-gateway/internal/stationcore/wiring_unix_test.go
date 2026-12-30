@@ -6,10 +6,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +134,14 @@ func TestWiringControllerMovesAndReplacement(t *testing.T) {
 		}
 	}
 	check(first, true)
+	state := func(want string) {
+		t.Helper()
+		info := f.call(t, "hardware?serial=BOARD-1", nil, 200)
+		if got := child(info, "wiring")["controller_state"]; got != want {
+			t.Fatalf("controller state %v, want %s", got, want)
+		}
+	}
+	state("connected")
 	if err := os.Remove(filepath.Join(f.s.config.Directory, original.port.Key)); err != nil {
 		t.Fatal(err)
 	}
@@ -138,13 +149,146 @@ func TestWiringControllerMovesAndReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(first, false)
+	state("offline")
 	replacement := connect("first", "rack-two")
 	if first != (view{a: replacement}).key() || original.id == replacement.id {
 		t.Fatal("expected a new attachment in the same physical port")
 	}
 	check(first, false)
+	state("replaced")
 	moved := connect("second", "rack-one")
 	check(view{a: moved}.key(), true)
+	state("connected")
+	f.expect(t, "")
+}
+
+func TestReplaceSerialController(t *testing.T) {
+	opts := Options{Base: stationTestBase(t), Directory: t.TempDir()}
+	ports := []testPort{virtualPort(t, opts.Directory, "demo")}
+	for i := 1; i < 4; i++ {
+		ports = append(ports, virtualPort(t, opts.Directory, fmt.Sprintf("board%d", i)))
+	}
+	prepareStation(t, opts, ports...)
+	f := openAPIStation(t, opts, ports[0])
+	list := func() object { return f.call(t, "control-slots", object{"action": "list"}, 200) }
+	connect := func(name, id string) *apiFixture {
+		p, a := f.consolePort(t, name, id)
+		p.feed(t, help)
+		awaitBytes(t, a, help)
+		return &apiFixture{f.s, p, a, f.server, f.client}
+	}
+	unplug := func(c *apiFixture) {
+		t.Helper()
+		if err := os.Remove(filepath.Join(opts.Directory, c.v.port.Key)); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.Scan(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := connect("control", "rack-old")
+	key := old.a.key()
+	network := f.call(t, "control-slots", object{"action": "discover", "origin": simulatedHA(t), "controller": "boardctl",
+		"revision": list()["revision"], "token": "demo-secret"}, 200)
+	f.call(t, "control-slots", object{"action": "save", "scan": network["scan"], "revision": network["revision"],
+		"changes": object{"boardctl/0": object{"serial": "BOARD-1", "allow_agent": false}}}, 200)
+	slots := object{}
+	for i := range ports {
+		serial := fmt.Sprintf("BOARD-%d", i+1)
+		slots[fmt.Sprint(i)] = serial
+		f.call(t, "control-slots", object{"action": "save-serial", "controller_key": key, "connection_id": old.a.id,
+			"revision": list()["revision"], "slot": i, "serial": serial, "allow_agent": i%2 == 0}, 200)
+	}
+	before := stationconfig.Clone(*f.s.wiring.Load())
+	unplug(old)
+	other, next := f.consolePort(t, "control", "rack-new")
+	if state := child(f.call(t, "hardware?serial=BOARD-1", nil, 200), "wiring")["controller_state"]; state != "unverified" {
+		t.Fatal(state)
+	}
+	other.feed(t, help)
+	awaitBytes(t, next, help)
+	inventory := list()
+	controller := inventory["serial_controllers"].([]any)[0].(object)
+	if !reflect.DeepEqual(controller["replacement_slots"], slots) {
+		t.Fatalf("unexpected replacement preview: %+v", controller)
+	}
+	body := object{"action": "replace-serial", "revision": inventory["revision"], "controller_key": key,
+		"connection_id": next.id, "replacement_slots": slots}
+	extra := maps.Clone(body)
+	extra["allow_agent"] = true
+	f.call(t, "control-slots", extra, 400)
+	for _, invalid := range []object{
+		{"connection_id": old.a.id}, {"revision": "stale"}, {"controller_key": "wrong"},
+		{"replacement_slots": object{"0": "BOARD-1"}}, {"replacement_slots": object{"0": "BOARD-2", "1": "BOARD-1", "2": "BOARD-3", "3": "BOARD-4"}},
+	} {
+		rejected := maps.Clone(body)
+		maps.Copy(rejected, invalid)
+		f.call(t, "control-slots", rejected, 409)
+	}
+	for _, id := range []string{"rack-new", "rack-old"} {
+		unexpected := connect("other", id)
+		f.call(t, "control-slots", body, 409)
+		unplug(unexpected)
+	}
+	held := object{"serial": "BOARD-4", "scope": "board", "client_id": "fixture", "owner": "fixture"}
+	claim := f.call(t, "input-claim", held, 200)
+	f.call(t, "control-slots", body, 423)
+	held["execution_lease"] = claim["execution_lease"]
+	f.call(t, "input-release", held, 200)
+	next.operation.Store(&operation{})
+	f.call(t, "control-slots", body, 423)
+	next.operation.Store(nil)
+	if list()["revision"] != body["revision"] || !reflect.DeepEqual(before, *f.s.wiring.Load()) {
+		t.Fatal("rejected change altered wiring")
+	}
+	saved := f.call(t, "control-slots", body, 200)
+	f.call(t, "control-slots", body, 409)
+	after := list()
+	if after["revision"] != saved["revision"] || after["revision"] == body["revision"] {
+		t.Fatal("expected one committed wiring change")
+	}
+	for _, row := range after["serial_bindings"].([]any) {
+		b := row.(object)
+		if b["controller_current"] != true || b["controller_key"] != key || b["fallback"] != (b["serial"] == "BOARD-1") {
+			t.Fatal(b)
+		}
+		serialBinding(before, text(b, "serial"))["controller_identity"] = next.controller.identity
+	}
+	if !reflect.DeepEqual(before, *f.s.wiring.Load()) {
+		t.Fatal("replacement must change only the controller identity")
+	}
+	reloaded, err := stationconfig.Load(stationconfig.Path(opts.Base))
+	if err != nil || !reflect.DeepEqual(before, wiringDocument(reloaded)) {
+		t.Fatal("reopening the saved wiring did not recover the same controller and fallback", err)
+	}
+	controller = after["serial_controllers"].([]any)[0].(object)
+	if controller["replacement_slots"] != nil {
+		t.Fatal("reopening confirmed wiring still offered to replace the controller")
+	}
+	replacement := &apiFixture{f.s, other, next, f.server, f.client}
+	replacement.expect(t, "")
+	// A workstation upgraded after one manual repair can still transfer
+	// the untouched rows, without changing the already confirmed slot.
+	unplug(replacement)
+	fresh := connect("control", "rack-next")
+	f.call(t, "control-slots", object{"action": "save-serial", "controller_key": key, "connection_id": fresh.a.id,
+		"revision": after["revision"], "slot": 0, "serial": "BOARD-1", "allow_agent": false}, 200)
+	partial := list()
+	remaining := child(partial["serial_controllers"].([]any)[0].(object), "replacement_slots")
+	if !maps.Equal(remaining, object{"1": "BOARD-2", "2": "BOARD-3", "3": "BOARD-4"}) {
+		t.Fatal("unexpected remaining slots", remaining)
+	}
+	body["revision"], body["connection_id"] = partial["revision"], fresh.a.id
+	f.call(t, "control-slots", body, 409)
+	body["replacement_slots"] = remaining
+	f.call(t, "control-slots", body, 200)
+	for _, row := range list()["serial_bindings"].([]any) {
+		b := row.(object)
+		if b["controller_current"] != true || b["serial"] == "BOARD-1" && b["allow_agent"] != false {
+			t.Fatal(b)
+		}
+	}
+	fresh.expect(t, "")
 	f.expect(t, "")
 }
 

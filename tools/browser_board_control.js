@@ -13,10 +13,14 @@ function fixture() {
   const bootrom = {target_id:'fixture-rom', target_generation:'fixture-generation', mode:'bootrom',
     supported:true, present:true, chip:'k3', usb:{port_path:[3,4,2]}, eeprom_identity_supported:true};
   const wiring = {name:'Bench <fixture>', number:2, revision:'wiring-revision-1'};
+  const replacement = {boards:[]};
   const origin = 'https://control.example.test';
   const controller = {id:'Bench', origin, name:'Bench', area:'', credential_saved:true};
-  const caps = key => ({supported:true, actions:key === 'milkv2' ? actions : ['reset'], controlled_download_supported:key === 'milkv2',
-    routes:key === 'milkv2' ? {reset:['esphome-board','home-assistant'], 'power-on':['esphome-board']} : {reset:['bmc']},
+  const caps = key => ({supported:true, actions:key === 'milkv2' ? actions : ['reset'],
+    controlled_download_supported:key === 'milkv2' && wiring.controller_state !== 'replaced',
+    routes:key === 'milkv2' ? replacement.boards.length
+      ? Object.fromEntries(actions.map(action => [action, ['esphome-board','home-assistant']]))
+      : {reset:['esphome-board','home-assistant'], 'power-on':['esphome-board']} : {reset:['bmc']},
     wiring:key === 'milkv2' ? wiring : {name:'Second', number:3, revision:'wiring-revision-2'}});
   // Arm one HTTP boundary at a time. A held reply can arrive after the person
   // closes the dialog or switches boards, without replaying the original action.
@@ -53,7 +57,7 @@ function fixture() {
       else if (route === '/api/flash-capabilities' && target && url.searchParams.has('target_id'))
         json({...bootrom, ...target, board_serial:target.serial, custom_fastboot_sequence:true,
           modes:['full'], artifacts:[], storages:[], binding_revision:7});
-      else json({supported:false,controlled_download_supported:true,board_serial:url.searchParams.get('serial')});
+      else json({supported:false, controlled_download_supported:wiring.controller_state !== 'replaced', board_serial:url.searchParams.get('serial')});
       return true;
     }
     if (route === '/api/task') {
@@ -95,6 +99,23 @@ function fixture() {
         });
       } else {
         slots.push(body);
+        if (replacement.boards.length) {
+          const preview = Object.fromEntries(replacement.boards.map((b, i) => [i, b.serial]));
+          if (body.action === 'list') return json({revision:wiring.revision, connections:[], controllers:[],
+            boards:replacement.boards, bindings:[], serial_slot_control:true,
+            serial_controllers:[{key:'uart', label:'ESPHome #2', port:'COM14', number:2,
+              connection_id:'second-controller', slots:[0,1,2,3], power_slots:[0],
+              replacement_slots:wiring.controller_state === 'replaced' ? preview : undefined}],
+            serial_bindings:replacement.boards.map(({serial}, slot) => ({serial, slot, controller_key:'uart',
+              controller_current:wiring.controller_state === 'connected', allow_agent:!!(slot % 2)}))});
+          if (body.action === 'replace-serial') {
+            assert.deepEqual(body, {action:'replace-serial', controller_key:'uart', connection_id:'second-controller',
+              revision:wiring.revision, replacement_slots:preview});
+            wiring.controller_state = 'connected';
+            wiring.revision = 'new-wiring-revision';
+            return json({ok:true, revision:wiring.revision});
+          }
+        }
         if (body.action === 'list') return json({revision:'slot-revision', connections:[origin], controllers:[controller],
           boards:[{serial:body.serial, label:'Simulated board'}], bindings:[]});
         if (body.action === 'discover') return json({scan:'slot-scan', origin,
@@ -108,7 +129,7 @@ function fixture() {
     });
     return true;
   }
-  return {serve, hold, starts, reads, slots, taskReads, tasks, requestIds, caps, bootrom, usbReads};
+  return {serve, hold, starts, reads, slots, taskReads, tasks, requestIds, caps, bootrom, usbReads, replacement};
 }
 
 async function run({evaluate, rpc, out, fixtures, mock}) {
@@ -343,5 +364,34 @@ async function run({evaluate, rpc, out, fixtures, mock}) {
   assert.ok(!mock.usbReads.some(q => q.route === '/api/flash-target'));
   assert.doesNotMatch(await evaluate(el('flash-dialog') + '.innerText'), /请点击「读取板载身份」|请绑定控制槽位/);
   await click('fl-close');
+
+  // The USB controller can be replaced without reconnecting any board UART.
+  const submitted = mock.starts.length;
+  mock.replacement.boards = [first, second, {serial:'DEMO-2'}, {serial:'DEMO-3'}].map(({serial}, i) =>
+    ({serial, label:'Fixture ' + i, uart:'COM' + (i + 1)}));
+  const wiring = mock.caps(first.key).wiring;
+  Object.assign(wiring, {name:'USB 串口控制器', controller_state:'replaced', number:0});
+  await select(second);
+  await select(first);
+  await open();
+  await until(el('board-slot-bind') + '?.textContent === "重新绑定控制器" && !' + el('board-slot-bind') + '.disabled');
+  for (const action of actions) assert.equal(await evaluate(el('board-control-' + action) + '.disabled'), true);
+  assert.equal(await evaluate('Boolean(' + el('board-control-verify-usb') + ')'), false);
+  await frames();
+  const alert = await rpc('Page.captureScreenshot', {format:'png'});
+  fs.writeFileSync(path.join(out, 'ui-replaced-controller.png'), Buffer.from(alert.data, 'base64'));
+  await click('board-slot-bind');
+  await until(el('wiring-replace-controller'));
+  await frames();
+  const preview = await rpc('Page.captureScreenshot', {format:'png'});
+  fs.writeFileSync(path.join(out, 'ui-controller-wiring.png'), Buffer.from(preview.data, 'base64'));
+  await click('wiring-replace-controller');
+  await until("!document.querySelector('.wiring-dialog')");
+  assert.equal(mock.slots.filter(s => s.action === 'replace-serial').length, 1);
+  assert.equal(mock.starts.length, submitted);
+  await open();
+  await until('!' + el('board-control-reset') + '.disabled && !' + el('board-controller-conflict'));
+  assert.equal(await evaluate(el('board-control-verify-usb') + '.checked'), true);
+  await click('board-control-close');
 }
 module.exports = {fixture, run};

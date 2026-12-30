@@ -83,29 +83,49 @@ func (h *hardwareRoute) dispatch(ctx context.Context, s *Station, check checkCon
 	return nil, nil
 }
 
-func (s *Station) matchingController(identity, key string) (*attachment, error) {
+// The capability view and dispatch must agree even when a controller is
+// replaced without disconnecting any of the attached boards' consoles.
+func (s *Station) controllerStatus(identity, key string) (*attachment, string) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	var found *attachment
-	var atKey bool
+	var found, atKey *attachment
 	for _, a := range s.ports {
 		if a.stopping.Load() {
 			continue
 		}
 		if a.key() == key {
-			atKey = true
+			atKey = a
 		}
 		if a.board == nil && a.controllerReady() && a.controller.identity == identity {
 			if found != nil {
-				return nil, problem(409, "检测到重复的串口控制器身份，请核对 USB 接线")
+				return nil, "duplicate"
 			}
 			found = a
 		}
 	}
-	if found == nil && atKey {
-		return nil, problem(409, "原 USB 接线仍有设备，但控制器身份未核实")
+	switch {
+	case found != nil:
+		return found, "connected"
+	case atKey == nil:
+		return nil, "offline"
+	case atKey.board == nil && atKey.controllerReady() && atKey.controller.identity != "":
+		return nil, "replaced"
+	default:
+		return nil, "unverified"
 	}
-	return found, nil
+}
+func (s *Station) matchingController(identity, key string) (*attachment, error) {
+	a, state := s.controllerStatus(identity, key)
+	switch state {
+	case "duplicate":
+		return nil, problem(409, "检测到重复的串口控制器身份，请核对 USB 接线")
+	case "replaced":
+		return nil, problem(409, "原 USB 口接入了另一块控制器，请核对槽位并重新绑定")
+	case "unverified":
+		return nil, problem(409, "原 USB 接线仍有设备，但控制器身份未核实")
+	default:
+		return a, nil
+	}
 }
 func (h *hardwareRoute) sendConsole(ctx context.Context, s *Station, check checkControl, event controlEvent) (bool, error) {
 	line, budget := esphomeboard.SerialCommand(h.action, h.slot)

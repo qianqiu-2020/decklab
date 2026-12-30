@@ -1,5 +1,5 @@
 /* Preact views for the board control dialog and its workbench buttons. */
-import {actions as supportedActions, canOperate, customActions, type Action, type Capability, type FormActions, type Management, type Selection} from './model';
+import {actions as supportedActions, blockedByController, canOperate, customActions, type Action, type Capability, type FormActions, type Management, type Selection} from './model';
 
 const labels: Record<Action, {label: string; icon: string}> = {
   'reset': {label:'复位板子', icon:'refresh'},
@@ -28,14 +28,22 @@ function ControlForm({selection, actions, showDetails, routeLabel}: {
 }) {
   const {capability, view, phase, status} = selection;
   const wiring = capability.wiring;
+  const conflict = phase === 'ready' && capability.actions.some(action => blockedByController(capability, action));
+  const replaced = conflict && wiring?.controller_state === 'replaced';
   return h(Fragment, null,
     h('div', {class:'agent-share-head'}, h('strong', {id:'board-control-title'}, '板卡控制'),
       h('button', {id:'board-control-close', type:'button', onClick:() => actions.close(selection)}, '关闭')),
     h('p', {id:'board-control-target', 'data-i18n-ignore':''},
       (view.serial || view.key) + (wiring ? ' · ' + wiring.name + ' / ' + wiring.number : '')),
     capability.management?.provider === 'bmc' ? h(BmcObservation, {status:capability.management}) : null,
-    h('button', {id:'board-slot-bind', type:'button', hidden:!capability.owner,
-      onClick:() => actions.bind(selection)}, capability.handoff ? '确认换板接线' : '绑定控制槽位'),
+    conflict && h('p', {id:'board-controller-conflict', role:'status'},
+      h('span', null, replaced ? '原 USB 口接入了另一块控制器，原接线尚未迁移。'
+        : wiring?.controller_state === 'duplicate' ? '检测到重复的串口控制器身份，请核对 USB 接线。'
+        : '原 USB 口上的设备还未确认为板卡控制器。'),
+      !capability.owner && h('span', null, '请联系工位所有者核对接线。')),
+    h('button', {id:'board-slot-bind', type:'button', hidden:!capability.owner, disabled:phase === 'running',
+      class:replaced ? 'pri' : '', onClick:() => actions.bind(selection)},
+      replaced ? '重新绑定控制器' : capability.handoff ? '确认换板接线' : '绑定控制槽位'),
     h('div', {id:'board-control-actions', role:'group', 'aria-label':'电源与启动'},
       supportedActions.map(action => {
         const {label, icon} = labels[action];
@@ -44,7 +52,8 @@ function ControlForm({selection, actions, showDetails, routeLabel}: {
         const route = driver?.name || routeLabel(capability.routes?.[action]);
         return h('button', {key:action, id, type:'button', 'aria-labelledby':id + '-label',
           'aria-describedby':route ? id + '-route' : undefined,
-          hidden:!capability.actions.includes(action), disabled:phase !== 'ready', onClick:() => actions.submit(selection, action)},
+          hidden:!capability.actions.includes(action), disabled:phase !== 'ready' || blockedByController(capability, action),
+          onClick:() => actions.submit(selection, action)},
           glyph(icon),
           h('span', {id:id + '-label'}, label),
           route ? h('small', {id:id + '-route', class:'board-control-route', 'data-i18n-ignore':driver ? '' : undefined}, route) : null);
@@ -58,7 +67,8 @@ function ControlForm({selection, actions, showDetails, routeLabel}: {
           glyph('plug-connected'), h('span', null, item.label), item.unit ? h('small', null, item.unit) : null))) : null;
     }),
     capability.verifyUSB ? h('label', {class:'board-control-verify'},
-      h('input', {id:'board-control-verify-usb', type:'checkbox', checked:selection.verifyUSB, disabled:phase !== 'ready',
+      h('input', {id:'board-control-verify-usb', type:'checkbox', checked:selection.verifyUSB,
+        disabled:phase !== 'ready' || blockedByController(capability, 'enter-download'),
         onChange:(event: Event) => { selection.verifyUSB = (event.currentTarget as HTMLInputElement).checked; }}),
       '进入下载模式时自动核对刷机 USB') : null,
     h('p', {id:'board-control-status', role:'status'},

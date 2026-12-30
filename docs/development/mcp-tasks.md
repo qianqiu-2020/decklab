@@ -54,7 +54,7 @@ flowchart TD
 
 ## 工具清单与执行策略
 
-以下是 `mcp-catalog.json` 中 191 个工位工具的完整分类。实际可见集合按原授权缩小。`taskMode` 只在具备扩展能力的 `tools/call` 中执行。它选择 34 个可关联采集器回执的入口、4 个有条件的 Web 后台入口和 153 个普通入口。
+以下是 `mcp-catalog.json` 中 192 个工位工具的完整分类。实际可见集合按原授权缩小。`taskMode` 只在具备扩展能力的 `tools/call` 中执行。它选择 34 个可关联采集器回执的入口、4 个有条件的 Web 后台入口和 154 个普通入口。
 
 ### 关联采集器任务
 
@@ -99,7 +99,7 @@ flowchart TD
 | 产物、目录和镜像工作区 | `prepare_direct_upload`、`prepare_direct_download`、`append_artifact`、`seal_artifact`、`get_artifact`、`read_download_artifact`、`delete_artifact`、`list_images`、`list_downloaded_images`、`list_controller_image_sources`、`list_image_workspace`、`read_image_workspace_text`、`stage_image_workspace_file`、`confirm_image_preparation_recovery` |
 | 设备、配置和组件 | `rename_device`、`prepare_device_replacement`、`get_workbench_access`、`get_station_settings`、`export_station_settings`、`preview_station_settings`、`save_station_settings`、`activate_station_settings`、`get_device_preferences`、`change_device_preferences`、`check_station_update`、`get_station_update_status`、`get_desktop_component`、`list_board_control_plugins`、`install_board_control_plugin`、`get_station_diagnostics` |
 | 外部服务、授权和共享 | `get_titanx_station`、`add_titanx_board`、`set_titanx_board_participation`、`get_probe_settings`、`set_probe_settings`、`get_fleet_station`、`enroll_fleet_station`、`configure_fleet_sharing`、`unenroll_fleet_station`、`list_agent_grants`、`create_agent_grant`、`revoke_agent_grant`、`create_web_share_link` |
-| 板控槽位 | `list_control_slots`、`scan_home_assistant_slots`、`save_home_assistant_slots`、`bind_serial_control_slot`、`unbind_serial_control_slot`、`number_serial_controller`、`verify_control_slot`、`enter_bound_board_download`、`control_serial_slot` |
+| 板控槽位 | `list_control_slots`、`scan_home_assistant_slots`、`save_home_assistant_slots`、`bind_serial_control_slot`、`replace_serial_controller`、`unbind_serial_control_slot`、`number_serial_controller`、`verify_control_slot`、`enter_bound_board_download`、`control_serial_slot` |
 
 `execute_terminal_command` 针对已有交互终端，不能保证独占或安全地打断该终端。图形测试、会话和助手保留原 `run_id`、`chat_id` 与回放路径。`verify_control_slot` 和 `enter_bound_board_download` 需要实时 USB 扫描和绑定复核，保留原调用。目录没有独立的 OTA、编译、等待任意串口正则或等待启动工具，脚本和计划按实际入口分类。文件分块和上传票据仍逐次返回。
 

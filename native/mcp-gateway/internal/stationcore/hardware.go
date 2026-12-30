@@ -116,12 +116,18 @@ func (s *Station) hardware(r request, v view) (object, error) {
 	if s.wiring.Load() != doc {
 		return nil, staleWiring()
 	}
-	out := object{"actions": actions, "supported": true, "adapter": hardwareAdapter(runtime.GOOS), "providers": providers, "routes": routes, "wiring": s.boardWiring(doc, v.controlKey())}
+	wiring := s.boardWiring(doc, v.controlKey())
+	if doc != nil && wiring != nil {
+		if binding := serialBinding(*doc, v.controlKey()); binding != nil {
+			_, wiring["controller_state"] = s.controllerStatus(text(binding, "controller_identity"), text(binding, "controller_key"))
+		}
+	}
+	out := object{"actions": actions, "supported": true, "adapter": hardwareAdapter(runtime.GOOS), "providers": providers, "routes": routes, "wiring": wiring}
 	if profiles := s.serialProfiles(doc, v.serial(), r, v.live()); len(profiles) > 0 {
 		out["serial_drivers"] = profiles
 	}
 	// Advertising the option does not enumerate USB or claim the console.
-	out["controlled_download_supported"] = slices.Contains(actions, "enter-download") && s.canResolveDownload(r, v)
+	out["controlled_download_supported"] = s.canResolveDownload(r, v, text(providers, "enter-download"), text(wiring, "controller_state"))
 	s.managementCapabilities(v.serial(), out)
 	if doc != nil && r.actor == "web" && v.live() {
 		network := child(*doc, "home_assistant")
@@ -144,7 +150,12 @@ func (s *Station) hardware(r request, v view) (object, error) {
 
 // The caller checks for an authorized enter-download route in the same
 // wiring snapshot. A control-only request also works without a flash executor.
-func (s *Station) canResolveDownload(r request, v view) bool {
+func (s *Station) canResolveDownload(r request, v view, provider, controllerState string) bool {
+	// A conflicting controller also blocks the network fallback. Keep
+	// unrelated providers and manual USB flashing independent of it.
+	if provider == "" || provider == espProvider && controllerState != "connected" && controllerState != "offline" {
+		return false
+	}
 	return v.live() && v.b != nil && s.config.Flash != nil && r.connection == "" && r.share == "" &&
 		(r.actor == "web" || r.flashMaintainer)
 }

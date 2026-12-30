@@ -24,7 +24,8 @@ func TestUSBOnlyControllerAdmission(t *testing.T) {
 		{"command", "槽位控制器"},
 		{"requires-console", "在线串口"},
 		{"suspended", "串口控制器未连接"},
-		{"swapped", "身份未核实"},
+		{"unverified", "身份未核实"},
+		{"swapped", "另一块控制器，请核对槽位并重新绑定"},
 		{"network", ""},
 		{"dual", ""},
 	} {
@@ -70,10 +71,12 @@ func TestUSBOnlyControllerAdmission(t *testing.T) {
 					delete(doc, "home_assistant")
 				case "suspended":
 					slot["suspended_on"] = "previous"
-				case "swapped":
+				case "unverified", "swapped":
 					port, a := f.consolePort(t, "control", "usb-power")
-					port.feed(t, help)
-					awaitBytes(t, a, help)
+					if tc.name == "swapped" {
+						port.feed(t, help)
+						awaitBytes(t, a, help)
+					}
 					esp["controller_key"] = a.key()
 				}
 			}

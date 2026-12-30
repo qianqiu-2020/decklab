@@ -24,9 +24,15 @@ func (s *Station) flashCapabilities(r request) (object, error) {
 			return nil, problem(404, "flashing requires a registered board")
 		}
 		route, e := s.route(v.serial(), r.actor, "enter-download")
-		canControl := e == nil && (route.provider != serialProvider || r.canUseSerialDriver(route.managed.config))
+		var provider, controllerState string
+		if e == nil && (route.provider != serialProvider || r.canUseSerialDriver(route.managed.config)) {
+			provider = route.provider
+			if provider == espProvider {
+				_, controllerState = s.controllerStatus(route.identity, route.key)
+			}
+		}
 		return object{"supported": false, "board_serial": v.serial(), "modes": []string{}, "artifacts": []object{}, "storages": []object{},
-			"can_upload": false, "controlled_download_supported": canControl && s.canResolveDownload(r, v),
+			"can_upload": false, "controlled_download_supported": s.canResolveDownload(r, v, provider, controllerState),
 			"reason": "请先选择已核实的 USB 下载设备。"}, nil
 	}
 	var gen *string

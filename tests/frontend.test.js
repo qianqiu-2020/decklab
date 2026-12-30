@@ -9357,6 +9357,84 @@ test('a stored pair-only task keeps 板号待定 in the serial form without a sa
     'a pairing from another controller must not follow the selection');
 });
 
+test('a changed USB controller offers only the exact saved wiring and reconciles a lost save', async () => {
+  for (const variant of ['cancel', 'single', 'group', 'lost', 'reconnected', 'conflict', 'older', 'changed', 'offline', 'malformed']) {
+    const confirmations = [];
+    const h = harness({wiring:true, confirm:message => { confirmations.push(message); return variant !== 'cancel'; }});
+    const slots = {'0':'DEMO-0', '1':'DEMO-1', '2':'DEMO-2', '3':'DEMO-3'};
+    const controller = {key:'same-port', connection_id:'new-connection', label:'ESPHome #2', port:'COM14',
+      slots:[0,1,2,3], power_slots:[0], number:2, replacement_slots:variant === 'older' ? undefined :
+        variant === 'malformed' ? {...slots, '1':'DEMO-0'} : slots};
+    const inventory = {revision:'before', connections:[], controllers:[], bindings:[],
+      serial_slot_control:true, serial_controllers:[controller],
+      boards:controller.slots.map(n => ({serial:'DEMO-'+n, label:'Fixture '+n, uart:n === 2 && variant === 'offline' ? '' : 'COM'+n})),
+      serial_bindings:controller.slots.map(slot => ({slot, controller_key:controller.key, allow_agent:slot%2 === 1,
+        controller_current:false, fallback:slot === 0, serial:'DEMO-'+slot}))};
+    const request = action => h.take('/api/control-slots', r => r.body.action === action);
+    const writes = () => h.requests.filter(r => r.url === '/api/control-slots' && r.body.action !== 'list');
+    void h.wiring.open('DEMO-0');
+    request('list').resolve(inventory);
+    await drain();
+    const dialog = h.document.body.children.at(-1);
+    const children = node => (node.children || []).flatMap(child => [child, ...children(child)]);
+    const byId = id => children(dialog).find(node => node.getAttribute?.('id') === id);
+    const group = () => byId('wiring-replace-controller');
+    assert.match(dialog.textContent, /原接线与当前控制器不匹配/);
+    assert.equal(writes().length, 0);
+    assert.ok(!byId('wiring-slot-reset'), 'stale wiring must never operate a physical button');
+    if (['older','offline','malformed'].includes(variant)) {
+      assert.ok(!group(), variant);
+      continue;
+    }
+    assert.match(dialog.textContent, /Board0 · Fixture 0 · DEMO-0.*Board3 · Fixture 3 · DEMO-3/);
+    if (variant === 'changed') {
+      const checkbox = byId('wiring-local-allow-agent');
+      checkbox.checked = true;
+      checkbox.emit('change');
+      await drain();
+      assert.ok(!group());
+      assert.equal(writes().length, 0);
+      continue;
+    }
+    if (variant === 'single') {
+      children(dialog).find(node => node.tagName === 'button' && node.textContent === '仅保存本板接线').click();
+      const single = request('save-serial');
+      assert.deepEqual(single.body, {action:'save-serial', revision:'before', controller_key:controller.key,
+        connection_id:controller.connection_id, serial:'DEMO-0', slot:0, allow_agent:false});
+      single.resolve({ok:true, revision:'after'});
+    } else {
+      group().click();
+      assert.match(confirmations[0], /ESPHome #2 · COM14\nBoard0 .*DEMO-0\nBoard1 .*DEMO-1\nBoard2 .*DEMO-2\nBoard3 .*DEMO-3/);
+      if (variant === 'cancel') {
+        assert.equal(writes().length, 0);
+        assert.ok(dialog.open);
+        continue;
+      }
+      group().click();
+      const replace = request('replace-serial');
+      assert.deepEqual(replace.body, {action:'replace-serial', revision:'before', controller_key:controller.key,
+        connection_id:controller.connection_id, replacement_slots:slots});
+      if (variant === 'group') replace.resolve({ok:true, revision:'after'});
+      else if (variant === 'conflict') replace.resolve({error:'stale wiring'}, 409);
+      else {
+        replace.reject(new Error('lost response'));
+        await drain();
+        request('list').resolve({...inventory, revision:'after',
+          serial_controllers:[{...controller, connection_id:variant === 'lost' ? controller.connection_id : 'replugged'}],
+          serial_bindings:inventory.serial_bindings.map(row => ({...row, controller_current:true}))});
+      }
+    }
+    await drain();
+    assert.equal(writes().length, 1);
+    assert.equal(dialog.open, ['conflict','reconnected'].includes(variant), variant);
+    if (variant === 'reconnected') {
+      assert.match(dialog.textContent, /无法确认是否保存成功/);
+      assert.ok(!group());
+    }
+    if (variant === 'conflict') assert.match(dialog.textContent, /stale wiring/);
+  }
+});
+
 async function fullSerialSlots({accept = true, capability = true, stale = false, pending = true, controlOnly = false} = {}) {
   const confirmations = [], details = [];
   const h = harness({wiring:true, confirm:msg => { confirmations.push(msg); return accept; }});
@@ -12322,6 +12400,15 @@ test('the device list leads to the wiring guide and counts free controller slots
   h.take('/api/control-slots').resolve(inventory([0, 1, 2, 3]));
   await drain();
   assert.equal(entry().textContent, '3D 工位状态接线指引');
+  refresh();
+  poll([board, {...board, key:'B', label:'B', connection_id:'new-controller'}]);
+  await drain();
+  const changed = inventory([0, 2]);
+  changed.serial_bindings.forEach(row => { row.controller_current = false; });
+  h.take('/api/control-slots').resolve(changed);
+  await drain();
+  assert.match(entry().textContent, /2 处控制接线待核对.*3D 工位状态.*接线指引/);
+  assert.doesNotMatch(entry().textContent, /空闲/);
 });
 
 test('the 3D guide follows current connections and discards late, stale and revoked readings', async () => {
