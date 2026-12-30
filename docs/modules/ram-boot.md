@@ -65,8 +65,9 @@ before the archive name to verify a known input digest.
 
 The command uses the `ramboot/` scripts next to the executable and reads the
 archive without mounting storage. The Mac package has built-in tools. Linux
-requires `debugfs`, `lsinitramfs`, `fdtget`, `fdtput`, `gzip`, `lz4`,
-`lz4cat`, `xz` and `zstd`.
+requires `debugfs`, `fdtget`, `fdtput`, `gzip`, `lz4`, `lz4cat`, `xz` and
+`zstd`. Linux uses `lsinitramfs` when installed and the built-in archive
+reader on distributions such as Arch Linux where it is absent.
 
 On Linux, the Web, MCP and offline commands use `pigz` with four threads
 when available. A successful parallel run records

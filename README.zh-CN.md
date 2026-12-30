@@ -20,6 +20,7 @@ DeckLab 是给 OS 和 BSP 开发者用的工作台。板子接到 Windows、Ubun
 1. 在接板子的电脑上安装并打开 DeckLab。
    - [Windows x64](docs/operations/install-windows.md) · 运行完整安装器，从开始菜单打开 **DeckLab**。关闭浏览器后，点托盘图标就能重新打开工作台。
    - [Ubuntu amd64](docs/operations/install-linux.md) · 用 `sudo apt install ./decklab_<版本>_amd64.deb` 安装，换成实际文件名。点桌面顶栏的 **D** 图标打开工位，也可以运行 `decklab-open`。
+   - [Arch Linux x86_64](docs/operations/install-linux.md#arch-linux-x86_64) · 用 `sudo pacman -U ./<文件名>.pkg.tar.zst` 安装原生完整包，运行 `decklab-open` 打开工位。
    - [Mac（Apple 芯片）](docs/operations/install-macos.md) · 需要 macOS 14 或更高版本。打开 DMG，双击「安装 DeckLab」。
 2. 在这台电脑的[本机工作台](http://127.0.0.1:8898/)设置管理员密码。接好 UART 日志串口并给板卡供电，在「先看串口日志」点 **打开串口**。待识别的板也能看日志。详见[第一次使用和排查](docs/operations/first-run.md)。
 3. 核对板卡身份，起个好认的名字。下次重启后，点[历史日志](docs/operations/log-operations.md#boot-records)回看输出，或点 **启动对比** 比较两次启动。

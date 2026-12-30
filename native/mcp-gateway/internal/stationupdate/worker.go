@@ -300,6 +300,9 @@ func (s *Service) installPackages(ctx context.Context, req request, mark func() 
 		}
 		return s.installWindows(ctx, req, p, mark, online)
 	}
+	if s.pacman {
+		return s.installPacman(ctx, req, p, mark, online)
+	}
 	return s.installDeb(ctx, req, p, mark, online)
 }
 

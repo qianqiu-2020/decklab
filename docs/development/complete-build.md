@@ -79,6 +79,18 @@ Linux 正式包的构建机需安装 `dpkg`、GNU `binutils`（提供 `ar`）和
 
 要复现归档字节，请固定构建工具与组件输入。在 CI 中可用 `export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)` 将归档内文件时间限制到源码提交时间。更早的文件保留原时间。省略此变量时构建器默认取 Unix 时间 0。正式包的外层 `ar` 成员时间统一为 0。各包先在输出目录下的临时目录构建，压缩成功才替换同名产物。
 
+#### Arch Linux x86_64
+
+从同版本、同渠道且已核对 SHA-256 的 Linux amd64 完整包生成 pacman 包。复用网页、Go 程序、刷机执行器和运行库。仅对包含 `usr/share/decklab/arch/` 的新版完整包有效。分包、其他架构或缺少安装脚本的旧包会被拒绝。
+
+在 Arch 安装 `libarchive jq zstd openssl`，在 Ubuntu 安装 `libarchive-tools jq zstd openssl`。以普通用户在仓库根目录运行以下命令，`DEB` 为已验证的完整包路径。脚本会执行包内的打包脚本，务必先确认来源。
+
+```sh
+bash packaging/arch/build.sh "$DEB" dist
+```
+
+社区版输出 `decklab-<版本>-1-x86_64.pkg.tar.zst`，内网版输出 `decklab-internal-<版本>-1-x86_64.pkg.tar.zst`。内网包沿用私有配置及证书，只能通过内网分发。记录成品的 SHA-256，在隔离的 Arch 主机上按[安装说明](../operations/install-linux.md#arch-linux-x86_64)验证。检查 `pacman -Qkk`、服务自启、串口双向通信、ESP32 回执及下载模式板号，确认忙时升级被阻止、重装后数据保留。
+
 #### 独立验证 Go 桌面组件
 
 Linux 和 Windows 仍可使用 1.19.214 已核对的 FreeRDP SDK。它们沿用 ABI 1，连接启动超时时按原库提供的错误信息报告。新编译的库还可单独报告等待启动超时。兼容检查同时绑定当前包装层源码和原平台整份清单的 SHA-256，并逐文件核验。包装层再次变更后需要重新构建和审核 SDK。

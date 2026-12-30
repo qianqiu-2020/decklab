@@ -26,8 +26,14 @@ func Run(args []string, installation, base string) error {
 		fmt.Println("update [VERSION | --install-titanx | (--desktop-archive | --titanx-archive | --hermes-image) FILE --sha256 DIGEST]")
 		return nil
 	}
+	guard := role == "update" && len(args) == 2 && args[1] == "--pacman-guard"
 	worker := role == "update-worker" || role == "update-interrupted"
-	if worker {
+	if guard {
+		if runtime.GOOS != "linux" || !privileged() {
+			return errInput
+		}
+		installation = linuxRoot
+	} else if worker {
 		if len(args) != 1 || runtime.GOOS != "linux" || !privileged() {
 			return errInput
 		}
@@ -37,6 +43,15 @@ func Run(args []string, installation, base string) error {
 	}
 	s := New(installation, base, "")
 	ctx := context.Background()
+	if guard {
+		if !s.pacman {
+			return errInstallation
+		}
+		if _, err := os.Stat("/run/systemd/system"); os.IsNotExist(err) {
+			return nil
+		}
+		return s.pacmanGuard(ctx)
+	}
 	if role == "update-interrupted" {
 		return s.interrupted()
 	}

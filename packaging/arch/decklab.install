@@ -1,0 +1,62 @@
+# pacman runs scriptlets before its sysusers and daemon-reload hooks.
+_decklab_setup() (
+  set -eu
+  systemd-sysusers /usr/lib/sysusers.d/decklab.conf
+  if [ "$(id -gn decklab)" != decklab ] || [ "$(id -u decklab)" = 0 ]; then
+    echo 'DeckLab requires a dedicated service account and group.' >&2
+    exit 1
+  fi
+  base=/data/decklab-data
+  [ ! -L "$base" ] && [ ! -L /etc/decklab/decklab.env ] || exit 1
+  install -d -m 2770 -o decklab -g decklab "$base"
+  # Preserve retained credentials and private logs. Repair only the old
+  # group-writable audit directory, without following links as root.
+  audits=$base/terminal-input-audits
+  if [ -d "$audits" ] && [ ! -L "$audits" ]; then
+    runuser -u decklab -- find "$audits" -maxdepth 0 -type d -user decklab -group decklab \
+      -perm 2770 -exec chmod go-rwx -- {} +
+  fi
+  chown root:root /etc/decklab/decklab.env
+  chmod 0600 /etc/decklab/decklab.env
+  if [ -x /usr/libexec/decklab/titanx/edge ]; then
+    install -d -o decklab -g decklab -m 0700 /var/lib/decklab-workbench
+  fi
+  if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    udevadm control --reload-rules
+    udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor=361c
+  fi
+  set -- decklab-collector.service decklab.service decklab-usb-throughput.socket decklab-update.socket
+  if [ -e /usr/lib/systemd/system/decklab-titanx-boards.path ]; then
+    set -- "$@" decklab-titanx-boards.path
+  fi
+  systemctl enable "$@"
+  if [ -d /run/systemd/system ]; then
+    systemctl start "$@"
+    /usr/lib/decklab/decklab-mcp-gateway station-welcome
+  fi
+)
+
+post_install() {
+  _decklab_setup
+}
+
+post_upgrade() {
+  _decklab_setup
+}
+
+pre_remove() {
+  set -- decklab-collector.service decklab.service decklab-usb-throughput.socket decklab-update.socket
+  if [ -e /usr/lib/systemd/system/decklab-titanx-boards.path ]; then
+    set -- "$@" decklab-titanx-boards.path
+  fi
+  systemctl disable "$@"
+  if [ -d /run/systemd/system ]; then
+    systemctl stop decklab-usb-throughput.socket decklab-update.socket
+    if [ -f /usr/lib/decklab/fleet-center.json ] && [ "${DECKLAB_KEEP_REGISTRATION:-0}" = 0 ]; then
+      runuser -u decklab -- /usr/bin/env -i PATH=/usr/bin:/bin HOME=/data/decklab-data \
+        /usr/bin/decklab-admin leave-center --apply --uninstall ||
+        echo 'DeckLab: check registration with the resource center. Keep the station data.' >&2
+    fi
+  fi
+}

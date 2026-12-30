@@ -129,9 +129,11 @@ def plan(root, paths):
         elif name in ('tools/release_inputs/station_ca.py', 'tests/station_ca_fixture.py'):
             suites.update(('test_station_ca.py', 'test_package.py', 'test_windows_native.py',
                            'test_macos.py', 'test_macos_payload.py', 'test_verify_release.py'))
+        elif name.startswith('packaging/arch/'):
+            suites.add('test_arch_package.py')
         elif name in ('tools/build_deb.py', 'packaging/postinst', 'packaging/install-station-ca.sh',
                       'packaging/prerm', 'packaging/postrm'):
-            suites.update(('test_package.py', 'test_deb_archive.py'))
+            suites.update(('test_arch_package.py', 'test_package.py', 'test_deb_archive.py'))
         elif name in ('packaging/decklab.desktop', 'packaging/decklab-tray', 'packaging/decklab-tray.desktop',
                       'tests/ubuntu/tray_panel.py'):
             suites.update(('test_package.py', 'test_ubuntu_tray.py'))

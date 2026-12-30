@@ -113,7 +113,9 @@ func kernelImage(data []byte) ([]byte, error) {
 }
 func (b *builder) validateInitrd(original []byte, buildroot bool) error {
 	var files []string
-	if b.native != nil {
+	// Distributions such as Arch don't ship Debian's initramfs-tools.
+	// Choose the reader before parsing. A tool failure is still fatal.
+	if b.native != nil || findTool(b.toolPath, "lsinitramfs") == "" {
 		var err error
 		files, err = initrdFiles(b.ctx, original)
 		if err != nil {

@@ -1,6 +1,6 @@
 [Unit]
 Description=Watch the personal TitanX station settings
-After=decklab.service
+# Path units start before basic.target. Only the triggered service waits for the Web service.
 
 [Path]
 PathChanged=/var/lib/decklab-workbench/titanx-personal.json

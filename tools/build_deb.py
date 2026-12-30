@@ -544,6 +544,11 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             raise ValueError('Desktop worker changed during packaging')
         install_members(desktop_stage, (worker / name for name in descriptor['files']), None)
         stage_launchers(write, version, complete, bool(flash_executor))
+        # Arch uses the same reviewed full Linux payload and release channel.
+        # Keep the conversion recipe with the release it describes.
+        if complete and not separate_desktop and flash_executor and architecture == 'amd64':
+            for name in ('build.sh', 'package.sh', 'decklab.install'):
+                put('packaging/arch/' + name, 'usr/share/decklab/arch/' + name)
         put('packaging/decklab.desktop', 'usr/share/applications/decklab.desktop')
         put('packaging/decklab-tray', 'usr/bin/decklab-tray', 0o755)
         put('packaging/decklab-tray.desktop', 'etc/xdg/autostart/decklab-tray.desktop')

@@ -184,7 +184,8 @@ class FocusedChecks(unittest.TestCase):
         self.assertEqual([c[-1] for c in commands if c[0] == 'node'],
                          [f'tests/{suite}.test.js' for suite in checks.WEB_SUITES])
         self.assertEqual([c[-1] for c in commands if 'unittest' in c],
-                         ['test_deb_archive.py', 'test_package.py', 'test_station_ca.py', 'test_verify_release.py'])
+                         ['test_arch_package.py', 'test_deb_archive.py', 'test_package.py', 'test_station_ca.py',
+                          'test_verify_release.py'])
 
     def test_standalone_browser_checks_only_expand_for_shared_changes(self):
         for suite in checks.WEB_SUITES + checks.FRONTEND_SUITES:

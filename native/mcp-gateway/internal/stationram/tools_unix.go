@@ -45,7 +45,7 @@ func available(assets string, native bool) string {
 	if !native {
 		path := toolPath(assets)
 		var missing []string
-		for _, key := range []string{"debugfs", "fdtget", "fdtput", "gzip", "lsinitramfs", "lz4", "lz4cat", "zstd", "xz"} {
+		for _, key := range []string{"debugfs", "fdtget", "fdtput", "gzip", "lz4", "lz4cat", "zstd", "xz"} {
 			if findTool(path, key) == "" {
 				missing = append(missing, key)
 			}

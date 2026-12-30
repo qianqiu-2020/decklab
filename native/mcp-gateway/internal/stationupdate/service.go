@@ -58,6 +58,7 @@ type Service struct {
 	localBase                               string
 	setupErr                                error
 	thin                                    bool
+	pacman                                  bool
 	statusPath                              string
 	socket                                  string
 	collector                               string
@@ -211,6 +212,12 @@ func (s *Service) configure(arch string) *Service {
 		return s
 	}
 	record := installationRecord(root)
+	if format, ok := record["package_format"]; ok {
+		if platform != "linux" || format != "pacman" || record["profile"] != "complete" {
+			return s
+		}
+		s.pacman = true
+	}
 	if platform != "darwin" {
 		switch record["profile"] {
 		case "station":
@@ -227,9 +234,9 @@ func (s *Service) configure(arch string) *Service {
 	if s.Version == "" {
 		s.Version = installed
 	}
-	// Only an exact local Debian build may follow the installed release
+	// Only an exact local Linux build may follow the installed release
 	// channel to a strictly newer whole package. Keep the real build ID
-	// for dpkg and component checks, even in the socket worker.
+	// for package manager and component checks, even in the socket worker.
 	channelVersion := s.Version
 	if platform == "linux" && localSuffix.MatchString(installed) {
 		base := localSuffix.ReplaceAllString(installed, "")

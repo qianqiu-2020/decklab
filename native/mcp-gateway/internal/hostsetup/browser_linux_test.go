@@ -254,7 +254,7 @@ func TestBrowserRestartAndHeadless(t *testing.T) {
 }
 
 func TestTrayAddressDoesNotLaunchOrCache(t *testing.T) {
-	dir := t.TempDir()
+	dir := testBrowserDir(t)
 	var setup atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/access" || r.Header.Get("Authorization") != "" {

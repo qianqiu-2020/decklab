@@ -45,6 +45,26 @@ func TestPrivateCompressionToolsRequireBothNames(t *testing.T) {
 	}
 }
 
+func TestInitrdWithoutDebianTools(t *testing.T) {
+	dir := t.TempDir()
+	b := builder{ctx: t.Context(), dir: dir, toolPath: dir}
+	valid := fixtureCompress(t, fixtureCPIO(t, "init", "scripts/local"), "gzip")
+	if e := b.validateInitrd(valid, false); e != nil {
+		t.Fatal(e)
+	}
+	for _, bad := range [][]byte{valid[:len(valid)/2], fixtureCPIO(t, "init")} {
+		if e := b.validateInitrd(bad, false); e == nil {
+			t.Fatal("invalid initrd was accepted")
+		}
+	}
+	if e := os.WriteFile(b.p("lsinitramfs"), []byte("#!/bin/sh\nexit 1\n"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := b.validateInitrd(valid, false); e == nil {
+		t.Fatal("ignored installed reader failure")
+	}
+}
+
 func TestRAMDeviceTreeProfiles(t *testing.T) {
 	dir := t.TempDir()
 	b := builder{ctx: t.Context(), dir: dir, toolPath: dir}

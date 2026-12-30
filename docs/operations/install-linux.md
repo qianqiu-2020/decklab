@@ -1,8 +1,24 @@
 # Linux 安装和升级
 
-在连接串口线、刷机线或硬件控制器的控制机上安装 DeckLab。Ubuntu amd64 完整包使用 Go 工位程序，随包提供网页、终端解析器、MCP、ADB、Fastboot、刷机执行器及 K1/K3 的临时加载材料。DeckLab 自动选用内置 ADB。系统依赖由 apt 解析。控制机无需接入开发板就可以完成安装。
+**只用浏览器访问已有工位？** 在 Arch Linux 等系统上，直接打开同事分享的工位网址即可。若浏览器不信任[组织根证书](station-https.md#内网包的根证书)，请先核对证书来源，再按访问端系统和浏览器的方式安装。Arch Linux 的系统信任库见 [update-ca-trust](https://man.archlinux.org/man/update-ca-trust.8.en)。终端提示 `input audit unavailable` 时，请在接板的工位上[检查审计目录权限](storage-upgrades.md#automatic-upgrade)。
+
+**要在本机接板？** 请选择 [Arch Linux x86_64](#arch-linux-x86_64) 或 [Ubuntu amd64](#安装并打开网页)。两个完整包提供同一套工位程序、网页、MCP、串口、ESP32 板控、ADB 和 K1/K3 刷机组件。安装时可先不接板。
+
+## Arch Linux x86_64
+
+在使用 systemd 的 Arch 电脑上，从原渠道取得完整的 `.pkg.tar.zst` 文件并核对摘要。社区版包名为 `decklab`，内网版为 `decklab-internal`。若只有 Linux 完整 `.deb`，可请打包人员按[构建说明](../development/complete-build.md#arch-linux-x86_64)生成原生包。旧版缺少转换脚本，单独解压会跳过工位服务和设备权限设置。
+
+1. 先用 `sudo pacman -Syu` 更新系统。进入下载目录，输入 `sudo pacman -U ./decklab-` 后按 Tab 补全文件名，确认版本和渠道再安装。需要桌面入口时，可安装 `gjs gtk3 libdbusmenu-glib xdg-utils`。托盘需要桌面面板支持 StatusNotifierItem。
+2. 打开 [本机设置页](http://127.0.0.1:8898/setup) 设置管理员密码。以后可从应用菜单打开 **DeckLab**，也可以运行 `decklab-open`。内网版由系统导入[随包根证书](station-https.md#内网包的根证书)。
+3. 接入日志串口和 ESP32，在设备列表核对串口输出与控制器，再按实际接线绑定 Board0–3。接上刷机线并让板卡进入下载模式，在「仅接 USB 刷机」核对板号。采集器通过 `uucp` 组访问串口，刷机授权规则限定厂商和 Fastboot 接口。无需用 root 启动工位或给 USB 设备开放全员写权限。
+
+**升级**时用本机网页或 `sudo decklab-update <版本>`。工位从原渠道下载 Linux 完整包，校验后在本机生成原生包，最后用 pacman 安装。也可直接用 `pacman -U` 安装同渠道新版。升级、重装和卸载前会检查工位占用，空闲后才停止服务。升级会短暂中断串口采集。如需更新系统依赖，先单独完成系统更新。
+
+**卸载**前先[备份](storage-upgrades.md)。社区版运行 `sudo pacman -R decklab`，内网版运行 `sudo pacman -R decklab-internal`。默认数据目录 `/data/decklab-data` 会保留。改过配置时请检查 `.pacsave` 并在重装后合并。若内网工位准备重装并沿用原登记，使用 `sudo env DECKLAB_KEEP_REGISTRATION=1 pacman -R decklab-internal`。正常升级无需先卸载。
 
 ## 安装并打开网页
+
+以下安装命令适用于 Ubuntu amd64，系统依赖由 apt 解析。
 
 1. 在控制机上从[最新版发布页](https://github.com/qianqiu-2020/decklab/releases/latest)下载 Ubuntu amd64 完整安装包。内部工位从组织渠道获取同平台完整包。
 2. 在下载目录打开终端，输入 `sudo apt install ./decklab_` 后按 Tab 补全文件名。若有多个版本，请选中刚下载的 `_amd64.deb`，按回车安装。也可以先把 `VERSION` 设为下载文件中的版本号，再运行下面的命令。
@@ -90,6 +106,8 @@ sudo systemctl start decklab.service
 
 ## Upgrade an existing installation
 
+下文说明 Ubuntu 软件包的升级和回退。[Arch Linux](#arch-linux-x86_64) 使用 pacman。
+
 升级前核对原安装渠道、数据目录和服务状态。网页、采集器和 Agent 执行服务随同一安装包升级。
 
 安排空闲窗口，等刷机、板测、Agent 对话和图形用例结束，保存任务号并[备份完整运行数据](storage-upgrades.md)。使用原渠道的安装包按上文安装。网页资源、Web 服务和 MCP 随整包切换，工位使用随包资源，忽略旧版缓存。
@@ -141,6 +159,8 @@ systemctl status decklab decklab-collector decklab-agent-runner
 ```
 
 ## 卸载和重装
+
+本节适用于 Ubuntu。[Arch Linux](#arch-linux-x86_64) 的卸载命令见上文。
 
 先等任务结束、归还占用并[备份运行目录](storage-upgrades.md)。`sudo apt remove decklab` 保留 `/etc/decklab/decklab.env` 等软件包配置。用 `sudo apt purge decklab` 会清除这些配置。若改过启动目录，先记下位置并备份配置。两种方式都保留运行目录，包括设备库、历史日志、本机密码设置和本地 HTTPS 文件。轻量工位将包名换成 `decklab-station`。
 

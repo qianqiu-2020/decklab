@@ -157,7 +157,7 @@ jobs:
           fi
           sudo apt-get install -y "gcc-11=$gcc_version" "libgcc-11-dev=$gcc_version" \
             musl-tools libdeflate-dev libssl-dev openssl libusb-1.0-0 udev \
-            e2fsprogs device-tree-compiler cpio initramfs-tools-core zstd xz-utils bzip2 lz4
+            e2fsprogs device-tree-compiler cpio initramfs-tools-core zstd xz-utils bzip2 lz4 libarchive-tools
       - name: Compile the graphical case runner
         uses: ./.github/actions/visual-runner
         with:
@@ -208,7 +208,7 @@ jobs:
           go -C native/mcp-gateway test -p=1 -timeout=15m -tags decklab_registry_slice -modfile=registry-slice.mod -run '^TestVisualNativeRust$' ./internal/stationweb &
           visual=$!
           status=0
-          PYTHONPATH=tests python -m unittest test_native_cli test_native_station_web test_native_archive_search test_device_agent.LightweightAgentTests || status=$?
+          PYTHONPATH=tests python -m unittest test_arch_package test_native_cli test_native_station_web test_native_archive_search test_device_agent.LightweightAgentTests || status=$?
           wait "$visual" || status=$?
           exit "$status"
       - uses: actions/upload-artifact@v4
