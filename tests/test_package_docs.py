@@ -76,7 +76,15 @@ class PackageDocsTests(unittest.TestCase):
                     self.assertEqual((root / 'examples/removable-media/stationimage' / name).read_bytes(), shared.read_bytes())
                 for name in ('integration.patch', 'k3_physical_nor.go', 'k3_physical_nor_test.go'):
                     source = Path(__file__).resolve().parents[1] / 'packaging/flash-components/k3-nor' / name
-                    self.assertEqual((root / 'examples/k3-nor' / name).read_bytes(), source.read_bytes())
+                    if platform == 'windows':
+                        self.assertFalse((root / 'examples/k3-nor').exists())
+                        guide = (root / 'docs/development/complete-build.md').read_text(encoding='utf-8')
+                        self.assertIn('](#k3-nor)', guide)
+                        self.assertIn('## K3 NOR\n', guide)
+                        example = guide.split(f'### `{name}`\n\n~~~~', 1)[1].split('\n', 1)[1].split('~~~~\n', 1)[0]
+                        self.assertEqual(example, source.read_text(encoding='utf-8'))
+                    else:
+                        self.assertEqual((root / 'examples/k3-nor' / name).read_bytes(), source.read_bytes())
                 self.assertFalse(any(root.rglob('SKILL*.md')))
                 for example in root.glob('examples/*.py.md'):
                     src = example.read_text(encoding='utf-8').split('~~~~python\n', 1)[1].removesuffix('~~~~\n')

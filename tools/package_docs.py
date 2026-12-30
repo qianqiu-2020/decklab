@@ -8,6 +8,11 @@ from urllib.parse import quote, unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 LINK = re.compile(r'(!?\[[^\]\n]*\]\()([^\s)]+)(\))')
+NOR = ROOT / 'packaging/flash-components/k3-nor'
+
+
+def nor_sources():
+    return [NOR / 'integration.patch', *sorted(NOR.glob('*.go'))]
 
 
 def document_map(platform):
@@ -42,9 +47,9 @@ def document_map(platform):
     media = ROOT / 'packaging/flash-components/removable-media'
     for source in sorted([media / 'integration.patch', *media.glob('common/*.go'), *media.glob('public/*.go')]):
         pairs[source.relative_to(ROOT).as_posix()] = 'examples/removable-media/' + source.relative_to(media).as_posix()
-    nor = ROOT / 'packaging/flash-components/k3-nor'
-    for source in sorted([nor / 'integration.patch', *nor.glob('*.go')]):
-        pairs[source.relative_to(ROOT).as_posix()] = 'examples/k3-nor/' + source.name
+    if platform != 'windows':
+        for source in nor_sources():
+            pairs[source.relative_to(ROOT).as_posix()] = 'examples/k3-nor/' + source.name
     pairs['tools/rapidgzip/README.md'] = prefix + 'development/rapidgzip-replay.md'
     pairs['tools/rapidgzip/importer/README.md'] = prefix + 'development/rapidgzip-importer.md'
     for shared in ('reader.go', 'ext.go', 'fat.go', 'boot_volume.go'):
@@ -60,13 +65,16 @@ def document_map(platform):
             for source, target in pairs.items()}
 
 
-def render(source, target, mapping):
+def render(source, target, mapping, *, inline_nor=False):
     text = source.read_text(encoding='utf-8')
+
     def replace(match):
         url = urlsplit(match[2])
         if url.scheme or url.netloc or not url.path or url.path.startswith('/'):
             return match[0]
         original = (source.parent / unquote(url.path)).resolve()
+        if inline_nor and original == NOR / 'integration.patch':
+            return match[1] + '#k3-nor' + match[3]
         destination = mapping.get(original)
         if destination is None:
             raise ValueError('unpackaged document link in %s: %s' % (source.name, match[2]))
@@ -76,7 +84,15 @@ def render(source, target, mapping):
         if url.fragment:
             relative += '#' + url.fragment
         return match[1] + relative + match[3]
-    return LINK.sub(replace, text)
+    result = LINK.sub(replace, text)
+    # The previous Windows installer cannot retire new example files on
+    # rollback. Keep the complete offline sources inside an existing file.
+    if inline_nor:
+        result += '\n## K3 NOR\n\n将下面三个文件按文件名保存到同一目录。\n'
+        for path in nor_sources():
+            language = 'go' if path.suffix == '.go' else 'diff'
+            result += f'\n### `{path.name}`\n\n~~~~{language}\n' + path.read_text(encoding='utf-8') + '~~~~\n'
+    return result
 
 
 def source_example(path):
@@ -98,9 +114,15 @@ def publish(destination, platform):
     if any(not source.is_file() for source, _ in outputs):
         raise ValueError('release documentation source is missing')
     # Validate all links before changing any documentation files.
-    prepared = [(source, target, render(source, target, mapping) if source.suffix == '.md'
-                 else source_example(source) if source.suffix == '.py' else None)
-                for source, target in outputs]
+    prepared = []
+    for source, target in outputs:
+        text = None
+        if source.suffix == '.md':
+            inline_nor = platform == 'windows' and source == ROOT / 'docs/development/complete-build.md'
+            text = render(source, target, mapping, inline_nor=inline_nor)
+        elif source.suffix == '.py':
+            text = source_example(source)
+        prepared.append((source, target, text))
     for source, target, text in prepared:
         target.parent.mkdir(parents=True, exist_ok=True)
         # The standalone client skill must match its source byte for byte on Windows too.
