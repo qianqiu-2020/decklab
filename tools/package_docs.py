@@ -42,6 +42,9 @@ def document_map(platform):
     media = ROOT / 'packaging/flash-components/removable-media'
     for source in sorted([media / 'integration.patch', *media.glob('common/*.go'), *media.glob('public/*.go')]):
         pairs[source.relative_to(ROOT).as_posix()] = 'examples/removable-media/' + source.relative_to(media).as_posix()
+    nor = ROOT / 'packaging/flash-components/k3-nor'
+    for source in sorted([nor / 'integration.patch', *nor.glob('*.go')]):
+        pairs[source.relative_to(ROOT).as_posix()] = 'examples/k3-nor/' + source.name
     pairs['tools/rapidgzip/README.md'] = prefix + 'development/rapidgzip-replay.md'
     pairs['tools/rapidgzip/importer/README.md'] = prefix + 'development/rapidgzip-importer.md'
     for shared in ('reader.go', 'ext.go', 'fat.go', 'boot_volume.go'):

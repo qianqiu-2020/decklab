@@ -230,6 +230,7 @@ interface FlashRunReceipt {
 }
 
 interface FlashTaskDetailsReceipt extends NonNullable<FlashWorkspaceTaskView['flash']>, Omit<FlashRunReceipt, 'write_result'> {
+  error_code?: string;
   storage_writes?: string;
   failure?: {state?: string; write_started?: boolean};
   cleanup_confirmed?: boolean;

@@ -146,6 +146,40 @@ func TestFlashPreviewMissingReadbackStopsBeforePlan(t *testing.T) {
 	}
 }
 
+func TestFlashPreviewFirmwareFailurePreservesDiagnostic(t *testing.T) {
+	for _, tc := range []struct{ code, detail string }{
+		{"nor-storage-unavailable", "无法核实板载 NOR"},
+		{"ec-target-unavailable", "EC 固件"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			db, req, _ := flashPreviewFixture(t)
+			ctx := t.Context()
+			const diagnostic = "（诊断 123456abcdef）"
+			for _, action := range []string{"accept", "issue", "finish"} {
+				req.Action = action
+				if action == "finish" {
+					req.Cleanup, req.Result, req.Error, req.FailureCode = true, nil, "flashing executor reported failure"+diagnostic, tc.code
+				}
+				if _, err := flashPreviewJournal(ctx, db, req); err != nil {
+					t.Fatal(action, err)
+				}
+			}
+			for _, query := range []ReceiptQuery{{Actor: "web", RequestID: &req.RequestID}, {Actor: "web", TaskID: &req.TaskID}} {
+				read := ReadReceipt(ctx, db, query)
+				if read.Status != 200 || read.Task == nil || read.Task.State != "failed" ||
+					!strings.Contains(read.Task.Error, tc.detail) || strings.Count(read.Task.Error, diagnostic) != 1 ||
+					!strings.Contains(read.Task.Error, "未开始刷写") || !strings.Contains(string(read.Task.Flash), `"error_code":"`+tc.code+`"`) {
+					t.Fatalf("missing preview failure: %+v", read.Task)
+				}
+			}
+			var count int
+			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM flash_plans WHERE id=?", req.PlanID).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("created %d plans on failed preview: %v", count, err)
+			}
+		})
+	}
+}
+
 func TestFlashPreviewCancellationAndRestartRetainOnlyUncertainWork(t *testing.T) {
 	for _, mode := range []string{"cancel", "restart before check-plan", "restart during check-plan"} {
 		t.Run(mode, func(t *testing.T) {

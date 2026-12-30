@@ -69,7 +69,9 @@ func (ws *storageWorkspace) prepare() (object, error) {
 		if e := w.event(j, "")(object{"event": "phase", "phase": "preparing-loader"}); e != nil {
 			return nil, e
 		}
-		if e := w.prepareLoader(j); e != nil {
+		// A K3 booted from UFS can have an independent NOR and no valid GPT.
+		// Check the loader identity here and the physical map in snapshot-nor.
+		if e := w.loadRAM(j, protocol == stationflash.K3RAM); e != nil {
 			return nil, e
 		}
 		if e := w.publishLoader(j, protocol); e != nil {

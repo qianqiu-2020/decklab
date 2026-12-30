@@ -74,6 +74,9 @@ class PackageDocsTests(unittest.TestCase):
                 for name in ('reader.go', 'ext.go', 'fat.go', 'boot_volume.go'):
                     shared = Path(__file__).resolve().parents[1] / 'native/mcp-gateway/internal/stationimage' / name
                     self.assertEqual((root / 'examples/removable-media/stationimage' / name).read_bytes(), shared.read_bytes())
+                for name in ('integration.patch', 'k3_physical_nor.go', 'k3_physical_nor_test.go'):
+                    source = Path(__file__).resolve().parents[1] / 'packaging/flash-components/k3-nor' / name
+                    self.assertEqual((root / 'examples/k3-nor' / name).read_bytes(), source.read_bytes())
                 self.assertFalse(any(root.rglob('SKILL*.md')))
                 for example in root.glob('examples/*.py.md'):
                     src = example.read_text(encoding='utf-8').split('~~~~python\n', 1)[1].removesuffix('~~~~\n')

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationapi"
+	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationflash"
 )
 
@@ -135,11 +136,17 @@ func (f *apiFixture) confirmMCPWorkspace(t *testing.T, target, file object, read
 }
 
 func TestStorageWorkspace(t *testing.T) {
-	for _, kind := range []string{"confirm", "mcp", "cancel", "layout", "snapshot", "uncertain-preview"} {
+	for _, kind := range []string{"confirm", "mcp", "cancel", "layout", "changed-profile", "snapshot", "uncertain-preview"} {
 		t.Run(kind, func(t *testing.T) {
 			f := apiStation(t, false)
 			var snapshots, writes atomic.Int32
 			m := f.diskSetup(t, func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
+				if op == "image-plan" || op == "check-plan" || op == "execute" {
+					stores, _ := child(q, "profile")["storages"].([]any)
+					if len(stores) != 1 || stationconfig.CompactASCII(stores[0].(object)["package_tables"]) != `["partition_nor.json"]` {
+						t.Errorf("%s lost the selected NOR catalogue", op)
+					}
+				}
 				switch op {
 				case "nor-read-profile":
 					return child(q, "profile"), nil
@@ -163,7 +170,13 @@ func TestStorageWorkspace(t *testing.T) {
 					return nil, &stationflash.Failure{Status: 502, Message: "unknown", CleanupUnknown: true}
 				}
 				result, e := imageFixture(t, op, q)
+				if op == "image-plan" && kind == "changed-profile" {
+					result["execution_profile"] = child(testUSB(20, "BOARD-1"), "profile")
+				}
 				if op == "check-plan" && e == nil {
+					if kind == "changed-profile" {
+						t.Error("changed NOR profile reached the device")
+					}
 					p := child(result, "plan")
 					row := p["writes"].([]any)[0].(object)
 					row["storage"], row["partition"] = "active", "opensbi"
@@ -214,7 +227,7 @@ func TestStorageWorkspace(t *testing.T) {
 				}
 				return
 			}
-			if kind == "layout" {
+			if kind == "layout" || kind == "changed-profile" {
 				f.call(t, "flash-selection", sel, 409)
 			} else {
 				review := child(f.call(t, "flash-selection", sel, 200), "plan")
@@ -283,6 +296,9 @@ func TestStorageHandoff(t *testing.T) {
 				case "nor-read-profile":
 					return preparedLoader(q), nil
 				case "prepare":
+					if (q["identity_only"] == true) != !k1 {
+						t.Error("K3 must check the loader identity before inspecting the NOR independently of the active GPT")
+					}
 					if prepared.Swap(true) {
 						t.Error("loader repeated")
 					}

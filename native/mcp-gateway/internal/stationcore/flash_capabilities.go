@@ -198,9 +198,9 @@ func (s *Station) inspectCapabilities(r request, row flashRow, doc object) (obje
 			sources = []string{"builtin", "image"}
 		}
 		caps["loader_sources"] = sources
-		if readable && !slices.Contains(modes, any("partitions")) {
-			caps["modes"] = append(slices.Clone(modes), "partitions")
-		}
+	}
+	if readable && (rom || k3 && liveLoader && reason == "live-gpt-unavailable") && !slices.Contains(modes, any("partitions")) {
+		caps["modes"] = append(slices.Clone(modes), "partitions")
 	}
 	return caps, nil
 }

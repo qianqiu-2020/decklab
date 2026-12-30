@@ -85,6 +85,7 @@ K3 从 BootROM 启动临时加载器时默认优先尝试 USB 3.0。若单独使
 - `active` 只展示 Fastboot 当前盘可见的 GPT。旧加载器须另行核实当前盘才可使用 `active`，不可把指定的物理盘改为 `active`。
 
 - **下载和预览**。用 `download_image(target, url, request_id)` 下载，若有可信摘要则带 `sha256`。从完成任务的 `result.artifact.id` 取镜像编号。用 `preview_flash(target, binding_revision, artifact_id, mode="full", target_storage, request_id)` 预览。核对 `result.plan` 的 `writes`、`erase_ranges`、`write_layout`、`warnings` 和校验方式。系统盘单刷保留原有 NOR，需核对固件与目标系统的兼容性。可从发行说明和板卡启动日志核对版本，无法确认时向操作者核实。确需更新时，先确认额外范围，使用独立包的 `firmware_artifact_id` 或同包的 `firmware_table` 重新预览。
+- K3 上的 `mtd-size=NULL` 可能由 UFS 启动方式引起。包内 NOR 表名、系统盘选择和 EEPROM 启动偏好均不能证明板上有 NOR。普通刷机预览按实测芯片与分区核对固件。返回 `nor-storage-unavailable` 时未开始写入，先核对板卡和固件。只有目标明确为仅更新系统时，才可去掉配套固件并重新预览。不要改拨码、写 EEPROM 或改刷其他盘来跳过检查。
 - 预览返回 `verify-unavailable` 时未开始刷写。保留回读要求，在加载器和存储支持后重新预览。
 - **提交整包**。只在预览完成、计划可执行且用户同意具体写入范围后，使用预览的 `flash.prepared_target_generation`（缺省沿用预览目标）和 `result.plan.id`，调用 `start_flash(target, plan_id, binding_revision, request_id)`。如果任务等待选择，在原任务上先 `preview_flash_selection`，审核后再 `confirm_flash_selection`。
 

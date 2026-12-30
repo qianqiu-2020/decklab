@@ -159,7 +159,7 @@ export const {planPreview} = (function (browser: Window) {
     hasCapabilities(): boolean;
     useCapabilities(value: Capabilities, target?: string): void;
     observe(task: Task, target: Target, sequence: number): void;
-    status(message: string, failed?: boolean): void;
+    status(message: string, failed?: boolean, task?: Task): void;
   }
 
   const running = (task: Task) => task.state === 'queued' || task.state === 'running';
@@ -207,7 +207,7 @@ export const {planPreview} = (function (browser: Window) {
       if (!options.current(selected, sequence)) return;
       const task = (error as Failure | null)?.task;
       if (task?.flash?.recovery_required) options.observe(task, selected, sequence);
-      options.status(message(error), true);
+      options.status(message(error), true, task);
     }
 
     async function restore(task: Task, selected: Target, sequence: number, pending: ReturnType<typeof request>,

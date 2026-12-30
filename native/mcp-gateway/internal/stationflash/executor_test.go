@@ -194,6 +194,32 @@ func TestStreamBufferDiagnostic(t *testing.T) {
 	}
 }
 
+func TestFirmwarePreviewDiagnostic(t *testing.T) {
+	const legacy = "legacy NOR recovery requires the complete layout and payload scope"
+	for _, tc := range []struct{ operation, code, message, want string }{
+		{"check-plan", "image-invalid", legacy, "nor-storage-unavailable"},
+		{"check-plan", "layout-unavailable", "live target inspection failed: one physical NOR required", "nor-storage-unavailable"},
+		{"check-plan", "layout-unavailable", "live target inspection failed: native MTD namespace differs from selected scope", "nor-storage-unavailable"},
+		{"check-plan", "layout-unavailable", "live target inspection failed: unsupported physical NOR geometry", "nor-storage-unavailable"},
+		{"check-plan", "flash-operation-failed", "cannot identify target for EC update: EC board model unavailable", "ec-target-unavailable"},
+		{"check-plan", "image-invalid", legacy + " /private-detail", "image-invalid"},
+		{"check-plan", "target-changed", legacy, "target-changed"},
+		{"check-plan", "image-invalid", "invalid image file", "image-invalid"},
+		{"image-plan", "image-invalid", legacy, "image-invalid"},
+		{"execute", "image-invalid", legacy, "image-invalid"},
+		{"stream-flash", "image-invalid", legacy, "image-invalid"},
+	} {
+		f := Failure{Code: tc.code, Message: "flashing executor reported failure"}
+		f.diagnostic(tc.operation, tc.message)
+		event := executionError(&f)
+		if f.Code != tc.want || event["code"] != tc.want || len(f.DiagnosticID) != 12 ||
+			event["diagnostic_id"] != f.DiagnosticID || !strings.Contains(f.Message, f.DiagnosticID) ||
+			strings.Contains(f.Message, tc.message) || strings.Contains(fmt.Sprint(event), "private-detail") {
+			t.Fatalf("unexpected firmware diagnostic for %+v: %+v", tc, f)
+		}
+	}
+}
+
 func TestMissingStreamLayoutDiagnostic(t *testing.T) {
 	const missing = "package has no partition_universal.json"
 	for _, tc := range []struct {

@@ -264,6 +264,23 @@ func (f *Failure) diagnostic(operation string, message any) {
 		if f.Code == "flash-operation-failed" && text == "managed EEPROM loader required" {
 			f.Message = "当前引导程序不支持读取板载身份。请让板卡重新进入 BootROM 下载模式。"
 		}
+	case "check-plan":
+		// Older executors report a block layout returned during NOR inspection
+		// as an invalid image. Never infer a medium from image-invalid alone.
+		switch {
+		case f.Code == "image-invalid" && text == "legacy NOR recovery requires the complete layout and payload scope":
+			f.Code = "nor-storage-unavailable"
+		case f.Code == "layout-unavailable":
+			switch text {
+			case "live target inspection failed: one physical NOR required",
+				"live target inspection failed: native MTD namespace differs from selected scope",
+				"live target inspection failed: unsupported physical NOR geometry",
+				"live target inspection failed: NOR package requires NOR storage":
+				f.Code = "nor-storage-unavailable"
+			}
+		case f.Code == "flash-operation-failed" && text == "cannot identify target for EC update: EC board model unavailable":
+			f.Code = "ec-target-unavailable"
+		}
 	case "execute":
 		// Report the reason separately from the outcome. A missing result
 		// still leaves the bytes written and the verification scope unknown.

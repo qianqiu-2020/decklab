@@ -798,12 +798,20 @@ function create(options: FlashingOptions) {
   function beginTableRevision() { return imageSelection.beginTableRevision(); }
   function useTableRevision(...args: Parameters<typeof imageSelection.useTableRevision>) { return imageSelection.useTableRevision(...args); }
   // The preview hint already explains the failure. Keep its diagnostic and the original task error.
-  function previewError(message: string) {
+  function previewError(message: string, task?: Task) {
     if (message === 'task cancelled') return translate('预览已取消。');
+    if (task?.kind === 'flash-preview' && task.state === 'failed'
+        && /^flashing executor reported failure(?:（诊断 [a-f0-9]{12}）)?$/.test(message)) {
+      const code = task.flash?.error_code;
+      const hint = code === 'nor-storage-unavailable' ? '无法核实板载 NOR 或分区布局，未开始刷写。请核对板卡和固件。只更新系统时，可选「仅刷系统盘」重新预览。'
+        : code === 'ec-target-unavailable' ? '无法核实 EC 固件适用的板型，未开始刷写。请核对板卡型号和配套固件。'
+        : '';
+      if (hint) return message.replace('flashing executor reported failure', translate(hint));
+    }
     return message.replace(/。 flashing executor reported failure(?=(?:（诊断 [a-f0-9]{12}）)?$)/, '。');
   }
-  function previewStatus(message: string, failed?: boolean) {
-    status(failed ? previewError(message) : message, failed);
+  function previewStatus(message: string, failed?: boolean, task?: Task) {
+    status(failed ? previewError(message, task) : message, failed);
   }
   var previewRestore = planPreview.createPreviewRestore({
     client:resultClient, query:query, current:same, reference:operationReference, mode:imageInputs.mode,
@@ -820,7 +828,7 @@ function create(options: FlashingOptions) {
       $('fl-task-details').hidden = false;
       if (!active) progressView.showExecution(false);
       evidence.showLabel(current.id + ' · ' + current.state);
-      notices.task(previewError(current.error || ''));
+      notices.task(previewError(current.error || '', current));
     },
     restoreDraft:function (intent, source, companion) {
       if (source) artifacts = [source];

@@ -225,10 +225,11 @@ func (a *diskAttempt) preview(j *job, intent object) (end stationtask.FlashPrepa
 }
 
 type imagePlan struct {
-	a       *diskAttempt
-	j       *job
-	sources imageSources
-	issued  bool
+	a           *diskAttempt
+	j           *job
+	sources     imageSources
+	issued      bool
+	norPayloads bool
 }
 
 func (p *imagePlan) phase(phase string) error {
@@ -321,6 +322,9 @@ func (p *imagePlan) component(intent object, id, scope string) (object, error) {
 		return p.cardComponent(intent, b)
 	}
 	stationflash.SetCatalogue(b, prep, intent, scope)
+	if p.norPayloads {
+		b["profile"] = stationflash.NORSelectionProfile(a.profile)
+	}
 	var bundle object
 	loader := text(intent, "loader_source")
 	if !a.storage && len(child(a.profile, "bootrom_identity")) > 0 {
@@ -367,6 +371,12 @@ func (p *imagePlan) component(intent object, id, scope string) (object, error) {
 	}
 	b["plan"], b["payload_candidates"] = initial, candidates
 	prepared := child(image, "execution_profile")
+	if p.norPayloads {
+		if image["execution_profile"] != nil && stationconfig.CompactASCII(prepared) != stationconfig.CompactASCII(b["profile"]) {
+			return nil, problem(409, "NOR selection profile changed")
+		}
+		prepared = child(b, "profile")
+	}
 	if a.storage && a.profile["ram_loader_protocol"] == stationflash.K1NOR {
 		// K1 keeps the trusted FSBL and FIT in the loader workspace, not in
 		// the uploaded image. A returned profile may only echo that binding.
@@ -374,7 +384,7 @@ func (p *imagePlan) component(intent object, id, scope string) (object, error) {
 			return nil, problem(409, "K1 NOR workspace loader changed")
 		}
 		prepared = nil
-	} else if image["execution_profile"] != nil {
+	} else if p.norPayloads || image["execution_profile"] != nil {
 		if e = stationflash.CheckExecutionProfile(j.ctx, base, workspace, a.profile, prepared, bundle); e != nil {
 			return nil, e
 		}

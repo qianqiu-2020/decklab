@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const tableName='partition_8M.json';
+const unavailableTable='partition_4M.json', diagnostic='123456abcdef';
 const images=['Fixture-OS-K3.zip','Fixture-Firmware-K3.zip','Legacy-Firmware-K3.zip','Alternate-OS-K3.zip','Copy-K3.zip']
   .map((name,index)=>({name,id:'abcde'[index].repeat(24),sha256:'abcda'[index].repeat(64),size:2**20,state:'ready'}));
 const [system,firmware,withoutEC,alternate,duplicate]=images;
@@ -14,6 +15,7 @@ function preparation(image) {
   const nor={name:tableName,format:'mtd',selected:!systemImage,partitions:[bootinfo]};
   const catalog=systemImage?[{name:'partition_universal.json',format:'gpt',selected:true,
     partitions:[{name:'rootfs',payload:'rootfs.ext4',offset:1048576,size:2097152,available:true}]},nor,
+    {...nor,name:unavailableTable},
     {...nor,name:'partition_nand.json',partitions:[{...bootinfo,payload:'factory/bootinfo_spinand.bin'}]},
     {...nor,name:'partition_missing.json',partitions:[{...bootinfo,available:false}]}]:[nor];
   const ec=[system.id,firmware.id].includes(image.id)?{member:'factory/ec.bin',size:8192,
@@ -76,13 +78,20 @@ function fixture() {
               ]}}}});return;
       }
       plans.push(body);
+      if (body.firmware_table===unavailableTable) {
+        json({task:{id:plans.length.toString(16).padStart(24,'0'),kind:'flash-preview',state:'failed',request_id:body.request_id,
+          error:'flashing executor reported failure（诊断 '+diagnostic+'）',
+          flash:{target_id:target.target_id,request_serial:target.serial,error_code:'nor-storage-unavailable'}}});
+        return;
+      }
       const preparing=target.mode==='bootrom' && body.mode==='partitions';
       const os={component:'OS',storage:'active',kind:'partition'};
       const writes=preparing?[]:[{...os,kind:'layout',target:'gpt'},
         {...os,partition:'ESP',offset:12*2**20,size:256*2**20,capacity:256*2**20},
         {...os,partition:'bootfs',offset:268*2**20,size:256*2**20,capacity:256*2**20},
-        {...os,partition:'rootfs',offset:524*2**20,size:2**30,capacity:-1},
-        {component:'Firmware',storage:'nor',partition:'bootinfo',size:16384,offset:0}];
+        {...os,partition:'rootfs',offset:524*2**20,size:2**30,capacity:-1}];
+      if (!preparing && (body.firmware_table || body.firmware_artifact_id))
+        writes.push({component:'Firmware',storage:'nor',partition:'bootinfo',size:16384,offset:0});
       json({plan:{id:'plan-'+plans.length,ready:!preparing,requires_prepare:preparing,mode:body.mode,
         target_storage:body.target_storage,physical_storage:body.target_storage,
         payload_metadata:preparing?[]:[
@@ -150,9 +159,9 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await wait('!'+el('fl-identity')+'.hidden','K3 board tools ready');
   await evaluate(el('fl-identity')+'.open=true');
   await change('fl-artifact',system.id);
-  const embedded='table:'+tableName;
+  const embedded='table:'+tableName, unavailable='table:'+unavailableTable;
   await until(async()=>(await state()).options.includes(embedded),'prepared OS exposes SPI NOR table');
-  assert.deepEqual((await state()).options.filter(x=>x.startsWith('table:')),[embedded],'NAND and missing payload tables are excluded');
+  assert.deepEqual((await state()).options.filter(x=>x.startsWith('table:')),[embedded,unavailable],'NAND and missing payload tables are excluded');
   assert.ok(await evaluate(`${el('fl-firmware')}.querySelector('option[value="${duplicate.id}"]').disabled`));
   await openLibrary(duplicate);await evaluate('('+useFor(duplicate)+').click()');
   await wait(el('fl-firmware-status')+'.textContent.includes("同一份文件")','duplicate upload identified');
@@ -212,6 +221,45 @@ async function run({evaluate,rpc,out,mock,posts}) {
   assert.equal(litePlan.firmware_artifact_id,withoutEC.id);assert.equal(Object.hasOwn(litePlan,'skip_ec'),false);
   await click('fl-edit');await frame('03-firmware-without-ec');
 
+  // Keep the selected disk and firmware when NOR cannot be verified. Only
+  // the user's explicit system-only choice may produce a disk-only plan.
+  await change('fl-target-storage','scsi:0');
+  await change('fl-firmware',unavailable);
+  await until(async()=>{const s=await state();return s.availableEC && s.checked && s.firmware===unavailable;},'embedded EC selected');
+  const beforeFailure=mock.plans.length;
+  await click('fl-plan');
+  await until(async()=>(await state()).status.includes(diagnostic),'NOR failure shows original diagnostic');
+  const failed=mock.plans[beforeFailure];
+  assert.equal(failed.target_storage,'scsi:0');assert.equal(failed.firmware_table,unavailableTable);
+  assert.equal(failed.artifact_id,system.id);assert.equal(failed.skip_ec,undefined);
+  assert.equal(failed.mode,'full');assert.equal(failed.target_generation,mock.target.target_generation);
+  view=await state();
+  assert.equal(view.stage,'setup');assert.equal(view.startDisabled,true);
+  assert.equal(view.firmware,unavailable);assert.ok(view.availableEC && view.checked);
+  assert.equal(await evaluate(el('fl-target-storage')+'.value'),'scsi:0');
+  await frame('03-nor-unavailable');
+  assert.match(view.status,/无法核实.*NOR/);assert.match(view.status,/仅刷系统盘/);
+  assert.doesNotMatch(view.status,/flashing executor reported failure/);
+  assert.equal(mock.plans.length,beforeFailure+1,'no automatic retry or fallback');
+  await change('fl-firmware','');
+  const osOnly=await preview();
+  assert.equal(osOnly.target_storage,'scsi:0');assert.equal(osOnly.artifact_id,system.id);
+  assert.equal(osOnly.firmware_table,undefined);assert.equal(osOnly.firmware_artifact_id,undefined);
+  assert.match(await evaluate(el('fl-preview')+'.innerText'),/scsi:0/);
+  assert.doesNotMatch(await evaluate(el('fl-preview')+'.textContent'),/bootinfo/);
+  await click('fl-edit');await change('fl-firmware',unavailable);
+  view=await state();
+  assert.equal(view.firmware,unavailable);assert.equal(view.stage,'setup');
+  assert.equal(view.startDisabled,true,'the system-only plan cannot authorize firmware');
+  assert.equal(mock.plans.length,beforeFailure+2);
+  await click('fl-plan');
+  await until(async()=>mock.plans.length===beforeFailure+3 && (await state()).status.includes(diagnostic),'fresh firmware preview after OS-only review');
+  const retried=mock.plans.at(-1);
+  assert.equal(retried.firmware_table,unavailableTable);assert.equal(retried.target_storage,'scsi:0');
+  assert.equal(retried.skip_ec,undefined);
+  assert.equal(new Set([failed,osOnly,retried].map(body=>body.request_id)).size,3);
+  assert.equal((await state()).startDisabled,true);
+
   // Simulate return from a local file picker that was opened for a previous source.
   await evaluate(`${el('fl-firmware-file')}.addEventListener('click',e=>e.preventDefault(),{once:true});${el('fl-firmware-local')}.click();`);
   await change('fl-artifact',alternate.id);
@@ -246,7 +294,7 @@ async function run({evaluate,rpc,out,mock,posts}) {
   await until(async()=>{const v=await state();return v.board.includes('FIXTURE-C') && v.loader==='builtin'
     && v.loaders.some(([value,disabled])=>value==='image'&&disabled);},'unsupported loader cannot remain selected');
   await frame('06-loader-capability-change');
-  assert.equal(mock.plans.length,4);assert.deepEqual(posts,[],'no upload or execution request from stale pickers');
+  assert.equal(mock.plans.length,7);assert.deepEqual(posts,[],'no upload or execution request from preview or stale pickers');
   persist({passed:true});
   console.log('Companion source, embedded NOR, EC opt-out, loaders and stale pickers passed.');
 }

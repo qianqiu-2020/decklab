@@ -6,6 +6,18 @@ import (
 	"maps"
 )
 
+func norCatalogue() Document {
+	return Document{"id": "active", "label": "NOR (package payload catalogue)", "layout_source": "spacemit-gpt", "size_getvar": "__decklab_gpt_capacity", "sector_size": 512, "partitions": []any{}, "package_tables": []string{"partition_nor.json"}, "sparse": false}
+}
+
+// NORSelectionProfile binds individual uploads to the same catalogue as a
+// firmware archive. Only the NOR workspace has a checked snapshot to select from.
+func NORSelectionProfile(original Document) Document {
+	p := maps.Clone(original)
+	p["storages"] = []any{norCatalogue()}
+	return p
+}
+
 // CheckExecutionProfile permits the fixed system or NOR catalogue produced
 // during image import. It must preserve the observed chip and identity.
 // In particular an image can never supply arbitrary commands or host paths.
@@ -84,9 +96,8 @@ func CheckExecutionProfile(ctx context.Context, base, workspace string, original
 	if universal && src["package_tables"] == nil {
 		delete(row, "package_tables")
 	}
-	nor := Document{"id": "active", "label": "NOR (package payload catalogue)", "layout_source": "spacemit-gpt", "size_getvar": "__decklab_gpt_capacity", "sector_size": 512, "partitions": []any{}, "package_tables": []string{"partition_nor.json"}, "sparse": false}
 	mtd := Document{"id": "active", "label": "MTD (NOR firmware package)", "layout_source": "spacemit-nor", "size_getvar": "mtd-size", "sector_size": 512, "partitions": nil, "package_tables": []string{"partition_nor.json"}, "layout_target": "mtd", "sparse": false}
-	if proto == K3RAM && identical(row, nor) {
+	if proto == K3RAM && identical(row, norCatalogue()) {
 		row = src
 	}
 	if identical(row, mtd) {

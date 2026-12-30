@@ -1370,6 +1370,10 @@
       'Could not select a disk automatically. Read the disk list, choose the target system disk and preview again.',
     '所选系统盘不可用，请核对板卡的存储连接和盘号。':
       'The selected system disk is unavailable. Check the storage connection on the board and the disk number.',
+    '无法核实板载 NOR 或分区布局，未开始刷写。请核对板卡和固件。只更新系统时，可选「仅刷系统盘」重新预览。':
+      'Could not verify onboard NOR or its partition layout. No writes started. Check the board and firmware. To update only the OS, select “System disk only” and preview again.',
+    '无法核实 EC 固件适用的板型，未开始刷写。请核对板卡型号和配套固件。':
+      'Could not verify the board model for this EC firmware. No writes started. Check the board model and companion firmware.',
     '当前加载器或目标存储不支持所需的回读校验。未开始刷写。请换用支持回读的加载器或目标存储后重新预览。':
       'Readback verification is unavailable. No write started. Use a compatible loader or storage device and preview again.',
     '请核对镜像与目标盘的容量和扇区大小。':

@@ -197,6 +197,7 @@ func (ws *storageWorkspace) preview(r request, q stationtask.FlashPrepare) (valu
 		return nil, e
 	}
 	p := imagePlan{a: &a, j: j, sources: sources, issued: true}
+	p.norPayloads = text(r.data, "artifact_id") == "" && a.profile["ram_loader_protocol"] == stationflash.K3RAM
 	result, e := p.plan(in)
 	if e != nil {
 		return nil, e

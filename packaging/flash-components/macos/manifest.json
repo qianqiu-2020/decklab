@@ -11,11 +11,11 @@
   },
   "targets": {
     "darwin-arm64": {
-      "decklab-flash": "539e2a7ff48ebf4cc568716cef1886a3bfbc7a2763ff4f02226812fb314918f5",
+      "decklab-flash": "d374405d9abaa53de864af9f0545192dd2caf9be311b0d8d97376348fda52fd9",
       "libusb-1.0.dylib": "51b3ad809b693ca5f14f91af196956b41982dad93cf5687f73f2070ce1969fd5"
     }
   },
   "internal_executors": {
-    "darwin-arm64": "f9d7aecff213dba2024e59dbbaa58651fb970d8369353d6825d9179aa34270cf"
+    "darwin-arm64": "cf19df71c78f8f1bb8c9968766f869120dadc28af5299e9e8da5474eb2201592"
   }
 }

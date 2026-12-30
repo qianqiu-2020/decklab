@@ -423,6 +423,10 @@ func previewFailureHint(code string) string {
 		return "无法自动选盘。请读取磁盘列表，选择目标系统盘后重新预览。"
 	case "system-disk-unavailable":
 		return "所选系统盘不可用，请核对板卡的存储连接和盘号。"
+	case "nor-storage-unavailable":
+		return "无法核实板载 NOR 或分区布局，未开始刷写。请核对板卡和固件。只更新系统时，可选「仅刷系统盘」重新预览。"
+	case "ec-target-unavailable":
+		return "无法核实 EC 固件适用的板型，未开始刷写。请核对板卡型号和配套固件。"
 	case "verify-unavailable":
 		return "当前加载器或目标存储不支持所需的回读校验。未开始刷写。请换用支持回读的加载器或目标存储后重新预览。"
 	case "capacity-mismatch":

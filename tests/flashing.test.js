@@ -1179,10 +1179,14 @@ test('recovered preview trims only redundant executor text and leaves the task u
   const hint = '请核对镜像与目标盘的容量和扇区大小。';
   const generic = 'flashing executor reported failure';
   const diagnostic = '（诊断 abcdef012345）';
-  for (const [error,expected] of [
+  for (const [error,expected,code] of [
     [hint+' '+generic+diagnostic,hint+diagnostic],
     [hint+' '+generic,hint],
     [generic+diagnostic,generic+diagnostic],
+    [generic+diagnostic,generic+diagnostic,'image-invalid'],
+    [generic+diagnostic,'无法核实板载 NOR 或分区布局，未开始刷写。请核对板卡和固件。只更新系统时，可选「仅刷系统盘」重新预览。'+diagnostic,'nor-storage-unavailable'],
+    [generic+diagnostic,'无法核实 EC 固件适用的板型，未开始刷写。请核对板卡型号和配套固件。'+diagnostic,'ec-target-unavailable'],
+    ['无法核实板载 NOR 或分区布局，未开始刷写。请核对板卡和固件。只更新系统时，可选「仅刷系统盘」重新预览。 '+generic+diagnostic,'无法核实板载 NOR 或分区布局，未开始刷写。请核对板卡和固件。只更新系统时，可选「仅刷系统盘」重新预览。'+diagnostic,'nor-storage-unavailable'],
     [hint+' '+generic+': storage unavailable',hint+' '+generic+': storage unavailable']
   ]) {
     const h = harness();
@@ -1192,7 +1196,7 @@ test('recovered preview trims only redundant executor text and leaves the task u
     h.take('/api/tasks').resolve({tasks:[{id:'server-preview',kind:'flash-preview',state:'running',
       flash:{preview_intent:{artifact_id:artifact.id,mode:'full'},preview_source:artifact}}]});
     await drain();
-    const task = {id:'server-preview',kind:'flash-preview',state:'failed',error};
+    const task = {id:'server-preview',kind:'flash-preview',state:'failed',error,flash:{error_code:code}};
     h.take('/api/task?id=server-preview').resolve({task});
     await drain();
     assert.equal(task.error,error);

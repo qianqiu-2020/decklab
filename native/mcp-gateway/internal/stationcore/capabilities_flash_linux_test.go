@@ -38,6 +38,44 @@ func TestCapabilitiesCompanionPath(t *testing.T) {
 	}
 }
 
+func TestK3NORWorkspaceWithoutGPT(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason    string
+		ram, partitions bool
+	}{
+		{"independent-nor", "live-gpt-unavailable", true, true},
+		{"unknown-loader", "live-gpt-unavailable", false, false},
+		{"invalid-layout", "live-layout-invalid", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := apiStation(t, false)
+			f.s.config.Flash = func(_ context.Context, op string, q object, _ stationflash.EventSink) (object, error) {
+				if op != "discover" {
+					t.Errorf("capabilities unexpectedly requested %s", op)
+				}
+				if q["probe"] != true {
+					return singleUSB(testUSB(20, "")), nil
+				}
+				d := testUSB(20, "BOARD-1")
+				delete(d, "inspection")
+				d["reason"], d["modes"] = tc.reason, []any{"full"}
+				if tc.ram {
+					child(d, "profile")["ram_loader_protocol"] = stationflash.K3RAM
+				}
+				return singleUSB(d), nil
+			}
+			target := f.discoverOne(t)
+			q := usbParams(target)
+			f.call(t, "flash-target", q, 200)
+			caps := f.call(t, "flash-capabilities?serial=BOARD-1&target_id="+text(q, "target_id")+"&target_generation="+text(q, "target_generation"), nil, 200)
+			modes, _ := caps["modes"].([]any)
+			if !slices.Contains(modes, any("full")) || slices.Contains(modes, any("partitions")) != tc.partitions || caps["readback_supported"] != false {
+				t.Fatal("unexpected capabilities", caps)
+			}
+		})
+	}
+}
+
 func TestCapabilitiesStorageWorkspace(t *testing.T) {
 	f := apiStation(t, false)
 	params := f.diskSetup(t, func(ctx context.Context, op string, q object, sink stationflash.EventSink) (object, error) {

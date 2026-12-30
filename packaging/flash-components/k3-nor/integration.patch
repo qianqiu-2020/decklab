@@ -1,0 +1,83 @@
+diff --git a/internal/flashplan/ram_storage.go b/internal/flashplan/ram_storage.go
+--- a/internal/flashplan/ram_storage.go
++++ b/internal/flashplan/ram_storage.go
+@@ -20,0 +21,3 @@
++	if err != nil && strings.HasPrefix(err.Error(), "FAIL:") && strings.Contains(text, "No MTD device found") {
++		return StorageLayout{}, 0, errK3NORUnavailable
++	}
+@@ -23,0 +27,4 @@
++	root, err := parseK3Root(text)
++	if err != nil {
++		return StorageLayout{}, 0, err
++	}
+@@ -62,0 +70,3 @@
++	if current, err := parseK3Root(text); err != nil || current != root {
++		return StorageLayout{}, 0, errK3NORUnavailable
++	}
+@@ -71,0 +82,3 @@
++	if len(ranges) != len(standardNOR)+1 {
++		return StorageLayout{}, 0, errK3NORUnavailable
++	}
+@@ -72,0 +86,1 @@
++	layout.LayoutSourceDigest = digest(root)
+@@ -100,0 +115,5 @@
++	// A block boot may report NULL even when an independent NOR is fitted.
++	wantsNOR := profile.ChipFamily == "k3" && (isAutomaticNOR(profile) || isNORPartitionPackage(profile) || profile.snapshotNOR)
++	if err != nil && wantsNOR && strings.TrimSpace(err.Error()) == "FAIL: no mtd device" {
++		return StorageLayout{}, errK3NORUnavailable
++	}
+@@ -104,0 +124,7 @@
++		if wantsNOR {
++			if _, ok := device.(norReader); !ok {
++				return StorageLayout{}, errK3NORUnavailable
++			}
++			layout, _, err := nativeNORMap(device, profile.NORFillTail)
++			return layout, err
++		}
+@@ -110,0 +137,5 @@
++	if err == nil && profile.ChipFamily == "k3" {
++		if reported, e := parseBytes(medium); e != nil || reported != layout.Size {
++			return StorageLayout{}, errK3NORUnavailable
++		}
++	}
+diff --git a/internal/flashplan/types.go b/internal/flashplan/types.go
+--- a/internal/flashplan/types.go
++++ b/internal/flashplan/types.go
+@@ -46,0 +47,2 @@
++	snapshotNOR      bool
++	norSourceDigest  string
+diff --git a/internal/flashplan/nor_read.go b/internal/flashplan/nor_read.go
+--- a/internal/flashplan/nor_read.go
++++ b/internal/flashplan/nor_read.go
+@@ -64,0 +65,1 @@
++	req.Profile.snapshotNOR = true
+@@ -123,0 +125,6 @@
++	if req.Profile.ChipFamily == "k3" {
++		reader, err = checkedK3Reader(device, layout)
++		if err != nil {
++			return nil, err
++		}
++	}
+diff --git a/internal/flashplan/engine.go b/internal/flashplan/engine.go
+--- a/internal/flashplan/engine.go
++++ b/internal/flashplan/engine.go
+@@ -807,0 +808,1 @@
++		req.Profile.norSourceDigest = norLayout.LayoutSourceDigest
+diff --git a/internal/flashplan/native_nor.go b/internal/flashplan/native_nor.go
+--- a/internal/flashplan/native_nor.go
++++ b/internal/flashplan/native_nor.go
+@@ -27,0 +28,3 @@
++	if profile.ChipFamily == "k3" && (profile.norSourceDigest == "" || profile.norSourceDigest != layout.LayoutSourceDigest) {
++		return errK3NORUnavailable
++	}
+diff --git a/internal/flashplan/errors.go b/internal/flashplan/errors.go
+--- a/internal/flashplan/errors.go
++++ b/internal/flashplan/errors.go
+@@ -23,0 +24,2 @@
++	case errors.Is(err, errK3NORUnavailable):
++		return "nor-storage-unavailable"
+diff --git a/internal/flashplan/native_test.go b/internal/flashplan/native_test.go
+--- a/internal/flashplan/native_test.go
++++ b/internal/flashplan/native_test.go
+@@ -104,0 +105,1 @@
++	s = strings.Replace(s, "type: NOR flash", "type: NOR flash\r\n  - min I/O: 0x1 bytes", 1)

@@ -57,7 +57,7 @@ export const {createPreviewSubmission, needsDevicePreparation} = (function (brow
     prepareOnly(plan: Plan, mode: string): boolean;
     reject(uncertain: boolean): void;
     observe(task: Task, board: Target, sequence: number): void;
-    status(message: string, error?: boolean): void;
+    status(message: string, error?: boolean, task?: Task): void;
   }
 
   function needsDevicePreparation(plan: Plan, mode: string): boolean {
@@ -170,7 +170,7 @@ export const {createPreviewSubmission, needsDevicePreparation} = (function (brow
         if (!current()) return;
         const failure = pending.failure(error);
         options.reject(failure.uncertain);
-        options.status(failure.uncertain ? '预览提交结果未确认，请查询原任务；不会自动重新提交。' : errorText(error), true);
+        options.status(failure.uncertain ? '预览提交结果未确认，请查询原任务；不会自动重新提交。' : errorText(error), true, failure.task);
         if (failure.task?.flash?.recovery_required) options.observe(failure.task, board, sequence);
         else if (failure.retained) {
           try {
