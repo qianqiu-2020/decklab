@@ -77,12 +77,20 @@ def stage(archive, output):
         if dmg.digest(destination) != inventory[name]['sha256']:
             raise ValueError('Invalid component: ' + name)
 
-    for name in (macos_flash.PROGRAM, macos_flash.LIBRARY, macos_flash.IMPORTER):
+    # The old image supplies dependencies only. Never stage its executor:
+    # the current commit may carry a new flash protocol for all three hosts.
+    inputs = json.loads((macos_flash.COMPONENTS / 'macos/manifest.json').read_bytes())
+    executor = Path(macos_flash.PROGRAM).name
+    (output / PLATFORM).mkdir()
+    macos_flash.checked_copy(macos_flash.COMPONENTS / PLATFORM / executor, output / PLATFORM / executor,
+                             inputs['targets'][PLATFORM][executor])
+    (output / PLATFORM / executor).chmod(0o755)
+    for name in (macos_flash.LIBRARY, macos_flash.IMPORTER):
         copy(name, PLATFORM + '/' + Path(name).name)
     common = json.loads((macos_flash.COMPONENTS / 'linux-amd64/manifest.json').read_bytes())
     for name in common['notices']['files'].keys() - {'BUILD-INFO.txt', 'libusb-SOURCE.txt'}:
         copy(macos_flash.NOTICES + '/' + name, 'notices/' + name)
-    libusb = json.loads((macos_flash.COMPONENTS / 'macos/manifest.json').read_bytes())['libusb']
+    libusb = inputs['libusb']
     source = Path(libusb['source']).name
     copy(macos_flash.NOTICES + '/' + source, source)
 

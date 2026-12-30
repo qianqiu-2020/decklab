@@ -74,6 +74,11 @@ class CommunityInputTests(unittest.TestCase):
             with self.subTest(changed=changed), TemporaryDirectory() as root, ZipFile(self.sample(changed)) as archive:
                 target = Path(root) / 'inputs'
                 flags = mac.stage(archive, target)
+                executor = target / mac.PLATFORM / 'decklab-flash'
+                pins = json.loads((mac.macos_flash.COMPONENTS / 'macos/manifest.json').read_bytes())
+                self.assertEqual(mac.dmg.digest(executor), pins['targets'][mac.PLATFORM]['decklab-flash'])
+                self.assertNotEqual(mac.dmg.digest(executor), pins['internal_executors'][mac.PLATFORM])
+                self.assertEqual((target / mac.PLATFORM / 'decklab-import').read_bytes(), b'binary')
                 self.assertEqual(flags, {name: name != changed for name in ('desktop', 'terminal', 'visual')})
                 self.assertEqual((target / 'terminal-worker').exists(), changed != 'terminal')
                 self.assertEqual((target / 'desktop-worker').exists(), changed != 'desktop')
@@ -83,6 +88,17 @@ class CommunityInputTests(unittest.TestCase):
                 self.assertFalse((target / 'notices/BUILD-INFO.txt').exists())
                 with self.assertRaises(FileExistsError):
                     mac.stage(archive, target)
+
+    def test_wrong_executor_does_not_fall_back_to_old_image(self):
+        with TemporaryDirectory() as root, ZipFile(self.sample()) as archive:
+            components = Path(root) / 'components'
+            (components / mac.PLATFORM).mkdir(parents=True)
+            (components / mac.PLATFORM / 'decklab-flash').write_bytes(b'unreviewed')
+            (components / 'macos').mkdir()
+            manifest = 'macos/manifest.json'
+            (components / manifest).write_bytes((mac.macos_flash.COMPONENTS / manifest).read_bytes())
+            with patch.object(mac.macos_flash, 'COMPONENTS', components), self.assertRaisesRegex(ValueError, 'digest'):
+                mac.stage(archive, Path(root) / 'inputs')
 
     def test_private_payload_never_enters_staging(self):
         with TemporaryDirectory() as root, ZipFile(self.sample(private=True)) as archive:

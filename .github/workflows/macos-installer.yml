@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - tools/release_inputs/version.py
+      - tools/macos_community.py
+      - packaging/flash-components/darwin-arm64/decklab-flash
+      - packaging/flash-components/macos/manifest.json
       - .github/workflows/macos-installer.yml
   workflow_dispatch:
 permissions:
