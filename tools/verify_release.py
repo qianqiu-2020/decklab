@@ -18,8 +18,8 @@ from tools.release_inputs.legacy_components import FILENAME as LEGACY_COMPONENTS
 from tools.release_inputs.fleet_defaults import CONFIG_FILE as FLEET_CENTER_FILE, deployment_center
 from tools.release_inputs.station_defaults import FILENAME as STATION_DEFAULTS_FILE, check_packaged_defaults
 from tools.release_inputs.fastboot_examples import FILENAME as FASTBOOT_EXAMPLES_FILE, load_examples
-from tools.release_inputs.updates import (GITHUB_INSTALLER_ALIASES, LEGACY_ATTACHMENTS_THROUGH, MAX_PACKAGE, component_name,
-                                          packaged_update_channel, version_key)
+from tools.release_inputs.updates import (GITHUB_INSTALLER_ALIASES, LEGACY_ATTACHMENTS_THROUGH, MAX_PACKAGE, arch_package_name,
+                                          component_name, packaged_update_channel, version_key)
 from tools.build_deb import TITANX_UNITS, browser_install_modes
 from tools.build_third_party_notices import VENDOR, markdown_receipt, verify_installed_markdown
 from tools.install_components import executor_metadata, image_import_files, tree_inventory, verify_internal_flash_executor
@@ -320,6 +320,48 @@ def check_linux_go_payload(root, packages):
             raise ValueError('Node terminal runtime in Go package: ' + str(path.relative_to(root)))
 
 
+def verify_arch_package(archive, root, version, edition):
+    """Compare the pacman program files with the already extracted full Linux package."""
+    name = 'decklab-internal' if edition == 'internal' else 'decklab'
+    record = 'usr/lib/decklab/installation.json'
+    shared = {path.relative_to(root).as_posix(): path
+              for folder in ('usr/lib/decklab', 'usr/libexec/decklab', 'usr/share/decklab/arch')
+              for path in (root / folder).rglob('*') if path.is_file() and not path.is_symlink()}
+    expected = json.loads(shared.pop(record).read_bytes())
+    shared['.INSTALL'] = root / 'usr/share/decklab/arch/decklab.install'
+    seen = set()
+    with subprocess.Popen(['zstd', '-dc', '--', archive], stdout=subprocess.PIPE) as proc:
+        try:
+            with tarfile.open(fileobj=proc.stdout, mode='r|') as tar:
+                for entry in tar:
+                    key = entry.name
+                    if key in seen or key.startswith('/') or '..' in Path(key).parts:
+                        raise ValueError('Invalid Arch package member')
+                    seen.add(key)
+                    if key not in shared and key not in (record, '.PKGINFO'):
+                        continue
+                    if not entry.isfile() or entry.uid or entry.gid:
+                        raise ValueError('Invalid Arch file or ownership: ' + key)
+                    data = tar.extractfile(entry)
+                    if key == '.PKGINFO':
+                        fields = set(data.read(65536).decode().splitlines())
+                        if not {f'pkgname = {name}', f'pkgver = {version}-1', 'arch = x86_64'} <= fields:
+                            raise ValueError('Unexpected pacman package identity')
+                    elif key == record:
+                        if json.loads(data.read(65536)) != dict(expected, package_format='pacman'):
+                            raise ValueError('Incorrect pacman installation metadata')
+                    else:
+                        with shared[key].open('rb') as original:
+                            if fingerprint(data) != fingerprint(original):
+                                raise ValueError('Arch package differs from the full Linux package: ' + key)
+            while proc.stdout.read(65536):
+                pass
+        finally:
+            proc.stdout.close()
+        if proc.wait() or not (shared.keys() | {record, '.PKGINFO', '.MTREE'}) <= seen:
+            raise ValueError('Incomplete Arch Linux package')
+
+
 def debian_feature_version(version):
     # Local builds include a source revision. Keep the full string for dpkg
     # metadata and dependency comparisons, including the paired desktop addon.
@@ -339,6 +381,9 @@ def inspect_linux_packages(package, version, edition, addon=None, *, collect_sou
         code = root / 'usr/lib/decklab'
         if inspect_edition(code) != edition:
             raise ValueError('Expected a matching edition in the Debian package')
+        arch = Path(package).parent / arch_package_name(version, internal=edition == 'internal')
+        if profile == 'complete' and arch.exists():
+            verify_arch_package(arch, root, version, edition)
         from tools.check_native_install import inventory, _require_clean
         from tools.native_station_assets import resource_digests
         if (installation.get('web_runtime') != 'go-v1' or installation.get('registry_owner_default') != 'go'
@@ -625,6 +670,9 @@ def inspect_release(directory, version, require_components=False, require_center
             aliases[alias] = component_name(role, version)
     component_dirs = {}
     extra_files = []
+    arch = directory / arch_package_name(version)
+    if arch.exists():
+        extra_files.append(arch.name)
     if windows_receipt is None:
         extra_files.append(legacy_receipt)
     from tools.macos_payload import archive_name, check_archive

@@ -1,6 +1,6 @@
 # 发布 DeckLab
 
-Ubuntu amd64 使用完整 deb，Windows x64 使用 EXE，Apple 芯片 Mac 使用 DMG。网页、MCP、采集和 Agent 在同一台工位上随包更新。资源中心单独构建和部署。
+Ubuntu amd64 使用完整 deb，Arch Linux x86_64 使用 pacman 包，Windows x64 使用 EXE，Apple 芯片 Mac 使用 DMG。网页、MCP、采集和 Agent 在同一台工位上随包更新。资源中心单独构建和部署。
 
 ## 选定本次发布提交
 
@@ -13,6 +13,7 @@ Ubuntu amd64 使用完整 deb，Windows x64 使用 EXE，Apple 芯片 Mac 使用
 标签工作流先核对标签、三个平台的提交号和验收结果。配置了 Ubuntu 离线包时，同时核对对应任务。任何一项未通过就停止，不下载构建产物。
 
 - Linux 原生工位的 `connections` 任务只编译一次 `stationcore` 测试程序。先依次验证虚拟串口释放和板控槽位的完整流程，避免并发复用端口号或影响槽位任务的限时回读。随后串口、连接、计划、存储等测试分九个进程并行，每组保留 15 分钟超时。新增测试自动落入首个匹配组或最后一组。`remaining` 运行其他工位包，跨平台和竞态检查另行并行。
+- Linux 任务从同一份完整 deb [生成 Arch 包](../development/complete-build.md#arch-linux-x86_64)，单独归档。发布时核对两种包内的工位程序、刷机组件、渠道和版本。内部版也将同版 `decklab-internal-<版本>-1-x86_64.pkg.tar.zst` 放在内部成品目录。安装清单中的 `arch` 和 `linux` 分别供 Arch 和 Ubuntu 首次安装，Arch 的工位内更新仍从原渠道核验完整 deb。
 - Ubuntu 完整包、轻装版加桌面组件、两种驱动分开归档。Ubuntu 22.04 和 24.04 的完整安装只下载完整 deb，22.04 的轻装版只下载工位与桌面组件。各任务核对相应的 SHA-256。
 - 浏览器回归按页面、模拟工位和配套服务分开。模拟工位组共用一次编译的 Go 程序，每场测试单独启动实例并隔离数据。
 - Windows 桌面组件有独立 SDK 时只取该 SDK。完整版和轻装版在各自的构建机核对安装器与校验文件。汇总任务只接收安装回执和构建摘要，核对源码、程序和桌面组件。完整版用上一正式版安装器测试升级，缓存命中时仍核对正式记录中的摘要。标签工作流取 `decklab-windows` 中的完整包和回执。轻装版另存为 `decklab-windows-station`。

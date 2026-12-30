@@ -114,6 +114,11 @@ def packaged_update_channel(directory=None):
     return {'nexus_base': nexus_update_base(data['nexus_base']), 'nexus_ca': data.get('nexus_ca', False)}
 
 
+def arch_package_name(version, internal=False):
+    name = 'decklab-internal' if internal else 'decklab'
+    return f'{name}-{version}-1-x86_64.pkg.tar.zst'
+
+
 def package_name(platform_id, version):
     return {'linux': f'decklab_{version}_amd64.deb',
             'windows': f'decklab-{version}-windows-x64-setup.exe',
@@ -186,6 +191,8 @@ def open_nexus(url, base, *, config_root=None):
 
 def release_package(data, version, base, target, component=None):
     name = component_name(component, version) if component else package_name(target, version)
+    if target == 'arch' and not component:
+        name = arch_package_name(version, internal=bool(base))
     if not name:
         return None
     if not base:

@@ -141,8 +141,9 @@ def verify_github_assets(release, expected, workflow=None):
 def github_notes(tag, assets, notes):
     downloads = f'{updates.PROJECT}/releases/download/{tag}'
     mac = f' · [macOS Apple silicon]({downloads}/{assets["darwin"]["name"]})' if 'darwin' in assets else ''
+    arch = f' · [Arch Linux x86_64]({downloads}/{assets["arch"]["name"]})' if 'arch' in assets else ''
     return (f'## Install DeckLab\n\n[Windows x64]({downloads}/{assets["windows"]["name"]}) · '
-            f'[Ubuntu amd64]({downloads}/{assets["linux"]["name"]}){mac}\n\n'
+            f'[Ubuntu amd64]({downloads}/{assets["linux"]["name"]}){mac}{arch}\n\n'
             f'[Resource center for Linux amd64]({downloads}/{assets["center"]["name"]})\n\n{notes}')
 
 
@@ -183,6 +184,8 @@ def verified_draft(version, commit, notes):
             raise ValueError('Attachment outside the verified tagged run: ' + asset['name'])
     names = {role: updates.package_name(role, version) for role in ('linux', 'windows', 'darwin')}
     names['center'] = center_archive_name(version)
+    if updates.version_key(version) >= (1, 19, 226):
+        names['arch'] = updates.arch_package_name(version)
     names.update({role: updates.component_name(role, version) for role in OPTIONAL_COMPONENTS})
     offline = offline_names(version)
     if any(offline[role] in actual for role in UBUNTU_KIT_KEYS):
@@ -335,8 +338,9 @@ def internal_changelog(version, changelog):
 
 def internal_manifest(version, assets, notes):
     packages = {role: assets[role] for role in ('linux', 'windows')}
-    if 'darwin' in assets:
-        packages['darwin'] = assets['darwin']
+    for key in ('darwin', 'arch'):
+        if key in assets:
+            packages[key] = assets[key]
     components = {role: asset for role, asset in assets.items() if role not in (*packages, 'center')}
     defaults = {role: components.get(role + '-station', row) for role, row in packages.items()}
     manifest = {'schema': 1, 'edition': 'internal', 'version': version, 'notes': notes.strip(),

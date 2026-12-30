@@ -56,6 +56,7 @@ class ArchPackageTests(unittest.TestCase):
                    f'Package: decklab\nArchitecture: {arch}\nVersion: 1.2.3\n'
                    f'DeckLab-Edition: {edition}\nMaintainer: QA\nDescription: fixture\n')
         self.write('usr/lib/decklab/release-edition.txt', edition)
+        (self.root / 'DEBIAN').chmod(0o755)
         deb = self.base / 'test input.deb'
         subprocess.run(['dpkg-deb', '--build', self.root, deb], check=True, capture_output=True)
         result = subprocess.run(['bash', RECIPE / 'build.sh', deb, self.base, *extra],
@@ -67,6 +68,10 @@ class ArchPackageTests(unittest.TestCase):
             return
         self.assertEqual(result.returncode, 0, result.stderr)
         package = Path(result.stdout.strip())
+        from tools.verify_release import verify_arch_package
+        verify_arch_package(package, self.root, '1.2.3', edition)
+        with self.assertRaisesRegex(ValueError, 'package identity'):
+            verify_arch_package(package, self.root, '1.2.4', edition)
         payload = subprocess.check_output(['zstd', '-dc', package])
         return tarfile.open(fileobj=io.BytesIO(payload))
 

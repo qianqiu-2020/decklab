@@ -123,13 +123,15 @@ class PublishReleaseTests(unittest.TestCase):
                 release.ensure_tag(tag, commit, create=False, verified_object='a' * 40)
             lookup.assert_not_called()
 
-    def workflow_release(self):
-        version, tag, commit = '1.19.224', 'v1.19.224', 'f' * 40
+    def workflow_release(self, version='1.19.224'):
+        tag, commit = 'v' + version, 'f' * 40
         run = dict(path='.github/workflows/release.yml', id=41, head_branch=tag, head_sha=commit,
                    status='completed', event='push', conclusion='success',
                    run_started_at='2026-01-02T12:00:00Z', updated_at='2026-01-02T12:05:00Z')
         names = {role: release.updates.package_name(role, version) for role in ('linux', 'windows', 'darwin')}
         names['center'] = release.center_archive_name(version)
+        if version == '1.19.226':
+            names['arch'] = 'decklab-1.19.226-1-x86_64.pkg.tar.zst'
         names.update({role: release.updates.component_name(role, version) for role in release.OPTIONAL_COMPONENTS})
         public = {role: dict(name=name, size=len(name), sha256=sha256(name.encode()).hexdigest())
                   for role, name in names.items()}
@@ -142,6 +144,26 @@ class PublishReleaseTests(unittest.TestCase):
                                   created_at=run['run_started_at'], updated_at=run['updated_at'],
                                   digest='sha256:' + row['sha256']) for i, row in enumerate(rows, 1)])
         return version, commit, public, run, draft
+
+    def test_arch_installer_uses_its_own_channel_and_keeps_the_ubuntu_default(self):
+        version, commit, public, run, draft = self.workflow_release('1.19.226')
+        with (patch.object(release, 'release_info', return_value=draft),
+              patch.object(release, 'read_public_tag', return_value={'status': 'verified', 'tag_object': 'b' * 40}),
+              patch.object(release, 'tagged_run', return_value=run)):
+            assets, proof = release.verified_draft(version, commit, 'notes')
+            self.assertEqual(assets, public)
+            self.assertIn(public['arch']['name'], proof['asset_ids'])
+            draft['assets'] = [item for item in draft['assets'] if item['name'] != public['arch']['name']]
+            with self.assertRaisesRegex(ValueError, 'missing'):
+                release.verified_draft(version, commit, 'notes')
+        internal = dict(public, arch=dict(public['arch'], name='decklab-internal-1.19.226-1-x86_64.pkg.tar.zst'))
+        data = json.loads(release.internal_manifest(version, internal, 'notes'))
+        self.assertEqual(data['default_installers']['linux'], internal['linux'])
+        self.assertEqual(data['default_installers']['arch'], internal['arch'])
+        base = 'https://example.test/files'
+        self.assertEqual(release.updates.release_package(data, version, base, 'arch')['name'], internal['arch']['name'])
+        data['packages']['arch'] = public['arch']
+        self.assertIsNone(release.updates.release_package(data, version, base, 'arch'))
 
     def test_workflow_metadata_only_and_lost_publish_response(self):
         version, commit, public, run, draft = self.workflow_release()

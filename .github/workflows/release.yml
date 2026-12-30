@@ -46,7 +46,7 @@ jobs:
           mkdir packages artifacts
           # One lookup per accepted run. Multi-artifact downloads create a
           # directory per name. Keep the other platforms separate until all succeed.
-          gh run download "${runs[ci.yml]}" --name decklab-linux-amd64 --name decklab-drivers \
+          gh run download "${runs[ci.yml]}" --name decklab-linux-amd64 --name decklab-arch-x86_64 --name decklab-drivers \
             --name decklab-center --name decklab-center-check --dir artifacts &
           jobs=($!)
           gh run download "${runs[windows-installer.yml]}" --name decklab-windows --dir artifacts/windows &
@@ -91,8 +91,9 @@ jobs:
           linux=decklab_${version}_amd64.deb
           windows=decklab-${version}-windows-x64-setup.exe
           mac=decklab-${version}-macos-arm64.dmg
+          arch=decklab-${version}-1-x86_64.pkg.tar.zst
           mkdir publish
-          assets=("$linux" "$windows" "$mac" "decklab-center-${version}-linux-amd64.tar.gz"
+          assets=("$linux" "$windows" "$mac" "$arch" "decklab-center-${version}-linux-amd64.tar.gz"
                   "decklab-modbus-driver-${version}-linux-amd64.tar.gz" "decklab-modbus-driver-${version}-windows-amd64.zip"
                   "decklab-esphome-board-driver-${version}-linux-amd64.tar.gz" "decklab-esphome-board-driver-${version}-windows-amd64.zip")
           if [[ -d packages/.offline ]]; then
@@ -110,8 +111,8 @@ jobs:
             --require-modbus-driver --require-esphome-board-driver --require-go-terminal --require-visual-runner
           downloads="https://github.com/$GH_REPO/releases/download/$GITHUB_REF_NAME"
           {
-            printf '## Install DeckLab\n\n[Windows x64](%s/%s) · [Ubuntu amd64](%s/%s) · [macOS Apple silicon](%s/%s)\n\n' \
-              "$downloads" "$windows" "$downloads" "$linux" "$downloads" "$mac"
+            printf '## Install DeckLab\n\n[Windows x64](%s/%s) · [Ubuntu amd64](%s/%s) · [macOS Apple silicon](%s/%s) · [Arch Linux x86_64](%s/%s)\n\n' \
+              "$downloads" "$windows" "$downloads" "$linux" "$downloads" "$mac" "$downloads" "$arch"
             printf '[Resource center for Linux amd64](%s/decklab-center-%s-linux-amd64.tar.gz)\n\n' "$downloads" "$version"
             cat ../release-notes.md
           } > notes.md

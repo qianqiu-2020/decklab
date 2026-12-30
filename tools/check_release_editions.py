@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.release_inputs.updates import component_name, package_name, version_key
+from tools.release_inputs.updates import arch_package_name, component_name, package_name, version_key
 from tools.build_go_fleet_center import archive_name as center_archive_name
 from tools.build_modbus_driver import ESPHOME, MODBUS, RELEASE_PLATFORMS as DRIVER_PLATFORMS, archive_name, verify_archive
 from tools.build_native_gateway import GATEWAY_SOURCE_SCHEMA, gateway_source_inputs
@@ -369,6 +369,9 @@ def inspect_candidate(directory, version, edition, public_center, *,
                              'native-gateway': receipt.get('native_gateway_sources_sha256')}
         rows[profile] = {'station': receipt['station_resources'], 'browser': receipt.get('browser_source_files'),
                          'receipt': release_file(directory / name)}
+    arch = directory / arch_package_name(version, internal=edition == 'internal')
+    if arch.exists():
+        assets['arch'] = release_file(arch)
     linux_sources = {'complete': complete}
     if split:
         linux_sources['station'] = station
@@ -604,7 +607,7 @@ def check_internal_release(repository, commit, version, directory, config, commu
         _, reference = browser.result()
         archive, channel, _ = inspect_channel(payload, version, config, reference, community=False)
         private = packages.result()
-    if private['assets'].keys() != {'linux', 'windows', 'center'}:
+    if private['assets'].keys() != {'linux', 'windows', 'center'} | (community.keys() & {'arch'}):
         raise ValueError('Keep test profiles separate from the full release')
     directories, candidates = {'internal': directory}, {'internal': private}
     for driver in (MODBUS, ESPHOME):

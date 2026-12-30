@@ -159,7 +159,7 @@ def read_release(url, opener, base=None, requested=None):
             return {'status': 'wrong_version', 'version': version}
         assets = {}
         component_set = (*COMPONENTS, *OPTIONAL_COMPONENTS, *(PRIVATE_COMPONENTS if base else ()))
-        for kind in ('linux', 'windows', *component_set):
+        for kind in ('linux', 'windows', 'arch', *component_set):
             platform = kind.partition('-')[0]
             component = kind if kind in component_set else None
             item = updates.release_package(data, version, base, platform, component)
@@ -174,8 +174,9 @@ def read_release(url, opener, base=None, requested=None):
         if base and 'default_installers' in data:
             defaults = {platform: assets.get(platform + '-station', assets.get(platform))
                         for platform in ('linux', 'windows')}
-            if 'darwin' in assets:
-                defaults['darwin'] = assets['darwin']
+            for key in ('darwin', 'arch'):
+                if key in assets:
+                    defaults[key] = assets[key]
             if data['default_installers'] != defaults or not all(defaults.values()):
                 raise ValueError('default installers do not match the published package profiles')
         center_names = (center_archive_name(version), f'decklab-center-{version}.pyz')
@@ -457,6 +458,16 @@ def read_candidate(path, version):
     if not isinstance(commit, str) or not GIT_OBJECT_ID.fullmatch(commit):
         raise ValueError('Candidate report needs the full reviewed public commit')
     complete = {'linux', 'windows', 'center'}
+    if any('arch' in assets for assets in report['assets'].values()):
+        complete.add('arch')
+        for edition in ('community', 'internal'):
+            row = report['assets'][edition].get('arch', {})
+            name = updates.arch_package_name(version, internal=edition == 'internal')
+            if (row.get('name') != name or type(row.get('size')) is not int or not 0 < row['size'] <= updates.MAX_PACKAGE
+                    or not re.fullmatch('[0-9a-f]{64}', row.get('sha256', ''))):
+                raise ValueError('Missing or invalid Arch Linux package for ' + edition)
+        if report['assets']['community']['arch']['sha256'] == report['assets']['internal']['arch']['sha256']:
+            raise ValueError('Arch Linux editions must have distinct package contents')
     if 'macos' in report:
         if 'macos_internal' in report:
             raise ValueError('Conflicting Mac release formats')
