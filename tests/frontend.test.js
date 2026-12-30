@@ -9914,7 +9914,7 @@ test('the initialization guide links to HTTPS and verifies two boards in success
 
 test('the guide explains PCB1 before the first slot choice on each direct entry path', async () => {
   for (const [step, id, advice] of [
-    ['overview', 'station-slot0', /只看日志无需板控.*按层选板型.*只有一块板.*空层.*自动/],
+    ['overview', 'station-slot0', /只看日志无需板控.*按层选板型.*空层.*从下往上接 Board0–3.*第 1 层.*自动/],
     ['connect', 'wiring-diagram-slot', /手动修改.*只看日志.*只接日志串口.*实际插口/],
     ['identify', 'wiring-local-slot', /实际插口.*左下的 Board3.*槽位 3/],
   ]) {
@@ -10347,6 +10347,19 @@ test('reordering and emptying rack bays changes diagrams and estimates without c
   assert.match(dialog.textContent,/右起第 4 根 · TX → 转串口 RX/);
   attr('data-photo','control').click();
   assert.match(dialog.textContent,/白线母头不能接地/);
+  step('overview');
+  await choose(field('station-slot0'),'1');
+  const byLayer = children(dialog).filter(node => node.className === 'station-bay');
+  assert.deepEqual(byLayer.map(node => [node.getAttribute('data-board'),
+    children(node).find(item => item.tagName === 'small').textContent]), [
+    ['K1 MUSE Pi Pro','Board3'], ['Pico','Board2'], ['CoM260','Board1'], ['Pico','Board0'],
+  ]);
+  step('connect');
+  for (const slot of [0,1,2,3]) {
+    await choose(field('wiring-diagram-bay'),String(slot+1));
+    attr('data-photo','controller').click();
+    assert.ok(attr('data-controller-slot',slot));
+  }
   step('overview');
   for (const layer of [1,2,3,4]) await select(layer,'empty');
   assert.equal(Number(field('station-slot0').value),0);

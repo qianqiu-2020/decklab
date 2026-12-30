@@ -4004,8 +4004,8 @@
     'Board0 接电源键，Board1–3 接复位键。槽位号与机架层号、板号、COM 和 USB 口编号无关。':
       'Board0 uses the power button, Board1–3 use reset. Slots, bays, board serials, COM and USB ports have separate numbers.',
     '正对 PCB1 接口': 'Facing the PCB1 ports',
-    '只看日志无需板控。装架时按层选板型，只有一块板就把其余层设为「空层」。Board0 可先用「自动」。':
-      'Logs need no controller. Pick a model per bay. For one board, set the other bays to Empty. Start with Board0 on Auto.',
+    '只看日志无需板控。按层选板型或「空层」。从下往上接 Board0–3 时，Board0 选「第 1 层」。「自动」优先选 CoM260。':
+      'Logs need no controller. Pick a model per bay and set unused bays to Empty. For Board0–3 from bottom to top, set Board0 to Bay 1. Auto prefers a CoM260.',
     '展开「手动修改」选择接线方式。只看日志选「只接日志串口」，接板控按实际插口选槽位。':
       'Open “Adjust wiring”. Choose “Log UART only” for logs or match the slot to the control cable’s port.',
     '只看日志选「只接日志串口」。接板控时按实际插口选槽位。':

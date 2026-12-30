@@ -894,7 +894,9 @@ configured, `rack_layout`. The Web editor posts `action="save-rack-layout"` with
 that `rack_revision` and a `rack_layout` object. For example, use
 `{"bays":["Pico","CoM260","empty","K1 MUSE Pi Pro"],"acrylic":[true,false,false,false],"slot0":2}`.
 Arrays start at the bottom. `slot0` is an occupied bay numbered 1 to 4, or
-0 for automatic placement. The receipt includes the layout and its new
+0 for automatic placement. Setting `slot0` to 1 maps bays 1–4 directly to
+Board0–3, reserving ports for empty bays. Other settings use the
+[example wiring](../modules/hardware-control.md#核对层位和线长). The receipt includes the layout and its new
 revision. A conflicting edit returns 409. After a lost reply read the list
 again before editing. If `rack_unavailable` is true, the drawing cannot be
 read or replaced. Older collectors omit all three fields. Drawing changes

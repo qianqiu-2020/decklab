@@ -44,15 +44,29 @@ export const defaults: Layout = {
   bays:['Pico','CoM260','Pico','Pico'], slot0:0,
 };
 export const rails = [43,105,167,229];
-// The original cable set, bottom first. Only exchange two control leads when
-// assigning Board0. Hub, LAN and adapter numbers stay with the physical bay.
-const controlPorts = [3,0,2,1];
-export function rackBoards({bays, acrylic, slot0}: RackLayout) {
+
+function controlPorts({bays, slot0}: RackLayout) {
+  const selected = bays[slot0-1];
+  const pinned = selected && selected !== 'empty';
+  // Explicitly starting with Board0 at the bottom numbers every physical
+  // bay in order, including any empty bays.
+  if (pinned && slot0 === 1) return [0,1,2,3];
+
+  // Keep the original harness for automatic and other saved placements.
+  // Only the lead on bay 2 (Board0) trades places with the target lead.
+  const ports = [3,0,2,1];
   const preferred = bays[1] === 'CoM260' ? 1 : bays.indexOf('CoM260');
-  const target = bays[slot0-1] && bays[slot0-1] !== 'empty' ? slot0-1 : preferred < 0 ? 1 : preferred;
+  const target = pinned ? slot0-1 : preferred < 0 ? 1 : preferred;
+  [ports[1], ports[target]] = [ports[target], ports[1]];
+  return ports;
+}
+
+export function rackBoards(layout: RackLayout) {
+  const {bays, acrylic} = layout;
+  const ports = controlPorts(layout);
   return rails.map((rail,i) => {
     const board = bays[i];
-    const slot = i === target ? 0 : i === 1 ? controlPorts[target] : controlPorts[i];
+    const slot = ports[i];
     // K1 sits on its existing short brass posts (nominal 6 mm). The acrylic
     // lifts Pico by 5.4 mm. Heights here refer to the USB-C centre.
     const z = rail + (board === 'CoM260' ? 19.5 : board === musePiPro ? 19.8 : acrylic[i] ? 23.2 : 17.8);

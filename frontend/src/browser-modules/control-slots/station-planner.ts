@@ -80,7 +80,7 @@ export class StationPlanner extends Component<Props, State> {
       state.monitor ? h(StationMonitor,{plan,focus,selection:guide,watch:guide.watchRack,example,locate:locate || (() => {}),
         preview:inspect => h(StationDisplay,{plan,focus:inspect.selected.layer,selectLayer,inspect})}) :
       h('div', {className:'station-overview', hidden:state.estimating},
-        h(SlotGuide, {advice:'只看日志无需板控。装架时按层选板型，只有一块板就把其余层设为「空层」。Board0 可先用「自动」。'}),
+        h(SlotGuide, {advice:'只看日志无需板控。按层选板型或「空层」。从下往上接 Board0–3 时，Board0 选「第 1 层」。「自动」优先选 CoM260。'}),
         h('div', {className:'station-workbench'},
           h(StationDisplay, {plan, focus, selectLayer}),
           h(RackSetup, {boards:plan.boards, focus, layout:state, selectLayer,

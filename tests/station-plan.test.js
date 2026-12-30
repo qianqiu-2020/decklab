@@ -129,6 +129,9 @@ for (let mask = 0; mask < variants.length**4; mask++) {
     const com = used.find(b => b.board === 'CoM260');
     const primary = pinned ? slot0 : bays[1] === 'CoM260' ? 2 : com?.layer ?? 2;
     const powered = bays[primary-1] === 'CoM260';
+    // With Board0 on the bottom, each floor keeps its own socket even
+    // across gaps and repeated board models. The demo harness is crossed.
+    if (pinned && slot0 === 1) assert.deepEqual(Array.from(plan.boards, b => b.slot), [0,1,2,3]);
     assert.equal(new Set(used.map(b => b.slot)).size, used.length);
     assert.equal(plan.boards[primary-1].slot,0);
     const sharedUSB = used.filter(b => b.board === 'K1 MUSE Pi Pro').length;

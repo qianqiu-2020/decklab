@@ -19,7 +19,8 @@ export function markers(plan:Plan, rack:StatusResult, selected:Target, angle:Ins
       caption:kind === 'controller' ? 'USB 09' : portTitle(target,plan), side:'right'});
   };
   if (overview) {
-    for (const {bay,name,device,activity,lan,control} of rack.rows) {
+    // The flat view and keyboard navigation follow the rack from top to bottom.
+    for (const {bay,name,device,activity,lan,control} of [...rack.rows].reverse()) {
       const {board,layer,rail} = bay;
       if (board === 'empty') continue;
       const alert = rack.issues.find(issue => issue.layer === layer);

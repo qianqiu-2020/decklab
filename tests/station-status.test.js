@@ -8,12 +8,18 @@ const vm = require('node:vm');
 const {buildSync} = require('../frontend/node_modules/esbuild');
 const preact = require('../frontend/node_modules/preact');
 const {outputFiles} = buildSync({
-  stdin:{contents:"export * from './station-status'; export * from './station-plan'; export * from './station-markers'; export * from './station-monitor';",
+  stdin:{contents:`
+    export * from './station-status';
+    export * from './station-plan';
+    export * from './station-markers';
+    export * from './station-monitor';
+    export {positions, ordered} from '../titanx-setup/slots';`,
     resolveDir:path.join(__dirname, '../frontend/src/browser-modules/control-slots')},
   bundle:true, format:'iife', globalName:'tools', write:false,
 });
-const {stationPlan, defaults, rackStatus, followController, jack, pcb1, markers, placeMarkers, StationMonitor} =
-  vm.runInNewContext(outputFiles[0].text + ';tools', {window:{preact}});
+const {
+  stationPlan, defaults, rackStatus, followController, jack, pcb1, markers, placeMarkers, StationMonitor, positions, ordered,
+} = vm.runInNewContext(outputFiles[0].text + ';tools', {window:{preact}});
 const array = value => JSON.parse(JSON.stringify(value));
 const plan = stationPlan(defaults);
 const a = {key:'a', connection_id:'ctlA', port:'COM1', slots:[0,1,2,3]};
@@ -53,6 +59,30 @@ assert.equal(next.rows[2].control.label,'空层有绑定');
 assert.deepEqual(jack(moved,{layer:3,kind:'control'},false),pcb1.slots[2]);
 assert.deepEqual(jack(moved,{layer:4,kind:'usb'},true),moved.ports[6]);
 assert.equal(markers(moved,next,next.issues[0],'rack').some(m=>m.id==='bay3'),false);
+
+// A saved mixed rack with Board0 at the bottom. Device discovery order,
+// USB numbers and the order of the bindings are all independent of the bays.
+{
+  const layout = {...defaults, bays:['Pico','CoM260','Pico','K1 MUSE Pi Pro'], slot0:1};
+  const drawn = stationPlan(layout);
+  const boards = ['D','C','B','A'].map((serial, slot) => ({
+    serial, key:serial, label:'Fixture '+serial, alive:true, connection_id:'uart'+slot, dev:'COM'+(9-slot),
+  }));
+  const serial_bindings = [1,0,3,2].map(slot => ({controller_key:'a',controller_current:true,slot,serial:boards[slot].serial}));
+  const current = {...inventory, serial_bindings};
+  const devices = [...boards].reverse();
+  const live = read({...base,inventory:current,devices:[online(a),...devices]},'a',drawn);
+  assert.deepEqual(array(live.rows.map(r => [r.bay.layer,r.bay.slot,r.bay.board,r.serial])), [
+    [1,0,'Pico','D'], [2,1,'CoM260','C'], [3,2,'Pico','B'], [4,3,'K1 MUSE Pi Pro','A'],
+  ]);
+  const pins = markers(drawn,live,{layer:4,kind:'uart'},'rack').filter(m => m.side === 'left');
+  assert.deepEqual(array(pins.map(m => [m.id,m.caption])), [
+    ['bay4','Fixture A'], ['bay3','Fixture B'], ['bay2','Fixture C'], ['bay1','Fixture D'],
+  ]);
+  const hints = positions(current,layout);
+  const candidates = devices.map(b => ({...b,position:hints.get(b.serial)}));
+  assert.deepEqual(Array.from(ordered(candidates,'layer'),b => b.serial),boards.map(b => b.serial));
+}
 
 const row = data => read({...base,devices:[online(a),{...pico,...data}]}).rows[2];
 for (const state of ['loading','stale','degraded','unsupported','denied']) {
