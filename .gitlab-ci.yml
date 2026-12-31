@@ -111,7 +111,7 @@ internal-arch:
       - dist/decklab-internal-*+local.g*.pkg.tar.zst
       - dist/SHA256SUMS
 
-# Only pass the source reference. The receiving project independently verifies
+# Pass the source reference and build kind. The receiving project verifies
 # the annotated tag, commit, main ancestry and package version.
 .release-build:
   stage: package
@@ -132,6 +132,7 @@ internal-build:
   rules:
     - if: '$CI_COMMIT_TAG && $CI_COMMIT_REF_PROTECTED == "true" && $DECKLAB_RELEASE_PROJECT'
   variables:
+    DECKLAB_BUILD_KIND: tag
     DECKLAB_SOURCE_TAG: $CI_COMMIT_TAG
     DECKLAB_SOURCE_SHA: $CI_COMMIT_SHA
 
@@ -140,6 +141,7 @@ rehearse-build:
   rules:
     - if: '$CI_COMMIT_BRANCH == "main" && $CI_COMMIT_REF_PROTECTED == "true" && $DECKLAB_RELEASE_PROJECT && $DECKLAB_REHEARSAL_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && $DECKLAB_REHEARSAL_SHA =~ /^[0-9a-f]{40}$/'
   variables:
+    DECKLAB_BUILD_KIND: rehearsal
     DECKLAB_SOURCE_TAG: $DECKLAB_REHEARSAL_TAG
     DECKLAB_SOURCE_SHA: $DECKLAB_REHEARSAL_SHA
 

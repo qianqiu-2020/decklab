@@ -34,11 +34,18 @@ An open merge request uses its own pipeline to avoid duplicate branch jobs.
 
 To build on protected tags, set `DECKLAB_RELEASE_PROJECT` as a protected
 project variable containing the downstream project path. Allow its job
-tokens to read this repository. The trigger passes only `DECKLAB_SOURCE_TAG`
-and `DECKLAB_SOURCE_SHA` to the downstream `main` branch. To rehearse a
-build on protected `main`, supply `DECKLAB_REHEARSAL_TAG` and
-`DECKLAB_REHEARSAL_SHA` for an existing annotated tag and its full commit
-ID. The downstream project must verify both before executing source code.
+tokens to read this repository. The trigger passes `DECKLAB_SOURCE_TAG`,
+`DECKLAB_SOURCE_SHA` and `DECKLAB_BUILD_KIND` to the downstream `main`
+branch. The downstream project must verify the tag and commit before
+executing source code.
+
+To rebuild an existing annotated tag, run a pipeline on protected `main`.
+Set `DECKLAB_REHEARSAL_TAG` to the tag and `DECKLAB_REHEARSAL_SHA` to
+its full commit ID from `git rev-parse 'vX.Y.Z^{commit}'`. Follow the
+`rehearse-build` link to the installers. These builds use the same
+verification as tag builds and pass `rehearsal` as the build kind.
+Keep publishing disabled for rehearsals. Only the protected tag trigger
+passes `tag`. Publishing still requires separate authorization.
 
 Development packages build the gateway and browser assets from the checkout.
 The last published internal package supplies reviewed tools, workers, defaults
