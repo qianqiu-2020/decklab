@@ -107,6 +107,7 @@ export interface Xterm {
   open(host: HTMLElement): void;
   loadAddon(fit: Fit): void;
   onScroll?(handle: () => void): unknown;
+  onWriteParsed?(handle: () => void): {dispose(): void};
   onResize?(handle: () => void): unknown;
   onData(handler: (data: string) => void): unknown;
   onSelectionChange(handler: () => void): unknown;

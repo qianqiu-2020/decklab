@@ -34,19 +34,22 @@ type Counts = Pick<Overview, 'online' | 'offline' | 'pending'>;
 type ChangeFilters = (changes: Partial<Filters>) => void;
 function StationConnection({status}: {status: DeviceConnectionStatus}) {
   let text: string;
+  let detail = '';
   if (status.kind === 'connected') {
     const time = new Date(status.checkedAt).toLocaleTimeString(window.DeckLabI18n?.locale ?? 'zh-CN');
     const storage = status.storage === 'low' ? '日志磁盘空间不足' :
       status.storage === 'unavailable' ? '日志磁盘状态不可用' : '';
-    text = translate('已连接 · ') + status.devices + translate(' 台设备 · ') + time;
+    text = translate('已连接');
     if (storage) text += ' · ' + translate(storage);
+    detail = ' · ' + status.devices + translate(' 台设备 · ') + time;
   } else {
     text = translate(status.kind === 'unreachable' ? '服务不可达' : '连接中…');
   }
   const warning = status.kind === 'unreachable' || status.kind === 'connected' && !!status.storage;
   return h(Fragment, null,
     h('span', {id:'conn-dot', className:warning ? 'dot bad' : 'dot', 'aria-hidden':'true'}),
-    h('span', {id:'conn-txt', 'data-i18n-ignore':''}, text));
+    h('span', {id:'conn-txt', 'data-i18n-ignore':''}, text,
+      detail && h('span', {className:'connection-details'}, detail)));
 }
 
 export function mountConnection(host: HTMLElement | null) {

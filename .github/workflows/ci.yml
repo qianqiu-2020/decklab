@@ -356,6 +356,8 @@ jobs:
       - run: git diff --check
       - name: Real browser with hardware-free fixtures
         run: node tools/browser_smoke.js
+      - name: Compact mobile terminal and touch navigation
+        run: node tools/browser_smoke.js --mobile-terminal-only
       - name: Live desktop canvas and input isolation in Chromium
         run: node tests/desktop-browser.test.js --input-only
       - name: Automatic desktop detection and connection recovery

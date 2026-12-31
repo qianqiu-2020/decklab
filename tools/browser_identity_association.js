@@ -241,6 +241,12 @@ module.exports = async function identityAssociation({evaluate, rpc, out, fixture
     dev:'/dev/cu.usbmodem00000000000000013', connection_id:'connection-3'});
   fixtures.push(...adapters);
   await wait("document.querySelectorAll('#grid .pending-name').length >= 3", 'USB serial devices did not appear');
+  async function revealAdapters() {
+    if (!await evaluate(id('device-pane') + '.clientWidth')) {
+      await evaluate(id('b-device-pane') + '.click()');
+      await wait(id('device-pane') + '.clientWidth > 0', 'device list did not open');
+    }
+  }
   for (const [port, width, english] of [[adapters[0],390], [adapters[1],320], [adapters[2],320,true]]) {
     if (english) {
       await evaluate('{const s=' + id('language-select') + ';s.value="en";s.dispatchEvent(new Event("change",{bubbles:true}));}');
@@ -248,6 +254,7 @@ module.exports = async function identityAssociation({evaluate, rpc, out, fixture
     await rpc('Emulation.setDeviceMetricsOverride', {width,height:844,deviceScaleFactor:1,mobile:true});
     await select(port.key);
     await wait(`${id('d-dev')}.textContent === ${JSON.stringify(port.dev)}`, 'not the selected port');
+    await revealAdapters();
     await evaluate(`document.querySelector('#grid [data-key="${port.key}"]').scrollIntoView({inline:'center',block:'nearest'})`);
     const shot = await rpc('Page.captureScreenshot', {format:'png'});
     fs.writeFileSync(path.join(out, 'pending-adapters-' + width + (english ? '-en' : '') + '.png'), Buffer.from(shot.data, 'base64'));
@@ -270,6 +277,7 @@ module.exports = async function identityAssociation({evaluate, rpc, out, fixture
   const name = `document.querySelector('#grid [data-key="${named.key}"] .nm')`;
   await wait(`${name}?.textContent === 'uart-left'`, 'saved label missing');
   await select(named.key);
+  await revealAdapters();
   await wait(`${id('d-name')}.textContent === 'uart-left'`, 'saved label not in heading');
   assert.ok(await evaluate(`${name}.clientWidth > 0 && ${name}.scrollWidth <= ${name}.clientWidth + 1`),
     'status hides the saved cable label');

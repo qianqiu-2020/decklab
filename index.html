@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <title>DeckLab · 开发板工作台</title>
 <link rel="icon" href="/static/decklab.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/static/decklab.png">
@@ -16,6 +16,8 @@
 <div class="wrap">
   <div class="top">
     <h1 id="device-directory-home"></h1>
+    <button class="compact-toggle menu-trigger" id="b-compact-station" type="button" aria-expanded="false"
+      aria-controls="decklab-version workbench-actions device-agent-entry workbench-language">工位菜单</button>
     <button id="decklab-version" type="button" class="mono" aria-label="检查 DeckLab 更新"
       title="检查 DeckLab 更新" aria-haspopup="dialog">版本未知</button>
     <span id="workbench-actions" style="display:contents"></span>
@@ -56,7 +58,9 @@
       <span id="device-pane-toggle" style="display:contents"></span>
       <span id="terminal-board-identity" style="display:contents"></span>
       </div>
-      <div class="sp">
+      <button type="button" class="compact-toggle menu-trigger" id="b-compact-board"
+        aria-expanded="false" aria-controls="board-actions">板卡操作</button>
+      <div class="sp" id="board-actions">
         <span id="terminal-device-actions" style="display:contents"></span>
         <span id="terminal-board-switch" style="display:contents"></span>
         <div class="board-operations">
@@ -79,6 +83,11 @@
     <div class="info" id="d-info" hidden></div>
     <section id="desktop-panel" class="desktop-panel" aria-labelledby="desktop-title" hidden></section>
     <div class="terminal-tools">
+      <button type="button" class="compact-toggle" id="b-compact-search" aria-expanded="false"
+        aria-controls="terminal-search-area">
+        <span><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-search"/></svg>搜索</span>
+        <span aria-label="关闭搜索" role="img"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-close"/></svg></span>
+      </button>
       <span id="terminal-search-area" style="display:contents"></span>
       <div id="terminal-primary-tools" class="terminal-nav-tools" aria-label="侧栏导航"></div>
       <div class="terminal-extra-tools" aria-label="终端工具">
@@ -108,6 +117,8 @@
       </div>
       <span id="archive-preview-link" style="display:contents"></span>
       <div class="sendrow">
+        <button type="button" class="compact-toggle" id="b-compact-input" aria-expanded="false" aria-label="输入工具"
+          aria-controls="terminal-keyboard-control b-terminal-batch terminal-input-actions"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-keyboard"/></svg></button>
         <span id="terminal-keyboard-control" style="display:contents"></span>
         <span id="terminal-composer" style="display:contents"></span>
         <button type="button" id="b-terminal-batch" aria-haspopup="dialog" aria-controls="batch-input-dialog" hidden>批量发送</button>

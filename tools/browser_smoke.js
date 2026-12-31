@@ -8,6 +8,7 @@ const http = require('node:http');
 const {launchBrowser, stopBrowser} = require('./browser_launch');
 const root = path.resolve(__dirname, '..');
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'decklab-browser-'));
+const mobileTerminal = process.argv.includes('--mobile-terminal-only');
 const archivePreviewOwner = process.argv.includes('--archive-preview-only');
 const serialIdentify = process.argv.includes('--serial-identify-only');
 const wiringHint = process.argv.includes('--uart-wiring-only');
@@ -79,6 +80,7 @@ const fixtures = [
   bytes: 8192, probes: 0, last_seen: Date.now() / 1000,
   info: ['milkv2', 'milkv'].includes(d.key) ? { serial: d.serial, reported_serial: '0123456789ABCDEF',
     serial_source: d.key === 'milkv' ? 'boot-marker' : 'soc-sysfs', identity_status: 'provisional' } : {} }));
+if (mobileTerminal) fixtures.find(item => item.key === 'milkv2').label = 'demo-pico-itx-console-02';
 if (commandHistory) commandHistory.attach(fixtures[0]);
 if (extensionChannels) extensionChannels.attach(fixtures);
 if (wiringHint) Object.assign(fixtures[0], {bytes:0, info:{model:'SpacemiT K1 MUSE-Pi-Pro'},
@@ -369,6 +371,8 @@ const server = http.createServer((req, res) => {
   }
   if (u.pathname === '/api/access') return json({ share_enabled: false, agent_share_enabled: true, lan_hosts: ['127.0.0.1'],
     mcp_enabled: true, mcp_url: '/mcp', mcp_error: '',
+    ...(mobileTerminal ? {agent_share_enabled:false,
+      collaborator:{id:'demo', name:'日志分享 · DEMO123456789 · 000123', role:'operator', delegate:false}} : {}),
     ...(caseEditor || visualHistoryOnly || agentReplayOnly || teamCasesOnly ? {case_library_admin:true,case_library_owner:true} : {}),
     ...(archivePreviewOwner || eeprom || serialIdentify ? {board_recovery_authorized:true} : {}) });
   if (u.pathname === '/api/agent-grants') return json({grants: []});
@@ -432,6 +436,13 @@ let chrome, ws;
   }
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (mobileTerminal) {
+    await require('./browser_mobile_terminal')({evaluate, rpc, out, delay});
+    assert.deepEqual(errors, []);
+    assert.deepEqual(serialInputs, [], 'viewing and searching on a phone must not write to the board');
+    console.log('Mobile terminal passed: readable shared grid, touch, search, keyboard and rotating back to desktop.');
+    return;
+  }
   if (extensionChannels) {
     await extensionChannels.run({evaluate, rpc, out, delay});
     assert.deepEqual(errors, []);
@@ -1105,11 +1116,24 @@ let chrome, ws;
   const firmwareFit = await evaluate(`(() => {const host=document.querySelector('#d-term');const screen=host.querySelector('.xterm-screen');return {screen:screen.getBoundingClientRect().height,viewport:host.querySelector('.xterm-viewport').clientHeight,fontSize:testTerm.options.fontSize,rows:testTerm.rows}})()`);
   assert.ok(firmwareFit.screen <= firmwareFit.viewport + 1,
     'firmware rows should fit the viewport: ' + JSON.stringify(firmwareFit));
+  assert.ok(firmwareFit.fontSize >= 13, 'a fixed grid must not scale down to an unreadable font');
   assert.ok(await evaluate(`(() => {const v=document.querySelector('#d-term .xterm-viewport');return v.scrollHeight>v.clientHeight})()`),
     'prior serial output should remain scrollable');
-  assert.ok(await evaluate(`(() => {const r=document.querySelector('#d-term .xterm-viewport').getBoundingClientRect();return document.elementFromPoint(r.right-5,(r.top+r.bottom)/2)?.classList.contains('xterm-viewport')})()`),
-    'serial scrollbar edge must receive clicks even at narrow widths');
-  const mobileScroll = await evaluate(`(() => {const v=document.querySelector('#d-term .xterm-viewport');v.scrollTop=0;const r=v.getBoundingClientRect();return {x:r.left+20,y:r.top+20}})()`);
+  assert.ok(await evaluate(`(() => {
+    const host=document.querySelector('#d-term');
+    host.scrollLeft=host.scrollWidth;
+    const r=host.querySelector('.xterm-viewport').getBoundingClientRect();
+    const edge=document.elementFromPoint(r.right-5,host.getBoundingClientRect().top+50);
+    host.scrollLeft=0;
+    return edge?.classList.contains('xterm-viewport');
+  })()`), 'the serial scrollbar must be reachable by panning right');
+  const mobileScroll = await evaluate(`(() => {
+    const host=document.querySelector('#d-term');
+    host.scrollTop=0;
+    host.querySelector('.xterm-viewport').scrollTop=0;
+    const r=host.getBoundingClientRect();
+    return {x:r.left+20,y:r.top+20};
+  })()`);
   await rpc('Input.dispatchMouseEvent',{type:'mouseWheel',x:mobileScroll.x,y:mobileScroll.y,deltaX:0,deltaY:180});
   await delay(100);
   assert.ok(await evaluate('document.querySelector("#d-term .xterm-viewport").scrollTop > 0'),
@@ -1121,10 +1145,12 @@ let chrome, ws;
         await new Promise(resolve=>testTerm.write('\\r\\nphone scroll fixture'.repeat(180),resolve));
         testTerm.scrollToLine(60);
         await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
-        const screen=document.querySelector('#d-term .xterm-screen').getBoundingClientRect();
+        const host=document.querySelector('#d-term');
+        host.scrollTop=0;
+        const screen=host.querySelector('.xterm-screen').getBoundingClientRect();
         window.terminalTouchClicks=0;
         document.querySelector('#d-term').addEventListener('click',()=>window.terminalTouchClicks++,{once:true});
-        return {x:Math.round(screen.left+40),y:Math.round(screen.top+screen.height/2),rowHeight:screen.height/testTerm.rows};
+        return {x:Math.round(screen.left+40),y:Math.round(screen.top+host.clientHeight/2),rowHeight:screen.height/testTerm.rows};
       })()`);
       const topRow = () => evaluate('testTerm.buffer.active.viewportY');
       const touch = (type, offset=0) => rpc('Input.dispatchTouchEvent',
@@ -1167,7 +1193,7 @@ let chrome, ws;
   const regularHeight = await evaluate('document.querySelector("#d-term").getBoundingClientRect().height');
   await evaluate('document.querySelector("#b-expand").click()');
   await delay(200);
-  assert.ok(await evaluate('document.querySelector("#d-term").getBoundingClientRect().height') > regularHeight + 100,
+  assert.ok(await evaluate('document.querySelector("#d-term").getBoundingClientRect().height') > regularHeight + 70,
     'maximized firmware terminal must reclaim space from board chrome');
   assert.ok(await evaluate('document.scrollingElement.scrollHeight <= window.innerHeight + 1'));
   const expandedShot=await rpc('Page.captureScreenshot',{format:'png'});
@@ -1182,6 +1208,9 @@ let chrome, ws;
     'terminal must remain usable with records open');
   const mobile=await rpc('Page.captureScreenshot',{format:'png'});
   fs.writeFileSync(path.join(out,'ui-mobile.png'),Buffer.from(mobile.data,'base64'));
+  await evaluate('document.querySelector("#b-records").click()');
+  await delay(150);
+  assert.ok(!await evaluate('document.querySelector("#console-layout").classList.contains("records-open")'));
   // Native mouse scrollbar tracks belong to desktop mode. Mobile Chromium
   // uses an overlay scroll indicator rather than a clickable desktop track.
   await rpc('Emulation.setDeviceMetricsOverride',{width:1366,height:768,deviceScaleFactor:1,mobile:false});

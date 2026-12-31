@@ -25,6 +25,7 @@ interface TerminalBuffer {
 type Decoration = TerminalDecoration;
 type Marker = TerminalMarker;
 interface Terminal {
+  element?: HTMLElement;
   buffer: {active: TerminalBuffer};
   rows: number;
   cols: number;
@@ -34,6 +35,24 @@ interface Terminal {
   scrollToLine(row: number): void;
   registerMarker?(offset: number): Marker | undefined;
   registerDecoration?(options: TerminalDecorationOptions): Decoration | undefined;
+}
+
+// Scrolling xterm moves its buffer. A zoomed screen can also be panned
+// inside the browser, including when the match is on the very last row.
+function revealCell(term: Terminal, row: number, column: number) {
+  term.scrollToLine(row);
+  const host = term.element?.closest?.<HTMLElement>('.terminal-fixed-zoom');
+  const screen = host?.querySelector<HTMLElement>('.xterm-screen');
+  if (!host || !screen) return;
+  // Searching can add a status row. Wait for the new viewport height
+  // before panning, otherwise the last matched line is below the fold.
+  window.requestAnimationFrame(() => {
+    if (!host.contains(screen) || !host.classList.contains('terminal-fixed-zoom')) return;
+    const y = (row - term.buffer.active.viewportY) * screen.offsetHeight / term.rows;
+    const x = column * screen.offsetWidth / term.cols;
+    host.scrollTop = Math.max(0, y - host.clientHeight / 3);
+    host.scrollLeft = Math.max(0, x - host.clientWidth / 4);
+  });
 }
 
 interface NavigationView {
@@ -191,7 +210,7 @@ function create(options: NavigationOptions) {
     ctx.searchQuery = query;
     var match = matches[ctx.searchMatch];
     ctx.term.select(match.col, match.row, query.length);
-    ctx.term.scrollToLine(match.row);
+    revealCell(ctx.term, match.row, match.col);
     return {found:true, status:(ctx.searchMatch + 1) + ' / ' + matches.length};
   }
 
@@ -265,7 +284,7 @@ function create(options: NavigationOptions) {
     if (!isCurrent(ctx) || !options.navigationVisible() || index < 0 || index >= ctx.navEntries.length) return;
     ctx.navSelected = index;
     var entry = ctx.navEntries[index];
-    ctx.term.scrollToLine(entry.row);
+    revealCell(ctx.term, entry.row, entry.column);
     ctx.term.select(entry.column, entry.row, Math.min(entry.command.length, ctx.term.cols - entry.column));
     paintNavigation(ctx);
   }

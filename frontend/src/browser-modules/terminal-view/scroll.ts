@@ -1,4 +1,51 @@
 import type {View} from './model';
+import {compactTerminal, cursorGutter} from './compact';
+
+// xterm scrolls through complete logical rows. At a readable zoom level the
+// phone has a second viewport onto the last screen, below that scrollback.
+function followLiveScreen(host: HTMLElement, ctx: View, isCurrent: (view: View) => boolean) {
+  let expectedTop = host.scrollTop, expectedLeft = host.scrollLeft, following = true;
+  function onScroll() {
+    expectedLeft = host.scrollLeft;
+    if (host.scrollTop === expectedTop) return;
+    following = host.scrollTop + host.clientHeight >= host.scrollHeight - 1;
+    expectedTop = host.scrollTop;
+  }
+  // Mobile browsers can scroll the offscreen helper textarea into view
+  // before focusin, even when xterm asked for focus without scrolling.
+  function keepReadingPosition() {
+    if (!isCurrent(ctx) || !compactTerminal?.matches || !host.classList.contains('terminal-fixed-zoom')) return;
+    const buffer = ctx.term.buffer.active;
+    if (!following || buffer.viewportY < buffer.baseY) {
+      host.scrollTop = expectedTop;
+      host.scrollLeft = expectedLeft;
+    }
+  }
+  function revealCursor() {
+    if (!compactTerminal?.matches || !isCurrent(ctx) || !following
+        || !host.classList.contains('terminal-fixed-zoom')) return;
+    const {viewportY, baseY, cursorY} = ctx.term.buffer.active;
+    if (viewportY !== baseY || ctx.term.getSelection() || !host.clientHeight) return;
+    const screen = ctx.term.element?.querySelector<HTMLElement>('.xterm-screen');
+    if (!screen?.offsetHeight) return;
+    const height = screen.offsetHeight / ctx.term.rows;
+    const top = Math.floor(cursorY * height), bottom = Math.ceil((cursorY + 1) * height) + cursorGutter;
+    if (top < host.scrollTop) host.scrollTop = top;
+    else if (bottom > host.scrollTop + host.clientHeight) host.scrollTop = bottom - host.clientHeight;
+    expectedTop = host.scrollTop;
+  }
+  const writes = ctx.term.onWriteParsed?.(revealCursor);
+  const observer = window.ResizeObserver && new window.ResizeObserver(revealCursor);
+  observer?.observe(host);
+  host.addEventListener('scroll', onScroll);
+  host.addEventListener('focusin', keepReadingPosition);
+  return () => {
+    writes?.dispose();
+    observer?.disconnect();
+    host.removeEventListener('scroll', onScroll);
+    host.removeEventListener('focusin', keepReadingPosition);
+  };
+}
 
 interface TouchGesture {
   id: number; x: number; y: number; lastY: number; rowHeight: number; remainder: number; row: number;
@@ -11,8 +58,9 @@ function installTouchScroll(host: HTMLElement, ctx: View, isCurrent: (view: View
   let gesture: TouchGesture | null = null, suppressTap = false;
   let frame = 0, nextRow = 0;
   function canScroll() {
-    return isCurrent(ctx) && ctx.term.buffer.active.type === 'normal'
-      && ctx.term.modes.mouseTrackingMode === 'none';
+    return isCurrent(ctx) && ctx.term.modes.mouseTrackingMode === 'none'
+      && (ctx.term.buffer.active.type === 'normal' || (compactTerminal?.matches
+        && host.classList.contains('terminal-fixed-zoom') && host.scrollHeight > host.clientHeight + 1));
   }
   function down(event: PointerEvent) {
     gesture = null;
@@ -37,27 +85,36 @@ function installTouchScroll(host: HTMLElement, ctx: View, isCurrent: (view: View
       // remaining pointer events attached to the stable terminal host.
       host.setPointerCapture?.(event.pointerId);
     }
-    const distance = gesture.lastY - event.clientY;
+    let distance = gesture.lastY - event.clientY;
     gesture.lastY = event.clientY;
-    if (gesture.scrollHost) {
-      gesture.scrollHost.scrollTop += distance;
+    var buffer = ctx.term.buffer.active;
+    if (buffer.type !== 'normal') {
+      if (gesture.scrollHost) gesture.scrollHost.scrollTop += distance;
       return;
+    }
+    if (gesture.scrollHost && (gesture.row === buffer.baseY || gesture.scrollHost.scrollTop > 0)) {
+      const outer = gesture.scrollHost, before = outer.scrollTop;
+      outer.scrollTop += distance;
+      distance -= outer.scrollTop - before;
+      if (Math.abs(distance) < 1) return;
     }
     // The renderer and new output can synchronize the viewport later.
     // Accumulate every touch sample against the gesture's own row.
     gesture.remainder += distance;
-    var buffer = ctx.term.buffer.active;
     var lines = Math.sign(gesture.remainder) * Math.round(Math.abs(gesture.remainder) / gesture.rowHeight);
     var next = Math.max(0, Math.min(buffer.baseY, gesture.row + lines));
     var moved = next - gesture.row;
     gesture.row = next;
-    if ((next === 0 && gesture.remainder < 0) || (next === buffer.baseY && gesture.remainder > 0)) gesture.remainder = 0;
-    else gesture.remainder -= moved * gesture.rowHeight;
+    gesture.remainder -= moved * gesture.rowHeight;
+    if (next === buffer.baseY && gesture.remainder > 0) {
+      if (gesture.scrollHost) gesture.scrollHost.scrollTop += gesture.remainder;
+      gesture.remainder = 0;
+    } else if (next === 0 && gesture.remainder < 0) gesture.remainder = 0;
     if (!moved) return;
     nextRow = next;
     if (!frame) frame = window.requestAnimationFrame(() => {
       frame = 0;
-      if (isCurrent(ctx)) ctx.term.scrollToLine(nextRow);
+      if (isCurrent(ctx) && ctx.term.buffer.active.type === 'normal') ctx.term.scrollToLine(nextRow);
     });
   }
   function end(event: PointerEvent) {
@@ -94,6 +151,7 @@ function installTouchScroll(host: HTMLElement, ctx: View, isCurrent: (view: View
 
 export function bindTerminalScrolling(host: HTMLElement, ctx: View, isCurrent: (view: View) => boolean) {
   const stopTouch = installTouchScroll(host, ctx, isCurrent);
+  const stopFollow = followLiveScreen(host, ctx, isCurrent);
   // Some Chromium/Linux themes expose an overlay scrollbar whose track
   // accepts wheel input but ignores a track click.  Keep native dragging,
   // and provide the expected page jump when the click lands on xterm's
@@ -129,5 +187,6 @@ export function bindTerminalScrolling(host: HTMLElement, ctx: View, isCurrent: (
     host.removeEventListener('click', scrollHandler, true);
     host.removeEventListener('wheel', wheelHandler);
     stopTouch?.();
+    stopFollow();
   };
 }

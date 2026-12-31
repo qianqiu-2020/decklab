@@ -1,4 +1,6 @@
 /* Workspace controls keep the live xterm, history sidebar and archive preview mounted. */
+import {bindCompactViewport, compactTerminal} from '../terminal-view/compact';
+
 const {h, Fragment, render} = window.preact;
 const $ = window.DeckLabUI.byId;
 type Direction = 1 | -1;
@@ -164,6 +166,12 @@ function SearchControls({draft, status, search, searchBoots, setDraft, clearSear
     h('span', {id:'terminal-search-status', role:'status'}, status));
 }
 
+function compactControls(active?: Element) {
+  document.querySelectorAll?.('button.compact-toggle').forEach(button => {
+    button.setAttribute('aria-expanded', String(button === active));
+  });
+}
+
 function mountSearch(options: SearchOptions) {
   const field = () => $('terminal-search') as HTMLInputElement;
   const host = $('terminal-search-area');
@@ -201,7 +209,10 @@ function mountSearch(options: SearchOptions) {
     options.resetMatch();
     status = '';
     paint();
-    if (focus) options.focusTerminal();
+    if (focus) {
+      compactControls();
+      options.focusTerminal();
+    }
   }
 
   paint();
@@ -209,6 +220,7 @@ function mountSearch(options: SearchOptions) {
     if (!options.selected() || event.isComposing || event.keyCode === 229
       || !(event.ctrlKey || event.metaKey) || event.key?.toLowerCase() !== 'f') return;
     event.preventDefault();
+    if (compactTerminal?.matches) compactControls($('b-compact-search'));
     field().focus();
     field().select();
   });
@@ -220,7 +232,7 @@ function TerminalTools({options, display, expanded, toggle, setFont}: {
 }) {
   return h(Fragment, null,
     h('button', {id:'terminal-tools-trigger', class:'menu-trigger', type:'button', popovertarget:'terminal-view-menu',
-      'aria-controls':'terminal-view-menu'}, icon('adjustments-horizontal'), '终端工具'),
+      'aria-controls':'terminal-view-menu', title:'终端工具'}, icon('adjustments-horizontal'), '终端工具'),
     h('div', {id:'terminal-view-menu', class:'action-menu', popover:'auto', 'aria-label':'终端工具'},
       recordTools.map(tool => {
         const shown = String(options.recordVisible(tool.panel));
@@ -248,6 +260,7 @@ function TerminalTools({options, display, expanded, toggle, setFont}: {
 }
 
 function create(options: Options) {
+  bindCompactViewport();
   const workspace = $('workspace'), detail = $('detail'), tools = $('terminal-view-tools');
   const paneHost = $('device-pane-toggle');
   function setFlashing(enabled: boolean | null) {
@@ -259,6 +272,7 @@ function create(options: Options) {
   render(h('button', {id:'b-file-transfer', type:'button', title:'上传、下载或在开发板之间复制文件',
     onClick:options.openTransfer}, icon('transfer'), '文件传输'), $('terminal-transfer-action'));
   const storageKey = 'decklab-pane-collapsed';
+  let compactPane = false;
   const layout: LayoutState = {detailOpen:!detail.hidden, paneCollapsed:workspace.classList.contains('pane-collapsed'),
     infoOpen:detail.classList.contains('info-open'), expanded:false};
   try { layout.paneCollapsed = localStorage.getItem(storageKey) === '1'; } catch (_) { /* Page controls still work. */ }
@@ -278,8 +292,13 @@ function create(options: Options) {
   }
 
   function togglePane() {
-    layout.paneCollapsed = !layout.paneCollapsed;
-    try { localStorage.setItem(storageKey, layout.paneCollapsed ? '1' : '0'); } catch (_) { /* Keep this page's setting. */ }
+    if (compactTerminal?.matches) {
+      compactControls();
+      compactPane = !compactPane;
+    } else {
+      layout.paneCollapsed = !layout.paneCollapsed;
+      try { localStorage.setItem(storageKey, layout.paneCollapsed ? '1' : '0'); } catch (_) { /* Keep this page's setting. */ }
+    }
     paintLayout();
     options.resize();
   }
@@ -287,12 +306,13 @@ function create(options: Options) {
   function paintLayout() {
     detail.hidden = !layout.detailOpen;
     workspace.classList.toggle('selected', layout.detailOpen);
-    workspace.classList.toggle('pane-collapsed', layout.paneCollapsed);
+    const collapsed = compactTerminal?.matches ? !compactPane : layout.paneCollapsed;
+    workspace.classList.toggle('pane-collapsed', collapsed);
     detail.classList.toggle('info-open', layout.infoOpen);
     document.body.classList.toggle('detail-open', layout.detailOpen);
     document.body.classList.toggle('terminal-max', layout.expanded);
     options.onInfoExpanded(layout.infoOpen);
-    render(h(DevicePaneButton, {collapsed:layout.paneCollapsed, toggle:togglePane}), paneHost);
+    render(h(DevicePaneButton, {collapsed, toggle:togglePane}), paneHost);
     paintTools();
   }
 
@@ -307,9 +327,27 @@ function create(options: Options) {
     display = {serial, readonly:ctx.readonly};
     paintTools();
   }
+  document.querySelectorAll?.('button.compact-toggle').forEach(button => {
+    button.addEventListener('click', () => {
+      const open = button.getAttribute('aria-expanded') !== 'true';
+      compactControls(open ? button : undefined);
+      if (compactPane) {
+        compactPane = false;
+        paintLayout();
+      }
+      if (open && button.id === 'b-compact-search') $('terminal-search').focus();
+    });
+  });
+  compactTerminal?.addEventListener?.('change', () => {
+    compactControls();
+    compactPane = false;
+    paintLayout();
+  });
   paintLayout();
 
   function showDetail(open: boolean) {
+    compactControls();
+    compactPane = false;
     layout.detailOpen = open;
     if (open) layout.infoOpen = false;
     else layout.expanded = false;

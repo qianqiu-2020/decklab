@@ -44,7 +44,8 @@ export function createPageSharing(access: () => Access, accessLoaded: () => bool
   function paintPageShare() {
     const member = access().collaborator;
     const memberRole = member && (window.DeckLabI18n?.translate?.(roles[member.role]) ?? roles[member.role]);
-    render(member ? h('span', {className:'collaboration-access'}, member.name + ' · ' + memberRole) : h(ShareLinkStatus, feedback.site), siteStatus);
+    render(member ? h('span', {className:'collaboration-access'},
+      h('span', {'data-i18n-ignore':true}, member.name), ' · ' + memberRole) : h(ShareLinkStatus, feedback.site), siteStatus);
     render(h(ShareLinkStatus, feedback.device), deviceStatus);
     const page = canPageShare(), busy = !!pendingPage;
     const agent = !!access().agent_share_enabled;

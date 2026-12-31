@@ -2138,6 +2138,7 @@
     '已在原设备上重新打开串口，正在等待板卡输出。': 'Serial port reopened on the same device. Waiting for board output.',
     '未能确认原串口已重新打开，请检查设备连接和串口占用。': 'Unable to confirm the port reopened. Check the connection and other serial readers.',
     '重新连接串口': 'Reconnect serial', '收起设备终端': 'Close board view',
+    '工位菜单': 'Menu', '板卡操作': 'Actions', '输入工具': 'Input tools',
     '终端内容搜索': 'Terminal search', '搜索范围': 'Search scope', '当前终端': 'Current terminal',
     '全部启动日志': 'All boots', '搜索终端 · Ctrl+F': 'Search terminal · Ctrl+F',
     '搜索关键词 · Ctrl+F': 'Search keyword · Ctrl+F', '搜索关键词': 'Search keyword',

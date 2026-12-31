@@ -1,4 +1,5 @@
 import type {Geometry, View} from './model';
+import {compactTerminal, cursorGutter} from './compact';
 
 export function createTerminalLayout(host: HTMLElement, archive: HTMLElement, terminalVisible: (view: View) => boolean) {
   var DEFAULT_TERMINAL_FONT_SIZE = 14.5;
@@ -113,7 +114,10 @@ export function createTerminalLayout(host: HTMLElement, archive: HTMLElement, te
     // xterm to a wide browser makes wrapped input and cursor-left disagree
     // about the visual row. Use 80 columns until explicit shell size sync.
     var fixedGrid = ctx.screenManaged || ctx.sid === 'serial' && ctx.serialMode !== 'text';
-    if ((autoFontSize || !fixedGrid) && host.classList.contains('terminal-fixed-zoom')) {
+    // A phone can only show part of a shared 80x50 screen at a readable
+    // size. Pan that screen locally without asking the board to reflow it.
+    const panGrid = !autoFontSize || compactTerminal?.matches;
+    if ((!panGrid || !fixedGrid) && host.classList.contains('terminal-fixed-zoom')) {
       host.classList.remove('terminal-fixed-zoom');
       if (ctx.term.element) {
         ctx.term.element.style.minWidth = '';
@@ -125,7 +129,7 @@ export function createTerminalLayout(host: HTMLElement, archive: HTMLElement, te
       var cap = !ctx.linuxConsole && required >= 40 && document.body.classList.contains('terminal-max')
         ? Math.min(preferredFontSize, 10) : preferredFontSize;
       var requiredCols = ctx.screenGeometry && ctx.screenManaged ? ctx.screenGeometry.cols : ctx.serialCols || 80;
-      if (!autoFontSize) {
+      if (panGrid) {
         if (ctx.term.options.fontSize !== preferredFontSize) ctx.term.options.fontSize = preferredFontSize;
         if (ctx.term.cols !== requiredCols || ctx.term.rows !== required) ctx.term.resize(requiredCols, required);
         // Observers and firmware retain the shared grid. Let the browser pan
@@ -133,7 +137,7 @@ export function createTerminalLayout(host: HTMLElement, archive: HTMLElement, te
         var cell = cellDimensions(ctx), element = ctx.term.element;
         if (cell && cell.width && cell.height && element) {
           element.style.minWidth = Math.ceil(requiredCols * cell.width + 17) + 'px';
-          element.style.minHeight = Math.ceil(required * cell.height) + 'px';
+          element.style.minHeight = Math.ceil(required * cell.height) + (compactTerminal?.matches ? cursorGutter : 0) + 'px';
           host.classList.toggle('terminal-fixed-zoom', true);
         }
         ctx.fixedFitSignature = '';

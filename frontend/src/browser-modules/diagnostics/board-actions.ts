@@ -213,7 +213,7 @@ function bind(options: Options) {
     render(h(Fragment, null,
       h('button', {id:'d-name', className:'nm', type:'button', title:'点击修改设备名称',
         disabled:busy('label') || managed && !canManage, onClick:rename}, unnamed ? translate('待识别') : board?.label || '—'),
-      h('span', {id:'d-dev', className:unnamed ? 'k pending-port' : 'k', title:unnamed ? board?.key : undefined}, board?.degraded ? translate('注册库响应慢，暂时无法写入，请等待恢复') : board ? board.port : '—'),
+      h('span', {id:'d-dev', className:board?.degraded ? 'k degraded-port' : unnamed ? 'k pending-port' : 'k', title:unnamed ? board?.key : undefined}, board?.degraded ? translate('注册库响应慢，暂时无法写入，请等待恢复') : board ? board.port : '—'),
       board?.silent && h('span', {id:'d-serial-warning', className:'pill pending', role:'status',
         title:translate('采集器在线，串口命令发出后一直未收到数据。')}, translate('串口无回传')),
       h('span', {id:'d-key', className:'k', hidden:unnamed}, managed ? '接口模式' : board ? board.serial ? 'SN ' + board.serial : board.key : '—')), identityHost);

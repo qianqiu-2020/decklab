@@ -1626,6 +1626,94 @@
     .console-layout.records-open:has(#record-panel-usage:not([hidden]),#record-panel-tasks:not([hidden]) .task-command-history)>.console-main{display:none}
     .console-layout.records-open:has(#record-panel-usage:not([hidden]),#record-panel-tasks:not([hidden]) .task-command-history)>.records{flex:1;min-height:0;max-height:none}
   }
+  /* Keep the existing controls mounted when a narrow viewer changes size.
+     Compact mode never changes the workstation's desktop pane preference. */
+  button.compact-toggle{display:none}
+  @media(max-width:760px),(max-width:1000px) and (max-height:600px){
+    body.detail-open.keyboard-overlay:has(:is(#d-in,#terminal-search,.xterm-helper-textarea):focus) .wrap{
+      max-height:var(--keyboard-height-available)}
+    body.detail-open.keyboard-overlay:has(:is(#d-in,#terminal-search,.xterm-helper-textarea):focus) .top{display:none}
+    .detail button,.top button{touch-action:manipulation}
+    body.detail-open .compact-toggle,#b-device-pane{display:inline-flex;min-width:38px;min-height:38px}
+    .compact-toggle[aria-expanded="true"]{color:var(--accent);background:var(--accent-soft)}
+    .compact-toggle.menu-trigger[aria-expanded="true"]::after{transform:translateY(2px) rotate(225deg)}
+    body.detail-open .top{gap:0 6px;padding:2px 9px;max-height:45dvh;overflow-y:auto}
+    body.detail-open .top .brand-logo{width:24px;height:24px}
+    body.detail-open .top h1{font-size:17px}
+    .top #b-compact-station{order:1;padding:4px 6px}
+    .top #b-compact-station[aria-expanded="true"]{color:white;background:#2a4057}
+    body.detail-open .top>.conn{flex:1;min-width:0;justify-content:flex-end;margin:0}
+    body.detail-open #conn-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    body.detail-open .top>#share-status:not(:empty){order:2;flex:1 0 100%;padding-bottom:5px;font-size:12px;overflow-wrap:anywhere}
+    body.detail-open .top:has(#b-compact-station[aria-expanded="false"])
+      >:is(#decklab-version,#workbench-actions,#device-agent-entry,#workbench-language){display:none!important}
+    body.detail-open .top:has(#b-compact-station[aria-expanded="false"]) .connection-details{display:none}
+    body.detail-open .top:has(#b-compact-station[aria-expanded="true"])>.conn{order:4;flex-basis:100%;justify-content:flex-start;padding:4px 6px}
+    body.detail-open .top:has(#b-compact-station[aria-expanded="true"])
+      :is(#decklab-version,#workbench-actions>button,#b-device-agent,[data-language-select]){order:3}
+    .workspace.selected.pane-collapsed>.device-pane{display:none}
+    .detail .hd{padding:2px 6px;gap:3px}
+    .detail .hd .board-heading{flex:1 1 0;gap:5px}
+    .board-heading #b-device-pane{padding:5px}
+    .detail .hd .nm{font-size:14px}
+    .detail .hd #b-close{width:38px;height:38px;margin:0}
+    .detail #b-compact-board{font-size:13px;gap:2px;padding:4px 7px}
+    .detail .hd .sp{display:contents}
+    #b-compact-board[aria-expanded="false"]+.sp>:not(#device-directory-close){display:none!important}
+    #b-compact-board[aria-expanded="true"]+.sp::before{content:"";order:1;flex-basis:100%;border-top:1px solid var(--line)}
+    #board-actions :is(button,.board-operations):not(.action-menu button,#b-close){order:2;min-height:36px}
+    .detail>.session-bar>.tabs,body.terminal-max .session-bar>.tabs{flex-wrap:nowrap;overflow-x:auto;padding:1px 6px;gap:2px}
+    .session-bar .tabs button{flex:none;white-space:nowrap;min-height:36px;padding:4px 8px}
+    .detail>.terminal-tools,body.terminal-max .terminal-tools{flex-wrap:wrap;justify-content:space-between;gap:0;
+      padding:2px 6px;overflow:visible}
+    .terminal-tools :is(.terminal-nav-tools,.terminal-extra-tools){display:contents}
+    .terminal-tools button:not(.action-menu button){height:38px;min-width:38px;gap:4px;padding:4px 6px}
+    .terminal-tools :is(#b-boot-compare,#b-tasks,#b-file-transfer,#terminal-tools-trigger,#b-expand){font-size:0;gap:0}
+    #terminal-tools-trigger::after{display:none}
+    .terminal-tools .icon,#b-compact-input .icon,#b-device-pane .icon{width:18px;height:18px}
+    #b-compact-search span{display:inline-flex;align-items:center;gap:inherit}
+    #b-compact-search[aria-expanded="false"] span:last-child,
+    #b-compact-search[aria-expanded="true"] span:first-child,
+    #b-compact-search[aria-expanded="false"]+#terminal-search-area,
+    #b-compact-search[aria-expanded="true"]~:is(.terminal-nav-tools,.terminal-extra-tools){display:none!important}
+    .terminal-tools .terminal-search-tools{order:1;flex:1 1 0;min-width:0;flex-wrap:nowrap;margin:2px 0}
+    body.keyboard-overlay .detail:has(#b-compact-search[aria-expanded="true"])>.session-bar{display:none}
+    .terminal-search-tools input{min-width:0;flex:1;font-size:16px}
+    .terminal-tools #terminal-search-status:not(:empty){order:2;flex:1 0 100%;padding:2px;white-space:normal}
+    /* A fixed grid already has its own pan area. Avoid a second scroll
+       container when the records panel opens below it. */
+    :is(.records-open,.agent-open) .terminal-scroll>.termhost.terminal-fixed-zoom{flex:1;width:100%;height:auto}
+    .termhost{border-width:8px 0 10px 8px}
+    .detail .sendrow,body.terminal-max .sendrow{padding:5px 7px;gap:5px;flex-wrap:wrap}
+    .sendrow #d-in{flex:1 1 0;min-width:0;height:38px;font-size:16px;order:-2}
+    .sendrow #b-send{order:-1;min-width:58px}
+    .sendrow button{min-height:38px}
+    .sendrow #b-compact-input{order:-3;padding:4px}
+    .sendrow #b-compact-input[aria-expanded="false"]~:is(#terminal-keyboard-control,#b-terminal-batch,#terminal-input-actions),
+    .sendrow #b-compact-input[aria-expanded="false"]~#terminal-composer :is(#b-cr,#b-ctrlc){display:none!important}
+    .sendrow:has(#b-compact-input[aria-expanded="true"])::after{content:"";flex-basis:100%;order:-1}
+    .hint{display:none}
+  }
+  @media(max-width:620px){
+    .detail .hd .board-heading{flex-wrap:wrap;row-gap:1px;overflow:visible}
+    .detail .hd #d-name{flex:1;min-width:0;justify-content:flex-start;white-space:normal;overflow-wrap:anywhere;text-wrap:balance;text-align:left}
+    .detail .hd:has(#b-compact-board[aria-expanded="false"]) :is(#d-dev:not(.pending-port,.degraded-port),#d-key){display:none}
+    .detail .hd :is(#d-dev,#d-key){max-width:100%;overflow-wrap:anywhere;white-space:normal}
+    .detail .hd #d-name:has(+.pending-port){flex:0 0 auto}
+    .detail .hd:has(#b-compact-board[aria-expanded="true"]) #d-dev{flex-basis:100%}
+  }
+  @media(max-width:380px){
+    .terminal-tools #b-compact-search,
+    :lang(en) .terminal-tools #b-records{font-size:0;gap:0}
+    .terminal-tools button:not(.action-menu button){min-width:36px;padding-inline:4px}
+  }
+  @media(max-width:1000px) and (max-height:480px){
+    .detail:has(#b-compact-search[aria-expanded="true"])>.session-bar{display:none}
+    body.detail-open:not(:has(#b-compact-board[aria-expanded="true"],#b-compact-station[aria-expanded="true"])) .top{display:none}
+    .detail .hd,.detail>.terminal-tools,body.terminal-max .terminal-tools{padding-block:0}
+    .termhost{border-block-width:4px}
+  }
+
   @media(prefers-reduced-motion:reduce){button,.dev{transition:none}}
 
   .boot-search-results{margin:10px 0 16px;padding-bottom:12px;border-bottom:1px solid var(--line)}
