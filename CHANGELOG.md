@@ -6,6 +6,19 @@
 
 ## [Unreleased]
 
+## [1.19.227] - 2026-12-31
+
+### Added
+
+- 工作台新增「通路状态」，集中显示串口、ADB、SSH、远程桌面、文件传输、刷机 USB 和板控的使用情况，方便协作前核对占用。
+- [首次使用指南](docs/operations/first-run.md)补充安装、装架和接线步骤。[AI 接入示例](docs/modules/agent-access.md#一句话刷最新镜像)演示如何找最新镜像、确认目标盘并从串口检查启动。
+
+### Fixed
+
+- 直连预约到期后，工位自动归还原连接上已空闲的通路。仍在写入、任务结果不明或设备已更换时保留保护，方便核对原操作。
+- 远程桌面键鼠与串口输入可以分开使用。停止桌面控制时，串口仍由原操作者使用。
+- 接线向导在装架前提示 K3 Pico-ITX 和 K1 MUSE Pi Pro 所需的按键引线。串口针脚按配套母头标色，ESP32 控制线按板端焊点核对。
+
 ## [1.19.226] - 2026-12-30
 
 ### Added
@@ -1627,7 +1640,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.226...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.227...HEAD
+[1.19.227]: https://github.com/qianqiu-2020/decklab/compare/v1.19.226...v1.19.227
 [1.19.226]: https://github.com/qianqiu-2020/decklab/compare/v1.19.225...v1.19.226
 [1.19.225]: https://github.com/qianqiu-2020/decklab/compare/v1.19.224...v1.19.225
 [1.19.224]: https://github.com/qianqiu-2020/decklab/compare/v1.19.223...v1.19.224
