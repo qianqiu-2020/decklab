@@ -12,14 +12,14 @@ default:
   timeout: 20 minutes
 
 contracts:
-  image: python:3.12-slim
+  image: ${DECKLAB_CI_IMAGE_PREFIX}python:3.12-slim
   script:
     - python3 tools/contract_snapshot.py
     - python3 tools/check_public_docs.py
     - bash -n rescue.sh
 
 frontend:
-  image: node:22-bookworm
+  image: ${DECKLAB_CI_IMAGE_PREFIX}node:22-bookworm
   rules:
     - if: '$CI_PIPELINE_SOURCE == "web"'
     - changes:
@@ -39,7 +39,7 @@ frontend:
     - node tests/share.test.js
 
 workstation:
-  image: golang:1.26.12-bookworm
+  image: ${DECKLAB_CI_IMAGE_PREFIX}golang:1.26.12-bookworm
   rules:
     - if: '$CI_PIPELINE_SOURCE == "web"'
     - changes:
