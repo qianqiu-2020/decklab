@@ -48,8 +48,11 @@ def fetch(base, output, platform, commit, tag=None):
         manifest = json.loads(response.read(1024 * 1024))
     package = package_for(manifest, base, platform, tag=tag, commit=commit)
     target = output / package['name']
-    with opener.open(package['url'], timeout=120) as response, target.open('xb') as stream:
-        updates.verify_package_stream(response, package, output=stream)
+    with tempfile.TemporaryDirectory(dir=output) as scratch:
+        incoming = Path(scratch) / package['name']
+        with opener.open(package['url'], timeout=120) as response, incoming.open('xb') as stream:
+            updates.verify_package_stream(response, package, output=stream)
+        incoming.replace(target)
     print('Verified', package['sha256'], target.name, flush=True)
     return target
 

@@ -15,21 +15,41 @@ lists current guides. Git history retains completed plans and old investigations
 
 ## Development checks
 
-The GitLab pipeline in `.gitlab-ci.yml` runs without a resource center, private
-configuration or attached boards. It checks the API contract and documentation
-on branch pushes and merge requests. Frontend and native jobs run in parallel
-when their sources change. With an open merge request, look for its pipeline
-instead of a second branch pipeline. To run all jobs, choose **Run pipeline**
-for a branch. The jobs do not publish releases or install workstations.
+### GitLab pipelines
 
-If a runner needs a container mirror, set the project variable
-`DECKLAB_CI_IMAGE_PREFIX` to the registry and namespace with a trailing slash.
-Leave it unset to use the standard images. Set `GOPROXY` and
-`npm_config_registry` in project settings to override the dependency mirrors.
-Runners can provide the registry CA in `CI_SERVER_TLS_CA_FILE`.
-The jobs use the committed Go checksums and npm lock file.
+Push a branch or open a merge request to check the API and documentation.
+Frontend and native tests run in parallel when relevant sources change.
+An open merge request uses its own pipeline to avoid duplicate branch jobs.
 
-Install the locked dependencies with `npm --prefix frontend ci`. Run `python3 tools/dev.py` and open http://127.0.0.1:8899/ for a live development session. The [simulated station](docs/operations/demo.md) uses the Go implementation with an isolated store.
+* **Try a branch.** Select **Play** on `internal-ubuntu` in the pipeline.
+  Download the Debian package from that job or wait for `internal-arch`
+  to convert it for Arch Linux. **Run pipeline** on a branch starts both
+  automatically and runs all checks. The test version ends in
+  `+local.g<commit>`. Artifacts expire after seven days.
+* **Get a release.** In the pipeline for a published `vX.Y.Z` tag, choose
+  the Linux, Arch, Windows or macOS (`darwin`) job under `internal-release`.
+  Each artifact contains the complete installer and `SHA256SUMS`.
+  The jobs verify the internal release manifest against the tag, commit,
+  installer name, size and SHA-256. They never rebuild or promote a release.
+
+Development packages build the gateway and browser assets from the checkout.
+The last published internal package supplies reviewed tools, workers, defaults
+and certificates. Development packages omit center registration defaults and
+release batch pins. Changes to a pinned worker require a matching reviewed
+build. The jobs need no publishing keys, private configuration checkout or
+connected hardware.
+
+For a container mirror, set `DECKLAB_CI_IMAGE_PREFIX` to the registry and
+namespace with a trailing slash. Set `DECKLAB_INTERNAL_BASE` to the HTTPS
+installer repository to enable packaging. Configure `GOPROXY`,
+`npm_config_registry`, `HTTPS_PROXY` and `NO_PROXY` as needed. These five
+settings can also be supplied as separate `NAME=value` lines in
+`DECKLAB_CI_NETWORK`. Only use non-secret endpoints available to all project
+branches. Runners can supply their CA bundle in `CI_SERVER_TLS_CA_FILE`.
+
+### Local checks
+
+Run `python3 tools/dev.py` and open http://127.0.0.1:8899/ for a live development session. The [simulated station](docs/operations/demo.md) uses the Go implementation with an isolated store.
 
 For a quick first pass, run `python3 tools/check_changes.py`. Use `--list` to preview the selection or `--base <commit>` to include committed changes. It checks directly edited Go packages using the workstation build for the gateway, browser tests without Chromium, and matching Python test modules. Review any paths with no selected test. The full checks below also cover callers, other build modes, and integration behavior.
 
