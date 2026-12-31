@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [1.19.228] - 2026-12-31
+
+### Added
+
+- USB 拓扑新增「按设备」视图。普通模式按已核实的板号组合通路，接口模式按固定接线位置组合通路，换板后重新核对连接。
+- 新增[通路驱动接口](docs/development/channel-drivers.md)。驱动可以声明协议、独占或共享、与其他通路及整板预约的关系。主用户可将通路绑定到设备，也可独立使用。获授权的 AI 可通过 MCP 发现并调用驱动开放的操作。源码附模拟调试探头示例。
+- 镜像商店新增「磁盘占用」。主用户可以查看刷机额度、磁盘余量和各类文件占用，清理闲置的解包缓存，保留原包和工作目录。
+
+### Fixed
+
+- 准备镜像时区分刷机额度和磁盘空间不足。控制机无法读取所选目录时，页面提示通过浏览器上传镜像文件。
+
 ## [1.19.227] - 2026-12-31
 
 ### Added
@@ -1640,7 +1652,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.227...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.228...HEAD
+[1.19.228]: https://github.com/qianqiu-2020/decklab/compare/v1.19.227...v1.19.228
 [1.19.227]: https://github.com/qianqiu-2020/decklab/compare/v1.19.226...v1.19.227
 [1.19.226]: https://github.com/qianqiu-2020/decklab/compare/v1.19.225...v1.19.226
 [1.19.225]: https://github.com/qianqiu-2020/decklab/compare/v1.19.224...v1.19.225

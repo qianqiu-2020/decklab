@@ -1,3 +1,3 @@
 """Single source version for native builds and releases."""
 
-__version__ = '1.19.227'
+__version__ = '1.19.228'
