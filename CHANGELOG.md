@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [1.19.229] - 2026-12-31
+
+### Changed
+
+- 手机上打开串口或分享链接时，工位菜单、板卡操作和输入工具默认收起。点放大镜可直接搜索，点设备名左侧的图标可切换设备。
+- 「磁盘占用」分别列出可清理、占用中和无法核实的解包缓存数量。
+
+### Fixed
+
+- 手机查看固定行列的终端时保留可读字号。上下滑动回看输出，左右滑动查看长行。回看期间收到新日志会保留阅读位置。
+- 同一镜像目录中存有加载器或刷机备份时，可以单独清理已核实的闲置解包缓存。原包、工作副本、加载器和备份仍会保留。
+
 ## [1.19.228] - 2026-12-31
 
 ### Added
@@ -1652,7 +1664,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.228...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.229...HEAD
+[1.19.229]: https://github.com/qianqiu-2020/decklab/compare/v1.19.228...v1.19.229
 [1.19.228]: https://github.com/qianqiu-2020/decklab/compare/v1.19.227...v1.19.228
 [1.19.227]: https://github.com/qianqiu-2020/decklab/compare/v1.19.226...v1.19.227
 [1.19.226]: https://github.com/qianqiu-2020/decklab/compare/v1.19.225...v1.19.226
