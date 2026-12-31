@@ -15,7 +15,7 @@ lists current guides. Git history retains completed plans and old investigations
 
 ## Development checks
 
-The [GitLab pipeline](.gitlab-ci.yml) runs without a resource center, private
+The GitLab pipeline in `.gitlab-ci.yml` runs without a resource center, private
 configuration or attached boards. It checks the API contract and documentation
 on branch pushes and merge requests. Frontend and native jobs run in parallel
 when their sources change. With an open merge request, look for its pipeline
