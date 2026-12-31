@@ -336,7 +336,7 @@ def internal_changelog(version, changelog):
     return content
 
 
-def internal_manifest(version, assets, notes):
+def internal_manifest(version, assets, notes, *, commit=None):
     packages = {role: assets[role] for role in ('linux', 'windows')}
     for key in ('darwin', 'arch'):
         if key in assets:
@@ -346,6 +346,8 @@ def internal_manifest(version, assets, notes):
     manifest = {'schema': 1, 'edition': 'internal', 'version': version, 'notes': notes.strip(),
                 'packages': packages, 'components': components, 'center': assets['center'],
                 'default_installers': defaults}
+    if commit is not None:
+        manifest['public_commit'] = commit
     return (json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True) + '\n').encode()
 
 
@@ -396,7 +398,7 @@ def publish(args, pair, commit, notes, history, temporary):
     elif not workflow or workflow['commit'] != commit or 'darwin' not in community:
         raise ValueError('Missing tagged workflow evidence')
     checked_assets(args.internal, internal)
-    internal_data = internal_manifest(args.version, internal, notes)
+    internal_data = internal_manifest(args.version, internal, notes, commit=commit)
     nexus = Nexus(args.internal_config)
     latest, latest_headers = nexus.read('latest.json')
     if latest:

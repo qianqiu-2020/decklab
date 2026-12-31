@@ -335,6 +335,7 @@ class PublishReleaseTests(unittest.TestCase):
             self.assertEqual(set(writes), {'latest.json', 'v1.2.4/release.json', 'v1.2.4/changelog.json'})
             self.assertEqual(writes['latest.json'], writes['v1.2.4/release.json'])
             packages = {k: private[k] for k in ('darwin', 'linux', 'windows')}
+            self.assertEqual(writes['latest.json']['public_commit'], 'e' * 40)
             self.assertEqual(writes['latest.json']['packages'], packages)
             self.assertEqual(writes['latest.json']['default_installers'], packages)
             self.assertNotIn('darwin', writes['latest.json']['components'])

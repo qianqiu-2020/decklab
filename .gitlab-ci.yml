@@ -1,21 +1,32 @@
-# Developer feedback only. No station credentials, packaging inputs or release jobs.
+# The runner supplies endpoints. No publishing or installation credentials are needed.
 workflow:
   rules:
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && ($DECKLAB_CI_NETWORK || $DECKLAB_INTERNAL_BASE)'
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
       when: never
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH'
 
+stages: [test, package]
+
 default:
   interruptible: true
   timeout: 20 minutes
+  before_script:
+    - . tools/ci/network.sh
+
+variables:
+  GOPROXY: "https://proxy.golang.org,https://goproxy.cn"
 
 contracts:
   image: ${DECKLAB_CI_IMAGE_PREFIX}python:3.12-slim
+  rules:
+    - if: '$CI_COMMIT_TAG == null'
   script:
     - python3 tools/contract_snapshot.py
     - python3 tools/check_public_docs.py
+    - python3 -m unittest discover -s tests -p test_ci_internal.py
     - bash -n rescue.sh
 
 frontend:
@@ -23,6 +34,8 @@ frontend:
     npm_config_fetch_retries: "1"
   image: ${DECKLAB_CI_IMAGE_PREFIX}node:22-bookworm
   rules:
+    - if: '$CI_COMMIT_TAG'
+      when: never
     - if: '$CI_PIPELINE_SOURCE == "web"'
     - changes:
         - .gitlab-ci.yml
@@ -35,7 +48,6 @@ frontend:
         - tools/prepare_frontend.js
   script:
     - command -v python3 || (apt-get update && apt-get install -y --no-install-recommends python3)
-    - if [ -n "${CI_SERVER_TLS_CA_FILE:-}" ]; then export NODE_EXTRA_CA_CERTS="$CI_SERVER_TLS_CA_FILE"; fi
     - python3 tools/frontend_assets.py
     - npm --prefix frontend run check
     - node tests/frontend.test.js
@@ -44,6 +56,8 @@ frontend:
 workstation:
   image: ${DECKLAB_CI_IMAGE_PREFIX}golang:1.26.12-bookworm
   rules:
+    - if: '$CI_COMMIT_TAG'
+      when: never
     - if: '$CI_PIPELINE_SOURCE == "web"'
     - changes:
         - .gitlab-ci.yml
@@ -51,9 +65,65 @@ workstation:
         - .claude/skills/decklab-flash/**/*
         - tests/contracts/**/*
   script:
-    - if [ -n "${CI_SERVER_TLS_CA_FILE:-}" ]; then export SSL_CERT_FILE="$CI_SERVER_TLS_CA_FILE"; fi
     - go -C native/mcp-gateway test -p=2 ./...
     - go -C native/mcp-gateway build -tags decklab_registry_slice -modfile=registry-slice.mod -o /tmp/decklab .
     - go -C native/desktop-worker test -p=2 ./...
     - go -C native/fleet-center test -p=2 ./...
     - go -C native/macusb test -p=2 ./...
+
+internal-ubuntu:
+  image: ${DECKLAB_CI_IMAGE_PREFIX}ubuntu:22.04
+  rules:
+    - if: '$CI_COMMIT_TAG || ($DECKLAB_INTERNAL_BASE == null && $DECKLAB_CI_NETWORK == null)'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "web" || $DECKLAB_BUILD_INTERNAL == "1"'
+    - when: manual
+      allow_failure: true
+  script:
+    - bash tools/ci/linux-package.sh
+  artifacts:
+    name: "internal-ubuntu-$CI_COMMIT_SHORT_SHA"
+    expire_in: 7 days
+    public: false
+    paths:
+      - dist/decklab_*+local.g*_amd64.deb
+      - dist/SHA256SUMS
+
+internal-arch:
+  stage: package
+  image: ${DECKLAB_CI_IMAGE_PREFIX}ubuntu:22.04
+  needs: [internal-ubuntu]
+  rules:
+    - if: '$CI_COMMIT_TAG || ($DECKLAB_INTERNAL_BASE == null && $DECKLAB_CI_NETWORK == null)'
+      when: never
+    - when: on_success
+  script:
+    - apt-get -o Acquire::Retries=2 -o APT::Update::Error-Mode=any update -qq
+    - DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends libarchive-tools zstd jq
+    - (cd dist && sha256sum --check SHA256SUMS)
+    - bash packaging/arch/build.sh dist/decklab_*+local.g*_amd64.deb dist
+    - (cd dist && sha256sum decklab-internal-*+local.g*.pkg.tar.zst > SHA256SUMS)
+  artifacts:
+    name: "internal-arch-$CI_COMMIT_SHORT_SHA"
+    expire_in: 7 days
+    public: false
+    paths:
+      - dist/decklab-internal-*+local.g*.pkg.tar.zst
+      - dist/SHA256SUMS
+
+internal-release:
+  image: ${DECKLAB_CI_IMAGE_PREFIX}python:3.12-slim
+  interruptible: false
+  rules:
+    - if: '$CI_COMMIT_TAG'
+  parallel:
+    matrix:
+      - PLATFORM: [linux, arch, windows, darwin]
+  script:
+    - python3 tools/ci_internal.py release --platform "$PLATFORM"
+  artifacts:
+    name: "internal-$PLATFORM-$CI_COMMIT_TAG"
+    public: false
+    expire_in: never
+    paths:
+      - dist/
