@@ -1,4 +1,5 @@
 import type {Board} from './model';
+import {deviceChannels} from '../extension-channels/model';
 
 // Snapshot for display only. The collector still checks the exact connection,
 // current owners and running work at admission.
@@ -19,14 +20,25 @@ export function boardAvailability(board: Board) {
   const exclusive = activity?.exclusive ?? busy;
   const sharing = !!(busy || desktop || transfer || board.session_active || (counts && Object.values(counts).some(n => n > 0))
     || keyboard || serial || owners.ssh?.length || owners.adb?.length);
+  const extensions = deviceChannels(board);
+  // Changed probes may still be held against another attachment. Never
+  // ascribe those holds to this board; use its own extension_blocks below.
+  const active = extensions.filter(channel => channel.sessions?.length && channel.state !== 'changed');
+  // A station-only channel can block a built-in path without revealing its
+  // driver's label or owner. Keep that separate from a whole-board hold.
+  const blocked = board.extension_blocks ?? [];
+  const blocksBoard = blocked.includes('board') || active.some(channel => channel.board_policy === 'respect');
+  const channelRecovery = extensions.some(channel => channel.state === 'recovery');
   const writing = known && board.alive && !board.capture_paused && !board.identity_error && !board.serial_conflict;
   const recovery = activity?.recovery || whole?.state === 'recovery' || serial?.state === 'recovery'
     || owners.ssh?.some(l => l.state === 'recovery') || owners.adb?.some(l => l.state === 'recovery');
   const occupied = whole ? whole.state === 'recovery' ? '待恢复' : '已预约' :
     exclusive ? activity?.recovery ? '待恢复' : '任务占用' : '';
-  const state = occupied || (sharing ? '通路使用中' : writing ? '可预约' : '待核实');
-  const badge = !board.serial || board.registry_degraded ? '' : recovery ? '待恢复' :
-    occupied || (serial || keyboard || serialTransfer ? '串口占用' : desktop?.mode === 'control' ? '桌面控制' : sharing ? '通路使用中' : '');
+  const state = occupied || (sharing || blocksBoard ? '通路使用中' : writing ? '可预约' : '待核实');
+  const managed = !!board.serial || board.management_mode === 'port' && !!(active.length || blocked.length);
+  const badge = !managed || board.registry_degraded ? '' : recovery || channelRecovery ? '待恢复' :
+    occupied || (serial || keyboard || serialTransfer ? '串口占用' : desktop?.mode === 'control' ? '桌面控制' :
+      sharing || active.length || blocked.length ? '通路使用中' : '');
   return {owners, whole, keyboard, serial, counts, busy, sharing, writing, occupied, state, badge, known, desktop, transfer, serialTransfer,
-    paths:activity?.paths ?? {}};
+    extensions, active, blocksBoard, blocked, recovery, paths:activity?.paths ?? {}};
 }

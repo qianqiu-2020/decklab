@@ -321,8 +321,14 @@ func (r *LocalRegistry) OpenPort(ctx context.Context, path, connection string) (
 		if err != nil || id == "" {
 			return "", err
 		}
-		_, err = c.ExecContext(ctx, "UPDATE managed_ports SET connection_id=? WHERE path=?", connection, path)
-		return id, err
+		return desktopTransaction(ctx, c, func(tx *sql.Tx) (string, error) {
+			if _, err := tx.ExecContext(ctx, `UPDATE link_leases SET state='recovery',updated=?
+				WHERE state='active' AND serial=? AND connection_id<>?`, desktopJournalTime(), PortControlPrefix+id, connection); err != nil {
+				return "", err
+			}
+			_, err := tx.ExecContext(ctx, "UPDATE managed_ports SET connection_id=? WHERE path=?", connection, path)
+			return id, err
+		})
 	})
 }
 

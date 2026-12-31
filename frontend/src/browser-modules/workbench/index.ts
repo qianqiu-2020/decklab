@@ -1,4 +1,5 @@
 import {renderResources} from './resources';
+import {mountExtensionChannels} from '../extension-channels';
 import {packageUpdate as packageUpdateModule} from '../package-update';
 import {mountSharing} from '../sharing';
 import {mountDeviceAgent} from '../device-agent';
@@ -91,6 +92,7 @@ function startWorkbench(browser: Window) {
     }
   });
   let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false, desktopQuickConnect = false;
+  let storageAuthorized = false;
   let desktopStreamHostAllowed: boolean | undefined;
   let stationCases = false, caseManager = false, caseOwner = false;
   let fastbootSequenceAuthorized = false, adbSupported = false;
@@ -102,8 +104,10 @@ function startWorkbench(browser: Window) {
     inspect => { void openWiringGuide(inspect ? 'status' : 'wiring'); }, () => { void openWiringGuide('access'); });
   let setupOpened = false, localWorkbench = false;
   const updateStation = stationIdentity(window, $('station-https-notice'));
+  const extensionChannels = mountExtensionChannels(window, () => { void deviceDirectory.poll(); });
   const access = stationAccess(fetch, result => {
     void updateStation(result);
+    extensionChannels.access(result.extension_channels_authorized === true);
     diagnostics.updateSupport(result.support);
     localWorkbench = (result.admin_browser_session === true || result.open_access === true) &&
       !result.maintenance_browser_session && !result.grant_actor && !result.collaborator && !result.fleet_allocation_id;
@@ -166,6 +170,11 @@ function startWorkbench(browser: Window) {
         if (view.sid === 'serial') inputMode.fromInventory(view, view.inputOwner);
         else terminalSessions.renderControls(view);
       }
+    }
+    const storage = result.image_storage_authorized === true && !result.maintenance_browser_session && !result.grant_actor;
+    if (storage !== storageAuthorized) {
+      storageAuthorized = storage;
+      imageStore.refreshAccess();
     }
     if (recovery !== boardRecoveryAuthorized || preview !== desktopPreviewAuthorized) {
       boardRecoveryAuthorized = recovery;
@@ -273,7 +282,8 @@ function startWorkbench(browser: Window) {
     openArchive: function (ctx, file, label) { if (isCurrent(ctx)) archiveTabs.open(ctx, file, label); }
   });
   const deviceDirectory: Directory = deviceDirectoryModule.create({
-    byId: $, fetch: fetch, age: ago, devicesChanged(boards, serverTime, warnings) {
+    byId: $, fetch: fetch, age: ago, devicesChanged(boards, serverTime, warnings, channelsEnabled) {
+      extensionChannels.devices(boards, channelsEnabled);
       if (deviceDirectory.degraded()) flashing.invalidateUSB();
       else access.devicesReady();
       controlSlots.setDegraded(deviceDirectory.degraded());
@@ -284,6 +294,7 @@ function startWorkbench(browser: Window) {
       ssh.check();
     },
     devicesUnavailable() {
+      extensionChannels.devices([]);
       showResources(null);
       wiringEntry.unavailable();
       terminalView.wiringAvailable(false);
@@ -471,9 +482,13 @@ function startWorkbench(browser: Window) {
     return () => { if (current()) UI.showTerminalStatus(''); };
   });
   const imageStore = imageStoreModule.create({byId:$,fetch:fetch,formatBytes:fmt,
+    canManageStorage:() => storageAuthorized,
     openTaskDetails: function (id) { diagnostics.task(null, id); }});
   const imageWorkspaces = imageWorkspacesModule.create({byId:$,fetch:fetch,copyText:copyText,formatBytes:fmt,
-    canBrowseHost: () => !maintenanceActor});
+    canBrowseHost: () => !maintenanceActor,
+    uploadFromBrowser:() => {
+      if (($('flash-dialog') as HTMLDialogElement).open) $('fl-local').click();
+    }});
   function selectedBoardStillCurrent(board: Board | null | undefined) {
     if (!board) return () => true;
     const {key, serial, connection_id} = board;
@@ -500,6 +515,7 @@ function startWorkbench(browser: Window) {
       if (ctx && ctx.connectionId === context.connection_id) boardControl.bind(ctx);
     },
     openImageStore: imageStore.open,
+    storage:() => storageAuthorized ? imageStore.openStorage : undefined,
     openImageWorkspace: imageWorkspaces.open
   }, message => {
     const host = $(deviceDirectory.selected ? 'd-status' : 'share-status');
@@ -615,7 +631,8 @@ function startWorkbench(browser: Window) {
     refreshDevices: pollDevices
   });
   function showResources(board?: Board | null) {
-    renderResources($('transport-status'), board, terminalView.current, terminalControllerName, () => records.open('tasks'));
+    renderResources($('transport-status'), board, terminalView.current, terminalControllerName, () => records.open('tasks'),
+      extensionChannels.visible() ? extensionChannels.openBoard : undefined);
   }
   function renderInfo(info: Board['info'] | undefined, board?: Board) {
     boardControl.refresh(terminalView.current);
@@ -639,7 +656,7 @@ function startWorkbench(browser: Window) {
     sessions: sessionList, archives: archives, boardHeading,
     closeDiagnostics: diagnostics.selectionChanged,
     closeBoardControls: function () { boardControl.close(); desktop.close(); },
-    closeDialogs: function () { identity.close(); probeSettings.close(); ssh.close(); },
+    closeDialogs: function () { identity.close(); probeSettings.close(); ssh.close(); extensionChannels.leaveBoard(); },
     clearTerminalSearch: terminalSearch.clear, resetSlowPaste: serialInputOwner.resetSlowPaste,
     resetInputTools: function () { serialInputOwner.closeOptions(); terminalClipboard.reset(); },
     makeArchive: archiveTabs.make, readArchive: archiveTabs.read,
@@ -677,6 +694,7 @@ function startWorkbench(browser: Window) {
   const openWiring = () => controlSlots.open(null, null, id => diagnostics.task(null, id));
   const openSettings = () => openWorkbenchSettings({refreshAccess:access.refresh, openWiring, openWiringGuide: () => openWiringGuide(),
     openTitanX: caseOwner ? titanx?.open : undefined,
+    openChannels: extensionChannels.visible() ? extensionChannels.openStation : undefined,
     showActivation: diagnostics.activation});
   const refreshToolbar = mountWorkbenchToolbar({
     openImages: () => imageStore.open(),

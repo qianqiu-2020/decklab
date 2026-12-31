@@ -38,6 +38,7 @@ export interface SettingsActions {
   openWiring: UIAction;
   openWiringGuide?: UIAction;
   openTitanX?: UIAction;
+  openChannels?: UIAction;
   showActivation?: () => void;
 }
 const global = window;
@@ -344,6 +345,9 @@ function SettingsLayout({view}: {view: View}) {
           importPack:file => whileReady(view, () => importFile(view, file)),
           exportPack:includeSecrets => whileReady(view, () => download(view, includeSecrets)),
         }) : id === 'plugins' ? view.page === id && h(Fragment, null,
+          view.actions.openChannels && h('div', {className:'settings-group board-plugin-heading'},
+            h('h3', null, '扩展通路'), h('button', {type:'button', id:'settings-channels', 'aria-haspopup':'dialog',
+              onClick:view.actions.openChannels}, '检测与绑定')),
           h(SerialDrivers, {api:view.api, hardware:view.draft.documents.hardware || '',
             externalConfig:!!view.snapshot.hardware_external,
             edit:active => { view.editingDriver = active; message(view, ''); },

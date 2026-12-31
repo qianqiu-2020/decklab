@@ -306,6 +306,9 @@ func validateSerialRescueDispatch(ctx context.Context, tx *sql.Tx, req boardTran
 		if err := boardValidateTarget(ctx, tx, row.Serial, row.Connection); err != nil {
 			return err
 		}
+		if err := checkLinkPaths(ctx, tx, row.Serial, "serial"); err != nil {
+			return err
+		}
 		if err := checkControlLease(ctx, tx, row.Serial, "web", row.Client, req.Proof, now); err != nil {
 			return err
 		}

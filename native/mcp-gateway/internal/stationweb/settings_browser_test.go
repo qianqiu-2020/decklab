@@ -37,6 +37,23 @@ func TestSettingsBrowser(t *testing.T) {
 	t.Setenv("DECKLAB_RESCUE_BIN", "")
 	t.Setenv("DECKLAB_MCP_ENABLED", "0")
 	seedBrowserPreferences(t, base)
+	manifest := ""
+	if bin := os.Getenv("DECKLAB_SETTINGS_CHANNEL_PROBE"); bin != "" {
+		// Built by the browser runner from examples/channel-probe. The
+		// sample never opens USB. The browser cannot supply an executable.
+		manifest = filepath.Join(base, "channels.json")
+		raw, err := json.Marshal(object{"version": 1, "channels": []object{{
+			"id": "probe", "label": "JTAG", "type": "debug", "protocol": "rsp", "resource": "probe-1",
+			"mode": "exclusive", "board_policy": "independent", "binding": "manual", "serial": "FIXTURE-A",
+			"display": "device", "argv": []string{bin}, "actions": []object{{"id": "status", "label": "Status"}},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(manifest, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// Serialize the combined restart with HTTP dispatch. Do not call Run or
 	// Scan: the registry has one offline board and there are no live ports.
@@ -52,7 +69,7 @@ func TestSettingsBrowser(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		opts := stationcore.Options{Base: base, Directory: ports, ADB: &stationadb.Client{}}
+		opts := stationcore.Options{Base: base, Directory: ports, ADB: &stationadb.Client{}, ChannelPlugins: manifest}
 		if err := opts.LoadSettings(); err != nil {
 			t.Fatal(err)
 		}
@@ -85,10 +102,10 @@ func TestSettingsBrowser(t *testing.T) {
 		// Background workbench refreshes must not enumerate LAN or USB.
 		switch r.URL.Path {
 		case "/api/access":
-			reply(w, 200, object{"settings_enabled": true, "open_access": true, "lan_hosts": []string{}})
+			reply(w, 200, object{"settings_enabled": true, "open_access": true, "image_storage_authorized": true, "extension_channels_authorized": manifest != "", "lan_hosts": []string{}})
 			return
 		case "/api/devices":
-			reply(w, 200, object{"devices": []object{}})
+			reply(w, 200, object{"devices": []object{}, "extension_channels_enabled": manifest != ""})
 			return
 		}
 		mu.Lock()
@@ -155,7 +172,10 @@ func browserSettingsRequest(r *http.Request) bool {
 	if r.Method == http.MethodPost && r.URL.Path == "/api/plugins/serial-preview" {
 		return true // strict preview never opens a serial connection
 	}
-	if r.Method != http.MethodPost || !one(r.URL.Path, "/api/settings", "/api/device-preferences", "/api/control-slots") {
+	if r.Method == http.MethodPost && r.URL.Path == "/api/channels" {
+		return os.Getenv("DECKLAB_SETTINGS_CHANNEL_PROBE") != ""
+	}
+	if r.Method != http.MethodPost || !one(r.URL.Path, "/api/settings", "/api/device-preferences", "/api/control-slots", "/api/image-workspace") {
 		return false
 	}
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
@@ -169,6 +189,9 @@ func browserSettingsRequest(r *http.Request) bool {
 	}
 	if r.URL.Path == "/api/control-slots" {
 		return body["action"] == "list"
+	}
+	if r.URL.Path == "/api/image-workspace" {
+		return body["action"] == "usage" && len(body) == 1
 	}
 	if r.URL.Path == "/api/device-preferences" {
 		return true

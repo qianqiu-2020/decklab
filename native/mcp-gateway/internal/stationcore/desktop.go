@@ -61,6 +61,7 @@ type desktopSession struct {
 	stage, usbBoot                        string
 	initialUser                           *initialDesktop
 	worker                                *stationdesktop.Worker
+	releaseTransport                      func()
 	streamDone                            chan struct{}
 	streamViewOnly                        bool
 	control                               *desktopInputOwner
@@ -178,6 +179,9 @@ func (d *desktopSession) close() {
 		if d.transport() == "usb" {
 			d.log("desktop-adb", "USB 桌面通道已关闭")
 		}
+	}
+	if d.releaseTransport != nil {
+		d.releaseTransport()
 	}
 	d.release()
 	p := &d.s.desktops
@@ -726,6 +730,11 @@ func (d *desktopSession) quickConfig(r request, v view, saved object, stageOnly,
 	ctx, cancel := context.WithTimeout(r.ctx, 15*time.Second)
 	defer cancel()
 	automatic := d.autoDetect && !stageOnly && !system && !initial
+	release, e := d.s.borrowTransport(ctx, v, "adb")
+	if e != nil {
+		return nil, "", e
+	}
+	defer release()
 	adb, e := d.s.searchADB(ctx, v, stationadb.Search{GuardPort: automatic})
 	if e != nil || adb.Serial != v.serial() || !stationadb.ValidBoot(adb.BootID) {
 		d.log("desktop-adb", "无法建立已核实的 USB ADB 连接")
@@ -918,7 +927,7 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 		if !v.live() {
 			return nil, problem(409, "自动连接需要在线板卡")
 		}
-		if e := s.remoteAccess(r.ctx, r, v); e != nil {
+		if e := s.remoteAccess(r.ctx, r, v, "desktop"); e != nil {
 			return nil, e
 		}
 		c, stage, e := d.quickConfig(r, v, saved, false, system)
@@ -1009,6 +1018,10 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	var details object
 	var e error
 	if link := d.serialLink; link != nil && d.config["provider"] == "vnc" {
+		d.releaseTransport, e = s.borrowTransport(r.ctx, v, "ssh")
+		if e != nil {
+			return nil, e
+		}
 		channel, err := link.connect(r, s, v)
 		if err != nil {
 			return link.failure(err)
@@ -1019,6 +1032,12 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 		}
 		worker, details, e = stationdesktop.OpenWayVNC(r.ctx, d.ctx, workerPath, d.config, link.device, channel)
 	} else {
+		if d.transport() == "usb" {
+			d.releaseTransport, e = s.borrowTransport(r.ctx, v, "adb")
+			if e != nil {
+				return nil, e
+			}
+		}
 		worker, details, e = stationdesktop.Open(r.ctx, workerPath, d.config)
 	}
 	if e != nil {
@@ -1034,7 +1053,7 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 		diagnose := r.owner || r.desktopMaintainer && r.actor != "web" && stationdesktop.AgentAllowed(saved) && !r.reservedDesktop()
 		if diagnose && !usb && d.stage == "" && text(r.data, "connection_id") != "" && s.desktopUSBAvailable(v, saved) &&
 			slices.Contains([]string{"desktop-network-failed", "desktop-connection-failed", "desktop-connection-refused", "desktop-connection-timeout"}, text(details, "code")) &&
-			s.remoteAccess(r.ctx, r, v) == nil {
+			s.remoteAccess(r.ctx, r, v, "desktop") == nil {
 			probe := r
 			ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
 			defer cancel()

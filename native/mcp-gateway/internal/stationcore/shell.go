@@ -20,9 +20,12 @@ import (
 // A set belongs to one serial attachment, never to a device label. Reusing a
 // physical socket therefore cannot revive a terminal opened for another board.
 type shellSet struct {
-	mu      sync.Mutex
-	active  map[string]*shell
-	pending int
+	// A transient probe, tunnel or PTY handover can share a transport.
+	// Admission of an incompatible link takes its write lock.
+	adbUse, sshUse sync.RWMutex
+	mu             sync.Mutex
+	active         map[string]*shell
+	pending        int
 }
 
 func (set *shellSet) reserve(limit int) bool {
@@ -35,7 +38,16 @@ func (set *shellSet) reserve(limit int) bool {
 	return true
 }
 func (set *shellSet) release() { set.mu.Lock(); set.pending--; set.mu.Unlock() }
+func (set *shellSet) transport(channel string) *sync.RWMutex {
+	if channel == "adb" {
+		return &set.adbUse
+	}
+	return &set.sshUse
+}
 func (set *shellSet) add(h *shell) {
+	use := set.transport(h.kind)
+	use.RLock()
+	defer use.RUnlock()
 	set.mu.Lock()
 	defer set.mu.Unlock()
 	if set.active == nil {

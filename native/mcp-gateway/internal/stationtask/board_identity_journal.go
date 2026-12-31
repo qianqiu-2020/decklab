@@ -313,6 +313,17 @@ func bindBoardConnection(ctx context.Context, tx *sql.Tx, serial string, connect
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	if original == "" {
+		// A probe response may race a new port-mode or UART attachment.
+		// Never transfer an existing session to the replacement generation.
+		if err := checkPortLink(ctx, tx, *connectionID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE link_leases SET state='recovery',updated=?
+			WHERE state='active' AND serial=? AND connection_id<>'' AND connection_id<>?`, now, serial, *connectionID); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO connection_identities(connection_id,serial,identified)
 		VALUES(?,?,?) ON CONFLICT(connection_id) DO NOTHING`, *connectionID, serial, now); err != nil {
 		return err
@@ -502,6 +513,9 @@ func promoteBoardIdentity(ctx context.Context, tx *sql.Tx, req boardIdentityRequ
 			json.Unmarshal(req.Info, &proof) != nil || proof.Marker != req.OldSerial || proof.EEPROM != req.Serial {
 			return nil, &QueueFailure{409, "boot marker no longer matches this serial attachment"}
 		}
+	}
+	if err := checkLinkPaths(ctx, tx, req.OldSerial, linkMaintenance); err != nil {
+		return nil, err
 	}
 	if held {
 		return nil, &QueueFailure{409, "开发板刷机维护占用尚未释放，不能修改身份"}

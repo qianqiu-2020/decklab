@@ -45,7 +45,8 @@ func actorStopped(ctx context.Context, conn *sql.Conn, actor string) (bool, erro
 				json_extract(result,'$.cleanup_confirmed')=0 AND
 				COALESCE(json_extract(result,'$.recovery_confirmation.confirmed_stopped'),0)!=1)))
 		OR EXISTS (SELECT 1 FROM flash_resource_holds h JOIN tasks t ON t.id=h.task_id
-			WHERE t.actor=? AND h.state IN ('active','recovery'))`, actor, actor).Scan(&active)
+			WHERE t.actor=? AND h.state IN ('active','recovery'))
+		OR EXISTS (SELECT 1 FROM link_leases WHERE actor=? AND state!='released')`, actor, actor, actor).Scan(&active)
 	return err == nil && !active, err
 }
 

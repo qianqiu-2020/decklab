@@ -1,6 +1,7 @@
 // Repository browsing and durable cache downloads. No board write is submitted.
 import type {ComponentChildren} from 'preact';
 import {ImageStoreView} from './view';
+import {createStorage} from './storage';
 import {createClient} from '../tasks/client';
 import {phaseLabel} from '../tasks/presentation';
 import {browseCatalog, type CatalogUpdate} from './catalog';
@@ -17,6 +18,7 @@ interface Options {
   fetch: typeof fetch;
   formatBytes(bytes: number): string;
   openTaskDetails?: (id: string) => void;
+  canManageStorage?(): boolean;
 }
 const browser: Window = window;
 const global = browser;
@@ -29,6 +31,7 @@ function create(options: Options) {
   const $ = options.byId;
   const dialog = $('image-store-dialog') as HTMLDialogElement;
   const client = createClient(options.fetch);
+  const storage = createStorage($, options.fetch, () => !!options.canManageStorage?.());
   let source: Source = 'public', path = '', generation = 0, entries: StoreImage[] = [];
   let sequences: FastbootDirectory[] = [];
   let choose: ((item: StoreImage) => void) | null = null;
@@ -75,6 +78,7 @@ function create(options: Options) {
   }
   const actions: Parameters<typeof ImageStoreView>[0]['actions'] = {
     close,
+    openStorage:storage.open,
     setSource(chosen) {
       if (!isSource(chosen) || (picker.streamURL && chosen === 'local') ||
           (chosen === 'internal' && !organizationAvailable)) return;
@@ -124,7 +128,7 @@ function create(options: Options) {
     const state = {title, source, streaming:!!picker.streamURL, organizationAvailable, preferOrganization,
       search, loading, guided, platform, operatingSystem, osChoices, channel, channels, version, versions,
       variant, variants:variantChoices, path, levels, libraryFilters,
-      libraryOptions, notice, historyOpen};
+      libraryOptions, notice, historyOpen, showStorage:!!options.canManageStorage?.()};
     render(h(ImageStoreView, {state, actions, rows:catalogRows, history:taskHistory,
       downloads:h(Progress, {rows:[...downloads.values()], cancel:cancelDownload, open:options.openTaskDetails})}), dialog);
   }
@@ -539,7 +543,11 @@ function create(options: Options) {
     }
     if (dialog.open) paintStore();
   }
-  return {open, setOrganizationAvailable};
+  function refreshAccess() {
+    storage.updateAccess();
+    if (dialog.open) paintStore();
+  }
+  return {open, setOrganizationAvailable, openStorage:storage.open, refreshAccess};
 }
 
 export const imageStore = {create};

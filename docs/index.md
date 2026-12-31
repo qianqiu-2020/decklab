@@ -7,6 +7,7 @@
 | 看第一行串口日志 | [接三根串口线](modules/hardware-control.md#日志串口接哪三根)，[打开串口并排查无输出](operations/first-run.md#看到第一行输出) |
 | 用 ESP32 复位或进入刷机模式 | [选控制口和板型](modules/hardware-control.md#先认清-esp32-专用控制线)。K3 Pico-ITX 和 K1 MUSE Pi Pro 请硬件同事先引出四根带公头的线，再按[装配图](modules/hardware-control.md#选择整架或补打单件)装架 |
 | 刷写系统 | [找到刷机 USB 口](modules/hardware-control.md#刷机-usb-接哪个口)，[核对板号、镜像和写入范围](modules/flashing.md) |
+| 准备镜像时提示空间不足 | [核对数据盘、刷机额度，清理闲置解包缓存](modules/image-store.md#管理镜像占用的空间) |
 | 交给同事或 AI 操作 | [从其他电脑访问](operations/first-run.md#从其他电脑访问)，[复制提示词配置 AI](modules/agent-access.md#复制提示词让-ai-配置连接)，试试[一句话刷最新镜像](modules/agent-access.md#一句话刷最新镜像) |
 
 ## 安装与维护
@@ -24,6 +25,7 @@
 | --- | --- |
 | [整体架构](modules/architecture.md) | 浏览器、Web 服务、硬件后端和后台任务之间的边界 |
 | [设备身份](modules/device-identity.md) · [硬件控制](modules/hardware-control.md) | 串口、USB、板卡序列号、复位槽位和换板 |
+| [组合设备通路](modules/device-identity.md#把多条通路放在同一台设备下) · [驱动接入](development/channel-drivers.md) | 绑定调试探头、核对 USB 拓扑、声明共享与互斥并通过 MCP 使用 |
 | [自制串口驱动](operations/serial-drivers.md) | 用 JSON 配置板控、继电器或仪表，模拟收发再接线 |
 | [串口与 SSH](modules/serial-and-ssh.md) · [终端协调](modules/console-transactions.md) | 日志、终端尺寸、输入权、探测和命令执行 |
 | [ADB](modules/adb.md) · [远程桌面](modules/remote-desktop.md) | USB 调试和图形会话，包括身份匹配与连接诊断 |

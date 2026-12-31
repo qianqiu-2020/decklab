@@ -1965,7 +1965,7 @@ partition bytes in `progress.stream.write`. The write sample includes
 | POST `/api/flash-target` | Select `target_id` and expected `target_generation`; reads supported device identity/layout information and rejects a changed or ambiguous target. A board-scoped agent needs an already identified target for its board and the matching execution lease if the board is occupied |
 | GET `/api/flash-capabilities` | `key`, expected `serial`; configured execution location, supported modes and ready artifacts. With `resolve_target=1`, refresh USB presence and return `automatic_target` for the uniquely identified download target of this board. No reset, USB identity probe or storage write |
 | POST `/api/image-prepare` | Prepare a controller-cached image without a connected board. An owner can select a cached image. Single-board and all-device maintainers can prepare artifacts owned by their current grant. The `image-prepare` task reports extraction, payload checks and filesystem metadata. |
-| POST `/api/image-workspace` | Owner access to controller images. `directories` lists local sources. `import` with `path` and `request_id` queues a directory or an archive. Keep the original archive in place and unchanged. The station verifies and references it without making a second copy. For RAM boot, `import-archive` accepts only archives and skips flash preparation (`result.preparation_task` is null). Use `result.artifact.id` for subsequent operations. After a lost reply, call `import-status` with the original path and request ID. Add `archive_only=true` to this lookup if the original action was `import-archive`. |
+| POST `/api/image-workspace` | Owner access to controller images. The primary Web user can inspect storage with `usage` and confirm cache cleanup with `clear-cache`. `directories` lists local sources. `import` with `path` and `request_id` queues a directory or an archive. Keep the original archive in place and unchanged. The station verifies and references it without making a second copy. For RAM boot, `import-archive` accepts only archives and skips flash preparation (`result.preparation_task` is null). Use `result.artifact.id` for subsequent operations. After a lost reply, call `import-status` with the original path and request ID. Add `archive_only=true` to this lookup if the original action was `import-archive`. |
 | POST `/api/flash-plan` | Supply `artifact_id`, `mode` (`full`, `partitions`, `boot-card` or `production-card`), `binding_revision`, `verify`, and optional `reset_after`, `selections` or `target_storage`. Full mode can include `firmware_artifact_id` for an accompanying package or `firmware_table` for a NOR table in the main archive. A BootROM preview can take `loader_source` from the target capabilities. Go stations require owner access, `target_id`, `target_generation` and a stable `request_id`. The response is HTTP 202 with a durable `flash-preview` task. Poll the original `/api/task` for `result.plan` or cancel via `/api/task-cancel`. Identical submissions return the original task. Changed input with the same ID is rejected. Legacy fixed board bindings use `key` and `serial`, and can return a synchronous plan when the request ID is omitted |
 | GET `/api/flash-events` | Task `id` and nonnegative `after` event cursor. Optional `serial` or `target_id` filters the recorded task. Returns bounded events and flash details under the task's original access scope. Set `include_task=1` to include `task_id`, `state`, `outcome` and `error` from the same receipt. Continue with `after=next_after` and check `truncated_before` for gaps. |
 | POST `/api/flash-selection` | For the same task in `awaiting-selection`, `id`, `layout_digest` and `selections` with `preview=true` return a preview; optional boolean `reset_after` is sealed with this preview; a storage workspace can also choose `verify=none|if-supported|required`; submit its `plan_id` and unique `request_id` to continue |
@@ -2672,7 +2672,7 @@ and command examples; do not call the collector's internal revocation endpoint.
 
 | Control route | Payload / response |
 | --- | --- |
-| GET `/api/access` | `version` (application), `package_version` (installation package or `null`), `share_enabled`, `agent_share_enabled`, `board_recovery_authorized`, `open_access`, `loopback_open` (false), `lan_hosts`, `share_local_only` (true when listeners are local only, so no LAN address is suggested), `public_origin` (configured HTTPS address or empty, takes precedence for sharing), `local_origin` (station loopback listener), `share_host_allowed` (the presented Host is recognized), `default_language` (`en`, `zh-CN` or empty), `mcp_enabled`, `mcp_url`, `mcp_error`. For the primary user, `internal_image_catalog` indicates a configured organization catalog independently of network reachability. For the primary user, `prefer_internal_images` is true when the internal edition has a configured catalog. An absent field keeps the public default. For an Agent grant, `grant_scope` is `all`, `device` or `connection` and `grant_expires` is its Unix expiry in seconds when set. Both are `null` for browser and owner access. |
+| GET `/api/access` | `version` (application), `package_version` (installation package or `null`), `share_enabled`, `agent_share_enabled`, `board_recovery_authorized`, `image_storage_authorized` (shared storage management in a primary Web session), `open_access`, `loopback_open` (false), `lan_hosts`, `share_local_only` (true when listeners are local only, so no LAN address is suggested), `public_origin` (configured HTTPS address or empty, takes precedence for sharing), `local_origin` (station loopback listener), `share_host_allowed` (the presented Host is recognized), `default_language` (`en`, `zh-CN` or empty), `mcp_enabled`, `mcp_url`, `mcp_error`. For the primary user, `internal_image_catalog` indicates a configured organization catalog independently of network reachability. For the primary user, `prefer_internal_images` is true when the internal edition has a configured catalog. An absent field keeps the public default. For an Agent grant, `grant_scope` is `all`, `device` or `connection` and `grant_expires` is its Unix expiry in seconds when set. Both are `null` for browser and owner access. |
 | GET / POST `/api/support` | A direct loopback or HTTPS administrator browser can GET a sanitized `report` and `support` state, or POST JSON `{"action":"share"}` to create a summary-only 30-minute read-only link. To attach logs, include `logs` when creating the link. Recheck `support` in `/api/access` after a lost response. State includes `available` and optionally `id`, `expires` and `logs`, never the link. POST `{"action":"share","id":"<current id>"}` to copy again without extending expiry or `{"action":"stop","id":"<current id>"}` to revoke. Revoke before changing scope. Only one active link per station. |
 | GET `/support` | Direct workstation HTTPS viewer. The browser removes the fragment and requests only `GET /api/support` with `Authorization: DeckLab-Support <fragment>`, omitting cookies. Returns version, platform, HTTPS and collector status and up to five failure summaries among the last 20 tasks. When available, `collector.holds` lists up to five current task IDs, known kinds and hold states (`recovery` first, then `active`) regardless of task age. The optional `logs` selection is separate from the sanitized report. No terminal or device control. The link expires on revocation, issuer logout, address change or Web restart. |
 | GET / POST `/setup` | First-run password form on the direct loopback listener. The optional `fill=domain` checkbox allows a single fill of the newly submitted password on the first accepted switch to the verified HTTPS name during the original local administrator session (up to 48 hours, lost on sign-out or Web restart). The browser receives an HttpOnly, SameSite=Strict cookie containing encrypted form input scoped to `/setup/https`. The temporary key stays in memory. Omit the field to continue with the session alone. |
@@ -2863,6 +2863,32 @@ directories. Normal image pickers can use the ungrouped library.
 preparation tasks, including failed or interrupted tasks. Scoped callers see
 the artifacts and tasks visible to their grant. URL import requires a Web operator.
 
+The primary Web user can send `{"action":"usage"}` to `POST /api/image-workspace`
+when `GET /api/access` reports `image_storage_authorized=true`. Treat an absent
+flag as unsupported. These actions do not accept a board grant or an Agent token.
+The response contains byte counts and file counts, without paths or filenames.
+
+* `disk` reports `available` (whether the measurement succeeded), `total`, `free`
+  and the safety `margin` on the cache volume.
+* `flash` reports `temporary`, `images`, `workdirs`, their sum `used`, task
+  reservations `reserved`, `limit`, `remaining` after reservations, and the
+  single-image `expansion_limit`. With a valid disk measurement, `available`
+  is the smaller of the remaining quota and free disk space after the margin
+  and reservations. The collector measures again when admitting work.
+* `transfers` reports the separate artifact quota including registered local
+  references. `pending` bytes are already included in `used`. Compare `used` with
+  `limit`, and `count` with `max_files`. `max_file` limits a single file.
+* `reclaim` reports `count`, logical `bytes` and `status` for disposable
+  extracted images. Only `ready` supplies a nonempty `revision`. Other states
+  are `empty`, `protected`, `busy` and `unavailable`.
+
+After user confirmation, send `{"action":"clear-cache","revision":"<revision>"}`
+to the same endpoint. The collector checks the selection again and skips images
+that became unsafe to remove. Success returns `removed`, `skipped` and logical
+`released_bytes`. Source archives and editable workspaces are preserved.
+After a conflict (409) or a lost reply, read `usage` again. Do not replay
+cleanup automatically. No MCP tool or CLI subcommand performs this operation.
+
 `POST /api/image-download` accepts an optional Web-operated device/USB target scope,
 `url`, required stable `request_id`, optional `name` and `sha256`. During prepared
 USB selection, include `task_id` and the original USB scope as described above. It returns
@@ -3019,6 +3045,59 @@ Managed external devices query the **original console**, not DeckLab, at `GET /a
 Go 工位可在同一路由管理自定义 Fastboot。`sequence-list` 读取工位命令库。`sequence-save` 接收 `name` 和 `script`，编辑时另传 `id` 和 `revision`。`sequence-delete` 接收 `id` 和 `revision`。执行器声明 `custom_fastboot_sequence` 时，主访问身份可用 `sequence-run` 提交 `id`、`revision`、`target_id`、`target_generation` 和唯一的 `request_id`。接口返回 202 和 `flash.operation=fastboot-sequence` 的任务记录。`GET /api/flash-events` 读取 `sequence-step` 记录。出现提交超时，应按原 `request_id` 和 USB 目标查询。命令格式见[自定义 Fastboot](../modules/flashing.md#自定义-fastboot)。
 
 Go 工位在刷机执行器声明板载身份能力时提供读取和修改。读取按物理 USB 口识别设备，支持空白或重复序列号。写入前会校验同一连接的读取回执并更新连接代号，执行器再核对读取摘要。相同的 `request_id` 和请求内容返回原任务。写入结果无法确认时，原任务保留端口占用，直到通过 `POST /api/flash-recovery` 确认恢复。
+
+### Extension channels
+
+`POST /api/channels` accepts a JSON object with an `action`. All actions except
+`list` require a stable `X-DeckLab-Client-Id` header or `client_id` field
+of 1–80 ASCII letters, digits, underscores or hyphens. Keep the
+same credential and client for the session and subsequent receipt checks.
+The browser, embedded MCP and direct API use separate client identities.
+The CLI supplies a stable client ID derived from `--actor`. Keep that value
+unchanged when running a follow-up CLI command.
+The proxy derives the actor and scope from the credential.
+
+The primary Web user can manage channels when `GET /api/access` returns
+`extension_channels_authorized=true`. This flag describes permission.
+Use `{"action":"list"}` to check which extensions are configured. An older
+workstation can lack the flag or endpoint. The demo disables extensions.
+MCP, CLI and direct token access also require the driver's `allow_agent`.
+Only the owner can use standalone probes. A workstation maintainer grant
+can access bound probes, including managed ports. A device maintainer
+grant can access only probes bound to its board serial. Connection grants,
+center allocations, browser shares and collaborator logins have no access.
+
+| Action | Fields in addition to `action` |
+| --- | --- |
+| `list` | Optional `channel`, `serial` and `connection_id` filters. |
+| `open` | `request_id`, `channel`, `revision`, `generation`, the exact target fields from the list, and optional `ttl`. |
+| `call` | `request_id`, `session_id`, `operation` and optional `params` object. Use only parameters declared by the selected operation. |
+| `renew` | `request_id`, `session_id` and optional `ttl`. |
+| `close` | `request_id` and `session_id`. Release promptly after use. |
+| `status` | The original `request_id` only. |
+| `bind` | Primary Web user only. For a manual channel send `request_id`, `channel`, `revision`, board `serial` or a live managed port's `connection_id`, and optional `display` (`device` or `station`). To unbind, send `serial:""` and omit the connection. |
+| `recover` | Primary Web user only. Send `request_id`, the recovery `session_id` and `process_stopped_confirmed:true` after checking that the driver has stopped. Active sessions cannot be cleared this way. |
+
+`list` returns `channels[]` and `can_manage`. Each row identifies the channel
+by `id` and describes the protocol, sharing mode, binding, conflicts, current
+state, sessions and `actions[]`. For an available channel, copy `id` into
+`channel`, the 64-character hex `revision`, the opaque probe `generation`
+and any `serial` and 24-character hex `connection_id` present. A managed port has
+`management_mode:"port"` and uses only its current connection ID. Standalone
+probes omit both target fields. The optional `usb_path` is for display.
+Refresh the list and verify the target after a reconnect or wiring change.
+Opening reserves the configured physical resource and checks conflicts
+across protocols. A successful open returns a 24-character hex `session_id`
+and `expires` in Unix seconds. The default `ttl` is 300 seconds, range 30–3600.
+
+Use a fresh `request_id` of 8–100 ASCII letters, digits, underscores or
+hyphens per operation. A receipt identifies the request, original action
+and state (`running`, `completed`, `failed` or `unknown`). Inspect `result`
+or `error` when present. After a timeout or lost response query `status`
+first. If the result is unknown, inspect the device before any further
+operation. Reusing an ID with different arguments returns a conflict.
+See the [MCP and CLI walkthrough](../modules/mcp.md#使用扩展通路) and
+[local configuration](environment.md#hardware-helpers).
 
 ### Board control plugins
 

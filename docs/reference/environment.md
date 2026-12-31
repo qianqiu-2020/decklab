@@ -501,6 +501,16 @@ Agent access to custom serial drivers must be enabled per binding.
 See [hardware extensions](../modules/hardware-control.md) for configuration, offline
 power commands, cancellation and exclusive UART handoff.
 
+`DECKLAB_CHANNEL_PLUGINS` selects an optional, private JSON file for the
+collector. Use an absolute local path and a trusted executable for each driver.
+The file has `version` set to `1` and a `channels` array with up to 128 entries
+(512 KiB total). Set the same `resource` for protocols sharing a physical
+probe. Review each driver's operations and conflicts before enabling
+`allow_agent`, which defaults to false. Restart the collector when idle to
+load changes. Leave the variable unset to disable extensions. The
+[channel API](http-api.md#extension-channels) reports available bindings
+and actions without exposing executable paths or arguments.
+
 ## Configuration review boundaries
 
 The native settings and storage packages are under

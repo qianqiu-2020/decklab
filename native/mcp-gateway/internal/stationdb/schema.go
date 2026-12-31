@@ -25,6 +25,17 @@ const ChannelOwnersTable = `CREATE TABLE IF NOT EXISTS channel_input_owners (
 	token_hash TEXT NOT NULL, state TEXT NOT NULL, expires REAL NOT NULL, updated REAL NOT NULL,
 	PRIMARY KEY(serial,channel,generation))`
 
+// An extension owns a physical resource, not a command transport. Expiry
+// invalidates input but only a confirmed close releases the handle.
+const LinkLeasesTable = `CREATE TABLE IF NOT EXISTS link_leases (
+	id TEXT PRIMARY KEY, actor TEXT NOT NULL, client_id TEXT NOT NULL,
+	serial TEXT, connection_id TEXT NOT NULL,
+	channel TEXT NOT NULL, resource TEXT NOT NULL, generation TEXT NOT NULL,
+	mode TEXT NOT NULL CHECK(mode IN ('exclusive','shared')),
+	board_policy TEXT NOT NULL CHECK(board_policy IN ('respect','independent')),
+	conflicts TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('active','recovery','released')),
+	expires REAL NOT NULL, updated REAL NOT NULL)`
+
 // Each group is one historical user_version. Additive tables are also
 // installed on an already current database so older releases can reopen it.
 var registry = layout{application: 0x444c5247, root: "boards", revisions: [][]string{
@@ -118,6 +129,10 @@ var registry = layout{application: 0x444c5247, root: "boards", revisions: [][]st
 	CaseDefinitionsTable,
 	CommandStepsTable,
 	ChannelOwnersTable,
+	LinkLeasesTable,
+	LinkBindingsTable,
+	LinkRequestsTable,
+	`CREATE INDEX IF NOT EXISTS link_occupied ON link_leases(serial,resource) WHERE state!='released'`,
 	`CREATE INDEX IF NOT EXISTS command_steps_time ON command_steps(kind,created)`,
 	`CREATE INDEX IF NOT EXISTS command_session_leases ON tasks(json_extract(result,'$.reservation_id')) WHERE kind='command-session' AND state='running'`,
 	`CREATE INDEX IF NOT EXISTS command_artifact_task ON transfer_artifacts(task_id) WHERE task_id IS NOT NULL`,
@@ -154,6 +169,9 @@ var registry = layout{application: 0x444c5247, root: "boards", revisions: [][]st
 	"task_flash_targets":      "task_id target_id generation",
 	"board_input_owners":      "serial id actor client_id generation token_hash state expires updated",
 	"channel_input_owners":    "serial channel connection_id id actor client_id session_name generation token_hash state expires updated",
+	"link_leases":             "id actor client_id serial connection_id channel resource generation mode board_policy conflicts state expires updated",
+	"link_bindings":           "resource definition revision serial display",
+	"link_requests":           "caller request_id digest created updated state receipt",
 	"fleet_claims":            "id serial connection_id actor generation",
 	"board_case_definitions":  "case_id revision prerequisite steps",
 	"board_test_cases":        "id name script timeout revision commands",

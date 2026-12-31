@@ -996,6 +996,7 @@ test('USB topology shows companion buses once per physical connector and offers 
     ({...device(path, product, [], children, speed), hub_ports});
   const serial = {key:'pico', label:'Pico', serial:'DEMO-001', kind:'serial', device:'/dev/ttyUSB1'};
   const adb = {key:'pico', label:'Pico', kind:'adb', serial:'DEMO-001'};
+  const probe = {key:'pico', label:'JTAG', kind:'channel', channel:'probe-rsp', protocol:'rsp', serial:'DEMO-001'};
   const direct = {key:'direct', label:'Direct', kind:'serial', serial:'DEMO-002', device:'/dev/ttyUSB3'};
   const ethernet = Object.assign(device('2-4.1', 'AX88179A'), {network:['enxdock']});
   const offline = Object.assign(device('3-4.3', 'ADB device'), {adb_state:'offline'});
@@ -1010,7 +1011,7 @@ test('USB topology shows companion buses once per physical connector and offers 
     hubNode('2-4', 'Dock', [ethernet,billboard], 4, 5000), disk, bluetooth
   ]}, {bus:3, children:[
     hubNode('3-4', 'Companion Hub', [
-      device('3-4.2', 'ADB device', [adb], [], 5000), offline,
+      device('3-4.2', 'ADB device', [adb, probe], [], 5000), offline,
       hubNode('3-4.4', 'Internal hub', [
         device('3-4.4.1', 'Camera'),
         hubNode('3-4.4.2', 'Internal hub', [device('3-4.4.2.1', 'FTDI', [serial], [], 12)], 2, 5000)
@@ -1075,8 +1076,10 @@ test('USB topology shows companion buses once per physical connector and offers 
   assert.match(physical.children[2].textContent, /直连串口.*全速 12 Mb\/s端口能力 USB 2\.0 · 480 Mb\/s.*Direct/);
   assert.doesNotMatch(physical.children[2].textContent, /端口识别为 USB 2\.0/);
   const chips=rows.flatMap(row=>row.children.filter(el=>el.tagName==='button' && el.dataset.boardTone !== undefined));
-  assert.equal(chips.length,2);
+  assert.equal(chips.length,3);
+  assert.match(chips[2].textContent, /JTAG · rsp/);
   assert.equal(chips[0].dataset.boardTone,chips[1].dataset.boardTone);
+  assert.equal(chips[0].dataset.boardTone,chips[2].dataset.boardTone);
   const highlighted = chip => chip.className.split(' ').includes('same-board');
   chips[0].emit('mouseenter');
   await Promise.resolve();

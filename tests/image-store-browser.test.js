@@ -30,7 +30,36 @@ const visited = [], errors = [];
 const bootstrap = `
 DeckLabI18n.setLocale('zh-CN');
 const $ = id => document.getElementById(id);
-window.store = DeckLabImageStore.create({byId:$,fetch:window.fetch,formatBytes:DeckLabUI.formatBytes});
+window.storageRequests = [];
+window.storageOwner = true;
+let cleaned = false;
+const GiB = 1024 ** 3;
+function storageFetch(url, init) {
+  if (url !== '/api/image-workspace') return window.fetch(url, init);
+  const data = JSON.parse(init.body);
+  storageRequests.push(data);
+  if (window.unsupportedStorage) return Response.json({error:'Unsupported action'}, {status:400});
+  if (data.action === 'clear-cache') {
+    if (window.changedSelection) return Response.json({error:'Conflict'}, {status:409});
+    cleaned = true;
+    throw new Error('Simulate a lost response after the cleanup');
+  }
+  const images = Math.round((cleaned ? 12.21 : 41.71) * GiB);
+  const workdirs = Math.round(12.28 * GiB), temporary = Math.round(0.44 * GiB);
+  const used = images + workdirs + temporary;
+  const response = Response.json({
+    disk:{available:true, total:1800*GiB, free:296*GiB, margin:GiB/4},
+    flash:{limit:64*GiB, images, workdirs, temporary, used, reserved:0, remaining:64*GiB-used,
+      available:64*GiB-used, expansion_limit:32*GiB},
+    transfers:{limit:32*GiB, used:7.5*GiB, count:5, max_files:128, max_file:8*GiB, pending:0},
+    reclaim:cleaned ? {status:'protected',bytes:0,count:0,revision:''} :
+      {status:'ready',bytes:29.5*GiB,count:7,revision:'c'.repeat(64)}
+  });
+  if (window.delayStorage) return new Promise(resolve => {window.resolveStorage=()=>resolve(response);});
+  return response;
+}
+window.store = DeckLabImageStore.create({byId:$,fetch:storageFetch,formatBytes:DeckLabUI.formatBytes,
+  canManageStorage:()=>window.storageOwner});
 store.setOrganizationAvailable(true, true);
 store.open(); window.fixtureReady=true;
 `;
@@ -112,6 +141,33 @@ let chrome,ws;
   assert.equal(await evaluate('document.activeElement === window.chosenVariant && window.chosenVariant.getAttribute("aria-pressed") === "true"'),true);
   await click('is-variants','全部变体');
   await screenshot('desktop.png');
+  assert.deepEqual(await evaluate('storageRequests'), []);
+  await evaluate('window.delayStorage=true; $("is-storage").click()');
+  await until('!!window.resolveStorage');
+  await evaluate('$("storage-close").click(); window.delayStorage=false; $("is-storage").click()');
+  await until('$("image-storage-dialog").textContent.includes("9.57 GiB")');
+  assert.ok(await evaluate('["41.71 GiB","12.28 GiB","296 GiB","29.5 GiB"].every(value=>$("image-storage-dialog").textContent.includes(value))'));
+  await screenshot('storage.png');
+  await evaluate('window.confirm=()=>false; $("storage-clear").click()');
+  assert.equal(await evaluate('storageRequests.length'), 2);
+  await evaluate('window.confirm=()=>true; window.changedSelection=true; $("storage-clear").click()');
+  await until('$("storage-status").textContent.includes("重新核对")');
+  assert.equal(await evaluate('storageRequests.length'), 4);
+  await evaluate('window.changedSelection=false');
+  await evaluate('window.confirm=()=>true; $("storage-clear").click()');
+  await until('$("image-storage-dialog").textContent.includes("39.07 GiB")');
+  await evaluate('window.resolveStorage()');
+  assert.ok(await evaluate('$("storage-status").textContent.includes("未确认") && $("storage-clear").disabled'));
+  assert.deepEqual(await evaluate('storageRequests'), [
+    {action:'usage'}, {action:'usage'}, {action:'clear-cache',revision:'c'.repeat(64)}, {action:'usage'},
+    {action:'clear-cache',revision:'c'.repeat(64)}, {action:'usage'}
+  ]);
+  await evaluate('window.unsupportedStorage=true; $("storage-refresh").click()');
+  await until('$("storage-status").textContent.includes("无法读取磁盘占用")');
+  assert.ok(await evaluate('!$("storage-clear")'));
+  await evaluate('window.unsupportedStorage=false');
+  await evaluate('$("storage-close").click()');
+  assert.ok(await evaluate('$("image-store-dialog").open'));
   await click('is-channel','Daily');
   await until('!document.getElementById("is-refresh").disabled && document.getElementById("is-list").textContent.includes("20261117")');
   await click('is-os','Debian');
@@ -139,11 +195,25 @@ let chrome,ws;
   await rpc('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
   assert.equal(await evaluate('document.getElementById("image-store-dialog").scrollWidth <= document.getElementById("image-store-dialog").clientWidth'),true);
   await screenshot('mobile.png');
+  await evaluate('$("is-storage").click()');
+  await until('$("image-storage-dialog").textContent.includes("9.57 GiB")');
+  assert.ok(await evaluate('$("image-storage-dialog").scrollWidth <= $("image-storage-dialog").clientWidth + 1'));
+  await screenshot('storage-mobile.png');
+  await evaluate('$("storage-close").click()');
   fs.writeFileSync(path.join(screenshots,'mobile.png'),Buffer.from((await rpc('Page.captureScreenshot',{format:'png'})).data,'base64'));
   await evaluate('document.getElementById("is-version").value="day:20261116";document.getElementById("is-version").dispatchEvent(new Event("change"))');
   await until('!document.getElementById("is-refresh").disabled');
   assert.equal(await evaluate('document.querySelectorAll("#is-list .is-row").length'),0);
   await evaluate('DeckLabI18n.setLocale("en")');
+  await evaluate('$("is-storage").click()');
+  await until('$("image-storage-dialog").textContent.includes("9.57 GiB")');
+  await until('$("image-storage-dialog").textContent.includes("Disk usage")');
+  const reason = await evaluate('DeckLabI18n.translate("刷机缓存额度不足。请在「镜像商店 → 磁盘占用」查看可清理的缓存。本次准备额度 9.57 GiB，原包 2.00 GiB，最多可展开 7.57 GiB。（诊断 aabbccddeeff）")');
+  assert.match(reason, /Preparation budget 9.57 GiB.*7.57 GiB.*Diagnostic aabbccddeeff/);
+  assert.doesNotMatch(reason, /[\u4e00-\u9fff]/);
+  await screenshot('storage-en.png');
+  await evaluate('$("storage-close").click(); $("is-close").click(); window.storageOwner=false; store.open()');
+  assert.ok(await evaluate('!$("is-storage") || $("is-storage").hidden'));
   assert.equal(await evaluate('document.getElementById("is-os").getAttribute("aria-label")'),'Operating system');
   assert.deepEqual(errors,[]);
   console.log('Image-store Chromium passed: OS/channel/history/variants, nested cloud navigation/return, numeric ordering, unsupported formats, no historical crawl, desktop/mobile and i18n.');

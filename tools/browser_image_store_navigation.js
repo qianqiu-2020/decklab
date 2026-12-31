@@ -73,6 +73,7 @@ module.exports = async function imageStoreNavigation({evaluate, until}) {
   try {
     await click('#b-image-store');
     await shown('#is-list','Debian-LXQt-K3-v2.0');
+    assert.ok(await inPage(() => !document.querySelector('#is-storage')), 'demo hides station cache management');
     const initial = await inPage(() => {
       const input = imageNavigationFixture.search = document.querySelector('#is-search');
       input.focus();

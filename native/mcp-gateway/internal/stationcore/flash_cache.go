@@ -17,6 +17,7 @@ import (
 
 const flashCacheLimit int64 = 64 << 30
 const imageExpansionLimit int64 = 32 << 30
+const flashDiskMargin int64 = 256 << 20
 
 type flashCache struct {
 	mu       sync.Mutex
@@ -81,12 +82,28 @@ func flashBinding(id, gen, serial string, device, profile object) object {
 	return object{"version": 1, "board_serial": serial, "profile": profile, "device": device, "endpoint": "auto-" + id, "target_id": id, "target_generation": gen, "max_expanded_bytes": int64(32 << 30), "max_cache_bytes": flashCacheLimit}
 }
 
-// The raw file cache, directory imports and per-operation work areas share
-// one quota. Callers hold flashCache.mu through the subsequent reservation.
-func (s *Station) cacheBudget(ctx context.Context, limit, free int64) (int64, error) {
-	left := flashCacheLimit - s.flashCache.reserved
-	for _, name := range []string{"cache", "images", "workdirs"} {
-		e := filepath.WalkDir(filepath.Join(s.flashRoot(), name), func(path string, d fs.DirEntry, e error) error {
+// Charge logical file sizes, the same units as the executor's limit. The
+// owner's storage view takes an advisory snapshot. Admission always measures
+// again under flashCache.mu and holds it until the reservation is committed.
+type flashSpace struct {
+	temporary, images, workdirs int64
+	free, reserved              int64
+}
+
+func (p flashSpace) used() int64       { return p.temporary + p.images + p.workdirs }
+func (p flashSpace) remaining() int64  { return max(0, flashCacheLimit-p.used()-p.reserved) }
+func (p flashSpace) diskBudget() int64 { return max(0, p.free-flashDiskMargin-p.reserved) }
+func (p flashSpace) available() int64  { return min(p.remaining(), p.diskBudget()) }
+
+func (s *Station) measureFlashSpace(ctx context.Context, free, reserved int64) (flashSpace, error) {
+	p := flashSpace{free: free, reserved: reserved}
+	for _, part := range []struct {
+		name  string
+		bytes *int64
+	}{
+		{"cache", &p.temporary}, {"images", &p.images}, {"workdirs", &p.workdirs},
+	} {
+		e := filepath.WalkDir(filepath.Join(s.flashRoot(), part.name), func(path string, d fs.DirEntry, e error) error {
 			if errors.Is(e, fs.ErrNotExist) {
 				return nil
 			}
@@ -104,15 +121,23 @@ func (s *Station) cacheBudget(ctx context.Context, limit, free int64) (int64, er
 				if err != nil {
 					return err
 				}
-				left -= info.Size()
+				*part.bytes += info.Size()
 			}
 			return nil
 		})
 		if e != nil {
-			return 0, problem(503, "flashing workspace is unavailable")
+			return flashSpace{}, problem(503, "flashing workspace is unavailable")
 		}
 	}
-	return max(int64(0), min(limit, left, free-(256<<20)-s.flashCache.reserved)), nil
+	return p, nil
+}
+
+func (s *Station) cacheBudget(ctx context.Context, limit, free int64) (int64, error) {
+	p, err := s.measureFlashSpace(ctx, free, s.flashCache.reserved)
+	if err != nil {
+		return 0, err
+	}
+	return min(limit, p.available()), nil
 }
 
 func (c *flashCache) imageLock(ctx context.Context, sha string) (func(), error) {
@@ -142,7 +167,12 @@ func (c *flashCache) imageLock(ctx context.Context, sha string) (func(), error) 
 	}
 }
 
-func (s *Station) imageBudget(ctx context.Context, workspace string, size int64, localArchive bool) (int64, func(), error) {
+type imageAllowance struct {
+	total int64
+	space flashSpace
+}
+
+func (s *Station) imageBudget(ctx context.Context, workspace string, size int64, localArchive bool) (imageAllowance, func(), error) {
 	c := &s.flashCache
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -165,11 +195,11 @@ func (s *Station) imageBudget(ctx context.Context, workspace string, size int64,
 	})
 	_, free, ok := disk(workspace)
 	if e != nil || !ok {
-		return 0, nil, problem(503, "image workspace is unavailable")
+		return imageAllowance{}, nil, problem(503, "image workspace is unavailable")
 	}
-	avail, e := s.cacheBudget(ctx, flashCacheLimit, int64(free))
+	space, e := s.measureFlashSpace(ctx, int64(free), c.reserved)
 	if e != nil {
-		return 0, nil, e
+		return imageAllowance{}, nil, e
 	}
 	// The executor counts the input in its budget even if it lives outside
 	// the cache. Reserve disk space only for what it can add to the cache.
@@ -177,10 +207,10 @@ func (s *Station) imageBudget(ctx context.Context, workspace string, size int64,
 	if localArchive {
 		existing = size
 	}
-	reserve := min(avail, imageExpansionLimit+size-existing)
-	budget := min(flashCacheLimit, used+reserve+existing)
-	if budget < size {
-		return 0, nil, imageShortfall(size, budget, problem(503, "控制机刷机缓存或磁盘剩余空间不足，无法准备镜像。"))
+	reserve := min(space.available(), imageExpansionLimit+size-existing)
+	budget := imageAllowance{total: min(flashCacheLimit, used+reserve+existing), space: space}
+	if budget.total < size {
+		return imageAllowance{}, nil, imageShortfall(size, budget, problem(503, "控制机刷机缓存或磁盘剩余空间不足，无法准备镜像。"))
 	}
 	c.reserved += reserve
 	return budget, sync.OnceFunc(func() { c.mu.Lock(); defer c.mu.Unlock(); c.reserved -= reserve }), nil

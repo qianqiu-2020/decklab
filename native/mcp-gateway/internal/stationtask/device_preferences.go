@@ -260,6 +260,9 @@ func checkPreferenceTargets(ctx context.Context, tx *sql.Tx, before *preferenceS
 	now := desktopJournalTime()
 	for _, connection := range req.Connections {
 		if connection.Serial == "" {
+			if err := checkPortLink(ctx, tx, connection.ConnectionID); err != nil {
+				return nil, err
+			}
 			var recorded bool
 			err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM connection_identities WHERE connection_id=?)",
 				connection.ConnectionID).Scan(&recorded)
@@ -272,6 +275,9 @@ func checkPreferenceTargets(ctx context.Context, tx *sql.Tx, before *preferenceS
 			continue
 		}
 		if err := boardValidateTarget(ctx, tx, connection.Serial, connection.ConnectionID); err != nil {
+			return nil, err
+		}
+		if err := checkLinkPaths(ctx, tx, connection.Serial, linkMaintenance); err != nil {
 			return nil, err
 		}
 		if err := checkBoardHolds(ctx, tx, connection.Serial); err != nil {

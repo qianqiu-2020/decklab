@@ -54,7 +54,7 @@ flowchart TD
 
 ## 工具清单与执行策略
 
-以下是 `mcp-catalog.json` 中 192 个工位工具的完整分类。实际可见集合按原授权缩小。`taskMode` 只在具备扩展能力的 `tools/call` 中执行。它选择 34 个可关联采集器回执的入口、4 个有条件的 Web 后台入口和 154 个普通入口。
+以下是 `mcp-catalog.json` 中 198 个工位工具的完整分类。实际可见集合按原授权缩小。`taskMode` 只在具备扩展能力的 `tools/call` 中执行。它选择 34 个可关联采集器回执的入口、4 个有条件的 Web 后台入口和 160 个普通入口。
 
 ### 关联采集器任务
 
@@ -87,6 +87,7 @@ flowchart TD
 
 | 功能 | 工具 |
 | --- | --- |
+| [扩展通路](../modules/mcp.md#使用扩展通路) | `list_channels`、`open_channel`、`call_channel`、`renew_channel`、`close_channel`、`get_channel_request` |
 | 工位查询与设备助手 | `get_capabilities`、`list_device_agent_chats`、`read_device_agent_chat`、`read_device_agent_turn`、`get_device_agent_runtime`、`retry_device_agent_runtime`、`check_device_agent_model`、`configure_device_agent_model_endpoint`、`send_device_agent_message`、`get_device_agent_frame`、`diagnose_board` |
 | 视觉测试和回放 | `check_board_visual_agent`、`run_board_visual_test`、`get_board_visual_test`、`list_visual_cases`、`start_visual_case_run`、`get_visual_case_run`、`list_visual_case_runs`、`get_visual_case_replay`、`draft_visual_case`、`save_visual_case`、`get_visual_login_account`、`save_visual_login_account`、`set_visual_login_access`、`remove_visual_login_account` |
 | 执行租约与设备目录 | `get_input_owner`、`claim_board`、`renew_board`、`recover_board_lease`、`release_board`、`list_devices` |

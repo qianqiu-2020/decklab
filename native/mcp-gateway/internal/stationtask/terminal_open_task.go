@@ -303,6 +303,9 @@ func changeTerminalOpenTask(ctx context.Context, db *sql.Conn, req boardTransiti
 				if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
 					return false, err
 				}
+				if err := checkLinkPaths(ctx, tx, serial, linkTaskPaths(row.Kind)...); err != nil {
+					return false, err
+				}
 				if err := checkTerminalLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {
 					return false, err
 				}

@@ -83,7 +83,7 @@ func (f *fileEndpoint) open(j *job) error {
 			return e
 		}
 	} else if e != nil {
-		return problem(409, e.Error())
+		return adbLookupFailure(e)
 	} else {
 		c.device = d
 	}

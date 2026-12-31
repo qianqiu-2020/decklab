@@ -375,6 +375,8 @@ jobs:
           node tests/package-update-browser.test.js darwin
       - name: Image-store categories in desktop and mobile browsers without hardware
         run: node tests/image-store-browser.test.js
+      - name: Extension channel binding, scoped access and lost responses
+        run: node tools/browser_smoke.js --extension-channels-only
       - name: Native mouse dragging previews device positions without hardware
         run: node tools/browser_device_order.js
       - name: NOR workspace in desktop and mobile browsers without hardware
@@ -456,6 +458,7 @@ jobs:
           node tools/settings_smoke.js --first-run
           node tools/settings_smoke.js
           node tools/settings_smoke.js --drivers
+          node tools/settings_smoke.js --channels
       - name: Workstation registration, exclusive lease and task recovery after a center restart
         run: python tools/test_fleet_station.py
       - name: Register the simulated station in Chromium

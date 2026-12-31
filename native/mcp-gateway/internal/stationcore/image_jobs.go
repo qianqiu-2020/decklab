@@ -286,13 +286,11 @@ func hostedImageFailure(err error) string {
 	var rejected *stationtask.QueueFailure
 	var shortage *imageCacheShortage
 	switch {
-	case errors.As(err, &shortage):
-		return clipped(shortage.detail(), 512)
 	case errors.Is(err, stationtask.ErrRegistryLost):
 		return "image task registry unavailable"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "image operation timed out"
-	case errors.As(err, &executor), errors.As(err, &rejected), errors.Is(err, context.Canceled), !confirmedCleanup(err):
+	case errors.As(err, &shortage), errors.As(err, &executor), errors.As(err, &rejected), errors.Is(err, context.Canceled), !confirmedCleanup(err):
 		return flashFailure(err)
 	default:
 		return "image operation failed"
@@ -400,7 +398,7 @@ func (j *job) preparePinned(ctx context.Context, row *stationartifact.Record, o 
 	// reader, claim and digest lock throughout. Never repeat a USB operation.
 	value, err = j.prepareLocked(ctx, row, reader, nil)
 	var shortage *imageCacheShortage
-	if !errors.As(err, &shortage) {
+	if !errors.As(err, &shortage) || shortage.bytes == 0 {
 		return value, err
 	}
 	if e = j.hostedImageCheck(); e != nil {

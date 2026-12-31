@@ -265,7 +265,7 @@ func findTeamRun(ctx context.Context, tx *sql.Tx, req teamRunRequest) (teamRunRe
 	return teamRunReply{TaskID: &id, Replayed: true}, nil
 }
 
-func checkTeamAttachment(ctx context.Context, tx *sql.Tx, p teamRunPlan) error {
+func checkTeamAttachment(ctx context.Context, tx journalReader, p teamRunPlan) error {
 	if err := boardValidateTarget(ctx, tx, p.Serial, p.ConnectionID); err != nil {
 		return err
 	}

@@ -28,6 +28,7 @@ export const {createImagePreparation, mountImagePreparation} = (function (browse
     cancel(artifactId: string): void;
     retry(artifactId: string): void;
     copy(error: string): void;
+    storage?(): (() => void) | undefined;
     recover(artifactId: string, job: Job, reason: string): Promise<void>;
   }
   const active = (job?: {state: string} | null) => job?.state === 'queued' || job?.state === 'running';
@@ -172,11 +173,13 @@ export const {createImagePreparation, mountImagePreparation} = (function (browse
       && !error && !job.flash?.recovery_required && !directory && artifact?.id === artifactId
       && /^[^/\\]+\.tar\.gz$/i.test(artifact.name)
       && preparation?.reused === false && preparation.decoder === 'pgzip' && preparation.parallel_readback === true;
-    const receipt = trouble && error ? error : tr(status) + (parallel ? ' · ' + tr('已并行校验') : '');
+    const receipt = trouble && error ? tr(error) : tr(status) + (parallel ? ' · ' + tr('已并行校验') : '');
+    const storage = trouble && error && /磁盘|额度|空间不足|quota|free space/i.test(error) && presentation.storage?.();
     return h(Fragment, null,
       h('div', {class:'fl-preparation-head'},
         h('div', null, h('strong', {id:'fl-image-preparation-status', 'data-i18n-ignore':''}, receipt),
           h('span', {id:'fl-image-preparation-bytes'}, bytes),
+          storage && h('button', {id:'fl-image-storage', type:'button', onClick:storage}, tr('磁盘占用')),
           h('button', {id:'fl-image-error-copy', type:'button', hidden:!copyAvailable,
             onClick:() => { if (copyAvailable) presentation.copy(error); }}, tr('复制错误详情'))),
         h('button', {id:'fl-image-preparation-cancel', type:'button', hidden:!running || !job.id, disabled:cancelling,

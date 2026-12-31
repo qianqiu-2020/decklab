@@ -42,6 +42,7 @@
     <button id="b-batch-input" type="button" aria-haspopup="dialog" aria-controls="batch-input-dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-terminal"/></svg>批量发送</button>
     <button id="b-serial-identify" type="button" aria-haspopup="dialog" aria-controls="serial-identify-dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-scan"/></svg>批量识别串口</button>
     <button id="b-usb-topology" type="button" aria-haspopup="dialog" aria-controls="usb-topology-dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-plug-connected"/></svg>USB 拓扑</button>
+    <button id="b-extension-channels" type="button" aria-haspopup="dialog" aria-controls="extension-channels-dialog" hidden><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#i-plug-connected"/></svg>扩展通路</button>
     <span id="directory-flash-actions" style="display:contents"></span>
   </div>
   <details class="serial-warning" id="serial-warning" hidden></details>
@@ -128,6 +129,7 @@
 <dialog id="device-agent-replay" class="identity-association-dialog device-agent-replay" aria-labelledby="device-agent-replay-title"></dialog>
 <dialog id="adb-command-dialog" class="identity-association-dialog adb-command-dialog" aria-labelledby="adb-command-title"></dialog>
 <dialog id="usb-topology-dialog" class="board-tests-dialog usb-topology-dialog" aria-labelledby="usb-topology-title"></dialog>
+<dialog id="extension-channels-dialog" class="board-tests-dialog" aria-labelledby="extension-channels-title"></dialog>
 <dialog id="serial-identify-dialog" class="board-tests-dialog serial-identify-dialog" aria-labelledby="serial-identify-title"></dialog>
 <dialog id="batch-input-dialog" class="board-tests-dialog serial-identify-dialog batch-input-dialog" aria-labelledby="batch-input-title"></dialog>
 <dialog id="device-shortcuts" class="identity-association-dialog" aria-labelledby="shortcuts-title"></dialog>
@@ -138,6 +140,7 @@
 <dialog id="file-transfer-dialog" class="file-transfer-dialog" aria-labelledby="ft-title"></dialog>
 <dialog id="ft-review-dialog" class="ft-review-dialog" aria-labelledby="ft-review-title"></dialog>
 <dialog id="image-store-dialog" class="image-store-dialog" aria-labelledby="is-title"></dialog>
+<dialog id="image-storage-dialog" class="image-store-dialog" aria-labelledby="storage-title"></dialog>
 <dialog id="flash-dialog" class="flash-dialog" aria-labelledby="fl-title"></dialog>
 <dialog id="fl-history-dialog" class="identity-association-dialog" aria-labelledby="fl-history-title"></dialog>
 <dialog id="fl-reenter-dialog" class="identity-association-dialog" aria-labelledby="fl-reenter-title"></dialog>

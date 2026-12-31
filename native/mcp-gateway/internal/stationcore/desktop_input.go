@@ -211,7 +211,14 @@ func (d *desktopSession) authorize(r request, v view, claim bool) error {
 	if !d.controls(r) {
 		return problem(403, "desktop input belongs to another client")
 	}
-	if e := d.s.remoteAccess(r.ctx, r, v); e != nil {
+	if claim && d.control == nil {
+		if !v.live() {
+			return problem(409, "board connection changed")
+		}
+		v.a.desktopClaim.Lock()
+		defer v.a.desktopClaim.Unlock()
+	}
+	if e := d.s.remoteAccess(r.ctx, r, v, "desktop"); e != nil {
 		return e
 	}
 	if claim && d.control == nil {

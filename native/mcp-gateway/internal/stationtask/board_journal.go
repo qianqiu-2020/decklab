@@ -327,7 +327,7 @@ const boardBoundConnection = `
 	AND NOT EXISTS (SELECT 1 FROM identity_conflicts WHERE serial=c.serial)
 	AND NOT EXISTS (SELECT 1 FROM events WHERE serial=c.serial AND action='serial-attachment-retired' AND detail=c.connection_id)`
 
-func boardValidateTarget(ctx context.Context, tx *sql.Tx, serial, connection string) error {
+func boardValidateTarget(ctx context.Context, tx journalReader, serial, connection string) error {
 	var attached int
 	err := tx.QueryRowContext(ctx, boardBoundConnection, connection, serial).Scan(&attached)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -498,7 +498,7 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 			return reply, &QueueFailure{429, "too many active tasks"}
 		}
 		if req.Port != nil {
-			if err := req.Port.validate(ctx, tx, req.ConnectionID, ""); err != nil {
+			if err := req.Port.validate(ctx, tx, req.ConnectionID, "", req.Kind); err != nil {
 				return reply, err
 			}
 		} else if (req.Identify != nil || req.SerialRescue != nil) && req.Serial == "" {
@@ -540,6 +540,16 @@ func acceptBoard(ctx context.Context, db *sql.Conn, req boardAdmission) (desktop
 		// occupant's lease was checked along with its identity above.
 		var sessionName string
 		if req.SlotControl == nil && req.Serial != "" {
+			// Command admission and dispatch share verifyCommandLease.
+			if !boardCommandKind(req.Kind) {
+				paths := linkTaskPaths(req.Kind)
+				if req.Identify != nil && req.Identify.ResetSlot != "" {
+					paths = []string{linkMaintenance}
+				}
+				if err := checkLinkPaths(ctx, tx, req.Serial, paths...); err != nil {
+					return reply, err
+				}
+			}
 			if terminalOpenTaskKind(req.Kind) && req.Identify == nil {
 				err = checkTerminalLease(ctx, tx, req.Serial, req.Actor, client, req.Proof, now)
 			} else if control || shell || terminalOpenTaskKind(req.Kind) || req.Kind == uartIdentifyKind || req.Kind == serialRescueKind {
@@ -1048,7 +1058,7 @@ func changeBoard(ctx context.Context, db *sql.Conn, req boardTransition) (bool, 
 				if req.Proof != nil {
 					return false, invalid
 				}
-				if err := binding.Port.validate(ctx, tx, connection, req.TaskID); err != nil {
+				if err := binding.Port.validate(ctx, tx, connection, req.TaskID, row.Kind); err != nil {
 					return false, err
 				}
 			} else if req.Proof == nil || req.Proof.ID != binding.LeaseID || req.Proof.Generation != binding.LeaseRevision || req.Proof.Channel != binding.LeaseChannel {

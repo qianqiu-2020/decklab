@@ -102,7 +102,7 @@ func (op *sshKeySetup) prepare(j *job) error {
 	if errors.Is(err, stationadb.ErrOffline) || errors.Is(err, stationadb.ErrListing) {
 		link.uart = true
 	} else if err != nil {
-		return problem(409, err.Error())
+		return adbLookupFailure(err)
 	} else {
 		link.device = device
 		j.admission.USBPort = device.Port

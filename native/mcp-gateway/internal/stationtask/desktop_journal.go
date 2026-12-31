@@ -160,6 +160,9 @@ func acceptDesktopTask(ctx context.Context, db *sql.Conn, a desktopAdmission, in
 		if err := boardValidateTarget(ctx, tx, a.Serial, a.ConnectionID); err != nil {
 			return reply, err
 		}
+		if err := checkLinkPaths(ctx, tx, a.Serial, "desktop"); err != nil {
+			return reply, err
+		}
 		if inspectBoardHolds {
 			if err := checkRemoteHolds(ctx, tx, a.Serial); err != nil {
 				return reply, err
@@ -324,6 +327,9 @@ func changeDesktopTask(ctx context.Context, db *sql.Conn, req desktopTransition,
 				return false, err
 			}
 			if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
+				return false, err
+			}
+			if err := checkLinkPaths(ctx, tx, serial, "desktop"); err != nil {
 				return false, err
 			}
 			if inspectBoardHolds {

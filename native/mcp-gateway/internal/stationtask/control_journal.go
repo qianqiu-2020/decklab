@@ -32,7 +32,7 @@ func standardControlTask(kind string) bool {
 	}
 }
 
-func validateControlAttachment(ctx context.Context, tx *sql.Tx, serial, connection string, offline bool) error {
+func validateControlAttachment(ctx context.Context, tx journalReader, serial, connection string, offline bool) error {
 	if !offline {
 		return boardValidateTarget(ctx, tx, serial, connection)
 	}
@@ -429,7 +429,7 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				return false, deniedBoardLease("stale-lease")
 			}
 			if binding.Port != nil {
-				if err := binding.Port.validate(ctx, tx, connection, req.TaskID); err != nil {
+				if err := binding.Port.validate(ctx, tx, connection, req.TaskID, row.Kind); err != nil {
 					return false, err
 				}
 				if err := validateControlDownloadHolds(ctx, tx, req.TaskID, serial, connection, binding); err != nil {
@@ -459,6 +459,9 @@ func changeControlTask(ctx context.Context, db *sql.Conn, req boardTransition) (
 				}
 			} else {
 				if err := validateControlAttachment(ctx, tx, serial, connection, binding.Offline || binding.USBOnly); err != nil {
+					return false, err
+				}
+				if err := checkLinkPaths(ctx, tx, serial, linkTaskPaths(row.Kind)...); err != nil {
 					return false, err
 				}
 				if err := checkControlLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {

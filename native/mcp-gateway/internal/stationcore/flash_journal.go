@@ -173,6 +173,10 @@ func (j *job) flashCheck() error {
 	return j.s.grants.CheckActor(j.ctx, j.r.actor, j.r.generation)
 }
 func flashFailure(e error) string {
+	var shortage *imageCacheShortage
+	if errors.As(e, &shortage) {
+		return clipped(shortage.detail(), 512)
+	}
 	var failed *stationflash.Failure
 	if errors.As(e, &failed) {
 		return clipped(failed.Message, 512)

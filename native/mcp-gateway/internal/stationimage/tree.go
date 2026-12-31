@@ -52,6 +52,9 @@ func directoryRoot(path string) (*os.Root, error) {
 		return nil, ErrDirectory
 	}
 	root, e := os.OpenRoot(path)
+	if errors.Is(e, fs.ErrPermission) {
+		return nil, fs.ErrPermission
+	}
 	if e != nil {
 		return nil, ErrDirectory
 	}
@@ -111,6 +114,9 @@ func ScanTree(ctx context.Context, path string) (*Tree, error) {
 	defer root.Close()
 	tree := &Tree{Root: root.Name(), Files: []Member{}}
 	e = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrPermission) {
+			return fs.ErrPermission
+		}
 		if err != nil || d.Type()&os.ModeSymlink != 0 || !utf8.ValidString(name) || strings.Contains(name, "\\") {
 			return ErrMember
 		}
@@ -121,6 +127,9 @@ func ScanTree(ctx context.Context, path string) (*Tree, error) {
 			return nil
 		}
 		f, e := root.Lstat(filepath.FromSlash(name))
+		if errors.Is(e, fs.ErrPermission) {
+			return fs.ErrPermission
+		}
 		if e != nil || !f.Mode().IsRegular() {
 			return ErrMember
 		}
@@ -201,6 +210,9 @@ func (t *Tree) Open(m Member) (*os.File, error) {
 		return nil, ErrChanged
 	}
 	f, e := root.Open(name)
+	if errors.Is(e, fs.ErrPermission) {
+		return nil, fs.ErrPermission
+	}
 	if e != nil {
 		return nil, ErrMember
 	}

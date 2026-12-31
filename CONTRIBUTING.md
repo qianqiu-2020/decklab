@@ -25,6 +25,8 @@ Run these checks from the repository root.
 npm --prefix frontend run check
 npm --prefix frontend run build
 node tests/frontend.test.js
+node tools/browser_smoke.js --extension-channels-only
+node tools/settings_smoke.js --channels
 node tests/share.test.js
 node tests/package-update-browser.test.js linux
 node tests/package-update-browser.test.js windows

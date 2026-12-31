@@ -621,6 +621,9 @@ func controlDownloadJournal(ctx context.Context, db *sql.Conn, req controlDownlo
 				(req.Proof == nil || req.Proof.ID != binding.LeaseID || req.Proof.Generation != binding.LeaseRevision) {
 				return controlDownloadReply{}, deniedBoardLease("stale-lease")
 			}
+			if err := checkLinkPaths(ctx, tx, serial, linkTaskPaths(controlDownloadKind)...); err != nil {
+				return controlDownloadReply{}, err
+			}
 			if err := checkControlLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {
 				return controlDownloadReply{}, err
 			}

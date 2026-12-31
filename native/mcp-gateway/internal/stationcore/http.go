@@ -35,6 +35,7 @@ type request struct {
 	initialRun                                    string
 	caseMember                                    bool
 	supportHolds                                  bool
+	channelAgent                                  bool
 	caseSerial                                    string
 	generation                                    int64
 	owner, scoped, maintainLabel, flashMaintainer bool
@@ -118,7 +119,7 @@ func parseRequest(r *http.Request) (request, error) {
 	bad := problem(400, "invalid collector request")
 	// The local Web service supplies exactly one identity. Reject ambiguous
 	// headers rather than falling back to a default principal.
-	for _, key := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin", "Owner", "Case-Author", "Case-Debug", "Case-Maintainer", "Maintainer-Scope", "Device-Maintainer"} {
+	for _, key := range []string{"Actor", "Connection", "Grant-Generation", "Desktop-Origin", "Owner", "Case-Author", "Case-Debug", "Case-Maintainer", "Maintainer-Scope", "Device-Maintainer", "Recovery-Maintainer", "Channel-Agent"} {
 		if len(r.Header.Values("X-DeckLab-"+key)) > 1 || len(r.Header.Values("X-Seriald-"+key)) != 0 {
 			return request{}, bad
 		}
@@ -133,6 +134,12 @@ func parseRequest(r *http.Request) (request, error) {
 		}
 	}
 	req := request{path: strings.TrimPrefix(path, "/api/"), ctx: r.Context(), q: q, actor: r.Header.Get("X-DeckLab-Actor"), connection: r.Header.Get("X-DeckLab-Connection")}
+	if mark := r.Header.Values("X-DeckLab-Channel-Agent"); len(mark) != 0 {
+		if mark[0] != "1" {
+			return req, bad
+		}
+		req.channelAgent = true
+	}
 	if !strings.HasPrefix(path, "/api/") {
 		return req, problem(404, "not found")
 	}
@@ -147,7 +154,7 @@ func parseRequest(r *http.Request) (request, error) {
 		if e != nil || len(body) > 2<<20 {
 			return req, bad
 		}
-		if req.path == "settings-activate" {
+		if req.path == "settings-activate" || req.path == "channels" {
 			if _, err := strictjson.Decode(body); err != nil {
 				return req, bad
 			}
@@ -187,7 +194,7 @@ func parseRequest(r *http.Request) (request, error) {
 	if len(req.actor) > 80 || len(req.client) > 80 {
 		return req, bad
 	}
-	if req.actor != "web" {
+	if req.actor != "web" && req.path != "channels" {
 		req.client = ""
 	}
 	req.flashMaintainer = r.Header.Get("X-DeckLab-Flash-Maintainer") == "1"
@@ -413,6 +420,10 @@ func (r request) deviceReplyKey() string {
 }
 
 func (s *Station) handle(r request) (int, object, error) {
+	if r.path == "channels" {
+		data, e := s.channels(r)
+		return 200, data, e
+	}
 	if r.path == "case-plan-journal" && r.data != nil {
 		return s.casePlanJournal(r)
 	}
@@ -463,6 +474,9 @@ func (s *Station) handle(r request) (int, object, error) {
 				return 403, nil, problem(403, "USB 诊断仅限主访问")
 			}
 			data, e := s.usbStatus(r)
+			if e == nil && r.path == "usb-topology" && s.links != nil && r.managesLinks() {
+				s.addTopologyLinks(r.ctx, data)
+			}
 			return 200, data, e
 		case "image-library", "image-catalog":
 			data, e := s.imageIndex(r)

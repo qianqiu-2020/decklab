@@ -7,6 +7,27 @@ import (
 	"testing"
 )
 
+func TestImageStorageAccessRequiresOwner(t *testing.T) {
+	s := fixture(t, nil, nil)
+	r := httptest.NewRequest("GET", "/api/access", nil)
+	for _, owner := range []bool{true, false} {
+		if got := s.access(r, principal{owner: owner})["image_storage_authorized"]; got != owner {
+			t.Fatalf("image storage access = %v for owner=%v", got, owner)
+		}
+	}
+	r.Header.Set("Authorization", "Bearer test")
+	if s.access(r, principal{owner: true})["image_storage_authorized"] != false {
+		t.Fatal("storage is unavailable to a bearer credential")
+	}
+	for _, action := range []string{"usage", "clear-cache"} {
+		req := httptest.NewRequest("POST", "/api/image-workspace", nil)
+		req.Header = r.Header
+		if _, err := s.plan(req, principal{owner: true}, object{"action": action}); err != forbidden {
+			t.Fatalf("unexpected access to %s: %v", action, err)
+		}
+	}
+}
+
 func TestAccessReportsConfiguredCatalogWithoutFetchingIt(t *testing.T) {
 	t.Setenv("DECKLAB_IMAGE_INTERNAL_DOWNLOAD", "")
 	for address, want := range map[string]bool{"": false, "https://repo.example.test": true, "invalid": false} {

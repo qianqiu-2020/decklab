@@ -21,6 +21,7 @@ type boardLeaseRequest struct {
 	Action             string                   `json:"action"`
 	Serial             string                   `json:"serial"`
 	ConnectionID       string                   `json:"connection_id"`
+	RemoteChannel      string                   `json:"remote_channel,omitempty"`
 	UARTPath           string                   `json:"uart_path,omitempty"`
 	ManagementID       string                   `json:"management_id,omitempty"`
 	Actor              string                   `json:"actor"`
@@ -97,6 +98,12 @@ var boardGrantActor = regexp.MustCompile(`^shared-agent/[0-9a-f]{16}$`)
 // Only keep an existing, unexpired idle lease. This never issues a proof,
 // extends the deadline or makes a released or recovering owner active again.
 func fenceRestartLeases(ctx context.Context, tx *sql.Tx, now float64, keep map[string]bool) error {
+	if _, err := tx.ExecContext(ctx, "UPDATE link_leases SET state='recovery',updated=? WHERE state='active'", now); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE link_requests SET state='unknown',updated=? WHERE state='running'", now); err != nil {
+		return err
+	}
 	// Channel grants are pinned to the old attachment, even during a
 	// verified handoff of the board's identity.
 	if _, err := tx.ExecContext(ctx, "UPDATE channel_input_owners SET state='recovery',updated=? WHERE state='active'", now); err != nil {
@@ -140,6 +147,14 @@ func fenceBoardActor(ctx context.Context, db *sql.Conn, actor string) (bool, err
 			FROM channel_input_owners WHERE actor=? AND state='active'`, now, actor); err != nil {
 			return false, err
 		}
+		links, err := tx.ExecContext(ctx, "UPDATE link_leases SET state='recovery',updated=? WHERE actor=? AND state='active'", now, actor)
+		if err != nil {
+			return false, err
+		}
+		fenced, err := links.RowsAffected()
+		if err != nil {
+			return false, err
+		}
 		channels, err := tx.ExecContext(ctx, `UPDATE channel_input_owners SET state='recovery',updated=?
 			WHERE actor=? AND state='active'`, now, actor)
 		if err != nil {
@@ -160,7 +175,7 @@ func fenceBoardActor(ctx context.Context, db *sql.Conn, actor string) (bool, err
 			return false, err
 		}
 		count, err := result.RowsAffected()
-		return count+n > 0, err
+		return count+n+fenced > 0, err
 	})
 }
 
@@ -173,6 +188,10 @@ func validBoardLeaseProof(proof *boardLeaseProof) bool {
 }
 
 func validateBoardLeaseRequest(req boardLeaseRequest) error {
+	if req.RemoteChannel != "" && (req.Action != "remote-input" ||
+		req.RemoteChannel != "adb" && req.RemoteChannel != "ssh" && req.RemoteChannel != "desktop") {
+		return &QueueFailure{400, "invalid remote input channel"}
+	}
 	if req.SessionName != "" && (!stationlease.ValidSessionName(req.Channel, req.SessionName) || req.Action != "claim" && req.Action != "status") {
 		return &QueueFailure{400, "session_name is only supported for ADB or SSH claims and status"}
 	}
@@ -719,6 +738,9 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 	}
 	var denied error
 	reply, err := desktopTransaction(ctx, db, func(tx *sql.Tx) (boardLeaseReply, error) {
+		if err := linkLeaseInputGuard(ctx, tx, req); err != nil {
+			return boardLeaseReply{}, err
+		}
 		remote := req.Action == "remote-input"
 		if (req.Action == "serial-write-access" || remote) && req.Proof == nil {
 			// Without a hold or execution lease there is no owner to check or expire.
@@ -727,7 +749,7 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 			var idle, bound bool
 			if err := tx.QueryRowContext(ctx, `SELECT
 				NOT EXISTS (SELECT 1 FROM flash_resource_holds) AND
-				NOT EXISTS (SELECT 1 FROM `+executionOwners+` WHERE serial=? AND state IS NOT 'released'),
+				NOT EXISTS (SELECT 1 FROM `+commandOwners+` WHERE serial=? AND state IS NOT 'released'),
 				EXISTS (`+boardBoundConnection+`)`,
 				req.Serial, req.ConnectionID, req.Serial).Scan(&idle, &bound); err != nil {
 				return boardLeaseReply{}, err

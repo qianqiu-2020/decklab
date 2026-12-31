@@ -110,7 +110,21 @@ module.exports = async function usbTopology({evaluate, rpc, until, saveScreensho
     ]}, linux.buses[1],
   ]};
   const macPayload = {...mac, throughput_scope:'payload'};
-  const fixtures = JSON.stringify({linux, legacyLinux, windows, mac, macEmpty, macHub, macDirect, macUSB, macUnavailable, macPayload}, (field, value) =>
+  const port = {management_mode:'port', connection_id:'a'.repeat(24), key:'port-a', label:'Fixture port'};
+  const probe = {kind:'channel', channel:'probe-a', label:'JTAG A', protocol:'cmsis-dap', state:'identified'};
+  const channels = {available:true, platform:'linux', physical:[], recorded:[], buses:[
+    {bus:2, children:[
+      usb('2-1', 'USB serial', 12, {bindings:[uart]}),
+      usb('2-2', 'USB serial', 12, {bindings:[{...port, kind:'serial'}]}),
+      usb('2-3', 'Debug probe', 480, {bindings:[{...probe, key:uart.key, serial:uart.serial}]}),
+      usb('2-4', 'Debug probe', 480, {bindings:[{...port, ...probe, channel:'probe-b', label:'JTAG B'}]}),
+    ]},
+    {bus:3, children:[
+      usb('3-1', 'Fastboot', 5000, {bindings:[{...adb, kind:'flash'}]}),
+      usb('3-2', 'Independent', 480, {bindings:[{...probe, key:'', channel:'bench', label:'Bench meter', protocol:'usb'}]}),
+    ]},
+  ]};
+  const fixtures = JSON.stringify({linux, channels, legacyLinux, windows, mac, macEmpty, macHub, macDirect, macUSB, macUnavailable, macPayload}, (field, value) =>
     field === 'key' && value === uart.key ? boardKey : field === 'serial' && value === uart.serial ? boardSerial : value);
   const open = () => evaluate(`(() => {
     const button = document.querySelector('#b-usb-topology'); button.focus(); button.click();
@@ -455,6 +469,55 @@ module.exports = async function usbTopology({evaluate, rpc, until, saveScreensho
     assert.match(unpaired.other, /Unmanaged disk/);
     assert.doesNotMatch(unpaired.other, /Fixture Pico|Historical board|Direct board/);
     await click('usb-topology-close');
+
+    // Similar adapters on different sockets. Only the verified board or
+    // current port connection may tie them together, regardless of bus.
+    await evaluate('usbTopologyFixture.platform = "channels"');
+    await open();
+    const chips = '[...document.querySelectorAll("#usb-topology-connections .usb-topology-binding")]';
+    await until(() => evaluate(chips + '.length === 6'), 'bound and independent channel adapters');
+    assert.ok(await evaluate(chips + '.some(el => el.textContent.includes("Bench meter") && el.matches("span"))'));
+    for (const [probeName, peers] of [['JTAG B', ['Fixture port','JTAG B']], ['JTAG A', ['Fixture Pico','Fixture Pico','JTAG A']]]) {
+      const target = chips + '.find(el => el.textContent.includes(' + JSON.stringify(probeName) + '))';
+      await evaluate(target + '.focus()');
+      const selected = await evaluate(chips + '.filter(el => el.matches(".same-board")).map(el => el.textContent.split(" · ")[0]).sort()');
+      assert.deepEqual(selected, peers);
+    }
+    await saveScreenshot?.('usb-channel-bindings.png');
+    await key('Enter', 13);
+    await until(() => evaluate(`!document.getElementById('usb-topology-dialog').open &&
+      document.getElementById('d-key').textContent === ${JSON.stringify('SN ' + boardSerial)}`), 'probe opens its logical device');
+    await click('b-home');
+    await open();
+    await until(() => evaluate(chips + '.length === 6'), 'connections restored');
+    const reads = await evaluate('usbTopologyFixture.topologyCount');
+    await click('usb-topology-devices-view');
+    const devices = '[...document.querySelectorAll("#usb-topology-devices .usb-topology-card")]';
+    const rows = await evaluate(devices + '.map(card => card.textContent)');
+    assert.equal(rows.length, 3);
+    assert.match(rows[0], /Fixture Pico.*板卡模式.*2-1.*串口.*2-3.*JTAG A.*3-1.*刷机口/);
+    assert.match(rows[1], /Fixture port.*接口模式.*2-2.*串口.*2-4.*JTAG B/);
+    assert.match(rows[2], /工位扩展通路.*3-2.*Bench meter/);
+    assert.ok(await evaluate(devices + '[2].querySelector("button") === null'));
+    assert.equal(await evaluate('usbTopologyFixture.topologyCount'), reads, 'view change does not poll devices');
+    if (saveScreenshot) {
+      await evaluate('Promise.all([...document.querySelector(".usb-topology-toolbar").getAnimations({subtree:true})].map(a => a.finished.catch(() => {})))');
+    }
+    await saveScreenshot?.('usb-by-device.png');
+    await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
+    await evaluate('DeckLabI18n.setLocale("en")');
+    await until(() => evaluate(devices + '[1].textContent.includes("Port mode")'), 'port mode in English');
+    assert.ok(await evaluate(devices + '.every(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth)'));
+    await saveScreenshot?.('usb-by-device-narrow.png');
+    await rpc('Emulation.clearDeviceMetricsOverride');
+    await evaluate(`DeckLabI18n.setLocale("zh-CN"); usbTopologyFixture.platform = 'linux'`);
+    await click('usb-topology-refresh');
+    await until(() => evaluate(devices + '.length === 1 && !document.querySelector("#usb-topology-devices").textContent.includes("JTAG")'),
+      'unplugged and historical devices are omitted');
+    await evaluate(devices + '[0].querySelector("button").click()');
+    await until(() => evaluate(`!document.getElementById('usb-topology-dialog').open &&
+      document.getElementById('d-key').textContent === ${JSON.stringify('SN ' + boardSerial)}`), 'logical device opens workbench');
+    await click('b-home');
   } finally {
     await evaluate(`window.fetch = usbTopologyFixture.original; delete window.usbTopologyFixture;`);
   }

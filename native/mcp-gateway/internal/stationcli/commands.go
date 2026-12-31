@@ -24,11 +24,32 @@ func usbOptions(opts ...option) []option {
 
 var usbRequest = option{"--request-id", "text", true, "", "", "stable request ID; check task-request before retrying"}
 
+var (
+	channelSerial     = option{"--serial", "text", false, "", "", "board serial from channels, omit for a standalone probe or managed port"}
+	channelConnection = option{"--connection-id", "text", false, "", "", "exact connection_id supplied by channels"}
+	channelRequest    = option{"--request-id", "text", true, "", "", "stable request ID, check channel-request before retrying"}
+	channelSession    = option{"--session-id", "text", true, "", "", "session_id from channel-open"}
+	channelTTL        = option{"--ttl", "int", false, "", "", "session seconds from 30 to 3600, default 300"}
+)
+
 var commands = map[string]command{
-	"flash-targets":  {"list USB download targets without a UART; the owner must identify unknown boards in the Web UI or use owner credentials and --actor web", []option{}},
-	"flash-probe":    {"inspect one selected USB download target", usbOptions()},
-	"flash-identify": {"read board identity via a temporary loader without a UART (unknown boards require the owner or an all-device maintainer)", usbOptions(usbRequest)},
-	"flash-download": {"download and seal an image URL for this USB target", usbOptions(usbRequest, option{"--image-url", "text", true, "", "", "source URL"}, option{"--sha256", "text", false, "", "", "trusted archive SHA-256"})},
+	"channels": {"discover permitted extension channels, actions and current bindings", []option{
+		{"--channel", "text", false, "", "", "channel id"}, channelSerial, channelConnection}},
+	"channel-open": {"reserve a listed channel with its exact binding and probe generation", []option{
+		{"--channel", "text", true, "", "", "channel id from channels"},
+		{"--revision", "text", true, "", "", "channel configuration revision"},
+		{"--generation", "text", true, "", "", "current probe generation"},
+		channelSerial, channelConnection, channelTTL, channelRequest}},
+	"channel-call": {"invoke one declared operation, never replay an uncertain write", []option{
+		channelSession, channelRequest, {"--operation", "text", true, "", "", "action id from channels"},
+		{"--params", "text", false, "", "", "JSON object containing declared parameters only"}}},
+	"channel-renew":   {"renew your extension session", []option{channelSession, channelTTL, channelRequest}},
+	"channel-close":   {"close your extension session", []option{channelSession, channelRequest}},
+	"channel-request": {"check the original extension request using the same client and credential", []option{channelRequest}},
+	"flash-targets":   {"list USB download targets without a UART; the owner must identify unknown boards in the Web UI or use owner credentials and --actor web", []option{}},
+	"flash-probe":     {"inspect one selected USB download target", usbOptions()},
+	"flash-identify":  {"read board identity via a temporary loader without a UART (unknown boards require the owner or an all-device maintainer)", usbOptions(usbRequest)},
+	"flash-download":  {"download and seal an image URL for this USB target", usbOptions(usbRequest, option{"--image-url", "text", true, "", "", "source URL"}, option{"--sha256", "text", false, "", "", "trusted archive SHA-256"})},
 	"flash-disks": {"inspect system disks or separately find removable card targets", usbOptions(usbRequest,
 		option{"--binding-revision", "nonnegative", true, "", "", "current revision from flash-capabilities"},
 		option{"--removable", "flag", false, "", "", "only list SD cards and supported USB drives on the board"})},

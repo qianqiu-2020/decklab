@@ -2,7 +2,9 @@
 
 **开发板接到一台电脑，团队和 AI 就能按授权一起调试。**
 
-DeckLab 把同一块板的串口、刷机 USB、ESP32 板控、ADB、SSH 和远程桌面放在一个工作台里。你可以在浏览器里调试，邀请同事一起看现场，也可以让 AI 通过 MCP 选镜像、刷系统、查启动日志。只接需要的通路就能开始。
+DeckLab 是开发板通路管理平台。串口、刷机 USB 和调试探头可以分别接在不同的 USB 口，在工作台里[归到同一台设备](docs/modules/device-identity.md#把多条通路放在同一台设备下)。默认的板卡模式跟着板号走，接口模式跟着固定工位接线走。通过「USB 拓扑 → 按设备」可以核对每条线的用途。
+
+只接一根串口线就能看日志。按需接入 ESP32 板控、ADB、SSH、远程桌面或[扩展通路](docs/development/channel-drivers.md)后，你可以和同事在浏览器里协作，也可以让 AI 通过 MCP 选镜像、刷系统、查启动日志。
 
 [下载 Windows、Ubuntu、Arch Linux 或 macOS 安装包](https://github.com/qianqiu-2020/decklab/releases/latest) · [macOS 安装说明（Apple 芯片）](docs/operations/install-macos.md) · [使用文档](docs/index.md) · [English](README.md)
 

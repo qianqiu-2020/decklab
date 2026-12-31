@@ -132,7 +132,7 @@ func (l *desktopLive) watch() error {
 		return e
 	}
 	if l.d.control != nil {
-		return l.d.s.remoteAccess(ctx, l.r, l.v)
+		return l.d.s.remoteAccess(ctx, l.r, l.v, "desktop")
 	}
 	return nil
 }
@@ -341,7 +341,7 @@ func (l *desktopLive) packet(m object) error {
 		}
 	}
 	if m["type"] == "bind" {
-		if e := l.d.s.remoteAccess(l.r.ctx, l.r, l.v); e != nil {
+		if e := l.d.s.remoteAccess(l.r.ctx, l.r, l.v, "desktop"); e != nil {
 			return e
 		}
 		return l.send(object{"type": "bound", "ok": true})

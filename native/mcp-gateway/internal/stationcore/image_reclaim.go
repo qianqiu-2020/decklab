@@ -5,6 +5,7 @@ package stationcore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -22,22 +23,37 @@ import (
 type imageCacheShortage struct {
 	cause  error
 	bytes  int64
-	budget int64
+	size   int64
+	budget imageAllowance
 }
 
 func (e *imageCacheShortage) Error() string { return e.cause.Error() }
 func (e *imageCacheShortage) Unwrap() error { return e.cause }
 
-func imageShortfall(size, budget int64, cause error) error {
-	missing := min(flashCacheLimit, min(size, flashCacheLimit)+imageExpansionLimit) - budget
-	if missing <= 0 {
-		return cause
-	}
-	return &imageCacheShortage{cause: cause, bytes: missing, budget: budget}
+func imageShortfall(size int64, budget imageAllowance, cause error) error {
+	missing := min(flashCacheLimit, min(size, flashCacheLimit)+imageExpansionLimit) - budget.total
+	return &imageCacheShortage{cause: cause, bytes: max(0, missing), size: size, budget: budget}
 }
 
 func (e *imageCacheShortage) detail() string {
-	return fmt.Sprintf("%s 本次准备额度 %.2f GiB（含原包），请释放控制机空间后重新准备镜像。", flashFailure(e.cause), float64(e.budget)/(1<<30))
+	p := e.budget.space
+	reason := "刷机缓存额度不足。请在「镜像商店 → 磁盘占用」查看可清理的缓存。"
+	if e.bytes == 0 {
+		reason = "已分配最大准备额度，请核对镜像展开上限和包内容。"
+	} else if p.diskBudget() < p.remaining() {
+		reason = "控制机磁盘可用空间不足。请在「镜像商店 → 磁盘占用」核对磁盘余量。"
+	}
+	if p.reserved > 0 && e.bytes > 0 {
+		reason += "其他任务已预留空间，可等任务结束后重试。"
+	}
+	expanded := min(imageExpansionLimit, max(0, e.budget.total-e.size))
+	detail := fmt.Sprintf("本次准备额度 %.2f GiB，原包 %.2f GiB，最多可展开 %.2f GiB。",
+		float64(e.budget.total)/(1<<30), float64(e.size)/(1<<30), float64(expanded)/(1<<30))
+	var failure *stationflash.Failure
+	if errors.As(e.cause, &failure) && failure.DiagnosticID != "" {
+		detail += "（诊断 " + failure.DiagnosticID + "）"
+	}
+	return reason + detail
 }
 
 func imagePathsOverlap(a, b string) bool {
@@ -48,12 +64,12 @@ func imagePathsOverlap(a, b string) bool {
 
 // Resolve directory origins outside the registry guard. An import may point
 // at a child of a cache directory without having the same artifact digest.
-func (s *Station) cacheOrigins(ctx context.Context) (map[string]string, bool) {
+func (s *Station) cacheOrigins(ctx context.Context) (map[string]string, *stationtask.ImageCacheSnapshot) {
 	q := stationtask.ImagePrepare{Action: "cache"}
 	q.Actor = "system"
 	reply, err := s.registry.ImagePrepare(ctx, q)
 	if err != nil || reply.Cache == nil || reply.Cache.Blocked {
-		return nil, false
+		return nil, nil
 	}
 	origins := map[string]string{}
 	for _, id := range reply.Cache.Directories {
@@ -61,11 +77,11 @@ func (s *Station) cacheOrigins(ctx context.Context) (map[string]string, bool) {
 		b, err := s.artifacts.Origin(id)
 		if ctx.Err() != nil || err != nil || json.Unmarshal(b, &origin) != nil || origin.Version != 1 ||
 			len(origin.Files) == 0 || !absolutePath(origin.Root) {
-			return nil, false
+			return nil, nil
 		}
 		origins[id] = filepath.Clean(origin.Root)
 	}
-	return origins, true
+	return origins, reply.Cache
 }
 
 func imageInUse(snapshot stationtask.ImageCacheSnapshot, origins map[string]string, dir string) bool {
@@ -98,7 +114,11 @@ func (s *Station) disposableImageBytes(ctx context.Context, digest string) int64
 		return 0
 	}
 	root := text(doc, "root_path")
-	if filepath.Dir(root) != dir || !strings.HasPrefix(filepath.Base(root), "image-") || !stationpath.Physical(root) || !preparedMembersValid(doc) {
+	// Archives often wrap fastboot.yaml in one or more folders. The first
+	// component must still be the executor's extraction directory, and the
+	// walk below must account for every file, including siblings of root.
+	rel, err := filepath.Rel(dir, root)
+	if err != nil || !filepath.IsLocal(rel) || !strings.HasPrefix(rel, "image-") || !stationpath.Physical(root) || !preparedMembersValid(doc) {
 		return 0
 	}
 	allowed := map[string]bool{filepath.Join(dir, seal): true, filepath.Join(dir, "image-metadata.json"): true}
@@ -181,8 +201,8 @@ func (s *Station) removeDeletedImage(ctx context.Context, digest string) object 
 	if err != nil || !entry.IsDir() {
 		return retained
 	}
-	origins, ok := s.cacheOrigins(ctx)
-	if !ok {
+	origins, snapshot := s.cacheOrigins(ctx)
+	if snapshot == nil {
 		return retained
 	}
 	size := s.disposableImageBytes(ctx, digest)
@@ -211,23 +231,14 @@ func (s *Station) reclaimImageCache(ctx context.Context, need int64) bool {
 		return false
 	}
 	defer root.Close()
-	origins, ok := s.cacheOrigins(ctx)
-	if !ok {
+	origins, snapshot := s.cacheOrigins(ctx)
+	if snapshot == nil {
 		return false
 	}
-	entries, err := fs.ReadDir(root.FS(), ".")
+	candidates, err := cachedImages(root)
 	if err != nil {
 		return false
 	}
-	var candidates []os.FileInfo
-	for _, entry := range entries {
-		if entry.IsDir() && stationtask.ValidDigest(entry.Name()) {
-			if info, err := root.Lstat(entry.Name()); err == nil && info.IsDir() {
-				candidates = append(candidates, info)
-			}
-		}
-	}
-	slices.SortStableFunc(candidates, func(a, b os.FileInfo) int { return a.ModTime().Compare(b.ModTime()) })
 	var removed int64
 	for _, entry := range candidates {
 		if ctx.Err() != nil || removed >= need {
@@ -242,4 +253,21 @@ func (s *Station) reclaimImageCache(ctx context.Context, need int64) bool {
 		}
 	}
 	return removed > 0
+}
+
+func cachedImages(root *os.Root) ([]os.FileInfo, error) {
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return nil, err
+	}
+	var candidates []os.FileInfo
+	for _, entry := range entries {
+		if entry.IsDir() && stationtask.ValidDigest(entry.Name()) {
+			if info, err := root.Lstat(entry.Name()); err == nil && info.IsDir() {
+				candidates = append(candidates, info)
+			}
+		}
+	}
+	slices.SortStableFunc(candidates, func(a, b os.FileInfo) int { return a.ModTime().Compare(b.ModTime()) })
+	return candidates, nil
 }

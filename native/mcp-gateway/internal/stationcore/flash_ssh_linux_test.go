@@ -64,6 +64,7 @@ func TestFlashRestoreBoardKey(t *testing.T) {
 		"legacy", "stream", "stream-no-reset", "leased", "uart", "disabled", "unverified", "no-key", "no-reset",
 		"different-board", "earlier-boot", "missing-user", "ssh-rejected", "unconfirmed", "write-failed",
 		"edit-channel-lost", "reboot-after-probe", "previous-unconfirmed", "cancel",
+		"adb-reserved", "ssh-reserved", "serial-reserved",
 	} {
 		t.Run(mode, func(t *testing.T) {
 			f := apiStation(t, false)
@@ -90,7 +91,7 @@ func TestFlashRestoreBoardKey(t *testing.T) {
 			}
 			var writes, logins, flashes, channels atomic.Int32
 			waiting := make(chan struct{}, 1)
-			if mode == "uart" {
+			if mode == "uart" || mode == "serial-reserved" {
 				f.s.config.ADB.Listing = func(context.Context) (string, error) { return "", nil }
 			}
 			if mode == "reboot-after-probe" {
@@ -167,7 +168,7 @@ func TestFlashRestoreBoardKey(t *testing.T) {
 					return streamInventoryFixture(), nil
 				case "execute", "stream-flash":
 					flashes.Add(1)
-					if mode == "uart" {
+					if mode == "uart" || mode == "serial-reserved" {
 						f.v.feed(t, "\r\nDebian GNU/Linux 13 fixture ttyS0\r\nroot@fixture:~# ")
 					}
 					if mode == "write-failed" {
@@ -208,6 +209,9 @@ func TestFlashRestoreBoardKey(t *testing.T) {
 				if mode == "leased" {
 					m["client_id"], m["execution_lease"] = preview["client_id"], preview["execution_lease"]
 				}
+			}
+			if path, reserved := strings.CutSuffix(mode, "-reserved"); reserved {
+				defer f.holdTestLink(t, f.a, path)()
 			}
 			id := text(child(f.call(t, endpoint, m, 202), "task"), "id")
 			switch mode {
@@ -267,6 +271,12 @@ func TestFlashRestoreBoardKey(t *testing.T) {
 			case "disabled", "no-reset", "stream-no-reset":
 				status, edits, attempts = "skipped", 0, 0
 			case "different-board", "earlier-boot", "edit-channel-lost", "reboot-after-probe":
+				status, edits, attempts = "failed", 0, 0
+			case "adb-reserved", "ssh-reserved", "serial-reserved":
+				f.expect(t, "")
+				if channels.Load() != 0 {
+					t.Fatal("reserved restoration channel reached the board")
+				}
 				status, edits, attempts = "failed", 0, 0
 			case "missing-user":
 				status, attempts = "failed", 0

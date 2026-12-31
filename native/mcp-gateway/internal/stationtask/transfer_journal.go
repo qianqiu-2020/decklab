@@ -26,6 +26,7 @@ type transferAdmission struct {
 	Actor       string           `json:"actor"`
 	ClientID    string           `json:"client_id"`
 	Targets     []transferTarget `json:"targets"`
+	Channels    []string         `json:"channels,omitempty"`
 	Proof       *boardLeaseProof `json:"proof,omitempty"`
 	RequestID   *string          `json:"request_id"`
 	InputDigest *string          `json:"input_digest"`
@@ -44,20 +45,24 @@ type transferTransition struct {
 // The same legacy journal side table holds transfer and other board dispatch
 // bindings. Store the ID and generation, never the lease credential.
 type transferLeaseBinding struct {
-	ID         string `json:"board_lease_id"`
-	Generation int64  `json:"board_lease_generation"`
+	Channels   map[string]string `json:"target_channels,omitempty"`
+	ID         string            `json:"board_lease_id"`
+	Generation int64             `json:"board_lease_generation"`
 }
 
 var errTransferAdmission = &QueueFailure{400, "invalid file transfer task"}
 var errTransferTransition = &QueueFailure{400, "invalid file transfer task transition"}
 var errTransferArtifact = &QueueFailure{409, "下载产物缺失或与传输回执不匹配"}
 
-func checkTransferTargets(ctx context.Context, tx *sql.Tx, targets []transferTarget,
+func checkTransferTargets(ctx context.Context, tx *sql.Tx, targets []transferTarget, channels map[string]string,
 	actor, client string, proof *boardLeaseProof, now float64) error {
 	for _, target := range targets {
 		if target.Serial == "" {
 			// An unidentified UART may transfer files using its live capture
 			// generation. It must remain unbound at dispatch.
+			if err := checkPortLink(ctx, tx, target.ConnectionID, "serial"); err != nil {
+				return err
+			}
 			var bound bool
 			err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM connection_identities WHERE connection_id=?)",
 				target.ConnectionID).Scan(&bound)
@@ -70,6 +75,9 @@ func checkTransferTargets(ctx context.Context, tx *sql.Tx, targets []transferTar
 			continue
 		}
 		if err := boardValidateTarget(ctx, tx, target.Serial, target.ConnectionID); err != nil {
+			return err
+		}
+		if err := checkLinkPaths(ctx, tx, target.Serial, transferPaths(channels[target.Serial])...); err != nil {
 			return err
 		}
 		if err := checkBoardHolds(ctx, tx, target.Serial); err != nil {
@@ -141,7 +149,23 @@ func acceptTransfer(ctx context.Context, conn *sql.Conn, req transferAdmission) 
 			client = ""
 		}
 		now := desktopJournalTime()
-		if err := checkTransferTargets(ctx, tx, req.Targets, req.Actor, client, req.Proof, now); err != nil {
+		var binding transferLeaseBinding
+		if len(req.Channels) != 0 {
+			if len(req.Channels) != len(req.Targets) {
+				return reply, errTransferAdmission
+			}
+			binding.Channels = make(map[string]string)
+			for i, channel := range req.Channels {
+				serial := req.Targets[i].Serial
+				if channel != "serial" && (serial == "" || channel != "adb" && channel != "ssh") {
+					return reply, errTransferAdmission
+				}
+				// Bound endpoints must have distinct serials. Unbound UARTs
+				// can only transfer via serial, even on a two-port copy.
+				binding.Channels[serial] = channel
+			}
+		}
+		if err := checkTransferTargets(ctx, tx, req.Targets, binding.Channels, req.Actor, client, req.Proof, now); err != nil {
 			return reply, err
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -151,12 +175,15 @@ func acceptTransfer(ctx context.Context, conn *sql.Conn, req transferAdmission) 
 			return reply, err
 		}
 		if req.Proof != nil {
-			binding, err := json.Marshal(transferLeaseBinding{ID: req.Proof.ID, Generation: req.Proof.Generation})
+			binding.ID, binding.Generation = req.Proof.ID, req.Proof.Generation
+		}
+		if req.Proof != nil || len(binding.Channels) > 0 {
+			document, err := json.Marshal(binding)
 			if err != nil {
 				return reply, err
 			}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO flash_details(task_id,document,next_event) VALUES(?,?,0)`,
-				plan.TaskID, string(binding)); err != nil {
+				plan.TaskID, string(document)); err != nil {
 				return reply, err
 			}
 		}
@@ -259,16 +286,18 @@ func changeTransfer(ctx context.Context, conn *sql.Conn, req transferTransition)
 			if len(targets) == 0 {
 				return false, &QueueFailure{409, "board connection identity changed"}
 			}
-			if lease.Valid {
-				var original transferLeaseBinding
-				if json.Unmarshal([]byte(lease.String), &original) != nil || !validBoardLeaseProof(req.Proof) ||
-					original.ID != req.Proof.ID || original.Generation != req.Proof.Generation {
-					return false, deniedBoardLease("stale-lease")
-				}
-			} else if req.Proof != nil {
+			var original transferLeaseBinding
+			if lease.Valid && json.Unmarshal([]byte(lease.String), &original) != nil {
 				return false, deniedBoardLease("stale-lease")
 			}
-			if err := checkTransferTargets(ctx, tx, targets, actor, client, req.Proof, desktopJournalTime()); err != nil {
+			if original.ID != "" || original.Generation != 0 || req.Proof != nil {
+				if !validBoardLeaseProof(req.Proof) || original.ID != req.Proof.ID || original.Generation != req.Proof.Generation {
+					return false, deniedBoardLease("stale-lease")
+				}
+			} else if lease.Valid && len(original.Channels) == 0 {
+				return false, deniedBoardLease("stale-lease")
+			}
+			if err := checkTransferTargets(ctx, tx, targets, original.Channels, actor, client, req.Proof, desktopJournalTime()); err != nil {
 				return false, err
 			}
 			outcome = "issued"

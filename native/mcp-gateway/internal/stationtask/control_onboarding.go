@@ -90,7 +90,10 @@ func stoppedSlotIdentification(ctx context.Context, tx *sql.Tx, id string, proof
 	return stopped, err
 }
 
-func validateUnboundUART(ctx context.Context, tx *sql.Tx, connection, taskID string) error {
+func validateUnboundUART(ctx context.Context, tx *sql.Tx, connection, taskID string, paths ...string) error {
+	if err := checkPortLink(ctx, tx, connection, paths...); err != nil {
+		return err
+	}
 	changed := &QueueFailure{409, "pending UART or previous slot identity changed"}
 	if !taskReceiptID.MatchString(connection) {
 		return changed

@@ -172,11 +172,21 @@ func (j *job) waitForRestoration(key *boardKey, r *keyRestoreResult) *verifiedSS
 		}
 		// Avoid repeatedly interrogating unrelated devices as Linux boots.
 		// A station without a known USB path uses normal serial matching.
+		release, err := j.s.borrowTransport(j.ctx, v, "adb")
+		if err != nil {
+			r.Status, r.Message = "failed", "无法确认 ADB 通路可用，未恢复公钥"
+			return nil
+		}
 		d, err := j.s.config.ADB.Find(j.ctx, stationadb.Search{Serial: v.serial(), Registered: port, Fixed: port != ""})
+		if err != nil {
+			release()
+		}
 		op := &sshKeySetup{action: "install", user: key.User, expected: key.fingerprint(), link: remoteCommand{registered: registered, device: d}}
 		switch {
 		case err == nil:
-			if link, done := j.tryRestore(op, key, r, &ready); done {
+			link, done := j.tryRestore(op, key, r, &ready)
+			release()
+			if done {
 				return link
 			}
 		case errors.Is(err, stationadb.ErrOffline), errors.Is(err, stationadb.ErrListing):
@@ -221,6 +231,14 @@ func (j *job) tryRestore(op *sshKeySetup, key *boardKey, r *keyRestoreResult, re
 		r.Status, r.Message = "failed", "板卡连接或占用已变化，未发送公钥"
 		return nil, true
 	}
+	// A successful flash does not reserve its optional follow-up transports.
+	// Guard verification before sending a key, including the serial fallback.
+	release, err := j.s.borrowTransport(j.ctx, j.target, "ssh")
+	if err != nil {
+		r.Status, r.Message = "failed", "无法确认 SSH 通路可用，未发送公钥"
+		return nil, true
+	}
+	defer release()
 	channel := "adb"
 	if link.uart {
 		channel = "uart"
@@ -228,6 +246,10 @@ func (j *job) tryRestore(op *sshKeySetup, key *boardKey, r *keyRestoreResult, re
 			return nil, false
 		}
 		defer a.write.Unlock()
+		if err := j.s.registry.CheckLinkConflicts(j.ctx, j.target.serial(), "serial"); err != nil {
+			r.Status, r.Message = "failed", "无法确认串口可用，未发送公钥"
+			return nil, true
+		}
 		defer a.begin(j.ctx, j.stop, j.kind, j.r.actor, 100*time.Second)()
 		term, err = j.console()
 		if err != nil || term.ensure() != nil {

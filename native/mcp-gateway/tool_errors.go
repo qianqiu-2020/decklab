@@ -46,6 +46,9 @@ func failureDetails(err error) (stationapi.Object, string) {
 			}
 		}
 		switch code {
+		case "channel-unconfirmed":
+			fields["request_id"] = f.Detail["request_id"]
+			hint = "Use get_channel_request with the original request_id and the same credential."
 		case "serial-input-held":
 			hint = "Check list_terminal_sessions on this board. After confirming work stopped, close your own desktop if it owns input, or return your own keyboard with manage_terminal_input(sid=serial, action=release, connection_id, observed=serial_input_owner.id). Never take over another controller. Verify serial_input_owner is null, then recheck get_input_owner and the original generation before recovery."
 		case "lease-unconfirmed":

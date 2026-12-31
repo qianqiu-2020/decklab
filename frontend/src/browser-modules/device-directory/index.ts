@@ -24,7 +24,7 @@ interface Options {
   renderInfo(info: DeviceInfo | undefined, board: Board | undefined): void;
   showUsage?(key: string): void;
   updateUsageHistory?(board: Board | undefined): void;
-  devicesChanged?(boards: Board[], serverTime?: number, warnings?: SerialWarning[]): void;
+  devicesChanged?(boards: Board[], serverTime?: number, warnings?: SerialWarning[], channelsEnabled?: boolean): void;
   devicesUnavailable?(): void;
   loadSessions(): void;
   loadActivity(): void;
@@ -591,7 +591,8 @@ function create(options: Options) {
       registryDegraded = slow || (!rows.length && reply.registry_degraded == null && registryDegraded);
       const source = late ? lastDevices : rows;
       const list = registryDegraded ? source.map(row => ({...row, registry_degraded:true, input_owner:null,
-        serial_input_owner:null, channel_owners:undefined, session_counts:undefined, task_busy:undefined,
+        serial_input_owner:null, channel_owners:undefined, extension_channels:undefined, extension_blocks:undefined,
+        session_counts:undefined, task_busy:undefined,
         task_activity:undefined, desktop_activity:undefined, transfer_activity:undefined, session_active:undefined})) : source;
       lastDevices = list;
       order.indexAttachments(list);
@@ -600,7 +601,7 @@ function create(options: Options) {
         for (const connection of wiringChecks.keys()) if (!liveConnections.has(connection)) wiringChecks.delete(connection);
       }
       renderDevices(list);
-      options.devicesChanged?.(list, reply.server_time, warnings);
+      options.devicesChanged?.(list, reply.server_time, warnings, !registryDegraded && reply.extension_channels_enabled === true);
       const opened = !late && openLinkedDevice();
       if (selKey) refreshSelection(ownerRevision);
       // Opening a linked workspace already loads its sessions and activity.
@@ -632,6 +633,8 @@ function create(options: Options) {
       if (device.key !== view.key) continue;
       device.key = key;
       device.label = device === pending && archive && archive.label || key;
+      device.extension_channels = undefined;
+      device.extension_blocks = undefined;
       device.serial = serial;
       if (connectionId) device.connection_id = connectionId;
       if (!serial) {

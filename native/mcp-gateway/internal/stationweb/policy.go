@@ -49,6 +49,12 @@ type invocation struct {
 	window          string
 }
 
+func (s *Server) webOwnerAccess(r *http.Request, p principal) bool {
+	_, demo := s.cfg.Backend.transport.(demoTransport)
+	return p.owner && p.ticket == nil && !demo && r.Header.Get("Authorization") == "" &&
+		(s.admin() != "" || privateStationRequest(r, s.cfg.Agent.Base))
+}
+
 func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *problem) {
 	n := strings.TrimPrefix(r.URL.Path, "/api/")
 	q, e := url.ParseQuery(r.URL.RawQuery)
@@ -56,6 +62,12 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 		return nil, &problem{400, "bad query", ""}
 	}
 	c := &invocation{principal: p, name: n, post: r.Method == "POST", q: q, payload: m, headers: http.Header{}}
+	if one(n, "devices", "usb-topology") && !s.webOwnerAccess(r, p) {
+		c.headers.Set("X-DeckLab-Channel-Agent", "1")
+	}
+	if n == "image-workspace" && (m["action"] == "usage" || m["action"] == "clear-cache") && !s.webOwnerAccess(r, p) {
+		return nil, forbidden
+	}
 	if p.ticket != nil {
 		if !p.ticket.accepts(r, n, m) {
 			return nil, forbidden
@@ -202,7 +214,7 @@ func (s *Server) plan(r *http.Request, p principal, m object) (*invocation, *pro
 	// PTY controllers and named leases can share a web principal. Retain
 	// the opening client's identity on reads as well as on writes.
 	readController := one(n, "session", "session-events") || n == "input-owner" && q.Get("scope") == "channel"
-	if (c.post || readController && !q.Has("client_id")) && (p.actor == "" || p.fleet) {
+	if (c.post || readController && !q.Has("client_id")) && (p.actor == "" || p.fleet || n == "channels") {
 		if vs := r.Header.Values("X-DeckLab-Client-Id"); len(vs) > 0 {
 			if len(vs) != 1 || !clientID.MatchString(vs[0]) {
 				return nil, &problem{400, "invalid X-DeckLab-Client-Id", ""}
@@ -291,6 +303,9 @@ func (s *Server) bindAction(r *http.Request, c *invocation, private bool) *probl
 	m, n, g := c.payload, c.name, c.grant
 	kind, action, sid := str(m, "kind"), str(m, "action"), str(m, "sid")
 	device := c.boardMaintainer()
+	if n == "channels" {
+		return s.bindChannelAction(r, c)
+	}
 	if n == "task-start" && kind == "hardware-driver" {
 		if !c.driverAccess() || g != nil && g.Scope == "device" && m["serial"] != g.Serial {
 			return forbidden
@@ -462,7 +477,7 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 	// The collector can identify a blocking pending-UART task only for
 	// the authenticated owner. Never trust a client-supplied owner flag.
 	serialInput := one(n, "session-send", "send", "probe") && one(str(c.payload, "sid"), "", "serial")
-	if c.task || flash || serialInput || strings.HasPrefix(n, "desktop/") || one(n, "plugins/board-control", "plugins/serial-preview", "case-plans", "board-test-cases", "team-test-cases", "devices", "task-start", "ssh-connect", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "switch-mode", "control-slots", "hardware", "usb-topology", "usb-throughput") {
+	if c.task || flash || serialInput || strings.HasPrefix(n, "desktop/") || one(n, "plugins/board-control", "plugins/serial-preview", "case-plans", "board-test-cases", "team-test-cases", "devices", "task-start", "ssh-connect", "rescue", "identify", "port-history", "identify-batch", "usb-download-resolve", "port-aliases", "switch-mode", "control-slots", "hardware", "channels", "usb-topology", "usb-throughput") {
 		bit := "0"
 		if c.owner {
 			bit = "1"
@@ -471,7 +486,7 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 	}
 	if c.actor != "" {
 		h.Set("X-DeckLab-Actor", c.actor)
-	} else if c.task || strings.HasPrefix(n, "desktop/") || one(n, "devices", "artifact", "artifact-download", "hardware", "board-test-cases", "team-test-cases", "flash-capabilities", "image-catalog", "image-library", "port-history", "identify-batch", "usb-download-resolve") {
+	} else if c.task || strings.HasPrefix(n, "desktop/") || one(n, "devices", "artifact", "artifact-download", "hardware", "channels", "board-test-cases", "team-test-cases", "flash-capabilities", "image-catalog", "image-library", "port-history", "identify-batch", "usb-download-resolve") {
 		h.Set("X-DeckLab-Actor", "web")
 	}
 	if g != nil {
@@ -512,7 +527,7 @@ func (c *invocation) deriveHeaders(r *http.Request) {
 			h.Set("X-DeckLab-Flash-Maintainer", "1")
 		}
 	}
-	if c.recovery() && (!c.post && n == "task" || c.post && one(n, "task-recovery", "input-release", "flash-recovery", "image-prepare")) {
+	if c.recovery() && (!c.post && n == "task" || c.post && one(n, "task-recovery", "input-release", "flash-recovery", "image-prepare", "channels")) {
 		actor, serial := c.actor, ""
 		if g != nil {
 			serial = g.Serial

@@ -9,10 +9,13 @@ import (
 	"decklab/mcp-gateway/internal/stationlease"
 )
 
-// Shared by scheduling, maintenance and the command history. A channel
-// lease blocks exclusive work even between two commands in a session.
-const executionOwners = `(SELECT serial,id,actor,client_id,generation,state,expires FROM board_input_owners
+// Only board and command leases can authorize a command session.
+const commandOwners = `(SELECT serial,id,actor,client_id,generation,state,expires FROM board_input_owners
 	UNION ALL SELECT serial,id,actor,client_id,generation,state,expires FROM channel_input_owners)`
+
+// Maintenance and scheduling must also account for open driver handles.
+const executionOwners = `(SELECT serial,state FROM ` + commandOwners + `
+	UNION ALL SELECT serial,state FROM link_leases WHERE state!='released')`
 
 func channelResource(serial, channel, lease string) string {
 	return "channel:" + channel + ":" + lease + ":" + serial
@@ -118,6 +121,9 @@ func readChannelLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, no
 // No board-wide operation can consume a channel proof.
 func verifyCommandLease(ctx context.Context, tx *sql.Tx, serial, connection, kind, actor, client string,
 	proof *boardLeaseProof, now float64) (string, error) {
+	if err := checkLinkPaths(ctx, tx, serial, linkTaskPaths(kind)...); err != nil {
+		return "", err
+	}
 	if proof == nil || proof.Channel == "" {
 		return "", requireBoardLease(ctx, tx, serial, actor, client, proof, now)
 	}

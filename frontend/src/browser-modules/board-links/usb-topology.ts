@@ -2,7 +2,11 @@ import type {ComponentChildren as Child} from 'preact';
 import {describeUsbPath, usbRate, type Translate} from './usb-labels';
 
 interface UsbBinding {
-  kind: 'serial' | 'adb' | 'flash';
+  kind: 'serial' | 'adb' | 'flash' | 'channel';
+  channel?: string;
+  protocol?: string;
+  management_mode?: 'port' | 'board';
+  connection_id?: string;
   key: string;
   label: string;
   state?: string;
@@ -65,13 +69,14 @@ interface UsbRate {
 interface RateReply {available: boolean; throughput_scope?: 'payload'; pending?: boolean; dropped?: number; devices?: Record<string, UsbRate>; reason?: string}
 interface NodeOptions {detail?: boolean; port?: number; hidePath?: boolean; recordedPaths?: string[]}
 interface PhysicalLinks {cards: Child[]; unpaired: Child[]; revealUnpaired: boolean}
-interface TopologyLayout {session: number; physical?: PhysicalLinks; bus?: Child}
+type TopologyView = 'physical' | 'devices' | 'bus';
+interface TopologyLayout {session: number; physical?: PhysicalLinks; bus?: Child; devices?: Child}
 interface TopologyControls {
-  ready: boolean; reading: boolean; platform?: UsbPlatform; showBus: boolean; managed: boolean; measuring: boolean;
+  ready: boolean; reading: boolean; platform?: UsbPlatform; view: TopologyView; managed: boolean; measuring: boolean;
   status: string; throughputStatus: string; payloadOnly: boolean;
 }
 interface TopologyActions {
-  showBus(value: boolean): void; filter(value: boolean): void;
+  switchView(value: TopologyView): void; filter(value: boolean): void;
   load(): void; measure(): void; close(): void;
 }
 
@@ -81,7 +86,7 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
   const dialog = byId('usb-topology-dialog') as HTMLDialogElement;
   let data: UsbReply | null = null;
   let topologyRequest: AbortController | null = null, sampleRequest: AbortController | null = null;
-  let showBus = false, onlyManaged = false, session = 0, status = '', throughputStatus = '';
+  let view: TopologyView = 'physical', onlyManaged = false, session = 0, status = '', throughputStatus = '';
   let measuring = false, measurement = 0, timer: number | undefined;
   let layout: TopologyLayout = {session};
   let rates: Record<string, UsbRate> | null = null;
@@ -105,13 +110,15 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
           h('button', {id:'usb-topology-close', type:'button', onClick:actions.close}, '关闭'))),
       h('div', {class:'board-tests-body'},
         h('div', {class:'usb-topology-toolbar'}, h('div', {class:'is-tabs', role:'group', 'aria-label':'USB 拓扑视图'},
-          h('button', {id:'usb-topology-physical-view', type:'button', 'aria-pressed':String(!state.showBus),
-            'aria-controls':'usb-topology-physical', onClick:() => actions.showBus(false)}, '物理接线'),
-          h('button', {id:'usb-topology-linux-view', type:'button', 'aria-pressed':String(state.showBus),
-            'aria-controls':'usb-topology-tree', onClick:() => actions.showBus(true)},
+          h('button', {id:'usb-topology-physical-view', type:'button', 'aria-pressed':String(state.view === 'physical'),
+            'aria-controls':'usb-topology-physical', onClick:() => actions.switchView('physical')}, '物理接线'),
+          h('button', {id:'usb-topology-devices-view', type:'button', 'aria-pressed':String(state.view === 'devices'),
+            'aria-controls':'usb-topology-devices', onClick:() => actions.switchView('devices')}, '按设备'),
+          h('button', {id:'usb-topology-linux-view', type:'button', 'aria-pressed':String(state.view === 'bus'),
+            'aria-controls':'usb-topology-tree', onClick:() => actions.switchView('bus')},
           state.platform === 'darwin' ? 'macOS USB 树' : state.platform === 'windows' ? 'Windows USB 树'
             : state.platform === 'linux' ? 'Linux 总线（lsusb -t）' : 'USB 树')),
-        h('label', {class:'usb-topology-filter'}, h('input', {id:'usb-topology-managed', type:'checkbox', checked:state.managed,
+        h('label', {class:'usb-topology-filter', hidden:state.view === 'devices'}, h('input', {id:'usb-topology-managed', type:'checkbox', checked:state.managed,
           onChange:(event) => actions.filter(event.currentTarget.checked)}), '只看 DeckLab 相关分支')),
         h('p', {id:'usb-topology-status', role:'status'}, state.status,
           state.platform === 'darwin' && !state.ready && !state.reading && h('span', null, ' ', '请点「刷新」重试。')),
@@ -128,13 +135,14 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
 
   class TopologyPanels extends Component<{layout: TopologyLayout}> {
     shouldComponentUpdate(next: {layout: TopologyLayout}) { return next.layout !== this.props.layout; }
-    render({layout: {session, physical, bus}}: {layout: TopologyLayout}) {
+    render({layout: {session, physical, bus, devices}}: {layout: TopologyLayout}) {
       return h(Fragment, null,
         h('div', {id:'usb-topology-physical', hidden:!physical},
           h('ul', {id:'usb-topology-connections', class:'usb-topology-card-list'}, physical?.cards),
           h('details', {id:'usb-topology-other', key:session, hidden:!physical?.unpaired.length,
             ref:(details: HTMLDetailsElement | null) => { if (details && physical?.revealUnpaired) details.open = true; }},
           h('summary', null, '其他 USB 连接'), h('ul', {id:'usb-topology-other-devices'}, physical?.unpaired))),
+        h('div', {id:'usb-topology-devices', hidden:!devices}, devices),
         h('div', {id:'usb-topology-tree', hidden:!bus}, bus));
     }
   }
@@ -145,7 +153,7 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
         h(TopologyShell, {state:{ready:!!data?.available, reading:!!topologyRequest,
           platform:data ? data.platform || 'linux' : undefined,
           payloadOnly:data?.available && data.throughput_scope === 'payload' || false,
-          showBus, managed:onlyManaged, measuring, status, throughputStatus}, actions:controls, layout}))), dialog);
+          view, managed:onlyManaged, measuring, status, throughputStatus}, actions:controls, layout}))), dialog);
   }
   function bytesPerSecond(bytes: number) {
     const units = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
@@ -221,28 +229,81 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
       if (sampleRequest === reading) sampleRequest = null;
     }
   }
+  function bindingGroup(row: UsbBinding) {
+    if (row.management_mode === 'port') return row.connection_id ? 'port/' + row.connection_id : '';
+    return row.serial ? 'board/' + row.serial : '';
+  }
+  function bindingKind(row: UsbBinding, history = false) {
+    if (row.kind === 'channel') return row.protocol;
+    if (row.state === 'unidentified' && row.management_mode !== 'port') return translate('串口待识别');
+    return translate({serial:'串口', adb:history ? 'ADB' : 'ADB / 刷机口', flash:'刷机口'}[row.kind]);
+  }
   function BoardBinding({row, history}: {row: UsbBinding; history: boolean}) {
-    const serial = row.serial || '';
-    const kind = row.state === 'unidentified' ? '串口待识别'
-      : {serial:'串口', adb:history ? 'ADB' : 'ADB / 刷机口', flash:'刷机口'}[row.kind];
-    const label = [row.label, translate(kind), row.device].filter(Boolean).join(' · ');
-    const boardEvents = serial ? {
-      'data-board-tone':boardTones.get(serial),
-      onMouseEnter() { hoveredBoard = serial; draw(); },
-      onMouseLeave() { if (hoveredBoard === serial) { hoveredBoard = ''; draw(); } },
-      onFocus() { focusedBoard = serial; draw(); },
-      onBlur() { if (focusedBoard === serial) { focusedBoard = ''; draw(); } },
+    const group = bindingGroup(row);
+    const label = [row.label, bindingKind(row, history), row.device].filter(Boolean).join(' · ');
+    if (!row.key && row.kind === 'channel') return h('span', {...raw, class:'usb-topology-binding'}, label);
+    const boardEvents = group ? {
+      'data-board-tone':boardTones.get(group),
+      onMouseEnter() { hoveredBoard = group; draw(); },
+      onMouseLeave() { if (hoveredBoard === group) { hoveredBoard = ''; draw(); } },
+      onFocus() { focusedBoard = group; draw(); },
+      onBlur() { if (focusedBoard === group) { focusedBoard = ''; draw(); } },
     } : {};
     return h(Fragment, null,
       h(HighlightedBoard.Consumer, {children:highlighted => h('button', {...raw, ...boardEvents, type:'button',
-        class:['usb-topology-binding', history && 'usb-topology-history', serial && serial === highlighted && 'same-board']
+        class:['usb-topology-binding', history && 'usb-topology-history', group && group === highlighted && 'same-board']
           .filter(Boolean).join(' '),
         onClick:() => { closeDialog(); openDevice(row.key); }}, label)}),
-      serial ? h('small', {...raw, class:'usb-topology-board-id'},
-        [row.key !== row.label ? 'ID ' + row.key : '', 'SN ' + serial].filter(Boolean).join(' · ')) : null);
+      row.serial ? h('small', {...raw, class:'usb-topology-board-id'},
+        [row.key !== row.label && row.key !== row.device ? 'ID ' + row.key : '', 'SN ' + row.serial].filter(Boolean).join(' · ')) : null);
   }
   function binding(row: UsbBinding, history = false) {
-    return h(BoardBinding, {key:[row.kind, row.key, history, row.device].join('/'), row, history});
+    return h(BoardBinding, {key:[row.kind, row.key, history, row.device, row.channel].join('/'), row, history});
+  }
+  // Only group live bindings. A saved path, a matching label, or two ports on
+  // one hub cannot prove that the devices currently connected belong together.
+  function deviceLinks(snapshot: UsbSnapshot) {
+    type Attached = {node: UsbNode; bindings: UsbBinding[]};
+    const groups = new Map<string, Map<string, Attached>>();
+    function collect(node: UsbNode) {
+      for (const row of node.bindings) {
+        const id = bindingGroup(row) || (row.kind === 'channel' && !row.key ? 'station' : 'path/' + node.path);
+        let ports = groups.get(id);
+        if (!ports) groups.set(id, ports = new Map());
+        const port = ports.get(node.path);
+        if (port) port.bindings.push(row);
+        else ports.set(node.path, {node, bindings:[row]});
+      }
+      node.children.forEach(collect);
+    }
+    for (const bus of snapshot.buses) bus.children.forEach(collect);
+    if (!groups.size) return h('p', {class:'usb-topology-empty'}, '当前没有关联到 DeckLab 的 USB 接口。');
+    function card([id, ports]: [string, Map<string, Attached>]) {
+      const rows = [...ports.values()].flatMap(port => port.bindings);
+      const target = rows.find(row => row.kind === 'serial') || rows.find(row => row.kind !== 'channel') || rows[0];
+      const label = target.kind !== 'channel' && target.label || target.key || target.device;
+      const mode = target.management_mode === 'port' ? '接口模式' : target.serial ? '板卡模式' : '';
+      return h('li', {key:id, class:'usb-topology-card'},
+        h('div', {class:'usb-topology-card-head'},
+          id === 'station' ? h('strong', null, '工位扩展通路') :
+            target.key ? h('button', {...raw, type:'button', class:'usb-topology-binding',
+              'data-board-tone':boardTones.get(id), onClick:() => { closeDialog(); openDevice(target.key); }}, label)
+              : h('strong', raw, label),
+          mode && h('small', null, mode),
+          target.serial && h('code', raw, 'SN ' + target.serial)),
+        h('ul', {class:'usb-topology-card-body'}, [...ports.values()].map(({node, bindings}) =>
+          h('li', {key:node.path, class:'usb-topology-node usb-device-link'},
+            nodePath(node.path),
+            h('div', {class:'usb-device-roles'}, bindings.map(row => h('span', raw, row.kind === 'channel'
+              ? [row.label, row.protocol].filter(Boolean).join(' · ')
+              : [bindingKind(row), row.device].filter(Boolean).join(' · ')))),
+            linkRate(node.speed_mbps, '当前协商速率', node.speed_label), throughput(node)))));
+    }
+    const station = groups.get('station');
+    groups.delete('station');
+    return h(Fragment, null,
+      h('p', {class:'usb-topology-path-help'}, '仅显示本次检测到的接线。选择设备名打开工作台。'),
+      h('ul', {class:'usb-topology-card-list'}, [...groups].map(card), station && card(['station', station])));
   }
   function historyAt(paths: string[]) {
     return paths.flatMap(path => (recordedByPath.get(path) || []).map(row =>
@@ -494,7 +555,7 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     const serials = new Set<string>(), liveAdb = new Set<string>();
     function collect(node: UsbNode) {
       for (const row of node.bindings) {
-        if (row.serial) serials.add(row.serial);
+        if (bindingGroup(row)) serials.add(bindingGroup(row));
         if (row.kind === 'adb') liveAdb.add(row.serial || row.key);
       }
       node.children.forEach(collect);
@@ -502,7 +563,7 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     for (const bus of snapshot.buses) bus.children.forEach(collect);
     for (const row of snapshot.recorded || []) {
       if (row.kind === 'flash' && liveAdb.has(row.serial || row.key)) continue;
-      if (row.serial) serials.add(row.serial);
+      if (bindingGroup(row)) serials.add(bindingGroup(row));
       const rows = recordedByPath.get(row.path);
       if (rows) rows.push(row);
       else recordedByPath.set(row.path, [row]);
@@ -520,7 +581,8 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     if (data?.available) {
       const physical = physicalGroups(data);
       indexBindings(data, physical);
-      if (showBus) layout.bus = busTree(data);
+      if (view === 'devices') layout.devices = deviceLinks(data);
+      else if (view === 'bus') layout.bus = busTree(data);
       else layout.physical = physicalLinks(data, physical);
     }
     draw();
@@ -569,7 +631,7 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     void sampleThroughput(++measurement);
   }
   const controls: TopologyActions = {
-    showBus(value) { if (showBus !== value) { showBus = value; paint(); } },
+    switchView(value) { if (view !== value) { view = value; paint(); } },
     filter(value) { onlyManaged = value; paint(); },
     close:closeDialog, load, measure,
   };
@@ -578,7 +640,7 @@ export function bindUsbTopology(byId: (id: string) => HTMLElement, fetch: typeof
     if (launcher.hidden || dialog.open) return;
     resetRequests();
     data = null;
-    showBus = false;
+    view = 'physical';
     session++;
     paint();
     dialog.showModal();

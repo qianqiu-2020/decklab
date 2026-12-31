@@ -23,6 +23,7 @@ interface WorkspaceOptions {
   formatBytes(bytes: number): string;
   copyText(value: string): unknown;
   canBrowseHost?(): boolean;
+  uploadFromBrowser?(): void;
 }
 interface Editor {
   textInput: {getElement(): HTMLElement};
@@ -97,9 +98,16 @@ function create(options: WorkspaceOptions) {
           h('button', {id:'iw-copy', type:'button', onClick:() => options.copyText(controllerPath())}, '复制路径'),
           h('button', {id:'iw-import', type:'button', hidden:!!artifact, disabled:busy,
             onClick:() => importPath(controllerPath())}, '导入路径')),
-        h('p', {id:'iw-import-hint', class:'log-note', hidden:!!artifact}, archiveOnly
-          ? '内存启动直接读取原始镜像包，请保留原文件。'
-          : '导入镜像包时直接读取原文件。使用期间请勿移动、修改或删除原文件。'),
+        h('div', {id:'iw-import-hint', class:'log-note', hidden:!!artifact},
+          h('span', null, archiveOnly ? '内存启动直接读取原始镜像包，请保留原文件。'
+            : '导入镜像包时直接读取原文件。使用期间请勿移动、修改或删除原文件。'),
+          h('span', null, '只能浏览 DeckLab 服务可读的目录。文件在浏览器所在电脑上时，可直接上传。'),
+          options.uploadFromBrowser && h('button', {id:'iw-browser-upload', type:'button', disabled:busy,
+            onClick:() => {
+              if (busy || artifact || options.canBrowseHost?.() === false) return;
+              dialog.close();
+              options.uploadFromBrowser?.();
+            }}, '上传镜像文件')),
         h('div', {id:'iw-directories', class:'iw-directories', hidden:!directory},
           directory && h(DirectoryBrowser, {result:directory, busy,
             canChooseDirectory:!artifact && !archiveOnly, showArchives:!artifact, formatBytes:options.formatBytes,
@@ -173,7 +181,7 @@ function create(options: WorkspaceOptions) {
       setControllerPath(result.directory); directory = result;
       status('');
     } catch (error) {
-      if (current()) status(message(error));
+      if (current()) { directory = null; status(message(error)); }
     }
   }
   async function load() {

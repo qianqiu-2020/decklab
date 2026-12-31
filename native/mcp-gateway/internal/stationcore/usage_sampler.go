@@ -4,6 +4,7 @@ package stationcore
 
 import (
 	"context"
+	"maps"
 	"os"
 	"runtime"
 	"strings"
@@ -132,14 +133,39 @@ func (s *Station) startUsage(parent context.Context) {
 	})
 }
 
+// UsageCommand reads counters and host keys only for the supplied serials.
+// Never include a reserved board or probe its known USB attachment. Release
+// the batch before starting any per-board SSH or console fallbacks.
+func (s *Station) sampleADB(ctx context.Context, rows []view, live map[string]view, devices map[string]stationusb.Instance, batch *usageBatch) {
+	if len(devices) == 0 || !s.config.ADB.Ready() {
+		return
+	}
+	if s.links != nil {
+		devices = maps.Clone(devices)
+	}
+	for sn, v := range live {
+		if s.links != nil {
+			release, err := s.borrowTransport(ctx, v, "adb")
+			if err != nil {
+				if d := v.a.verifiedADB.Load(); d != nil && d.Serial == sn && d.Generation.Known() && devices[d.Port] == d.Generation {
+					delete(devices, d.Port)
+				}
+				continue
+			}
+			defer release()
+		}
+		batch.serials = append(batch.serials, sn)
+	}
+	if len(batch.serials) > 0 {
+		s.discoverADBWith(ctx, rows, devices, batch)
+	}
+}
+
 // Only this worker and its bounded fallback jobs ever see the public keys.
 // It joins all jobs before starting another pass or returning at shutdown.
 func (s *Station) collectUsage(ctx context.Context, rows []view, live map[string]view, devices map[string]stationusb.Instance, pins map[string]usagePin) map[string]usagePin {
 	batch := &usageBatch{observed: map[string]usageReading{}, accepted: map[string]usageReading{}}
-	for sn := range live {
-		batch.serials = append(batch.serials, sn)
-	}
-	s.discoverADBWith(ctx, rows, devices, batch)
+	s.sampleADB(ctx, rows, live, devices, batch)
 	next := map[string]usagePin{}
 	var mu sync.Mutex
 	var group sync.WaitGroup
@@ -213,6 +239,11 @@ func (s *Station) usageSSH(parent context.Context, v view, pin usagePin) *liveUs
 	if e != nil || login.Address != pin.address || s.checkADBBoard(ctx, v) != nil {
 		return nil
 	}
+	release, e := s.borrowTransport(ctx, v, "ssh")
+	if e != nil {
+		return nil
+	}
+	defer release()
 	ch, e := s.config.OpenSSH(ctx, login, pin.keys)
 	if e != nil {
 		return nil

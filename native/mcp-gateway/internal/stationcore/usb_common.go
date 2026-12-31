@@ -142,6 +142,9 @@ func (snap *usbSnapshot) observations(rows []flashRow, now float64, device func(
 
 func usbBinding(snapshot object, kind, state string) object {
 	row := object{"kind": kind, "state": state, "key": snapshot["key"], "label": snapshot["label"], "serial": snapshot["serial"]}
+	if snapshot["management_mode"] == "port" {
+		row["management_mode"], row["connection_id"] = "port", snapshot["connection_id"]
+	}
 	if kind == "serial" {
 		row["device"] = snapshot["dev"]
 		if label := text(snapshot, "attachment_label"); label != "" {

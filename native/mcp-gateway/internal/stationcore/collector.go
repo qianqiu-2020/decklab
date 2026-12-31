@@ -79,6 +79,7 @@ type Options struct {
 	Profiles                   *Profiles
 	Default                    Settings
 	TerminalWorker             string
+	ChannelPlugins             string
 	Reserved                   []string
 	ExcludedSerial             []string
 	Scrollback                 int
@@ -86,6 +87,7 @@ type Options struct {
 }
 
 type Station struct {
+	links          *linkManager
 	leaseDeadlines sync.Map // reservation ID -> *leaseDeadline, current collector only
 	hiddenSerial   atomic.Pointer[map[string]bool]
 	serialWarnings atomic.Pointer[[]object]
@@ -239,6 +241,7 @@ type attachment struct {
 	// PTYs and desktop events share only a read lock. Board changes
 	// take the write side until admission commits its durable hold.
 	desktopInput      atomic.Pointer[desktopInputOwner]
+	desktopClaim      sync.Mutex // protects the check and first claim of desktop input
 	remoteInput       sync.RWMutex
 	preparing         sync.Map
 	inputs            terminalInputHistory
@@ -519,6 +522,9 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 		s.boards[v.Serial] = record
 	}
 	s.journal.wake = make(chan struct{}, 1)
+	if err = s.initLinks(ctx); err != nil {
+		return nil, err
+	}
 	s.journal.done = s.ctx.Done()
 	s.workers.Go(s.runCaptureJournal)
 	s.workers.Go(s.expireStagedFiles)

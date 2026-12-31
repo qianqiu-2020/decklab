@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "178e2aa7fb9604e87b300883ad6eb56ab85df8e62487866ba1d7de1ed01c6175",
+ "catalog_sha256": "a09a0e2fcd1e223eb0fecdd1685901c10dd4f9f4919dd085c9df16a2f55ee87c",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -27,6 +27,7 @@
   "/api/capabilities",
   "/api/case-plan-journal",
   "/api/case-plans",
+  "/api/channels",
   "/api/collaborators",
   "/api/commands",
   "/api/components/desktop",
@@ -406,6 +407,70 @@
      "title": "boot_ramDictOutput"
     }
    },
+   "call_channel": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "session_id": {
+       "type": "string",
+       "description": "Your current session_id from open_channel. Use the same credential and client.",
+       "pattern": "^[0-9a-f]{24}$"
+      },
+      "operation": {
+       "type": "string",
+       "description": "Exact listed action id.",
+       "pattern": "^[a-z][a-z0-9_-]{0,47}$"
+      },
+      "params": {
+       "type": "object",
+       "description": "Declared parameters only. Omit for an operation with no parameters.",
+       "maxProperties": 16,
+       "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_-]{0,47}$"
+       },
+       "additionalProperties": {
+        "anyOf": [
+         {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+         },
+         {
+          "type": "boolean"
+         },
+         {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+         }
+        ]
+       }
+      },
+      "request_id": {
+       "type": "string",
+       "description": "Unique stable request ID for this operation. On a lost response, use get_channel_request with this same ID before any further action.",
+       "pattern": "^[A-Za-z0-9_-]{8,100}$"
+      }
+     },
+     "additionalProperties": false,
+     "title": "call_channelArguments",
+     "required": [
+      "session_id",
+      "operation",
+      "request_id"
+     ]
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "call_channelDictOutput"
+    }
+   },
    "cancel_task": {
     "annotations": {
      "readOnlyHint": false,
@@ -694,6 +759,40 @@
      "type": "object",
      "additionalProperties": true,
      "title": "close_adbDictOutput"
+    }
+   },
+   "close_channel": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "session_id": {
+       "type": "string",
+       "description": "Your current session_id from open_channel. Use the same credential and client.",
+       "pattern": "^[0-9a-f]{24}$"
+      },
+      "request_id": {
+       "type": "string",
+       "description": "Unique stable request ID for this operation. On a lost response, use get_channel_request with this same ID before any further action.",
+       "pattern": "^[A-Za-z0-9_-]{8,100}$"
+      }
+     },
+     "additionalProperties": false,
+     "title": "close_channelArguments",
+     "required": [
+      "session_id",
+      "request_id"
+     ]
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "close_channelDictOutput"
     }
    },
    "close_desktop": {
@@ -3700,6 +3799,34 @@
      "title": "get_capabilitiesDictOutput"
     }
    },
+   "get_channel_request": {
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "request_id": {
+       "type": "string",
+       "description": "Exact request_id used for the original open, call, renew or close.",
+       "pattern": "^[A-Za-z0-9_-]{8,100}$"
+      }
+     },
+     "additionalProperties": false,
+     "title": "get_channel_requestArguments",
+     "required": [
+      "request_id"
+     ]
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "get_channel_requestDictOutput"
+    }
+   },
    "get_desktop_component": {
     "annotations": {
      "readOnlyHint": true,
@@ -5014,6 +5141,47 @@
      "title": "list_board_control_pluginsDictOutput"
     }
    },
+   "list_channels": {
+    "annotations": {
+     "readOnlyHint": true,
+     "destructiveHint": false,
+     "idempotentHint": true,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "device": {
+       "type": "string",
+       "description": "Optional exact device selector from list_devices. Omit for standalone probes or when using the listed serial or managed port connection directly.",
+       "minLength": 1
+      },
+      "serial": {
+       "type": "string",
+       "description": "Exact serial from list_channels for a bound board. Never substitute a port label. Omit for a managed port or standalone probe.",
+       "minLength": 1,
+       "maxLength": 100
+      },
+      "connection_id": {
+       "type": "string",
+       "description": "Copy connection_id exactly when present. A managed port uses this alone, without serial.",
+       "pattern": "^[0-9a-f]{24}$"
+      },
+      "channel": {
+       "type": "string",
+       "description": "Configured extension id from list_channels.",
+       "pattern": "^[a-z][a-z0-9_-]{0,47}$"
+      }
+     },
+     "additionalProperties": false,
+     "title": "list_channelsArguments"
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "list_channelsDictOutput"
+    }
+   },
    "list_control_slots": {
     "annotations": {
      "readOnlyHint": true,
@@ -5752,6 +5920,74 @@
      "type": "object",
      "additionalProperties": true,
      "title": "number_serial_controllerDictOutput"
+    }
+   },
+   "open_channel": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "channel": {
+       "type": "string",
+       "description": "Configured extension id from list_channels.",
+       "pattern": "^[a-z][a-z0-9_-]{0,47}$"
+      },
+      "revision": {
+       "type": "string",
+       "description": "Exact channel revision from list_channels.",
+       "pattern": "^[0-9a-f]{64}$"
+      },
+      "generation": {
+       "type": "string",
+       "description": "Current probe attachment generation from list_channels.",
+       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+      },
+      "device": {
+       "type": "string",
+       "description": "Optional exact device selector from list_devices. Omit for standalone probes or when using the listed serial or managed port connection directly.",
+       "minLength": 1
+      },
+      "serial": {
+       "type": "string",
+       "description": "Exact serial from list_channels for a bound board. Never substitute a port label. Omit for a managed port or standalone probe.",
+       "minLength": 1,
+       "maxLength": 100
+      },
+      "connection_id": {
+       "type": "string",
+       "description": "Copy connection_id exactly when present. A managed port uses this alone, without serial.",
+       "pattern": "^[0-9a-f]{24}$"
+      },
+      "ttl": {
+       "type": "integer",
+       "minimum": 30,
+       "maximum": 3600,
+       "description": "Session duration in seconds, default 300."
+      },
+      "request_id": {
+       "type": "string",
+       "description": "Unique stable request ID for this operation. On a lost response, use get_channel_request with this same ID before any further action.",
+       "pattern": "^[A-Za-z0-9_-]{8,100}$"
+      }
+     },
+     "additionalProperties": false,
+     "title": "open_channelArguments",
+     "required": [
+      "channel",
+      "revision",
+      "generation",
+      "request_id"
+     ]
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "open_channelDictOutput"
     }
    },
    "open_desktop": {
@@ -7526,6 +7762,46 @@
      "type": "object",
      "additionalProperties": true,
      "title": "renew_boardDictOutput"
+    }
+   },
+   "renew_channel": {
+    "annotations": {
+     "readOnlyHint": false,
+     "destructiveHint": true,
+     "idempotentHint": false,
+     "openWorldHint": true
+    },
+    "inputSchema": {
+     "type": "object",
+     "properties": {
+      "session_id": {
+       "type": "string",
+       "description": "Your current session_id from open_channel. Use the same credential and client.",
+       "pattern": "^[0-9a-f]{24}$"
+      },
+      "ttl": {
+       "type": "integer",
+       "minimum": 30,
+       "maximum": 3600,
+       "description": "Session duration in seconds, default 300."
+      },
+      "request_id": {
+       "type": "string",
+       "description": "Unique stable request ID for this operation. On a lost response, use get_channel_request with this same ID before any further action.",
+       "pattern": "^[A-Za-z0-9_-]{8,100}$"
+      }
+     },
+     "additionalProperties": false,
+     "title": "renew_channelArguments",
+     "required": [
+      "session_id",
+      "request_id"
+     ]
+    },
+    "outputSchema": {
+     "type": "object",
+     "additionalProperties": true,
+     "title": "renew_channelDictOutput"
     }
    },
    "replace_serial_controller": {
@@ -11421,7 +11697,9 @@
   "tool_exclusions": {
    "all": [
     "add_titanx_board",
+    "call_channel",
     "check_board_visual_agent",
+    "close_channel",
     "confirm_flash_recovery",
     "confirm_image_preparation_recovery",
     "confirm_prepared_stream_flash",
@@ -11433,6 +11711,7 @@
     "draft_visual_case",
     "edit_image_workspace",
     "get_board_visual_test",
+    "get_channel_request",
     "get_desktop_login_stage",
     "get_local_test_round",
     "get_probe_settings",
@@ -11442,12 +11721,14 @@
     "get_visual_case_run",
     "get_visual_login_account",
     "inspect_flash_disks",
+    "list_channels",
     "list_fastboot_sequences",
     "list_image_workspace",
     "list_local_test_cases",
     "list_visual_case_runs",
     "list_visual_cases",
     "manage_terminal_input",
+    "open_channel",
     "prepare_cached_image",
     "prepare_device_replacement",
     "prepare_stream_flash",
@@ -11459,6 +11740,7 @@
     "recover_board_lease",
     "remove_visual_login_account",
     "rename_device",
+    "renew_channel",
     "run_board_visual_test",
     "run_fastboot_sequence",
     "run_local_test_case",
@@ -11543,6 +11825,7 @@
     "append_artifact",
     "bind_serial_control_slot",
     "boot_ram",
+    "call_channel",
     "cancel_task",
     "change_device_preferences",
     "check_board_visual_agent",
@@ -11550,6 +11833,7 @@
     "check_station_update",
     "claim_board",
     "close_adb",
+    "close_channel",
     "close_desktop",
     "close_ssh",
     "close_terminal_sessions",
@@ -11593,6 +11877,7 @@
     "get_artifact",
     "get_board_stage",
     "get_board_visual_test",
+    "get_channel_request",
     "get_desktop_component",
     "get_desktop_login_stage",
     "get_device_agent_frame",
@@ -11620,6 +11905,7 @@
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
+    "list_channels",
     "list_control_slots",
     "list_controller_image_sources",
     "list_device_agent_chats",
@@ -11634,6 +11920,7 @@
     "list_visual_cases",
     "manage_terminal_input",
     "number_serial_controller",
+    "open_channel",
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
@@ -11659,6 +11946,7 @@
     "remove_visual_login_account",
     "rename_device",
     "renew_board",
+    "renew_channel",
     "replace_serial_controller",
     "resize_terminal",
     "retry_device_agent_runtime",
@@ -11708,10 +11996,12 @@
     "add_titanx_board",
     "bind_serial_control_slot",
     "boot_ram",
+    "call_channel",
     "change_device_preferences",
     "check_board_visual_agent",
     "check_device_agent_model",
     "check_station_update",
+    "close_channel",
     "configure_desktop",
     "configure_device_agent_model_endpoint",
     "configure_fleet_sharing",
@@ -11742,6 +12032,7 @@
     "flash_capabilities",
     "get_board_stage",
     "get_board_visual_test",
+    "get_channel_request",
     "get_desktop_component",
     "get_desktop_login_stage",
     "get_device_agent_frame",
@@ -11769,6 +12060,7 @@
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
+    "list_channels",
     "list_control_slots",
     "list_controller_image_sources",
     "list_device_agent_chats",
@@ -11783,6 +12075,7 @@
     "list_visual_cases",
     "manage_terminal_input",
     "number_serial_controller",
+    "open_channel",
     "prepare_cached_image",
     "prepare_device_replacement",
     "prepare_stream_flash",
@@ -11802,6 +12095,7 @@
     "recover_board_lease",
     "remove_visual_login_account",
     "rename_device",
+    "renew_channel",
     "replace_serial_controller",
     "retry_device_agent_runtime",
     "revoke_agent_grant",
@@ -11844,9 +12138,11 @@
    "connection": [
     "add_titanx_board",
     "boot_ram",
+    "call_channel",
     "capture_desktop",
     "check_board_visual_agent",
     "close_adb",
+    "close_channel",
     "close_desktop",
     "compare_boots",
     "confirm_flash_recovery",
@@ -11872,6 +12168,7 @@
     "get_board_stage",
     "get_board_usage_history",
     "get_board_visual_test",
+    "get_channel_request",
     "get_desktop_login_stage",
     "get_local_test_round",
     "get_probe_settings",
@@ -11883,6 +12180,7 @@
     "get_visual_case_run",
     "get_visual_login_account",
     "inspect_flash_disks",
+    "list_channels",
     "list_desktop_sessions",
     "list_downloaded_images",
     "list_fastboot_sequences",
@@ -11894,6 +12192,7 @@
     "list_visual_case_runs",
     "list_visual_cases",
     "manage_terminal_input",
+    "open_channel",
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
@@ -11913,6 +12212,7 @@
     "recover_board_lease",
     "remove_visual_login_account",
     "rename_device",
+    "renew_channel",
     "run_board_visual_test",
     "run_fastboot_sequence",
     "run_local_test_case",
@@ -11946,12 +12246,14 @@
     "add_titanx_board",
     "bind_serial_control_slot",
     "boot_ram",
+    "call_channel",
     "capture_desktop",
     "change_device_preferences",
     "check_board_visual_agent",
     "check_device_agent_model",
     "check_station_update",
     "close_adb",
+    "close_channel",
     "close_desktop",
     "compare_boots",
     "configure_desktop",
@@ -11990,6 +12292,7 @@
     "get_board_stage",
     "get_board_usage_history",
     "get_board_visual_test",
+    "get_channel_request",
     "get_desktop_component",
     "get_desktop_login_stage",
     "get_device_agent_frame",
@@ -12016,6 +12319,7 @@
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
+    "list_channels",
     "list_control_slots",
     "list_controller_image_sources",
     "list_desktop_sessions",
@@ -12030,6 +12334,7 @@
     "list_visual_cases",
     "manage_terminal_input",
     "number_serial_controller",
+    "open_channel",
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
@@ -12053,6 +12358,7 @@
     "recover_board_lease",
     "remove_visual_login_account",
     "rename_device",
+    "renew_channel",
     "replace_serial_controller",
     "retry_device_agent_runtime",
     "revoke_agent_grant",
@@ -12097,6 +12403,7 @@
     "append_artifact",
     "bind_serial_control_slot",
     "boot_ram",
+    "call_channel",
     "cancel_task",
     "capture_desktop",
     "change_device_preferences",
@@ -12105,6 +12412,7 @@
     "check_station_update",
     "claim_board",
     "close_adb",
+    "close_channel",
     "close_desktop",
     "close_ssh",
     "close_terminal_sessions",
@@ -12150,6 +12458,7 @@
     "get_board_stage",
     "get_board_usage_history",
     "get_board_visual_test",
+    "get_channel_request",
     "get_desktop_component",
     "get_desktop_login_stage",
     "get_device_agent_frame",
@@ -12177,6 +12486,7 @@
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
+    "list_channels",
     "list_control_slots",
     "list_controller_image_sources",
     "list_desktop_sessions",
@@ -12192,6 +12502,7 @@
     "list_visual_cases",
     "manage_terminal_input",
     "number_serial_controller",
+    "open_channel",
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
@@ -12218,6 +12529,7 @@
     "remove_visual_login_account",
     "rename_device",
     "renew_board",
+    "renew_channel",
     "replace_serial_controller",
     "resize_terminal",
     "retry_device_agent_runtime",
@@ -12267,12 +12579,14 @@
     "add_titanx_board",
     "bind_serial_control_slot",
     "boot_ram",
+    "call_channel",
     "capture_desktop",
     "change_device_preferences",
     "check_board_visual_agent",
     "check_device_agent_model",
     "check_station_update",
     "close_adb",
+    "close_channel",
     "close_desktop",
     "compare_boots",
     "configure_desktop",
@@ -12312,6 +12626,7 @@
     "get_board_stage",
     "get_board_usage_history",
     "get_board_visual_test",
+    "get_channel_request",
     "get_desktop_component",
     "get_desktop_login_stage",
     "get_device_agent_frame",
@@ -12339,6 +12654,7 @@
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
+    "list_channels",
     "list_control_slots",
     "list_controller_image_sources",
     "list_desktop_sessions",
@@ -12354,6 +12670,7 @@
     "list_visual_cases",
     "manage_terminal_input",
     "number_serial_controller",
+    "open_channel",
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
@@ -12377,6 +12694,7 @@
     "recover_board_lease",
     "remove_visual_login_account",
     "rename_device",
+    "renew_channel",
     "replace_serial_controller",
     "retry_device_agent_runtime",
     "revoke_agent_grant",
@@ -12418,6 +12736,8 @@
    ],
    "device": [
     "add_titanx_board",
+    "call_channel",
+    "close_channel",
     "confirm_flash_recovery",
     "confirm_image_preparation_recovery",
     "confirm_prepared_stream_flash",
@@ -12428,6 +12748,7 @@
     "delete_local_test_case",
     "draft_visual_case",
     "edit_image_workspace",
+    "get_channel_request",
     "get_desktop_login_stage",
     "get_local_test_round",
     "get_probe_settings",
@@ -12435,11 +12756,13 @@
     "get_titanx_station",
     "get_visual_login_account",
     "inspect_flash_disks",
+    "list_channels",
     "list_fastboot_sequences",
     "list_flash_targets",
     "list_image_workspace",
     "list_local_test_cases",
     "manage_terminal_input",
+    "open_channel",
     "prepare_cached_image",
     "prepare_device_replacement",
     "prepare_stream_flash",
@@ -12451,6 +12774,7 @@
     "recover_board_lease",
     "remove_visual_login_account",
     "rename_device",
+    "renew_channel",
     "run_fastboot_sequence",
     "run_local_test_case",
     "run_test_plan",
@@ -12539,6 +12863,7 @@
     "append_artifact",
     "bind_serial_control_slot",
     "boot_ram",
+    "call_channel",
     "cancel_task",
     "change_device_preferences",
     "check_board_visual_agent",
@@ -12546,6 +12871,7 @@
     "check_station_update",
     "claim_board",
     "close_adb",
+    "close_channel",
     "close_desktop",
     "close_ssh",
     "close_terminal_sessions",
@@ -12589,6 +12915,7 @@
     "get_artifact",
     "get_board_stage",
     "get_board_visual_test",
+    "get_channel_request",
     "get_desktop_component",
     "get_desktop_login_stage",
     "get_device_agent_frame",
@@ -12616,6 +12943,7 @@
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
+    "list_channels",
     "list_control_slots",
     "list_controller_image_sources",
     "list_device_agent_chats",
@@ -12630,6 +12958,7 @@
     "list_visual_cases",
     "manage_terminal_input",
     "number_serial_controller",
+    "open_channel",
     "open_desktop",
     "prepare_cached_image",
     "prepare_device_replacement",
@@ -12655,6 +12984,7 @@
     "remove_visual_login_account",
     "rename_device",
     "renew_board",
+    "renew_channel",
     "replace_serial_controller",
     "resize_terminal",
     "retry_device_agent_runtime",
@@ -12704,10 +13034,12 @@
     "add_titanx_board",
     "bind_serial_control_slot",
     "boot_ram",
+    "call_channel",
     "change_device_preferences",
     "check_board_visual_agent",
     "check_device_agent_model",
     "check_station_update",
+    "close_channel",
     "configure_desktop",
     "configure_device_agent_model_endpoint",
     "configure_fleet_sharing",
@@ -12739,6 +13071,7 @@
     "flash_capabilities",
     "get_board_stage",
     "get_board_visual_test",
+    "get_channel_request",
     "get_desktop_component",
     "get_desktop_login_stage",
     "get_device_agent_frame",
@@ -12766,6 +13099,7 @@
     "install_board_control_plugin",
     "list_agent_grants",
     "list_board_control_plugins",
+    "list_channels",
     "list_control_slots",
     "list_controller_image_sources",
     "list_device_agent_chats",
@@ -12780,6 +13114,7 @@
     "list_visual_cases",
     "manage_terminal_input",
     "number_serial_controller",
+    "open_channel",
     "prepare_cached_image",
     "prepare_device_replacement",
     "prepare_stream_flash",
@@ -12799,6 +13134,7 @@
     "recover_board_lease",
     "remove_visual_login_account",
     "rename_device",
+    "renew_channel",
     "replace_serial_controller",
     "retry_device_agent_runtime",
     "revoke_agent_grant",

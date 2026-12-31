@@ -49,7 +49,7 @@ func init() {
 }
 
 func nativeTool(name string) bool {
-	if boardQueries[name] != nil || stationapi.IsAction(name) || stationapi.TitanXTool(name) || stationapi.CaseTool(name) || stationapi.AgentTool(name) || stationapi.VisualTool(name) || stationapi.DesktopTool(name) || stationapi.FlashTool(name) {
+	if boardQueries[name] != nil || stationapi.ChannelTool(name) || stationapi.IsAction(name) || stationapi.TitanXTool(name) || stationapi.CaseTool(name) || stationapi.AgentTool(name) || stationapi.VisualTool(name) || stationapi.DesktopTool(name) || stationapi.FlashTool(name) {
 		return true
 	}
 	switch name {

@@ -154,6 +154,9 @@ func serveCatalog(c catalog) (http.Handler, error) {
 		return server
 	}
 	scoped, owner := newServer(""), newServer("owner")
+	// Fleet grants are device maintainers for the existing board tools.
+	// They do not convey access to locally configured station probes.
+	fleet := newServer("device:maintainer")
 	authors := newServer(stationaccess.CaseMCP)
 	debuggers := newServer(stationaccess.CaseDebugMCP)
 	serversByGrant := make(map[string]*mcp.Server)
@@ -163,7 +166,7 @@ func serveCatalog(c catalog) (http.Handler, error) {
 		}
 	}
 	if c.tasks != nil {
-		servers := []*mcp.Server{owner, scoped, authors, debuggers}
+		servers := []*mcp.Server{owner, scoped, authors, debuggers, fleet}
 		for _, server := range serversByGrant {
 			servers = append(servers, server)
 		}
@@ -192,7 +195,12 @@ func serveCatalog(c catalog) (http.Handler, error) {
 			debuggers.AddTool(tool, handler)
 		}
 		if !restricted[tool.Name] {
-			scoped.AddTool(tool, handler)
+			if !stationapi.ChannelTool(tool.Name) {
+				scoped.AddTool(tool, handler)
+				if !slices.Contains(c.ToolExclusions["device:maintainer"], tool.Name) {
+					fleet.AddTool(tool, handler)
+				}
+			}
 			for scope, server := range serversByGrant {
 				if !slices.Contains(c.ToolExclusions[scope], tool.Name) {
 					server.AddTool(tool, handler)
@@ -209,6 +217,9 @@ func serveCatalog(c catalog) (http.Handler, error) {
 		}
 		if r.Header.Get("X-DeckLab-MCP-Grant-Scope") == stationaccess.CaseDebugMCP {
 			return debuggers
+		}
+		if r.Header.Get("X-DeckLab-MCP-Fleet") == "1" && r.Header.Get("X-DeckLab-MCP-Grant-Scope") == "device:maintainer" {
+			return fleet
 		}
 		if server := serversByGrant[r.Header.Get("X-DeckLab-MCP-Grant-Scope")]; server != nil {
 			return server

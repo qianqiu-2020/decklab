@@ -135,7 +135,7 @@ func (s *Station) shellControl(r request, v view) (object, error) {
 			defer v.a.remoteInput.RUnlock()
 		}
 		if r.path == "session-send" && h != nil {
-			if err := s.remoteAccess(r.ctx, r, v); err != nil {
+			if err := s.remoteAccess(r.ctx, r, v, h.kind); err != nil {
 				return nil, err
 			}
 		} else {
@@ -226,6 +226,14 @@ func (h *shell) apply(r request) (object, error) {
 			return object{"skipped": true, "cols": h.cols, "rows": h.rows, "terminal_state": h.describe(h.parser.Metadata())}, nil
 		}
 		return h.conflict(409)
+	}
+	// A released PTY can remain open for reading. Its input can be
+	// reserved by a link between shellControl's check and taking control.
+	// Close must still work without reclaiming the input.
+	if h.controller == nil && r.path != "session-close" {
+		if err := h.s.remoteAccess(r.ctx, r, h.v, h.kind); err != nil {
+			return nil, err
+		}
 	}
 	if handoff {
 		if _, e = h.s.registry.Terminal(r.ctx, stationtask.TerminalRequest{Action: "event", Serial: h.v.serial(), Event: r.path, Detail: h.sid, Actor: r.actor}); e != nil {
@@ -337,12 +345,12 @@ func (h *shell) feedbackAllowed() bool {
 	if h.s.grants.CheckActor(ctx, h.actor, h.generation) != nil {
 		return false
 	}
-	return h.s.remoteAccess(ctx, request{actor: "service"}, h.v) == nil
+	return h.s.remoteAccess(ctx, request{actor: "service"}, h.v, h.kind) == nil
 }
 
 // Remote terminals and desktop sessions have their own controllers. They
 // still share the attachment identity and whole-board exclusion boundary.
-func (s *Station) remoteAccess(ctx context.Context, r request, v view) error {
+func (s *Station) remoteAccess(ctx context.Context, r request, v view, channel string) error {
 	if err := s.checkAttachment(ctx, r, v); err != nil {
 		return err
 	}
@@ -350,7 +358,7 @@ func (s *Station) remoteAccess(ctx context.Context, r request, v view) error {
 	if e != nil {
 		return e
 	}
-	_, err := s.registry.Lease(ctx, stationtask.LeaseRequest{Action: "remote-input", Actor: r.actor, ClientID: r.client,
+	_, err := s.registry.Lease(ctx, stationtask.LeaseRequest{Action: "remote-input", RemoteChannel: channel, Actor: r.actor, ClientID: r.client,
 		Serial: v.serial(), ConnectionID: v.connection(), Proof: proof})
 	return err
 }

@@ -284,7 +284,13 @@ func checkSchema(t *testing.T, db *sql.DB, want, upgradedGroup string) {
 	var foundCancellations, foundPorts, foundCaseDebugGrants, foundDefinitions bool
 	var foundMCPTasks, foundMCPExpiry bool
 	withExtensions := upgradedGroup == "boards" || upgradedGroup == "audit"
+	linkTables := map[string]string{
+		"link_leases":   LinkLeasesTable,
+		"link_bindings": LinkBindingsTable,
+		"link_requests": LinkRequestsTable,
+	}
 	recoveryIndexes := map[string]string{
+		"link_occupied":    "create index link_occupied on link_leases(serial,resource) where state!='released'",
 		"adb_path_events":  "create index adb_path_events on events(serial,id desc) where action='adb-usb-path'",
 		"collector_events": "create index collector_events on events(detail) where actor='collector'",
 		"switch_events":    "create index switch_events on events(detail,id desc) where action in ('switch-armed','switch-port','attachment-bound','identified','identified-usb-link')",
@@ -299,6 +305,14 @@ func checkSchema(t *testing.T, db *sql.DB, want, upgradedGroup string) {
 		normalized := strings.Join(strings.Fields(strings.ToLower(ddl)), " ")
 		// Preserve every historical digest. Verify new additive tables
 		// separately on both fresh upgrades and reopens of current files.
+		if expected, ok := linkTables[name]; ok {
+			expected = strings.Replace(strings.Join(strings.Fields(strings.ToLower(expected)), " "), "if not exists ", "", 1)
+			if !withExtensions || kind != "table" || normalized != expected {
+				t.Fatal(ddl)
+			}
+			delete(linkTables, name)
+			continue
+		}
 		if expected, ok := recoveryIndexes[name]; ok {
 			if !withExtensions || kind != "index" || normalized != expected {
 				t.Fatal(ddl)
@@ -361,6 +375,9 @@ func checkSchema(t *testing.T, db *sql.DB, want, upgradedGroup string) {
 	}
 	if withExtensions && len(recoveryIndexes) != 0 {
 		t.Fatalf("missing recovery indexes %v", recoveryIndexes)
+	}
+	if withExtensions && len(linkTables) != 0 {
+		t.Fatalf("missing link tables %v", linkTables)
 	}
 	if foundDefinitions != withExtensions {
 		t.Fatalf("board_case_definitions present=%t, wanted %t", foundDefinitions, withExtensions)

@@ -72,6 +72,7 @@ interface FlashingOptions {
   canManageFastbootSequences?(): boolean;
   bindControl(target: Board): void;
   openImageStore: ImageStore['open'];
+  storage?(): (() => void) | undefined;
   openImageWorkspace?: ImageWorkspaces['open'];
 }
 
@@ -194,6 +195,7 @@ function create(options: FlashingOptions) {
     completed:function (artifact) { if (workspaceSelection() && packageFile(artifact)) inspectSource(); }
   });
   var preparationView = mountImagePreparation({
+    storage:options.storage,
     byId:$, format:format, timing:progressView.preparationStages, cancel:imagePreparation.cancel,
     recover:imagePreparation.recover,
     retry:function (artifactId) {

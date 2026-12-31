@@ -2,7 +2,9 @@
 
 **Connect a board to one computer so your team and AI tools can debug it together.**
 
-DeckLab brings a board's serial console, USB flashing, ESP32 controls, ADB, SSH and remote desktop into one browser workbench. Connect just the interfaces you need. Invite a colleague to watch live output or give an AI client scoped access through MCP to select an image, flash a board and check its boot log.
+DeckLab manages the connections to your development boards. Plug a serial adapter, a flashing cable and a debug probe into separate USB ports and [group them under one device](docs/modules/device-identity.md#把多条通路放在同一台设备下). Track a board by its verified serial number or use port mode to keep a fixed test position when you swap boards. Open the USB topology by device to see which cable does what.
+
+Start with a single serial cable to watch live logs. Add ESP32 controls, ADB, SSH, remote desktop or [a custom driver](docs/development/channel-drivers.md) as needed. Invite a colleague to debug from the browser or give an AI client scoped access through MCP to select an image, flash a board and check its boot log.
 
 [Download for Windows, Ubuntu, Arch Linux or macOS](https://github.com/qianqiu-2020/decklab/releases/latest) · [macOS setup for Apple silicon](docs/operations/install-macos.md) · [Documentation](docs/index.md) · [简体中文](README.zh-CN.md)
 

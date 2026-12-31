@@ -64,6 +64,10 @@ func (c *invocation) deadline(r *http.Request) (context.Context, context.CancelF
 		return context.WithCancel(r.Context())
 	}
 	d := 30 * time.Second
+	if c.post && c.name == "channels" {
+		// Opening a driver can require both target discovery and attachment.
+		d = 180 * time.Second
+	}
 	if c.post && c.owner && c.name == "desktop/quick-open" && c.payload["auto_detect"] == true {
 		// A single foreground request may check ADB, identify the serial
 		// Linux session, verify SSH and then wait for the first frame.
@@ -171,7 +175,7 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, c *invocation, ra
 		}
 	}
 	if c.post {
-		if c.actor != "" || c.member != nil || c.ticket != nil {
+		if c.actor != "" || c.member != nil || c.ticket != nil || c.name == "channels" {
 			raw, _ = json.Marshal(c.payload)
 			if int64(len(raw)) > bodyLimit(c.name) {
 				failure(w, 413, "请求内容过长", "")

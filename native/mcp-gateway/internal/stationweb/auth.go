@@ -281,6 +281,10 @@ func caseEndpoint(g *stationaccess.Grant, method, path string) bool {
 }
 
 func (p principal) allows(method, path string, data object) bool {
+	if path == "/api/channels" {
+		return method == "POST" && p.ticket == nil && !p.fleet && (p.owner ||
+			p.allMaintainer() || p.maintainer() && p.grant.Fleet == nil && p.grant.Serial != "")
+	}
 	if path == "/api/case-plans" {
 		return method == "POST" && p.managesCases() && !p.fleet && p.share == "" && p.ticket == nil
 	}

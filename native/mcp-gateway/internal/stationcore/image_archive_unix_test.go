@@ -78,7 +78,7 @@ func TestControllerArchiveReference(t *testing.T) {
 			}
 			reserved := f.s.flashCache.reserved
 			release()
-			if budget-reserved != st.Size() || f.s.flashCache.reserved != 0 {
+			if budget.total-reserved != st.Size() || f.s.flashCache.reserved != 0 {
 				t.Fatal("the existing input must not consume free disk space", budget, reserved)
 			}
 			if _, err := store.Remove(ctx, id, o); err == nil {

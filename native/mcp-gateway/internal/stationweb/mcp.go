@@ -185,6 +185,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request, d *mcpDiagnos
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), budget)
 	defer cancel()
+	ctx = context.WithValue(ctx, channelMCPOrigin{}, s)
 	if s.secure(r) {
 		ctx = context.WithValue(ctx, verifiedOrigin{}, s)
 	}
@@ -209,6 +210,9 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request, d *mcpDiagnos
 			caller.Scope += ":" + p.grant.Role
 		}
 		req.Header.Set("X-DeckLab-MCP-Grant-Scope", caller.Scope)
+		if p.grant.Fleet != nil {
+			req.Header.Set("X-DeckLab-MCP-Fleet", "1")
+		}
 	}
 	if one(method, "tools/call", "tasks/get", "tasks/cancel", "tasks/update") {
 		// Rebuild the stable task principal from this request's grant.

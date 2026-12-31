@@ -261,6 +261,9 @@ func changeShellCaseRun(ctx context.Context, db *sql.Conn, req boardTransition) 
 			if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
 				return false, err
 			}
+			if err := checkLinkPaths(ctx, tx, serial, linkTaskPaths(shellBoardTask)...); err != nil {
+				return false, err
+			}
 			if err := checkControlLease(ctx, tx, serial, actor, client, req.Proof, now); err != nil {
 				return false, err
 			}

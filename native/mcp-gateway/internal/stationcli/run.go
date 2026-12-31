@@ -30,7 +30,7 @@ func diagnostic(err error) fields {
 		if v, ok := f.Detail["code"].(string); ok && v != "" {
 			r["code"] = v
 		}
-		if r["code"] == "submission-unconfirmed" {
+		if r["code"] == "submission-unconfirmed" || r["code"] == "channel-unconfirmed" {
 			for _, k := range []string{"request_id", "task_id", "outcome"} {
 				if v, ok := f.Detail[k].(string); ok {
 					r[k] = v
@@ -92,6 +92,9 @@ func (c *invocation) run(ctx context.Context, stdin io.Reader) (fields, error) {
 	api, err := c.connect()
 	if err != nil {
 		return nil, err
+	}
+	if name, ok := channelCommands[c.action]; ok {
+		return c.channel(ctx, api, name)
 	}
 	if c.usbCommand() {
 		return c.directFlash(ctx, api)

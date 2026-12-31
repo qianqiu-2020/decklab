@@ -196,7 +196,7 @@ func sessionSummary(ctx context.Context, db journalReader, record *TaskReceipt) 
 		// lease belongs to the allocator, not the delegated command actor.
 		// Follow the exact board, lease ID and generation for status only.
 		err = db.QueryRowContext(ctx, `SELECT CASE WHEN o.state='active' AND o.expires>? THEN 'active' ELSE 'recovery' END
-			FROM tasks t JOIN task_board_targets b ON b.task_id=t.id JOIN `+executionOwners+` o ON o.serial=b.serial
+			FROM tasks t JOIN task_board_targets b ON b.task_id=t.id JOIN `+commandOwners+` o ON o.serial=b.serial
 			WHERE t.id=? AND o.id=json_extract(t.result,'$.reservation_id') AND o.generation=json_extract(t.result,'$.lease_generation')`,
 			desktopJournalTime(), record.ID).Scan(&lease)
 		if errors.Is(err, sql.ErrNoRows) {

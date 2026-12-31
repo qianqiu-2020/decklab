@@ -45,18 +45,7 @@ func (p *jobPool) transferActivity() map[string]object {
 			continue
 		}
 		for i, target := range j.transfer.Targets {
-			key := "channel"
-			if j.kind == "file-copy" {
-				if i == 0 {
-					key = "source_channel"
-				} else {
-					key = "destination_channel"
-				}
-			}
-			channel := text(j.r.data, key)
-			if channel == "" {
-				channel = "serial"
-			}
+			channel := j.transfer.Channels[i]
 			out[target.ConnectionID] = object{"channel": channel, "actor": j.transfer.Actor, "client_id": j.transfer.ClientID}
 		}
 	}
@@ -135,6 +124,7 @@ func (s *Station) submitTransfer(r request) (object, error) {
 		}
 		*dest = fileEndpoint{v: v, channel: chanName, path: text(m, path)}
 		q.Targets = append(q.Targets, stationtask.TransferTarget{Serial: v.serial(), ConnectionID: v.connection()})
+		q.Channels = append(q.Channels, chanName)
 		return nil
 	}
 	if kind == "file-copy" {

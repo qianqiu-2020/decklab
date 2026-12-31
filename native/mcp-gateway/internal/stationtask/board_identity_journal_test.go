@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"decklab/mcp-gateway/internal/stationdb"
 	_ "modernc.org/sqlite"
 )
 
@@ -26,6 +27,8 @@ func boardIdentityFixture(t *testing.T) *sql.Conn {
 	t.Cleanup(func() { _ = conn.Close() })
 	for _, statement := range []string{
 		"PRAGMA foreign_keys=ON",
+		stationdb.LinkLeasesTable,
+		"CREATE TABLE managed_ports(path TEXT PRIMARY KEY,id TEXT UNIQUE NOT NULL,connection_id TEXT UNIQUE NOT NULL)",
 		"CREATE TABLE boards(serial TEXT PRIMARY KEY,label TEXT UNIQUE,info,first_seen,last_seen,last_path,last_dev)",
 		"CREATE TABLE identity_conflicts(serial TEXT PRIMARY KEY,detected)",
 		"CREATE TABLE log_aliases(serial REFERENCES boards(serial) ON UPDATE CASCADE ON DELETE CASCADE,kind,name,alias,PRIMARY KEY(serial,kind,name))",

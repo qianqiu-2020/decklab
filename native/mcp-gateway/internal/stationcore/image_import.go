@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -71,6 +72,9 @@ func scanImageTree(ctx context.Context, dir string) (*stationimage.Tree, error) 
 	if errors.Is(e, stationimage.ErrCapacity) {
 		return nil, problem(413, e.Error())
 	}
+	if errors.Is(e, os.ErrPermission) {
+		return nil, controllerAccessError(dir)
+	}
 	return nil, problem(409, "镜像目录已变化或包含非普通文件，请重新读取")
 }
 func (s *Station) controllerOrigin(ctx context.Context, row *stationartifact.Record) (*imageOrigin, error) {
@@ -94,6 +98,32 @@ func absolutePath(path string) bool {
 	return !slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..")
 }
 
+const controllerAbsolutePath = "请输入控制机上的绝对路径，不支持 ~ 或 ..。"
+
+// Keep the physical path checks for both browsing and import. In a packaged
+// Linux service a private home can look missing even when it exists on disk.
+func controllerAccessError(path string) error {
+	path = stationpath.StoragePath(path)
+	if runtime.GOOS == "linux" {
+		for _, base := range []string{"/home", "/root", "/run/user"} {
+			if path == base || strings.HasPrefix(path, base+"/") {
+				return problem(400, "DeckLab 服务无法访问此路径。Linux 工位可能隔离了家目录。文件在浏览器所在电脑上时，请用「上传镜像文件」，或放到服务可读的共享目录。")
+			}
+		}
+	}
+	// Do not open an unchecked Windows device path to diagnose a rejection.
+	if runtime.GOOS != "windows" {
+		resolved, err := filepath.EvalSymlinks(path)
+		switch {
+		case os.IsNotExist(err):
+			return problem(400, "控制机上不存在这个路径，请检查文件名和目录。")
+		case err == nil && resolved != path:
+			return problem(400, "控制机导入不支持符号链接，请使用实际路径。")
+		}
+	}
+	return problem(400, "请确认控制机路径存在、没有链接，且 DeckLab 服务有读取权限。也可使用「上传镜像文件」。")
+}
+
 func (s *Station) importImage(r request, action string) (int, object, error) {
 	m := r.data
 	path := text(m, "path")
@@ -101,7 +131,7 @@ func (s *Station) importImage(r request, action string) (int, object, error) {
 		path = text(m, "directory")
 	}
 	if !absolutePath(path) {
-		return 400, nil, problem(400, "请输入控制机上的绝对路径")
+		return 400, nil, problem(400, controllerAbsolutePath)
 	}
 	path = filepath.Clean(path)
 	lookup, archive := action == "import-status", action == "import-archive"
@@ -143,10 +173,13 @@ func (s *Station) importImage(r request, action string) (int, object, error) {
 	}
 	path = stationpath.StoragePath(path)
 	if !stationpath.Physical(path) {
-		return 400, nil, problem(400, "请输入可访问的控制机绝对路径")
+		return 400, nil, controllerAccessError(path)
 	}
 	initial, e := os.Lstat(path)
-	if e != nil || !initial.IsDir() && !initial.Mode().IsRegular() {
+	if e != nil {
+		return 400, nil, controllerAccessError(path)
+	}
+	if !initial.IsDir() && !initial.Mode().IsRegular() {
 		return 400, nil, problem(400, "镜像文件或目录不可用")
 	}
 	directory := !archive && initial.IsDir()
@@ -201,6 +234,9 @@ func (j *job) importArchive(path string, initial os.FileInfo, archiveOnly bool) 
 	member := stationimage.Member{Name: filepath.Base(path), Size: initial.Size(), ModifiedNS: initial.ModTime().UnixNano()}
 	tree := stationimage.Tree{Root: filepath.Dir(path)}
 	f, e := tree.Open(member)
+	if errors.Is(e, os.ErrPermission) {
+		return nil, controllerAccessError(path)
+	}
 	if e != nil {
 		return nil, bad
 	}

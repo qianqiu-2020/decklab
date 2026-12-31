@@ -12,9 +12,18 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 let station, chrome, ws;
 (async () => {
   const first = process.argv.includes('--first-run');
+  const channels = process.argv.includes('--channels');
+  const env = {DECKLAB_SETTINGS_BROWSER:'1'};
+  if (channels) {
+    const binary = path.join(temporary, process.platform === 'win32' ? 'channel-probe.exe' : 'channel-probe');
+    require('node:child_process').execFileSync('go', ['build','-mod=readonly','-o',binary,'./examples/channel-probe'],
+      {cwd:path.join(root, 'native', 'mcp-gateway')});
+    fs.chmodSync(binary, 0o755);
+    env.DECKLAB_SETTINGS_CHANNEL_PROBE = fs.realpathSync(binary);
+  }
   station = first
     ? await startStationFixture('stationweb', 'TestFirstRunBrowser', {DECKLAB_FIRST_RUN_BROWSER:'1'})
-    : await startStationFixture('stationweb', 'TestSettingsBrowser', {DECKLAB_SETTINGS_BROWSER:'1'});
+    : await startStationFixture('stationweb', 'TestSettingsBrowser', env);
   const {address, base} = station.ready;
   assert.match(address, /^http:\/\/127\.0\.0\.1:\d+$/);
   const readSaved = () => JSON.parse(fs.readFileSync(path.join(base, 'web-settings.json')));
@@ -47,6 +56,45 @@ let station, chrome, ws;
   await rpc('Emulation.setDeviceMetricsOverride',{width:1360,height:1000,deviceScaleFactor:1,mobile:false});
   await wait('!!document.querySelector("#workbench-actions #b-settings")');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
+  if (channels) {
+    const dialog = 'document.querySelector("#extension-channels-dialog[open]")';
+    const button = label => '[...(' + dialog + '?.querySelectorAll("button")||[])].find(el=>el.textContent===' +
+      JSON.stringify(label) + '&&!el.matches(":disabled"))';
+    const click = async label => {
+      await wait('!!' + button(label));
+      await evaluate(button(label) + '.click()');
+    };
+    const open = async () => {
+      await wait('document.querySelector("#b-extension-channels")?.hidden === false');
+      await evaluate('document.querySelector("#b-extension-channels").click()');
+      await wait(dialog + '?.textContent.includes("JTAG")');
+    };
+    await open();
+    await click('打开通路');
+    await click('执行动作');
+    await wait('/"calls"\\s*:\\s*1/.test(' + dialog + '?.textContent)');
+    await rpc('Page.reload', {ignoreCache:true});
+    await wait('!!document.querySelector("#workbench-actions #b-settings")');
+    await open();
+    await click('执行动作');
+    await wait('/"calls"\\s*:\\s*2/.test(' + dialog + '?.textContent)');
+    await click('续期');
+    await click('关闭通路');
+    await wait('!!' + button('打开通路'));
+    assert.deepEqual(errors, []);
+    console.log('Extension channel: real Web, collector, simulated probe, reload and close passed');
+    return;
+  }
+  if (!process.argv.includes('--drivers')) {
+    console.log('Settings browser: checking owner storage on the isolated collector');
+    await evaluate('document.querySelector("#b-image-store").click()');
+    await wait('!!document.querySelector("#is-storage")');
+    await evaluate('document.querySelector("#is-storage").click()');
+    await wait('!!document.querySelector("#storage-available")');
+    assert.ok(await evaluate('document.querySelector("#image-storage-dialog").textContent.includes("64 GiB")'));
+    assert.ok(await evaluate('document.querySelector("#storage-clear").disabled'));
+    await evaluate('document.querySelector("#storage-close").click(); document.querySelector("#is-close").click()');
+  }
   console.log('Settings browser: opening form');
   await evaluate('document.querySelector("#b-settings").click()');
   await wait('!!document.querySelector(".settings-dialog[open]")');

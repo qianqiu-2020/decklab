@@ -126,11 +126,14 @@ func (s *Server) access(r *http.Request, p principal) object {
 	if origins == nil {
 		origins = []string{}
 	}
+	webOwner := s.webOwnerAccess(r, p)
 	payload := object{
 		"station_name": s.cfg.Fleet.DisplayName(),
 		"version":      s.cfg.Version, "package_version": s.cfg.PackageVersion,
 		"grant_scope": nil, "grant_role": nil, "grant_actor": nil, "grant_expires": nil, "fleet_allocation_id": nil,
 		"share_enabled": admin, "collaboration_enabled": admin, "board_recovery_authorized": p.owner,
+		"image_storage_authorized":       webOwner,
+		"extension_channels_authorized":  webOwner,
 		"maintainer_recovery_authorized": p.recovery(), "usb_topology_enabled": p.owner,
 		"desktop_preview_enabled": p.owner && (password || direct(r)) || maint || p.member != nil, "desktop_quick_connect_enabled": quick,
 		"case_library_admin": p.managesCases(), "case_library_owner": p.owner,

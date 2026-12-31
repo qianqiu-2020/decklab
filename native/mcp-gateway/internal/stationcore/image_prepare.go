@@ -120,7 +120,7 @@ func (j *job) prepareLocked(ctx context.Context, row *stationartifact.Record, re
 	}
 	defer release()
 	artifact := imageArtifact(row, reader)
-	req := object{"version": 1, "artifact": artifact, "workspace": dir, "max_expanded_bytes": imageExpansionLimit, "max_cache_bytes": budget}
+	req := object{"version": 1, "artifact": artifact, "workspace": dir, "max_expanded_bytes": imageExpansionLimit, "max_cache_bytes": budget.total}
 	op := "prepare-image"
 	origin, e := s.controllerOrigin(ctx, row)
 	if e != nil {

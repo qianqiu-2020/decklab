@@ -166,10 +166,18 @@ func probeSelectedTarget(ctx context.Context, tx *sql.Tx, req flashProbeRequest)
 		row.Generation != req.Generation || serial != req.Serial {
 		return row, "", flashProbeStale
 	}
+	if req.Serial == "" {
+		if err := checkLinkPaths(ctx, tx, "", "flash"); err != nil {
+			return row, "", err
+		}
+	}
 	return row, data.Endpoint, nil
 }
 
 func permitProbeBoard(ctx context.Context, tx *sql.Tx, req flashProbeRequest, now float64) error {
+	if err := checkLinkPaths(ctx, tx, req.Serial, "flash"); err != nil {
+		return err
+	}
 	var known, conflict bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM boards WHERE serial=?),
 		EXISTS(SELECT 1 FROM identity_conflicts WHERE serial=?) OR

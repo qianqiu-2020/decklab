@@ -14,6 +14,9 @@ const artifactColumns = "id,actor,serial,direction,name,size,received,sha256,sta
 const artifactFrom = " FROM transfer_artifacts"
 const liveArtifacts = "('receiving','sealing','ready','claimed','writing','available')"
 
+const artifactUsageSQL = `SELECT COUNT(*),COALESCE(SUM(size),0),COALESCE(SUM(size-received),0)
+		FROM transfer_artifacts WHERE state IN ` + liveArtifacts
+
 var artifactID = regexp.MustCompile(`^[a-f0-9]{24}$`)
 
 type artifactRecord struct {
@@ -170,8 +173,7 @@ func reserveArtifact(ctx context.Context, tx *sql.Tx, req artifactJournalRequest
 		received = r.Size
 	}
 	var count, used, remaining int64
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(size),0),COALESCE(SUM(size-received),0)
-		FROM transfer_artifacts WHERE state IN `+liveArtifacts).Scan(&count, &used, &remaining); err != nil {
+	if err := tx.QueryRowContext(ctx, artifactUsageSQL).Scan(&count, &used, &remaining); err != nil {
 		return nil, err
 	}
 	if count >= r.MaxFiles || used > r.MaxTotal-r.Size {

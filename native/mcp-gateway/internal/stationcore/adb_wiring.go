@@ -89,12 +89,17 @@ func (s *Station) caseHardware(r request, v view, out object) (object, error) {
 			if scan == nil {
 				return nil, problem(409, "ADB 发现轮次已结束")
 			}
+			release, err := s.borrowTransport(r.ctx, v, "adb")
+			if err != nil {
+				return nil, err
+			}
+			defer release()
 			d, e = scan.Find(r.ctx, stationadb.Search{Serial: v.serial(), Registered: s.adbPort(v.serial()), Remembered: v.b.adbPath})
 		} else {
 			d, e = s.findADB(r.ctx, v, false, nil)
 		}
 		if e != nil {
-			return nil, problem(409, e.Error())
+			return nil, adbLookupFailure(e)
 		}
 		if e = s.checkADBBoard(r.ctx, v); e != nil {
 			return nil, e

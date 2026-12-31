@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,6 +153,22 @@ func TestUsageBoardBatch(t *testing.T) {
 	if calls != 1 || probes != n {
 		t.Fatal(calls, probes)
 	}
+	// A known reserved USB link stays out of the sample. Other boards
+	// still share one discovery and the caller's snapshot stays intact.
+	s.links = &linkManager{}
+	f := &apiFixture{s: s, a: live["BOARD-1"].a}
+	defer f.holdTestLink(t, f.a, "adb")()
+	s.config.ADB.Usage = func(_ context.Context, id string, serials []string) (stationadb.Device, string, error) {
+		probes++
+		if id == "1" || len(serials) != n-1 || slices.Contains(serials, "BOARD-1") {
+			t.Error("reserved device sampled", id, serials)
+		}
+		return stationadb.Device{Serial: "BOARD-" + id, BootID: sampleBoot}, "mem=100 30\n", nil
+	}
+	s.collectUsage(ctx, rows, live, devices, nil)
+	if calls != 2 || probes != n*2-1 || len(devices) != n {
+		t.Fatal("expected all unrelated samples", calls, probes, len(devices))
+	}
 }
 
 func TestUsageSerialPacesIdleFrame(t *testing.T) {
@@ -262,6 +279,11 @@ func TestUsagePrivateFallback(t *testing.T) {
 	if got := s.usageFallback(ctx, v, reading.pin); got.sample == nil || got.sample.Source != "ssh" || seen != 2 {
 		t.Fatal(got.sample, seen)
 	}
+	release := f.holdTestLink(t, f.a, "ssh")
+	if s.usageSSH(ctx, v, reading.pin) != nil || seen != 2 {
+		t.Fatal("background sampler used reserved SSH transport")
+	}
+	release()
 	f.expect(t, "")
 	for _, invalid := range []string{"serial=OTHER\nboot_id=" + sampleBoot + "\nmem=2 1\n", "serial=BOARD-1\nboot_id=11234567-0123-4567-8901-0123456789ab\nmem=2 1\n"} {
 		raw = invalid

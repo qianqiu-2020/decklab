@@ -131,6 +131,9 @@ func admitUARTAssociation(ctx context.Context, tx *sql.Tx, req boardAdmission, n
 	if _, err := verifyUARTAssociation(ctx, tx, binding, *req.Identify, req.ConnectionID, req.ClientID, now); err != nil {
 		return nil, err
 	}
+	if err := checkLinkPaths(ctx, tx, binding.Serial, linkMaintenance); err != nil {
+		return nil, err
+	}
 	if err := boardLeaseIdle(ctx, tx, binding.Serial); err != nil {
 		return nil, err
 	}

@@ -513,7 +513,7 @@ Web 和采集器在同一台工位上运行。客户端只连接 Web 入口。�
 
 先检查 `get_capabilities` 返回的 `execution_lease.channel_lease`。版本 1 支持按通路申请，`parallel_channels` 列出可并行的通路，`session_parameter` 给出会话名参数。旧版缺少相应能力时，先确认是否适合申请整板。
 
-例如，一人用串口排查启动问题，另一人可以调用 `claim_board(device="fixture-a", channel="adb", ttl=300)`，在同一 MCP 进程中用 `execute_session_command` 或 `execute_adb_command` 获取内核版本。前者的调用示例见下节。续期用 `renew_board(device="fixture-a", channel="adb")`。本条命令结束后用 `release_board(device="fixture-a", channel="adb")`，串口不受影响。
+例如，一人用串口排查启动问题，另一人可以调用 `claim_board(device="fixture-a", channel="adb", ttl=300)`，在同一 MCP 进程中用 `execute_session_command` 或 `execute_adb_command` 获取内核版本。前者的调用示例见[在同一块板上连续执行命令](#在同一块板上连续执行命令)。续期用 `renew_board(device="fixture-a", channel="adb")`。本条命令结束后用 `release_board(device="fixture-a", channel="adb")`，串口不受影响。
 
 同一块板上，要一边通过 SSH 记录系统负载、一边通过 SSH 查看内存，可用同一份授权分别申请以下两个会话。把 `<connection>` 换成刚从 `list_devices` 取得的连接编号。
 
@@ -537,6 +537,31 @@ SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用�
 如果 `release_board` 的通路归还响应丢失，请在原 MCP 进程中用原 `channel` 和 `session_name` 调用 `get_input_owner`。只有 `released_lease` 的板号、预约编号和代次都与原预约相符，客户端才会清除对应的待确认凭据。单凭 `input_owner` 为空不能认定已归还。查询不会重发命令或归还请求。
 
 原连接变化后，通路证明不能用于新连接。到期、撤销或采集器重启后按原通路核实。需要人工恢复时，查询和 `recover_board_lease` 必须指定相同的 `channel` 和该通路的原代次。只有授权维护者或管理员确认原任务与外部进程已停止并说明原因后才能恢复。命令退出未知时，先查原任务并处理恢复保护，不能换路重发。
+
+### 使用扩展通路
+
+工位可以接入 JTAG 调试器等外设。新协议由本机驱动实现，MCP 始终使用下列六个工具。先看工位实际返回的通路和操作，不能根据协议名推断驱动支持哪些调试命令。
+
+主用户的 MCP 和维护者都需要驱动启用 `allow_agent`。单板维护者只能使用绑定到授权板号的通路，全设备维护者还可使用绑定到接口模式设备的通路，独立探头仅主用户可用。旧工位没有这些工具。列表为空时，检查[工位配置](../reference/environment.md#hardware-helpers)、设备绑定和授权。
+
+| 步骤 | MCP 工具 | decklabctl 命令 |
+| --- | --- | --- |
+| 查看协议、接线、可用操作和占用 | `list_channels` | `channels` |
+| 核对设备并申请会话 | `open_channel` | `channel-open` |
+| 调用已公布的操作 | `call_channel` | `channel-call` |
+| 延长会话 | `renew_channel` | `channel-renew` |
+| 用完立即归还 | `close_channel` | `channel-close` |
+| 用原请求号查回执 | `get_channel_request` | `channel-request` |
+
+例如，先调用 `list_channels()`。如果返回的 `probe` 有只读操作 `status`，可按下面的顺序读取一次。将尖括号字段换成当前记录中的值，每项操作都生成新的 `request_id`。
+
+```text
+open_channel(channel="probe", revision="<revision>", generation="<generation>", serial="<serial>", connection_id="<connection_id>", request_id="sample-open-001")
+call_channel(session_id="<session_id>", operation="status", params={}, request_id="sample-read-002")
+close_channel(session_id="<session_id>", request_id="sample-close-003")
+```
+
+只传列表里实际出现的 `serial` 和 `connection_id`。接口模式只传连接号，独立探头两者都省略。接线变化后重新查列表并核实目标。操作超时或响应丢失时，保留同一客户端和凭据，先用原请求号查询，如 `get_channel_request(request_id="sample-read-002")`。结果仍为 `unknown` 时，先核对设备实际状态，避免重复操作。配置接线和解除恢复占用由主用户在网页上完成。详见[接口与回执](../reference/http-api.md#extension-channels)和[通路驱动示例](../development/channel-drivers.md)。
 
 ### 在同一块板上连续执行命令
 
@@ -1032,6 +1057,8 @@ get_task(device=serial, request_id=request_id, until="terminal", wait_seconds=15
 如果通路为 `serial-driver`，同样取该驱动的 `revision` 作为 `wiring_revision`，省略 `driver_action`。
 
 ### 镜像与写入计划
+
+遇到镜像准备空间不足，先用 `list_downloaded_images(history=true)` 找原任务，再用 `get_task` 查看额度和原包大小。请工位管理员在[镜像商店 → 磁盘占用](image-store.md#管理镜像占用的空间)核对可清理量。MCP 不提供全站缓存清理操作。
 
 已登记并接好控制线的板卡，工位管理员和该板卡的维护者都可用 MCP 发起与网页一致的下载模式准备流程。维护者使用的板控动作须已启用「允许 AI」。先用 `list_devices` 取得当前连接编号，再用 `hardware_actions` 核对 `enter-download` 和接线版本。
 

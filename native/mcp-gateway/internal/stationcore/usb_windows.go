@@ -3,9 +3,25 @@
 package stationcore
 
 import (
+	"context"
+
 	"decklab/mcp-gateway/internal/stationuart"
 	"decklab/mcp-gateway/internal/stationusb"
 )
+
+func (*Station) channelUSBInstance(ctx context.Context, path string) string {
+	if ctx.Err() == nil && stationusb.ValidPath(path) {
+		tree, err := stationuart.ReadWindowsUSB(false)
+		if err == nil {
+			for _, d := range tree.Devices {
+				if d.Path == path {
+					return d.Instance
+				}
+			}
+		}
+	}
+	return ""
+}
 
 func downloadCompanion(string) string { return "" }
 

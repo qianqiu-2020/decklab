@@ -286,6 +286,9 @@ func bindUARTIdentify(ctx context.Context, tx *sql.Tx, req boardIdentityRequest,
 				return nil, nil, err
 			}
 		}
+		if err := checkLinkPaths(ctx, tx, req.Serial, linkMaintenance); err != nil {
+			return nil, nil, err
+		}
 		if err := checkControlLease(ctx, tx, req.Serial, row.Actor, "", nil, now); err != nil {
 			return nil, nil, err
 		}
@@ -568,6 +571,9 @@ func changeUARTIdentify(ctx context.Context, db *sql.Conn, req boardTransition) 
 					return false, deniedBoardLease("stale-lease")
 				}
 				if err := boardValidateTarget(ctx, tx, row.Serial, row.Connection); err != nil {
+					return false, err
+				}
+				if err := checkLinkPaths(ctx, tx, row.Serial, "serial"); err != nil {
 					return false, err
 				}
 				if err := checkControlLease(ctx, tx, row.Serial, row.Actor, row.Client, req.Proof, now); err != nil {

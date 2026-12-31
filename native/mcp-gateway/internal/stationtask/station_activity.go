@@ -13,11 +13,15 @@ type stationActivity struct {
 }
 
 func readStationActivity(ctx context.Context, db *sql.Conn) (stationActivity, error) {
+	return stationActivityWithOwners(ctx, db, executionOwners)
+}
+
+func stationActivityWithOwners(ctx context.Context, db *sql.Conn, owners string) (stationActivity, error) {
 	var state stationActivity
 	err := db.QueryRowContext(ctx, `SELECT
 		EXISTS(SELECT 1 FROM tasks WHERE state IN ('queued','running') AND kind IS NOT 'command-session'),
 		EXISTS(SELECT 1 FROM flash_resource_holds),
-		EXISTS(SELECT 1 FROM `+executionOwners+` WHERE state <> 'released'),
+		EXISTS(SELECT 1 FROM `+owners+` WHERE state <> 'released'),
 		COALESCE((SELECT task_id FROM flash_resource_holds
 			ORDER BY (state = 'recovery') DESC, updated, task_id LIMIT 1), '')`).
 		Scan(&state.ActiveTasks, &state.ResourceHolds, &state.BoardInputLeases, &state.BlockingTaskID)
@@ -30,7 +34,19 @@ func readStationActivity(ctx context.Context, db *sql.Conn) (stationActivity, er
 // IdleForRemoval checks the original journal while the caller holds the
 // collector lock. A stopped host cannot finish a pending command session.
 func IdleForRemoval(ctx context.Context, db *sql.Conn) (bool, error) {
-	state, err := readStationActivity(ctx, db)
+	// Administrative removal opens the original database read-only, even
+	// when the user never started the collector after an upgrade. A partial
+	// link schema must still fail closed when the lease table is missing.
+	var links bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master
+		WHERE type='table' AND name IN ('link_leases','link_requests','link_bindings'))`).Scan(&links); err != nil {
+		return false, err
+	}
+	owners := commandOwners
+	if links {
+		owners = executionOwners
+	}
+	state, err := stationActivityWithOwners(ctx, db, owners)
 	if err != nil || state.ActiveTasks || state.BoardInputLeases || state.ResourceHolds {
 		return false, err
 	}
@@ -73,8 +89,7 @@ func activityPath(kind string) string {
 // A delegated plan may hold only team-plan:<serial>, even after interruption.
 // A target without a serial can conflict with every board, but is not evidence
 // that any particular board is being flashed.
-func readBoardTaskActivity(ctx context.Context, db journalReader) (map[string]BoardActivity, error) {
-	rows, err := db.QueryContext(ctx, `WITH occupied(task_id) AS MATERIALIZED (
+const occupiedBoardTasks = `WITH occupied(task_id) AS MATERIALIZED (
 		SELECT id FROM tasks WHERE state IN ('queued','running') AND kind IS NOT 'command-session'
 		UNION SELECT task_id FROM flash_resource_holds
 	), targets(serial,task_id) AS MATERIALIZED (
@@ -86,7 +101,10 @@ func readBoardTaskActivity(ctx context.Context, db journalReader) (map[string]Bo
 			JOIN flash_targets f ON f.id=x.target_id
 		UNION SELECT b.serial,h.task_id FROM boards b JOIN flash_resource_holds h
 			ON h.resource IN ('board:'||b.serial,'team-plan:'||b.serial)
-	)
+	)`
+
+func readBoardTaskActivity(ctx context.Context, db journalReader) (map[string]BoardActivity, error) {
+	rows, err := db.QueryContext(ctx, occupiedBoardTasks+`
 	SELECT b.serial,x.task_id IS NOT NULL,x.serial IS '',coalesce(t.kind,''),coalesce(t.state,''),
 		EXISTS(SELECT 1 FROM flash_resource_holds h WHERE h.task_id=x.task_id AND h.state='recovery'),
 		EXISTS(SELECT 1 FROM flash_resource_holds h JOIN channel_input_owners o

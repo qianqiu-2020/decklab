@@ -2060,7 +2060,7 @@ async function boardReservation(options = {}) {
   h.take('/api/access').resolve(options.access || {board_recovery_authorized: true});
   const owner = {id: 'board-claim', scope: 'board', serial: 'SN-A', actor: 'web', client_id: h.clientId,
     generation: 7, state: 'recovery', expires: 100, ...options.owner};
-  h.take('/api/devices').resolve({devices: [
+  h.take('/api/devices').resolve({extension_channels_enabled:options.channelsEnabled, devices: [
     {key: 'A', label: 'A', serial: 'SN-A', connection_id: 'old-uart', alive: true,
       input_owner:options.owner === null ? null : owner, channel_owners:options.channels, ...options.resources},
     {key: 'B', label: 'B', serial: 'SN-B', connection_id: 'other-uart', alive: true}
@@ -2079,6 +2079,49 @@ test('the transport summary separates board, raw keyboard and individual command
   assert.doesNotMatch(summary.textContent,/可预约/);
   h.select('B');
   assert.doesNotMatch(summary.textContent,/shared-agent|待恢复|可预约/);
+});
+
+test('extension channel snapshots report real conflicts without claiming an independent board', async () => {
+  const access = {extension_channels_authorized:true};
+  const channel = {id:'debug', label:'Bench probe', serial:'SN-A', connection_id:'old-uart', display:'device',
+    type:'jtag', protocol:'cmsis-dap', mode:'exclusive', board_policy:'independent', conflicts:['serial','flash'],
+    state:'busy', sessions:[{actor:'shared-agent/probe', state:'active'}]};
+  const resources = {task_busy:false, session_counts:{}, extension_channels:[
+    channel, {...channel,id:'station',label:'Hidden',display:'station'}, {...channel,id:'stale',label:'Stale',connection_id:'other-uart'},
+    {...channel,id:'other',label:'Other',device:'B'}, {...channel,id:'other-serial',label:'Other',serial:'SN-B'}
+  ]};
+  const {h} = await boardReservation({access,channelsEnabled:true,owner:null,resources});
+  assert.equal(h.get('b-extension-channels').hidden,false);
+  const panel = h.get('transport-status');
+  assert.match(panel.textContent,/Bench probe已占用.*jtag.*cmsis-dap.*独占.*独立于整板预约.*shared-agent\/probe/);
+  assert.match(panel.textContent,/串口已占用Bench probe.*刷机 USB已占用Bench probe/);
+  assert.match(panel.textContent,/整板可预约/);
+  assert.doesNotMatch(panel.textContent,/Hidden|Stale|Other|串口可输入/);
+  h.select('B');
+  assert.doesNotMatch(panel.textContent,/Bench probe|shared-agent\/probe/);
+  assert.equal(h.requests.some(r => r.url === '/api/channels'),false);
+  const {h:respect} = await boardReservation({access,channelsEnabled:true,owner:null,resources:{
+    ...resources,extension_channels:[{...channel,board_policy:'respect'}]}});
+  assert.match(respect.get('transport-status').textContent,/板控已占用Bench probe.*整板通路使用中/);
+  const {h:changed} = await boardReservation({access,channelsEnabled:true,owner:null,resources:{
+    ...resources,extension_channels:[{...channel,state:'changed',board_policy:'respect'}]}});
+  assert.match(changed.get('transport-status').textContent,/Bench probe连接变化.*整板可预约/);
+  assert.doesNotMatch(changed.get('transport-status').textContent,/板控已占用/);
+});
+
+test('anonymous extension blocks and older components never expose a channel action', async () => {
+  const resources = {task_busy:false, session_counts:{}, extension_blocks:['board','ssh','desktop'],
+    extension_channels:[{id:'meter', label:'Private meter', display:'device', serial:'SN-A',
+      conflicts:['ssh'], board_policy:'respect', sessions:[{actor:'other',state:'active'}]}]};
+  for (const options of [{access:{extension_channels_authorized:true}},{access:{},channelsEnabled:true}]) {
+    const {h} = await boardReservation({...options,owner:null,resources});
+    assert.equal(h.get('b-extension-channels').hidden,true);
+    h.get('b-extension-channels').click();
+    const panel = h.get('transport-status');
+    assert.match(panel.textContent,/SSH已占用扩展通路.*远程桌面已占用扩展通路.*整板通路使用中扩展通路/);
+    assert.doesNotMatch(panel.textContent,/整板可预约|Private meter/);
+    assert.equal(h.requests.some(r => r.url === '/api/channels'),false);
+  }
 });
 
 test('ADB and SSH sessions may be shared while flash USB and the whole board need exclusive access', async () => {

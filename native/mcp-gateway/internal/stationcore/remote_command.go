@@ -40,9 +40,15 @@ func (s *Station) adbPort(serial string) string {
 }
 
 func (s *Station) findADB(ctx context.Context, v view, strict bool, stage func(string, string) error) (stationadb.Device, error) {
+	release, err := s.borrowTransport(ctx, v, "adb")
+	if err != nil {
+		return stationadb.Device{}, err
+	}
+	defer release()
 	return s.searchADB(ctx, v, stationadb.Search{Strict: strict, Stage: stage})
 }
 
+// The caller also holds the transport during any follow-up handshake.
 func (s *Station) searchADB(ctx context.Context, v view, q stationadb.Search) (stationadb.Device, error) {
 	if !v.live() || v.b == nil || !s.current(v) {
 		return stationadb.Device{}, problem(409, "板卡串口连接已变化")
@@ -129,6 +135,14 @@ func adbUnavailable(err error) bool {
 	return errors.Is(err, stationadb.ErrOffline) || errors.Is(err, stationadb.ErrListing)
 }
 
+func adbLookupFailure(err error) error {
+	var failure *stationtask.QueueFailure
+	if errors.As(err, &failure) || errors.Is(err, stationtask.ErrRegistryLost) {
+		return err
+	}
+	return problem(409, err.Error())
+}
+
 func (c *remoteCommand) prepare(j *job) error {
 	if e := j.requireExecution(); e != nil {
 		return e
@@ -159,7 +173,7 @@ func (c *remoteCommand) prepare(j *job) error {
 	}
 	if e != nil {
 		j.transportUnavailable = adbUnavailable(e)
-		return problem(409, e.Error())
+		return adbLookupFailure(e)
 	}
 	c.device = d
 	j.admission.USBPort = d.Port
@@ -183,6 +197,15 @@ func (c *remoteCommand) current(j *job) error {
 func (c *remoteCommand) open(j *job) (stationadb.Channel, error) {
 	if c.uart {
 		return c.openSSH(j)
+	}
+	// SSH commands and file copies re-verify the host key via ADB after
+	// their admission. Recheck that auxiliary channel before touching it.
+	if c.transport == "ssh" {
+		release, err := j.s.borrowTransport(j.ctx, j.target, "adb")
+		if err != nil {
+			return nil, err
+		}
+		defer release()
 	}
 	d, e := j.s.config.ADB.Find(j.ctx, stationadb.Search{Serial: j.target.serial(), Registered: c.device.Port, Fixed: true, Previous: &c.device})
 	if e != nil {

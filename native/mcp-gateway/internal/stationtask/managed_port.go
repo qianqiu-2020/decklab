@@ -46,7 +46,7 @@ func (p PortTarget) valid(kind string) bool {
 		validIdentityPath(p.Path) && !strings.ContainsFunc(p.Path, unicode.IsControl)
 }
 
-func (p PortTarget) validate(ctx context.Context, tx *sql.Tx, connection, taskID string) error {
+func (p PortTarget) validate(ctx context.Context, tx *sql.Tx, connection, taskID, kind string) error {
 	id, live, err := managedPort(ctx, tx, p.Path)
 	if err != nil {
 		return err
@@ -54,7 +54,7 @@ func (p PortTarget) validate(ctx context.Context, tx *sql.Tx, connection, taskID
 	if id != p.ID || live != connection {
 		return &QueueFailure{409, "serial port connection changed"}
 	}
-	return validateUnboundUART(ctx, tx, connection, taskID)
+	return validateUnboundUART(ctx, tx, connection, taskID, linkTaskPaths(kind)...)
 }
 
 func (p PortTarget) resources(connection string) []string {

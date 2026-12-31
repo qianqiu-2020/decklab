@@ -14,6 +14,9 @@ import (
 )
 
 func configureCollector(o *stationcore.Options, socket *string, overrides map[string]string) error {
+	// Executable configuration comes only from the administrator's service
+	// environment. Never read this path from Web-managed station settings.
+	o.ChannelPlugins = os.Getenv("DECKLAB_CHANNEL_PLUGINS")
 	o.Settings = stationcore.NewSettings(o.Base, "backend")
 	defaults := map[string]string{"BY_PATH": o.Directory, "SOCKET": *socket}
 	for k, v := range defaults {

@@ -324,8 +324,8 @@ func TestPlanTemporaryUploadAdmission(t *testing.T) {
 
 func TestTransferActivityUsesEachEndpoint(t *testing.T) {
 	p := jobPool{active: map[string]*job{"one": {
-		kind: "file-copy", r: request{data: object{"source_channel": "ssh", "destination_channel": "adb", "path": "private"}},
-		transfer: &stationtask.TransferAdmission{Actor: "web", ClientID: "one", Targets: []stationtask.TransferTarget{{ConnectionID: "a"}, {ConnectionID: "b"}}},
+		kind: "file-copy", r: request{data: object{"path": "private"}},
+		transfer: &stationtask.TransferAdmission{Actor: "web", ClientID: "one", Channels: []string{"ssh", "adb"}, Targets: []stationtask.TransferTarget{{ConnectionID: "a"}, {ConnectionID: "b"}}},
 	}}}
 	got := p.transferActivity()
 	if len(got) != 2 || len(got["a"]) != 3 || got["a"]["channel"] != "ssh" || got["b"]["channel"] != "adb" || got["b"]["client_id"] != "one" {

@@ -327,7 +327,7 @@ func TestChannelLeaseAlongsideDesktop(t *testing.T) {
 	r := request{actor: "web", client: "desk"}
 	// An existing SSH command session cannot prevent a desktop input.
 	ssh := f.channelClaim(t, "ssh")
-	if err := f.s.remoteAccess(t.Context(), r, v); err != nil {
+	if err := f.s.remoteAccess(t.Context(), r, v, "desktop"); err != nil {
 		t.Fatal(err)
 	}
 	// Nor can an existing desktop prevent new command reservations.
@@ -345,12 +345,12 @@ func TestChannelLeaseAlongsideDesktop(t *testing.T) {
 		p.mu.Unlock()
 	}()
 	for _, arg := range []object{f.channelClaim(t, "serial"), f.channelClaim(t, "adb"), ssh} {
-		if err := f.s.remoteAccess(t.Context(), r, v); err != nil {
+		if err := f.s.remoteAccess(t.Context(), r, v, "desktop"); err != nil {
 			t.Fatal(err)
 		}
 		wrong := r
 		wrong.data = arg
-		if err := f.s.remoteAccess(t.Context(), wrong, v); err == nil {
+		if err := f.s.remoteAccess(t.Context(), wrong, v, "desktop"); err == nil {
 			t.Fatal("channel proof accepted for desktop")
 		}
 		f.call(t, "input-release", arg, 200)
@@ -367,7 +367,7 @@ func TestChannelLeaseAlongsideDesktop(t *testing.T) {
 	f.call(t, "input-claim", whole, 423)
 	d.release()
 	whole["execution_lease"] = f.call(t, "input-claim", whole, 200)["execution_lease"]
-	if err := f.s.remoteAccess(t.Context(), r, v); err == nil {
+	if err := f.s.remoteAccess(t.Context(), r, v, "desktop"); err == nil {
 		t.Fatal("desktop bypassed exclusive board reservation")
 	}
 	f.call(t, "input-release", whole, 200)

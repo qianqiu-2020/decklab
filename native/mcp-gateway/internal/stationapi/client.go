@@ -121,7 +121,7 @@ func (s *Session) command(ctx context.Context, path string, data Object) (Object
 	}
 	if s.proof != nil {
 		switch path {
-		case "/api/input-claim", "/api/input-renew", "/api/input-release", "/api/agent-revoke":
+		case "/api/input-claim", "/api/input-renew", "/api/input-release", "/api/agent-revoke", "/api/channels":
 		default:
 			payload["execution_lease"] = s.proof
 		}

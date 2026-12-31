@@ -76,6 +76,8 @@ export interface Board {
   session_active?: boolean;
   operation?: {kind?: string};
   channel_owners?: ChannelOwners;
+  extension_channels?: import('../extension-channels/model').ChannelSummary[];
+  extension_blocks?: string[];
   management?: {reachable: boolean; power_state?: string};
   management_observation?: DeviceBmcObservation;
   flash_connected?: boolean;
@@ -111,6 +113,7 @@ export interface CaptureEvent {
 }
 export interface SerialWarning {chip: string; port: string; brltty_rule?: boolean; platform?: string}
 export interface DeviceReply {
+  extension_channels_enabled?: boolean;
   server_time?: number;
   registry_degraded?: boolean;
   devices?: Board[];

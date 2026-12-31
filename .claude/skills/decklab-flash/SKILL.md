@@ -19,6 +19,8 @@ USB 与串口板号不一致、多个串口收到同一配对回显或配对未�
 
 ## 只需复位或进入下载模式
 
+遇到扩展通路占用时，若工位提供 `list_channels`，按当前设备查询是否有与刷机或板控互斥的通路。独占探头可能有多个协议入口。先核对原会话，不要切换协议、借用其他设备的授权或擅自解除恢复占用。自己已获准关闭的会话用 `close_channel` 归还，响应丢失时用 `get_channel_request` 查原请求号。旧工位或授权范围看不到通路时，以采集器的准入结果为准。
+
 使用 ESPHome 串口控制前先看 `hardware_actions` 的 `wiring.controller_state`。若为 `replaced`、`duplicate` 或 `unverified`，先请工位所有者核对 ESP32 和槽位。更换控制器需要单独核对实际接线，不要根据原 USB 位置自动迁移，也不要切换备用通路重复控制。
 
 已识别的板可用 `hardware_actions` 核对当前连接的控制通路。若 `providers[action]` 为 `serial-driver`，从 `serial_drivers` 找出含该动作的唯一条目，将它的 `revision` 作为 `wiring_revision`。用 `start_task` 提交 `hardware-reset` 或 `hardware-enter-download`、原板号、`connection_id` 和新 `request_id`。这两种标准动作不传 `driver_action`。需要核对刷机 USB 时，只在支持 `controlled_download_supported` 的进入下载模式任务中加 `resolve_flash_target=true`，另核对 `result.flash_target` 中的板号、目标和代次。缺少驱动、接线有变化或核对失败就停止，不能改用原始串口命令。
@@ -102,6 +104,8 @@ K3 从 BootROM 启动临时加载器时默认优先尝试 USB 3.0。若单独使
 - **内置分区表**。只有原任务失败并报告 `stream-layout-builtin-available`、`flash.write_result="not-started"` 且列出 `flash.builtin_layout.choices` 时才考虑。核对原盘和分区表，得到明确批准后使用失败任务的 `flash.target_id` 和 `flash.target_generation`，将所选 `archive_sha256` 作为 `layout_sha256`，带原 `task_id` 和新请求号调用 `confirm_stream_flash_layout`。
 
 ## 追踪任务与收尾
+
+镜像准备空间不足时，查原任务的本次额度、原包大小和展开限制。由工位管理员在「镜像商店 → 磁盘占用」核对可清理量。控制机服务无法读取家目录时，可由用户在能看到文件的电脑上用浏览器上传。不要放宽家目录权限或重发刷写请求。
 
 镜像准备与刷机分开核对。本地镜像导入时，原 `image-prepare` 任务中 `result.preparation.decoder` 记录本次报告的解码器。Apple 芯片上的 `parallel_readback=true` 表示并行校验本地文件。命中缓存或旧组件可能没有这些字段。目标盘是否回读以对应的刷机回执为准。
 

@@ -27,10 +27,12 @@ export interface ImageStoreViewState {
   libraryOptions: Record<LibraryField, Choice[]>;
   notice: string;
   historyOpen: boolean;
+  showStorage: boolean;
 }
 
 interface Actions {
   close(): void;
+  openStorage(): void;
   setSource(source: string): void;
   setSearch(search: string): void;
   refresh(): void;
@@ -82,7 +84,9 @@ export function ImageStoreView({state, actions, rows, downloads, history}: {
   const local = state.source === 'local';
   return h(Fragment, null,
     h('div', {class:'agent-share-head'}, h('strong', {id:'is-title'}, state.title),
-      h('button', {id:'is-close', type:'button', onClick:actions.close}, '关闭')),
+      h('div', {class:'is-actions'},
+        state.showStorage && h('button', {id:'is-storage', type:'button', onClick:actions.openStorage}, '磁盘占用'),
+        h('button', {id:'is-close', type:'button', onClick:actions.close}, '关闭'))),
     h('div', {class:'is-toolbar'},
       h('select', {id:'is-source', 'aria-label':'镜像来源', value:state.source,
         onChange:(event: SelectEvent) => actions.setSource(event.currentTarget.value)},

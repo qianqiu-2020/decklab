@@ -152,6 +152,17 @@ func stationTool(ctx context.Context, server *stationapi.Server, h http.Header, 
 		}
 		return stationResult(a.WithSelection(result))
 	}
+	if stationapi.ChannelTool(name) {
+		args, e := stationapi.Decode(raw)
+		if e != nil {
+			return toolError("Invalid channel arguments")
+		}
+		result, e := session.Channel(ctx, name, args)
+		if e != nil {
+			return toolFailure(e)
+		}
+		return stationResult(result)
+	}
 	if stationapi.TitanXTool(name) {
 		args, e := stationapi.Decode(raw)
 		if e != nil {

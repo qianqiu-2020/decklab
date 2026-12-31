@@ -54,6 +54,9 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
  if(url.pathname==='/api/image-download'){downloads.push(p);const artifact=p.url===osImage.url?osImage:firmware;return json({request_id:p.request_id,task:{id:'download-'+artifact.id,kind:'image-download',state:'completed',targets:[{serial:'',connection_id:'image-downloads'}],result:{artifact,preparation_task:prepared(artifact)}}});}
  if(url.pathname==='/api/image-prepare')return json({task:prepared(p.id===osImage.id?osImage:p.id===firmware.id?firmware:directory)});
  if(url.pathname==='/api/image-workspace'){
+  if(p.action==='directories'&&p.directory==='/home/example/private'){
+   res.statusCode=400;return json({error:'DeckLab 服务无法访问此路径。Linux 工位可能隔离了家目录。'});
+  }
   if(p.action==='directories')return json({ok:true,directory:p.directory,parent:'/data',directories:p.directory==='/data/simulated'?folders:[],archives:p.directory==='/data/simulated'?[{name:controllerArchive.name,path:'/data/simulated/'+controllerArchive.name}]:[]});
   if(p.action==='list')return json({ok:true,directory:'/data/simulated/debian-work',revision:'fixture-revision',editable:p.id!=='cached-source',files:[{name:'partition_universal.json',size:200},{name:'rootfs.ext4',size:12000000000},{name:'factory/FSBL.bin',size:420326},...extensionless]});
   if(p.action==='read'){
@@ -135,7 +138,8 @@ const server=http.createServer((req,res)=>{requests.push(req.method+' '+req.url)
    <script type="module">
     ${workspaceOnly?'':"import {flashing} from '/static/flashing.js';"}
     var $=window.$=id=>document.getElementById(id),fmt=n=>n>=1e9?(n/1e9).toFixed(1)+" GB":n>=1e6?(n/1e6).toFixed(1)+" MB":n>=1e3?(n/1e3).toFixed(1)+" KB":n+" B";
-    var workspace=window.fixtureWorkspace=DeckLabImageWorkspaces.create({byId:$,fetch:fetch,formatBytes:fmt,copyText:p=>window.copiedPath=p});
+    var workspace=window.fixtureWorkspace=DeckLabImageWorkspaces.create({byId:$,fetch:fetch,formatBytes:fmt,copyText:p=>window.copiedPath=p,
+      uploadFromBrowser:()=>{if ($('flash-dialog')?.open) $('fl-local').click();}});
     ${workspaceOnly?'':`var store=DeckLabImageStore.create({byId:$,fetch:fetch,formatBytes:fmt});
     window.ui=flashing.create({byId:$,fetch:fetch,formatBytes:fmt,clientId:'fixture-console-client',openImageStore:(choose,picker)=>store.open(choose,picker),
       openImageWorkspace:(artifact,choose,settings)=>workspace.open(artifact,choose,settings)});ui.open();`}
@@ -334,6 +338,13 @@ let chrome,ws;const delay=ms=>new Promise(r=>setTimeout(r,ms));
  await wait('document.querySelector("#iw-directories").textContent.includes("Debian-local.tar.gz")');
  assert.equal(await evaluate('document.querySelector("#iw-title").textContent'),'从控制机导入镜像');
  assert.ok(await evaluate('!document.querySelector("#iw-import-hint").hidden && document.querySelector("#iw-import-hint").textContent.includes("直接读取原文件")'));
+ await evaluate('$("iw-directory").value="/home/example/private"; $("iw-browse").click()');
+ await wait('$("iw-status").textContent.includes("家目录")');
+ assert.ok(await evaluate('$("iw-directories").hidden && !$("iw-directories").textContent.includes("Debian-local.tar.gz")'));
+ await evaluate('$("fl-files").addEventListener("click", e => {e.preventDefault();window.selectedFile=true;},{once:true});$("iw-browser-upload").click()');
+ await wait('!$("image-workspace-dialog").open && window.selectedFile');
+ await evaluate('$("fl-directory").click();$("iw-directory").value="/data/simulated";$("iw-browse").click()');
+ await wait('$("iw-directories").textContent.includes("Debian-local.tar.gz")');
  await evaluate('document.querySelector("#iw-directories .iw-directory-archive[title=\'/data/simulated/Debian-local.tar.gz\']").click()');
  await wait('!document.querySelector("#image-workspace-dialog").open&&document.querySelector("#fl-artifact").value==="archive-fixture"');
  await evaluate('document.querySelector("#fl-directory").click();document.querySelector("#iw-directory").value="/data/simulated";document.querySelector("#iw-browse").click()');

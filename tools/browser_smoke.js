@@ -45,6 +45,7 @@ const agentReplayOnly = process.argv.includes('--agent-replay-only');
 const visualHistoryOnly = process.argv.includes('--visual-history-only');
 const teamCasesOnly = process.argv.includes('--team-cases-only');
 const commandHistory = process.argv.includes('--command-history-only') ? require('./browser_command_history').fixture() : null;
+const extensionChannels = process.argv.includes('--extension-channels-only') ? require('./browser_extension_channels').fixture() : null;
 const clipboardWrites = process.argv.includes('--terminal-clipboard-only') ? [] : null;
 const historyFixture = process.argv.includes('--activity-history-only') ? require('./browser_activity_history') : null;
 const flashDeletedArtifacts = new Set(), flashDeletePosts = [];
@@ -79,6 +80,7 @@ const fixtures = [
   info: ['milkv2', 'milkv'].includes(d.key) ? { serial: d.serial, reported_serial: '0123456789ABCDEF',
     serial_source: d.key === 'milkv' ? 'boot-marker' : 'soc-sysfs', identity_status: 'provisional' } : {} }));
 if (commandHistory) commandHistory.attach(fixtures[0]);
+if (extensionChannels) extensionChannels.attach(fixtures);
 if (wiringHint) Object.assign(fixtures[0], {bytes:0, info:{model:'SpacemiT K1 MUSE-Pi-Pro'},
   serial_health:{wiring_hint:'no-output', wiring_off:0}});
 // Use the same simulated case owner and board as the native demo replay tests.
@@ -110,6 +112,7 @@ const server = http.createServer((req, res) => {
   if (flashActions?.serve(req, res, u, json)) return;
   if (caseEditor?.serve(req, res, u, json)) return;
   if (commandHistory?.serve(req, u, json)) return;
+  if (extensionChannels?.serve(req, res, u, json)) return;
   if (eeprom?.serve(req, res, u, json)) return;
   if (inspectedCatalogue?.serve(req, res, u, json)) return;
   if (boardControlFixture?.serve(req, res, u, json) || catalogue?.serve(req, res, u, json) || fastSource?.serve(req, res, u, json)) return;
@@ -429,6 +432,12 @@ let chrome, ws;
   }
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   const out=process.env.DECKLAB_BROWSER_ARTIFACTS || path.join(root,'dist');fs.mkdirSync(out,{recursive:true});
+  if (extensionChannels) {
+    await extensionChannels.run({evaluate, rpc, out, delay});
+    assert.deepEqual(errors, []);
+    console.log('Extension channel smoke passed (loopback browser fixture; no hardware).');
+    return;
+  }
   if (wiringHint) {
     const host = 'document.getElementById("d-serial-wiring")';
     const wait = async expression => {

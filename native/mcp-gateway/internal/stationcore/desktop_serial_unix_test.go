@@ -488,6 +488,9 @@ while IFS= read -r line; do :; done
 			}
 			req := maps.Clone(base)
 			req["sid"] = session["id"]
+			// Only WayVNC keeps the SSH transport after discovery. Network
+			// RDP uses SSH again only when checking the next login stage.
+			f.checkLinkGuard(t, mode == "lxqt", "ssh")
 			if mode == "lxqt" {
 				frame := child(f.call(t, "desktop/frame?serial="+f.a.serial()+"&sid="+text(session, "id")+"&client_id=panel", nil, 200), "frame")
 				if session["provider"] != "vnc" || frame["width"] != float64(4) || frame["height"] != float64(3) || wireSSH.calls.Load() != 2 {
@@ -515,6 +518,7 @@ while IFS= read -r line; do :; done
 			if wireSSH.closed.Load() != 2 {
 				t.Fatal("SSH channel still open")
 			}
+			f.checkLinkGuard(t, false, "ssh")
 			f.expect(t, "")
 		})
 	}

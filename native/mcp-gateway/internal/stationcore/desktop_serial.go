@@ -150,7 +150,7 @@ func (link *desktopSerialLink) check(r request, s *Station, v view) error {
 		return problem(409, "板卡连接已变化，请重新打开桌面")
 	}
 	// The UART probe has ended. This link reuses only its SSH evidence.
-	return s.remoteAccess(r.ctx, r, v)
+	return s.remoteAccess(r.ctx, r, v, "desktop")
 }
 
 func (link *desktopSerialLink) connect(r request, s *Station, v view) (stationadb.Channel, error) {
@@ -195,6 +195,11 @@ func (link *desktopSerialLink) login(r request, s *Station, v view, stageOnly bo
 	ctx, cancel := context.WithTimeout(r.ctx, 14*time.Second)
 	defer cancel()
 	r.ctx = ctx
+	release, err := s.borrowTransport(ctx, v, "ssh")
+	if err != nil {
+		return nil, "", err
+	}
+	defer release()
 	channel, err := link.connect(r, s, v)
 	if err != nil {
 		return nil, "", err

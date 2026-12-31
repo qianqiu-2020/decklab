@@ -153,17 +153,19 @@ func (s *Station) imageWorkspace(r request) (int, object, error) {
 		}
 	}
 	switch action {
+	case "usage", "clear-cache":
+		return s.imageStorage(r, action)
 	case "directories":
 		path := text(m, "directory")
 		if path == "" {
 			path = s.config.Base
 		}
 		if !absolutePath(path) {
-			return 400, nil, problem(400, "请选择可访问的控制机绝对目录")
+			return 400, nil, problem(400, controllerAbsolutePath)
 		}
 		result, e := stationimage.Browse(r.ctx, filepath.Clean(path))
 		if e != nil {
-			return 400, nil, problem(400, "请选择可访问的控制机绝对目录")
+			return 400, nil, controllerAccessError(filepath.Clean(path))
 		}
 		return 200, result, nil
 	case "stage":
