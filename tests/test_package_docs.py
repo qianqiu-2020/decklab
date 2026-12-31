@@ -63,6 +63,26 @@ class PackageDocsTests(unittest.TestCase):
                                'xterm-go', 'third-party/mcp-gateway/inventory.json'):
                     self.assertIn(detail, text)
 
+    def test_windows_channel_guide_uses_the_previous_installer_path(self):
+        for platform in ('windows', 'linux', 'darwin'):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                publish(root, platform)
+                docs = root if platform == 'linux' else root / 'docs'
+                guide = docs / 'development/channel-drivers.md'
+                links = (docs / 'development/board-links.md').read_text(encoding='utf-8')
+                index = (docs / 'index.md').read_text(encoding='utf-8')
+                if platform == 'windows':
+                    self.assertFalse(guide.exists())
+                    self.assertIn('(development/board-links.md#channel-drivers)', index)
+                    self.assertIn('(board-links.md#channel-drivers)', links)
+                    self.assertIn('<a id="channel-drivers"></a>', links)
+                    self.assertIn('## 驱动协议 v1', links)
+                else:
+                    self.assertTrue(guide.is_file())
+                    self.assertIn('(development/channel-drivers.md)', index)
+                    self.assertNotIn('## 驱动协议 v1', links)
+
     def test_windows_diagrams_preserve_previous_installer_paths(self):
         assets = Path(__file__).resolve().parents[1] / 'docs/assets'
         with tempfile.TemporaryDirectory() as directory:

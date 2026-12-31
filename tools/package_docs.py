@@ -14,6 +14,9 @@ NOR = ROOT / 'packaging/flash-components/k3-nor'
 # existing UART asset path and embed the new diagrams in the offline manual.
 WINDOWS_EMBEDDED = {ROOT / 'docs/assets' / name for name in (
     'decklab-system.png', 'decklab-system-en.png', 'esp32-connections.png', 'usb-ports.png')}
+# On rollback older installers also leave newly introduced Markdown files behind.
+CHANNEL_GUIDE = ROOT / 'docs/development/channel-drivers.md'
+BOARD_LINKS = ROOT / 'docs/development/board-links.md'
 
 
 def nor_sources():
@@ -33,7 +36,7 @@ def document_map(platform):
     pairs['.claude/skills/decklab-flash/SKILL.md'] = 'examples/decklab-flash.md'
     for source in sorted((ROOT / 'docs').rglob('*')):
         if source.is_file() and source.suffix in ('.md', '.json', '.svg', '.png', '.dot'):
-            if platform == 'windows' and source in WINDOWS_EMBEDDED:
+            if platform == 'windows' and (source in WINDOWS_EMBEDDED or source == CHANNEL_GUIDE):
                 continue
             pairs[source.relative_to(ROOT).as_posix()] = prefix + source.relative_to(ROOT / 'docs').as_posix()
     if platform == 'windows':
@@ -89,6 +92,10 @@ def render(source, target, mapping, *, inline_nor=False, embedded=()):
             return match[1][:-1] + '[' + label + ']'
         if inline_nor and original == NOR / 'integration.patch':
             return match[1] + '#k3-nor' + match[3]
+        if original == CHANNEL_GUIDE and original not in mapping and BOARD_LINKS in mapping:
+            original = BOARD_LINKS
+            if not url.fragment:
+                url = url._replace(fragment='channel-drivers')
         destination = mapping.get(original)
         if destination is None:
             raise ValueError('unpackaged document link in %s: %s' % (source.name, match[2]))
@@ -140,6 +147,9 @@ def publish(destination, platform):
             inline_nor = platform == 'windows' and source == ROOT / 'docs/development/complete-build.md'
             text = render(source, target, mapping, inline_nor=inline_nor,
                           embedded=WINDOWS_EMBEDDED if platform == 'windows' else ())
+            if platform == 'windows' and source == BOARD_LINKS:
+                text += '\n<a id="channel-drivers"></a>\n\n'
+                text += render(CHANNEL_GUIDE, target, mapping, embedded=WINDOWS_EMBEDDED)
         elif source.suffix == '.py':
             text = source_example(source)
         prepared.append((source, target, text))
