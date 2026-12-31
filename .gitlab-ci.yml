@@ -1,0 +1,55 @@
+# Developer feedback only. No station credentials, packaging inputs or release jobs.
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH'
+
+default:
+  interruptible: true
+  timeout: 20 minutes
+
+contracts:
+  image: python:3.12-slim
+  script:
+    - python3 tools/contract_snapshot.py
+    - python3 tools/check_public_docs.py
+    - bash -n rescue.sh
+
+frontend:
+  image: node:22-bookworm
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - .gitlab-ci.yml
+        - frontend/**/*
+        - static/**/*
+        - native/fleet-center/ui/**/*
+        - index.html
+        - tests/**/*.js
+        - tools/frontend_assets.py
+        - tools/prepare_frontend.js
+  script:
+    - command -v python3 || (apt-get update && apt-get install -y --no-install-recommends python3)
+    - python3 tools/frontend_assets.py
+    - npm --prefix frontend run check
+    - node tests/frontend.test.js
+    - node tests/share.test.js
+
+workstation:
+  image: golang:1.26.12-bookworm
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - changes:
+        - .gitlab-ci.yml
+        - native/**/*
+        - .claude/skills/decklab-flash/**/*
+        - tests/contracts/**/*
+  script:
+    - go -C native/mcp-gateway test -p=2 ./...
+    - go -C native/mcp-gateway build -tags decklab_registry_slice -modfile=registry-slice.mod -o /tmp/decklab .
+    - go -C native/desktop-worker test -p=2 ./...
+    - go -C native/fleet-center test -p=2 ./...
+    - go -C native/macusb test -p=2 ./...
