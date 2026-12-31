@@ -1644,6 +1644,8 @@
     .top #b-compact-station[aria-expanded="true"]{color:white;background:#2a4057}
     body.detail-open .top>.conn{flex:1;min-width:0;justify-content:flex-end;margin:0}
     body.detail-open #conn-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    body.detail-open .top>.conn:has(.bad){order:1;flex-basis:100%;justify-content:flex-start;padding:3px 0}
+    body.detail-open .top .bad+#conn-txt{white-space:normal}
     body.detail-open .top>#share-status:not(:empty){order:2;flex:1 0 100%;padding-bottom:5px;font-size:12px;overflow-wrap:anywhere}
     body.detail-open .top:has(#b-compact-station[aria-expanded="false"])
       >:is(#decklab-version,#workbench-actions,#device-agent-entry,#workbench-language){display:none!important}

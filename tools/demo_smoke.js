@@ -641,15 +641,26 @@ async function until(check, description) {
   assert.ok((await bounds('#d-term')).width > workspaceWidth + 180);
   assert.equal(await evaluate('localStorage.getItem("decklab-pane-collapsed")'), '1');
   await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
+  await until(() => evaluate('document.getElementById("b-compact-board").clientWidth > 0'), 'compact board controls');
+  assert.equal((await bounds('#device-pane')).width, 0, 'phone leaves room for the selected terminal');
+  assert.ok((await bounds('#b-device-pane')).width > 0, 'phone switcher remains reachable');
+  await evaluate('document.querySelector("#b-device-pane").click()');
   assert.ok((await bounds('#device-pane')).width > 0, 'phone switcher still works with a collapsed desktop list');
+  assert.equal(await evaluate('localStorage.getItem("decklab-pane-collapsed")'), '1');
   await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
+  await until(() => evaluate('!document.getElementById("device-pane").clientWidth'), 'restore desktop preference');
   await evaluate('document.querySelector("#b-device-pane").click()');
   assert.equal((await bounds('#d-term')).width, workspaceWidth);
   await rpc('Emulation.setDeviceMetricsOverride', {width:390,height:844,deviceScaleFactor:1,mobile:true});
-  assert.equal(await evaluate(`['b-send','b-agent-share','b-input-owner'].every(id => {
-    const rect=document.getElementById(id).getBoundingClientRect();
-    return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth;
-  })`), true);
+  for (const [toggle, button] of [['b-compact-board', 'b-agent-share'], ['b-compact-input', 'b-input-owner']]) {
+    await until(() => evaluate(`document.getElementById('${toggle}').clientWidth > 0`), toggle);
+    await evaluate(`document.getElementById('${toggle}').click()`);
+    assert.equal(await evaluate(`['b-send','${button}'].every(id => {
+      const rect=document.getElementById(id).getBoundingClientRect();
+      return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth;
+    })`), true, button);
+    await evaluate(`document.getElementById('${toggle}').click()`);
+  }
   await rpc('Emulation.setDeviceMetricsOverride', {width:1440,height:960,deviceScaleFactor:1,mobile:false});
   await evaluate('document.querySelector("#b-agent-share").click()');
   assert.equal(await evaluate('document.querySelector("#agent-share-scope").value'), 'all');
