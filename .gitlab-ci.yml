@@ -20,7 +20,6 @@ contracts:
 
 frontend:
   variables:
-    npm_config_registry: "https://registry.npmmirror.com"
     npm_config_fetch_retries: "1"
   image: ${DECKLAB_CI_IMAGE_PREFIX}node:22-bookworm
   rules:
@@ -36,14 +35,13 @@ frontend:
         - tools/prepare_frontend.js
   script:
     - command -v python3 || (apt-get update && apt-get install -y --no-install-recommends python3)
+    - if [ -n "${CI_SERVER_TLS_CA_FILE:-}" ]; then export NODE_EXTRA_CA_CERTS="$CI_SERVER_TLS_CA_FILE"; fi
     - python3 tools/frontend_assets.py
     - npm --prefix frontend run check
     - node tests/frontend.test.js
     - node tests/share.test.js
 
 workstation:
-  variables:
-    GOPROXY: "https://goproxy.cn,https://proxy.golang.org"
   image: ${DECKLAB_CI_IMAGE_PREFIX}golang:1.26.12-bookworm
   rules:
     - if: '$CI_PIPELINE_SOURCE == "web"'
@@ -53,6 +51,7 @@ workstation:
         - .claude/skills/decklab-flash/**/*
         - tests/contracts/**/*
   script:
+    - if [ -n "${CI_SERVER_TLS_CA_FILE:-}" ]; then export SSL_CERT_FILE="$CI_SERVER_TLS_CA_FILE"; fi
     - go -C native/mcp-gateway test -p=2 ./...
     - go -C native/mcp-gateway build -tags decklab_registry_slice -modfile=registry-slice.mod -o /tmp/decklab .
     - go -C native/desktop-worker test -p=2 ./...

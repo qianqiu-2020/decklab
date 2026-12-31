@@ -26,6 +26,7 @@ If a runner needs a container mirror, set the project variable
 `DECKLAB_CI_IMAGE_PREFIX` to the registry and namespace with a trailing slash.
 Leave it unset to use the standard images. Set `GOPROXY` and
 `npm_config_registry` in project settings to override the dependency mirrors.
+Runners can provide the registry CA in `CI_SERVER_TLS_CA_FILE`.
 The jobs use the committed Go checksums and npm lock file.
 
 Install the locked dependencies with `npm --prefix frontend ci`. Run `python3 tools/dev.py` and open http://127.0.0.1:8899/ for a live development session. The [simulated station](docs/operations/demo.md) uses the Go implementation with an isolated store.
