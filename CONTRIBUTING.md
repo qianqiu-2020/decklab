@@ -22,6 +22,12 @@ when their sources change. With an open merge request, look for its pipeline
 instead of a second branch pipeline. To run all jobs, choose **Run pipeline**
 for a branch. The jobs do not publish releases or install workstations.
 
+If a runner needs a container mirror, set the project variable
+`DECKLAB_CI_IMAGE_PREFIX` to the registry and namespace with a trailing slash.
+Leave it unset to use the standard images. Set `GOPROXY` and
+`npm_config_registry` in project settings to override the dependency mirrors.
+The jobs use the committed Go checksums and npm lock file.
+
 Install the locked dependencies with `npm --prefix frontend ci`. Run `python3 tools/dev.py` and open http://127.0.0.1:8899/ for a live development session. The [simulated station](docs/operations/demo.md) uses the Go implementation with an isolated store.
 
 For a quick first pass, run `python3 tools/check_changes.py`. Use `--list` to preview the selection or `--base <commit>` to include committed changes. It checks directly edited Go packages using the workstation build for the gateway, browser tests without Chromium, and matching Python test modules. Review any paths with no selected test. The full checks below also cover callers, other build modes, and integration behavior.
