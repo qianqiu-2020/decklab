@@ -1,4 +1,4 @@
-"""Check the native CLI against v1.19.187 and newer USB requests on a private HTTP fixture."""
+"""Check the native CLI against v1.19.187 and newer commands on a private HTTP fixture."""
 import base64
 import hashlib
 import json
@@ -24,6 +24,17 @@ HASH = hashlib.sha256(FILE).hexdigest()
 OFFSET = 2 ** 53 + 33
 BOARDS = [dict(key='usb-' + n, serial='SN' + n, connection_id='connection-' + n,
                port_alias='lab' + n, alive=True, by_path='stable-' + n) for n in '12']
+PROBE = dict(channel='probe', revision=HASH, generation='usb-1')
+SESSION = 'a' * 24
+CHANNEL_REQUESTS = {
+    'channels': dict(action='list'),
+    'channel-open': dict(action='open', request_id='open-0001', ttl=30, **PROBE),
+    'channel-call': dict(action='call', request_id='call-0001', session_id=SESSION,
+                         operation='sample', params={'samples': 5, 'trace': True}),
+    'channel-request': dict(action='status', request_id='call-0001'),
+    'channel-renew': dict(action='renew', request_id='renew-0001', session_id=SESSION, ttl=60),
+    'channel-close': dict(action='close', request_id='close-0001', session_id=SESSION),
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -77,6 +88,12 @@ class Handler(BaseHTTPRequestHandler):
                 details.update(operation='storage-inventory', storage_inventory_only=True, removable=True)
         elif route == 'devices':
             result['devices'] = BOARDS
+        elif route == 'channels':
+            if args['action'] == 'list':
+                result['channels'] = [dict(id='probe', revision=HASH, generation='usb-1')]
+            else:
+                result.update(action='call' if args['action'] == 'status' else args['action'],
+                              request_id=args['request_id'], state='completed', session_id=SESSION)
         elif route == 'capabilities':
             result.update(station.capabilities)
         elif route == 'input-owner':
@@ -174,6 +191,7 @@ class ClientParity(unittest.TestCase):
         help_text = subprocess.check_output([GATEWAY, 'station-cli', '--help'], text=True, env=env)
         # Cover additions separately without rewriting the standalone snapshot.
         additions = {'input-owner', 'flash-targets', 'flash-probe', 'flash-identify', 'flash-disks', 'flash-download'}
+        additions.update(CHANNEL_REQUESTS)
         if sys.platform in ('linux', 'darwin'):
             additions.add('pty')
         self.assertEqual(set(command_set) | additions, set(re.findall(r'^  ([a-z][a-z-]*) +', help_text, re.M)))
@@ -191,6 +209,7 @@ class ClientParity(unittest.TestCase):
                     dest.unlink()
 
         self.check_usb_only(server, base[:2], env)
+        self.check_channels(server, base[:2], env)
         for channel in ('', 'adb', 'serial'):
             with self.subTest(command='input-owner', channel=channel):
                 server.calls = []
@@ -222,6 +241,24 @@ class ClientParity(unittest.TestCase):
             row = page['commands'][0]
             self.assertEqual((row['request_id'], row['outcome'], row['exit_code'], row['cleanup_confirmed']),
                              (REQUEST, 'unknown', None, False))
+
+    def check_channels(self, server, base, env):
+        client = 'cli-' + hashlib.sha256(b'agent').hexdigest()
+        for command, request in CHANNEL_REQUESTS.items():
+            with self.subTest(command=command):
+                server.calls = []
+                args = [GATEWAY, 'station-cli', *base, command]
+                for key, value in request.items():
+                    if key != 'action':
+                        args.extend(['--' + key.replace('_', '-'), json.dumps(value) if key == 'params' else str(value)])
+                receipt = json.loads(subprocess.check_output(args, env=env, timeout=10))
+                self.assertEqual(server.calls, [['POST', 'channels', dict(request, actor='agent', client_id=client)]])
+                if command == 'channels':
+                    self.assertEqual(receipt['channels'], [dict(id='probe', revision=HASH, generation='usb-1')])
+                else:
+                    action = 'call' if command == 'channel-request' else request['action']
+                    self.assertEqual((receipt['action'], receipt['request_id'], receipt['state'], receipt['session_id']),
+                                     (action, request['request_id'], 'completed', SESSION))
 
     def check_usb_only(self, server, base, env):
         server.target = dict(target_id='3' * 24, generation='4' * 24)
