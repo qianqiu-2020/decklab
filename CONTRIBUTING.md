@@ -26,11 +26,19 @@ An open merge request uses its own pipeline to avoid duplicate branch jobs.
   to convert it for Arch Linux. **Run pipeline** on a branch starts both
   automatically and runs all checks. The test version ends in
   `+local.g<commit>`. Artifacts expire after seven days.
-* **Get a release.** In the pipeline for a published `vX.Y.Z` tag, choose
-  the Linux, Arch, Windows or macOS (`darwin`) job under `internal-release`.
-  Each artifact contains the complete installer and `SHA256SUMS`.
-  The jobs verify the internal release manifest against the tag, commit,
-  installer name, size and SHA-256. They never rebuild or promote a release.
+* **Get a release.** For a protected `vX.Y.Z` tag, follow `internal-build`
+  to the downstream pipeline and download the installer for your platform
+  after verification. With no build project configured, `internal-release`
+  retrieves the published installer for each platform and checks the tag,
+  commit, installer name, size and SHA-256 against the release manifest.
+
+To build on protected tags, set `DECKLAB_RELEASE_PROJECT` as a protected
+project variable containing the downstream project path. Allow its job
+tokens to read this repository. The trigger passes only `DECKLAB_SOURCE_TAG`
+and `DECKLAB_SOURCE_SHA` to the downstream `main` branch. To rehearse a
+build on protected `main`, supply `DECKLAB_REHEARSAL_TAG` and
+`DECKLAB_REHEARSAL_SHA` for an existing annotated tag and its full commit
+ID. The downstream project must verify both before executing source code.
 
 Development packages build the gateway and browser assets from the checkout.
 The last published internal package supplies reviewed tools, workers, defaults
