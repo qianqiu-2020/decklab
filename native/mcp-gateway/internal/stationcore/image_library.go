@@ -5,12 +5,14 @@ package stationcore
 import (
 	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationconfig"
+	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationimage"
 	"decklab/mcp-gateway/internal/stationtask"
 	"encoding/json"
 	"maps"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -157,7 +159,11 @@ func (s *Station) latestPreparation(r request, id string) (*stationtask.TaskRece
 		if json.Unmarshal(task.Result, &result) == nil {
 			digest := text(child(result, "artifact"), "sha256")
 			if stationtask.ValidDigest(digest) {
-				if f, e := os.Lstat(s.imageDir(digest)); e != nil || !f.IsDir() {
+				dir := s.imageDir(digest)
+				if !stationflash.OwnedWorkspace(s.flashRoot(), dir) {
+					return nil, nil
+				}
+				if f, e := os.Lstat(filepath.Join(dir, "prepared-"+digest+".json")); e != nil || !f.Mode().IsRegular() {
 					return nil, nil
 				}
 			}

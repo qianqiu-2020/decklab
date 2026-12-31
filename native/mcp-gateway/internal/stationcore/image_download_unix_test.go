@@ -149,6 +149,7 @@ func TestCachedDownloadRefreshesOnlyLegacyCombinedPreparation(t *testing.T) {
 				(child(child(p, "result"), "preparation")["ec_checked"] == true) != (scenario != "os-only") {
 				t.Fatal(p)
 			}
+			loader := filepath.Join(f.s.imageDir(fingerprint("sealed")), "ram-loaders", "k3", "u-boot.itb")
 			if legacy {
 				// Model an upgrade from the previous layout v2 in this fixture.
 				db, err := openFixtureRegistry(f.s)
@@ -162,6 +163,11 @@ func TestCachedDownloadRefreshesOnlyLegacyCombinedPreparation(t *testing.T) {
 				if scenario == "legacy-evicted" {
 					if err := os.RemoveAll(f.s.imageDir(fingerprint("sealed"))); err != nil {
 						t.Fatal(err)
+					}
+					sparseCacheFile(t, loader, 55)
+					items := f.call(t, "image-library", nil, 200)["artifacts"].([]any)
+					if len(items) != 1 || items[0].(object)["preparation_task"] != nil {
+						t.Fatal("loader alone advertised a prepared image", items)
 					}
 				}
 			}
@@ -186,6 +192,11 @@ func TestCachedDownloadRefreshesOnlyLegacyCombinedPreparation(t *testing.T) {
 			}
 			file := child(child(first, "result"), "artifact")
 			reused := child(f.call(t, "image-prepare", object{"id": file["id"]}, 202), "task")
+			if scenario == "legacy-evicted" {
+				if st, err := os.Stat(loader); err != nil || st.Size() != 55 {
+					t.Fatal("refresh discarded a staged loader", err)
+				}
+			}
 			want := int32(1)
 			if legacy {
 				want++

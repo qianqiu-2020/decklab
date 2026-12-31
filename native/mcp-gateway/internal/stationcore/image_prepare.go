@@ -66,7 +66,18 @@ func (s *Station) openPreparation(digest string) (string, string, error) {
 		}
 		info, e := root.Lstat(filepath.Join(digest, seal))
 		if errors.Is(e, fs.ErrNotExist) {
-			if e = root.RemoveAll(digest); e != nil {
+			// A previous eviction may have left independent flash files here.
+			// Without a seal, old metadata must never describe a new extraction.
+			meta := filepath.Join(digest, "image-metadata.json")
+			if file, err := root.Lstat(meta); err == nil {
+				if !file.Mode().IsRegular() || !stationflash.OwnedWorkspace(s.flashRoot(), dir) {
+					return "", "", bad
+				}
+				doc, err := stationflash.ReadReceipt(dir, file.Name(), 8<<20)
+				if _, ok := doc["payload_metadata"]; err != nil || !ok || usbNumber(doc, "metadata_version") <= 0 || root.Remove(meta) != nil {
+					return "", "", bad
+				}
+			} else if !errors.Is(err, fs.ErrNotExist) {
 				return "", "", bad
 			}
 		} else if e != nil || !info.Mode().IsRegular() {
@@ -82,6 +93,32 @@ func (s *Station) openPreparation(digest string) (string, string, error) {
 		return "", "", bad
 	}
 	return dir, seal, nil
+}
+
+// Only roll back files produced by this attempt. A digest directory is
+// shared with previews and writes, even when the extraction is gone.
+func discardFailedPreparation(dir, seal string, existing map[string]bool) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if existing[name] {
+			continue
+		}
+		if entry.IsDir() && (strings.HasPrefix(name, "image-") || name == "payload") {
+			root.RemoveAll(name)
+		} else if entry.Type().IsRegular() && (name == seal || strings.HasPrefix(name, ".preparing-") ||
+			strings.HasPrefix(name, "sparse-") && strings.HasSuffix(name, ".raw")) {
+			root.Remove(name)
+		}
+	}
 }
 
 // Prepare and reuse only the digest-addressed directory. The executor checks
@@ -141,6 +178,17 @@ func (j *job) prepareLocked(ctx context.Context, row *stationartifact.Record, re
 	run := s.flashRun
 	_, statErr := os.Lstat(filepath.Join(dir, seal))
 	fresh := errors.Is(statErr, fs.ErrNotExist)
+	var existing map[string]bool
+	if fresh {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, problem(409, "image preparation directory changed")
+		}
+		existing = make(map[string]bool, len(entries))
+		for _, entry := range entries {
+			existing[entry.Name()] = true
+		}
+	}
 	local := fresh && op == "prepare-image" && s.config.LocalImport != nil && strings.HasSuffix(strings.ToLower(row.Name), ".tar.gz") && s.useRapidGzip()
 	if local {
 		run = s.config.LocalImport
@@ -157,10 +205,7 @@ func (j *job) prepareLocked(ctx context.Context, row *stationartifact.Record, re
 		if e != nil && fresh {
 			_, statErr := os.Lstat(filepath.Join(dir, seal))
 			if (changed != nil || errors.Is(statErr, fs.ErrNotExist)) && stationflash.OwnedWorkspace(s.flashRoot(), dir) {
-				if r, err := os.OpenRoot(filepath.Dir(dir)); err == nil {
-					r.RemoveAll(row.SHA256)
-					r.Close()
-				}
+				discardFailedPreparation(dir, seal, existing)
 			}
 		}
 	}

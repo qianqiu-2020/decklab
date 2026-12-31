@@ -52,8 +52,8 @@ function storageFetch(url, init) {
     flash:{limit:64*GiB, images, workdirs, temporary, used, reserved:0, remaining:64*GiB-used,
       available:64*GiB-used, expansion_limit:32*GiB},
     transfers:{limit:32*GiB, used:7.5*GiB, count:5, max_files:128, max_file:8*GiB, pending:0},
-    reclaim:cleaned ? {status:'protected',bytes:0,count:0,revision:''} :
-      {status:'ready',bytes:29.5*GiB,count:7,revision:'c'.repeat(64)}
+    reclaim:cleaned ? {status:'protected',bytes:0,count:0,in_use:2,unverified:2,revision:''} :
+      {status:'ready',bytes:29.5*GiB,count:7,in_use:2,unverified:2,revision:'c'.repeat(64)}
   });
   if (window.delayStorage) return new Promise(resolve => {window.resolveStorage=()=>resolve(response);});
   return response;
@@ -147,6 +147,7 @@ let chrome,ws;
   await evaluate('$("storage-close").click(); window.delayStorage=false; $("is-storage").click()');
   await until('$("image-storage-dialog").textContent.includes("9.57 GiB")');
   assert.ok(await evaluate('["41.71 GiB","12.28 GiB","296 GiB","29.5 GiB"].every(value=>$("image-storage-dialog").textContent.includes(value))'));
+  assert.deepEqual(await evaluate('[...document.querySelectorAll(".storage-counts span")].map(el=>el.textContent)'), ['可清理 7','占用中 2','无法核实 2']);
   await screenshot('storage.png');
   await evaluate('window.confirm=()=>false; $("storage-clear").click()');
   assert.equal(await evaluate('storageRequests.length'), 2);
@@ -156,6 +157,7 @@ let chrome,ws;
   await evaluate('window.changedSelection=false');
   await evaluate('window.confirm=()=>true; $("storage-clear").click()');
   await until('$("image-storage-dialog").textContent.includes("39.07 GiB")');
+  assert.ok(await evaluate('$("image-storage-dialog").textContent.includes("没有有效回执")'));
   await evaluate('window.resolveStorage()');
   assert.ok(await evaluate('$("storage-status").textContent.includes("未确认") && $("storage-clear").disabled'));
   assert.deepEqual(await evaluate('storageRequests'), [
@@ -208,6 +210,7 @@ let chrome,ws;
   await evaluate('$("is-storage").click()');
   await until('$("image-storage-dialog").textContent.includes("9.57 GiB")');
   await until('$("image-storage-dialog").textContent.includes("Disk usage")');
+  await until('$("image-storage-dialog").textContent.includes("Unverified 2")');
   const reason = await evaluate('DeckLabI18n.translate("刷机缓存额度不足。请在「镜像商店 → 磁盘占用」查看可清理的缓存。本次准备额度 9.57 GiB，原包 2.00 GiB，最多可展开 7.57 GiB。（诊断 aabbccddeeff）")');
   assert.match(reason, /Preparation budget 9.57 GiB.*7.57 GiB.*Diagnostic aabbccddeeff/);
   assert.doesNotMatch(reason, /[\u4e00-\u9fff]/);

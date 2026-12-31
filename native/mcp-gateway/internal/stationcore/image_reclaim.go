@@ -101,74 +101,128 @@ func imageInUse(snapshot stationtask.ImageCacheSnapshot, origins map[string]stri
 	return false
 }
 
-// Only sealed, generated extractions are disposable. Leave modified payloads,
-// unrecognised files, original directories and user-edited workdirs alone.
-func (s *Station) disposableImageBytes(ctx context.Context, digest string) int64 {
+// The preparation receipt covers one extraction, not its parent. Flash and
+// preview also store loaders and NOR snapshots beside it. They must never be
+// counted, moved or removed with the extracted files.
+type idleImage struct {
+	entry os.FileInfo
+	parts []os.FileInfo
+	size  int64
+}
+
+func (s *Station) disposableImage(ctx context.Context, entry os.FileInfo) (idleImage, bool) {
+	digest := entry.Name()
 	dir := s.imageDir(digest)
 	if !stationflash.OwnedWorkspace(s.flashRoot(), dir) {
-		return 0
+		return idleImage{}, false
 	}
 	seal := "prepared-" + digest + ".json"
+	receipt, err := os.Lstat(filepath.Join(dir, seal))
+	if err != nil || !receipt.Mode().IsRegular() {
+		return idleImage{}, false
+	}
 	doc, err := stationflash.ReadReceipt(dir, seal, 16<<20)
 	if err != nil || usbNumber(doc, "version") != 1 || doc["artifact_sha256"] != digest {
-		return 0
+		return idleImage{}, false
 	}
 	root := text(doc, "root_path")
-	// Archives often wrap fastboot.yaml in one or more folders. The first
-	// component must still be the executor's extraction directory, and the
-	// walk below must account for every file, including siblings of root.
 	rel, err := filepath.Rel(dir, root)
-	if err != nil || !filepath.IsLocal(rel) || !strings.HasPrefix(rel, "image-") || !stationpath.Physical(root) || !preparedMembersValid(doc) {
-		return 0
+	first, _, _ := strings.Cut(rel, string(filepath.Separator))
+	if err != nil || !filepath.IsLocal(rel) || !strings.HasPrefix(first, "image-") ||
+		filepath.Clean(root) != root || !stationpath.Physical(root) || !preparedMembersValid(doc) {
+		return idleImage{}, false
 	}
-	allowed := map[string]bool{filepath.Join(dir, seal): true, filepath.Join(dir, "image-metadata.json"): true}
+	// Check the entire outer directory, even if the package is nested.
+	outer := filepath.Join(dir, first)
+	extraction, err := os.Lstat(outer)
+	if err != nil || !extraction.IsDir() {
+		return idleImage{}, false
+	}
+	item := idleImage{entry: entry, parts: []os.FileInfo{receipt}, size: receipt.Size()}
+	if meta, err := os.Lstat(filepath.Join(dir, "image-metadata.json")); err == nil && meta.Mode().IsRegular() {
+		item.parts = append(item.parts, meta)
+		item.size += meta.Size()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return idleImage{}, false
+	}
+	item.parts = append(item.parts, extraction)
 	files, _ := doc["files"].([]any)
-	for _, item := range files {
-		m, _ := item.(object)
+	allowed := make(map[string]bool, len(files))
+	for _, v := range files {
+		m, _ := v.(object)
 		allowed[filepath.Join(root, text(m, "name"))] = true
 	}
-	var total int64
-	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+	err = filepath.WalkDir(outer, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if entry.IsDir() && (path == dir || imagePathsOverlap(root, path)) {
+		if d.IsDir() && imagePathsOverlap(root, path) {
 			return nil
 		}
-		if !allowed[path] || !entry.Type().IsRegular() {
+		if !allowed[path] || !d.Type().IsRegular() {
 			return fs.ErrInvalid
 		}
-		info, err := entry.Info()
+		info, err := d.Info()
 		if err == nil {
-			total += info.Size()
+			item.size += info.Size()
+			delete(allowed, path)
 		}
 		return err
 	})
-	if err != nil {
-		return 0
+	if err != nil || len(allowed) != 0 {
+		return idleImage{}, false
 	}
-	return total
+	return item, true
 }
 
-func (s *Station) detachCachedImage(ctx context.Context, root *os.Root, entry os.FileInfo, origins map[string]string, unreferencedOnly bool) string {
+func sameCacheEntry(root *os.Root, path string, entry os.FileInfo) bool {
+	now, err := root.Lstat(path)
+	return err == nil && os.SameFile(entry, now) && now.ModTime().Equal(entry.ModTime()) && now.Size() == entry.Size()
+}
+
+func (s *Station) detachCachedImage(ctx context.Context, root *os.Root, item idleImage, origins map[string]string, unreferencedOnly bool) string {
 	c := &s.flashCache
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	name := entry.Name()
+	name := item.entry.Name()
 	if c.images[name] != nil || (!unreferencedOnly && c.reserved != 0) {
 		return ""
 	}
 	retired := ".evicted-" + randomID()
 	ok, err := s.registry.GuardImageCache(ctx, name, func(snapshot stationtask.ImageCacheSnapshot) bool {
-		if unreferencedOnly && snapshot.Referenced || imageInUse(snapshot, origins, s.imageDir(name)) {
+		if unreferencedOnly && snapshot.Referenced || imageInUse(snapshot, origins, s.imageDir(name)) ||
+			!sameCacheEntry(root, name, item.entry) {
 			return false
 		}
-		now, err := root.Lstat(name)
-		return err == nil && os.SameFile(entry, now) && now.ModTime().Equal(entry.ModTime()) &&
-			ctx.Err() == nil && root.Rename(name, retired) == nil
+		for _, part := range item.parts {
+			if !sameCacheEntry(root, filepath.Join(name, part.Name()), part) {
+				return false
+			}
+		}
+		if ctx.Err() != nil || root.Mkdir(retired, 0700) != nil {
+			return false
+		}
+		// Detach the receipt first. A partially moved image must not be
+		// reused. Restore it last if any subsequent rename fails.
+		for i, part := range item.parts {
+			base := part.Name()
+			if root.Rename(filepath.Join(name, base), filepath.Join(retired, base)) != nil {
+				for j := i - 1; j >= 0; j-- {
+					base = item.parts[j].Name()
+					if root.Rename(filepath.Join(retired, base), filepath.Join(name, base)) != nil {
+						return false
+					}
+				}
+				root.Remove(retired)
+				return false
+			}
+		}
+		// Only remove an empty parent. Never recursively remove the digest.
+		root.Remove(name)
+		return true
 	})
 	if err != nil || !ok {
 		return ""
@@ -205,15 +259,15 @@ func (s *Station) removeDeletedImage(ctx context.Context, digest string) object 
 	if snapshot == nil {
 		return retained
 	}
-	size := s.disposableImageBytes(ctx, digest)
-	if size == 0 {
+	item, ok := s.disposableImage(ctx, entry)
+	if !ok {
 		return retained
 	}
-	name := s.detachCachedImage(ctx, root, entry, origins, true)
+	name := s.detachCachedImage(ctx, root, item, origins, true)
 	if name == "" || root.RemoveAll(name) != nil {
 		return retained
 	}
-	return object{"status": "removed", "released_bytes": size}
+	return object{"status": "removed", "released_bytes": item.size}
 }
 
 func (s *Station) reclaimImageCache(ctx context.Context, need int64) bool {
@@ -244,11 +298,10 @@ func (s *Station) reclaimImageCache(ctx context.Context, need int64) bool {
 		if ctx.Err() != nil || removed >= need {
 			break
 		}
-		size := s.disposableImageBytes(ctx, entry.Name())
-		if size > 0 {
-			name := s.detachCachedImage(ctx, root, entry, origins, false)
+		if item, ok := s.disposableImage(ctx, entry); ok {
+			name := s.detachCachedImage(ctx, root, item, origins, false)
 			if name != "" && root.RemoveAll(name) == nil {
-				removed += size
+				removed += item.size
 			}
 		}
 	}

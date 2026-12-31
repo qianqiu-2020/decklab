@@ -37,6 +37,7 @@
   .storage-parts i{display:block;width:9px;height:9px;flex:none;border-radius:2px}
   .storage-clean{margin-top:18px;padding:14px;border-radius:7px;background:var(--surface-2)}
   .storage-clean>div{flex:1 1 250px}
+  .storage-counts{display:flex;flex-wrap:wrap;gap:3px 16px;font-variant-numeric:tabular-nums}
   #storage-clear{border:1px solid var(--line-strong);background:var(--surface);color:var(--ink);padding:7px 12px}
   #storage-clear:enabled:hover{border-color:var(--accent);color:var(--accent)}
   #image-storage-dialog .storage-footnote{display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:space-between;margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}

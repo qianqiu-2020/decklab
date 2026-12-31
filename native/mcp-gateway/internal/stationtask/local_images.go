@@ -14,7 +14,7 @@ type ImagePrepare = imagePrepareRequest
 type ImagePrepareReply = imagePrepareReply
 type ImageCacheSnapshot = imageCacheSnapshot
 
-// GuardImageCache serializes the final reference check and a single rename
+// GuardImageCache serializes the final reference check and a bounded set of renames
 // with task and plan admission. Do not scan files, delete trees, acquire
 // artifact locks or make further registry calls inside detach.
 func (r *LocalRegistry) GuardImageCache(ctx context.Context, digest string, detach func(ImageCacheSnapshot) bool) (bool, error) {

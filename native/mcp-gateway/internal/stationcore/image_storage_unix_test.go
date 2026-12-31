@@ -62,7 +62,7 @@ func TestImageStorageSummaryAndReclaim(t *testing.T) {
 	file := f.stageNamed(t, "sample.zip", []byte("new"))
 	dir := nestedExtraction(t, s, "new", 5<<20)
 	edited := cachedExtraction(t, s, "edited", 8192)
-	sparseCacheFile(t, filepath.Join(edited, "unsealed.txt"), 8)
+	sparseCacheFile(t, filepath.Join(edited, "image-123", "unsealed.txt"), 8)
 	temp := filepath.Join(s.flashRoot(), "cache", "scratch")
 	work := filepath.Join(s.flashRoot(), "workdirs", "edited", "saved.bin")
 	sparseCacheFile(t, temp, 2<<20)
@@ -84,7 +84,7 @@ func TestImageStorageSummaryAndReclaim(t *testing.T) {
 		t.Fatal("storage leaked a name, path or digest")
 	}
 	reclaim := child(view, "reclaim")
-	if reclaim["count"] != float64(1) || reclaim["bytes"].(float64) < 5<<20 || text(reclaim, "revision") == "" {
+	if reclaim["unverified"] != float64(1) || reclaim["count"] != float64(1) || reclaim["bytes"].(float64) < 5<<20 || text(reclaim, "revision") == "" {
 		t.Fatal(reclaim)
 	}
 	clear := object{"action": "clear-cache", "revision": reclaim["revision"]}
@@ -93,6 +93,9 @@ func TestImageStorageSummaryAndReclaim(t *testing.T) {
 	unlock, err := s.flashCache.imageLock(t.Context(), filepath.Base(dir))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if held := child(usage(), "reclaim"); held["in_use"] != float64(1) || held["unverified"] != float64(1) {
+		t.Fatal(held)
 	}
 	f.call(t, "image-workspace", clear, 409)
 	unlock()
@@ -259,5 +262,163 @@ func TestControllerImportPermission(t *testing.T) {
 		if child(status, "task")["id"] != job["id"] {
 			t.Fatal("lost failed import")
 		}
+	}
+}
+
+// A preview can stage loaders and a write can leave NOR snapshots next to
+// the extraction. Neither belongs to the prepared image's file manifest.
+func TestImageStorageSeparateExtractionFromFlashFiles(t *testing.T) {
+	for _, mode := range []string{"owner", "quota", "delete"} {
+		t.Run(mode, func(t *testing.T) {
+			f := apiStation(t, false)
+			s := f.s
+			ctx := t.Context()
+			file := f.stageNamed(t, "archive.tar.gz", []byte("mixed"))
+			dir := nestedExtraction(t, s, "mixed", 4096)
+			digest := filepath.Base(dir)
+			seal := filepath.Join(dir, "prepared-"+digest+".json")
+			metadata := filepath.Join(dir, "image-metadata.json")
+			st, err := os.Stat(seal)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sparseCacheFile(t, metadata, 109)
+			expected := st.Size() + 4096 + 2 + 109
+			loaders := filepath.Join(dir, "ram-loaders", fingerprint("materials"), "k3")
+			paths := []string{
+				filepath.Join(dir, "nor-"+randomID()+"-"+randomID()+"-before.bin"),
+				filepath.Join(dir, "nor-"+randomID()+"-"+randomID()+"-after.bin"),
+				filepath.Join(loaders, "factory", "FSBL.bin"), filepath.Join(loaders, "u-boot.itb"),
+				filepath.Join(dir, "unrelated.txt"),
+			}
+			for _, p := range paths {
+				sparseCacheFile(t, p, 2048)
+			}
+			plan := s.idleImages(ctx)
+			if plan.status != "ready" || plan.total != expected {
+				t.Fatalf("mixed cache, got %s / %d, want %d", plan.status, plan.total, expected)
+			}
+			switch mode {
+			case "owner":
+				q := object{"action": "clear-cache", "revision": plan.revision}
+				reply := f.call(t, "image-workspace", q, 200)
+				if reply["released_bytes"] != float64(expected) {
+					t.Fatal(reply)
+				}
+				f.call(t, "image-workspace", q, 409)
+			case "quota":
+				if !s.reclaimImageCache(ctx, 1) {
+					t.Fatal("quota retry failed to recover space")
+				}
+			case "delete":
+				result := f.call(t, "artifact-delete", object{"id": file["id"]}, 200)
+				if child(result, "image_cache")["released_bytes"] != float64(expected) {
+					t.Fatal(result)
+				}
+			}
+			for _, p := range []string{seal, metadata, filepath.Join(dir, "image-123")} {
+				if _, err := os.Lstat(p); !os.IsNotExist(err) {
+					t.Fatalf("retained %q: %v", p, err)
+				}
+			}
+			if s.reclaimImageCache(ctx, 1) {
+				t.Fatal("auxiliary files became disposable")
+			}
+			view := child(f.call(t, "image-workspace", object{"action": "usage"}, 200), "reclaim")
+			if view["unverified"] != float64(0) || view["count"] != float64(0) || view["status"] != "empty" {
+				t.Fatal("auxiliary files are not unverified extractions", view)
+			}
+			if _, _, err := s.openPreparation(digest); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range paths {
+				if st, err := os.Lstat(p); err != nil || st.Size() != 2048 {
+					t.Fatalf("lost %q: %v", p, err)
+				}
+			}
+		})
+	}
+}
+
+func TestImageStorageFailedReprepareKeepsPriorFiles(t *testing.T) {
+	f := apiStation(t, false)
+	file := f.stageNamed(t, "source.tar.gz", []byte("source"))
+	dir := f.s.imageDir(text(file, "sha256"))
+	loader := filepath.Join(dir, "ram-loaders", fingerprint("kit"), "k1", "u-boot.itb")
+	previous := filepath.Join(dir, "image-unsealed", "valuable.bin")
+	for _, p := range []string{previous, loader} {
+		sparseCacheFile(t, p, 111)
+	}
+	f.s.config.Flash = func(_ context.Context, op string, q object, _ stationflash.EventSink) (object, error) {
+		if op != "prepare-image" || text(q, "workspace") != dir {
+			t.Error("unexpected operation", op)
+			return nil, context.Canceled
+		}
+		if err := os.Mkdir(filepath.Join(dir, "image-partial"), 0700); err != nil {
+			return nil, err
+		}
+		return nil, &stationflash.Failure{Code: "image-invalid", Message: "bad archive"}
+	}
+	task := child(f.call(t, "image-prepare", object{"id": file["id"], "request_id": randomID()}, 202), "task")
+	if result := f.waitJob(t, text(task, "id")); result["state"] != "failed" {
+		t.Fatal(result)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "image-partial")); !os.IsNotExist(err) {
+		t.Fatal("failed attempt not removed", err)
+	}
+	for _, p := range []string{previous, loader} {
+		if st, err := os.Stat(p); err != nil || st.Size() != 111 {
+			t.Fatal("earlier file was removed", err)
+		}
+	}
+}
+
+func TestImageStorageStaleExtractionWithSiblings(t *testing.T) {
+	f := apiStation(t, false)
+	dir := cachedExtraction(t, f.s, "modified", 123)
+	outside := filepath.Join(dir, "before.bin")
+	sparseCacheFile(t, outside, 18)
+	plan := f.s.idleImages(t.Context())
+	if len(plan.images) != 1 {
+		t.Fatal(plan)
+	}
+	p := filepath.Join(dir, "image-123", "untracked")
+	if err := os.Symlink(outside, p); err != nil {
+		t.Fatal(err)
+	}
+	f.call(t, "image-workspace", object{"action": "clear-cache", "revision": plan.revision}, 409)
+	if f.s.reclaimImageCache(t.Context(), 1) {
+		t.Fatal("removed an extraction containing a link")
+	}
+	if _, err := os.Lstat(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(outside); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestImageStorageWithoutPreparation(t *testing.T) {
+	f := apiStation(t, false)
+	s := f.s
+	sparseCacheFile(t, filepath.Join(s.imageDir(fingerprint("preview")), "ram-loaders", "k3", "u-boot.itb"), 50)
+	if err := os.Mkdir(s.imageDir(fingerprint("empty")), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if view := s.idleImages(t.Context()); view.status != "empty" || view.total != 0 || view.unverified != 0 {
+		t.Fatal(view)
+	}
+	dir := s.imageDir(fingerprint("invalid"))
+	meta := filepath.Join(dir, "image-metadata.json")
+	sparseCacheFile(t, meta, 12)
+	sparseCacheFile(t, filepath.Join(dir, "image-unsealed", "boot.img"), 123)
+	if view := s.idleImages(t.Context()); view.status != "protected" || view.total != 0 || view.unverified != 1 {
+		t.Fatal(view)
+	}
+	if _, _, err := s.openPreparation(filepath.Base(dir)); err == nil {
+		t.Fatal("overwrote unknown metadata")
+	}
+	if st, err := os.Stat(meta); err != nil || st.Size() != 12 {
+		t.Fatal("lost unknown metadata", err)
 	}
 }

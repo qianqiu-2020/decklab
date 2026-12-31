@@ -5,6 +5,7 @@ package stationcore
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,19 +64,34 @@ func (s *Station) imageStorage(r request, action string) (int, object, error) {
 			"limit": flashCacheLimit, "used": p.used(), "reserved": p.reserved, "remaining": p.remaining(),
 			"available": p.available(), "expansion_limit": imageExpansionLimit},
 		"transfers": object{"used": files.Used, "count": files.Count, "pending": files.Pending, "limit": policy.MaxTotal, "max_files": policy.MaxFiles, "max_file": policy.MaxFile},
-		"reclaim":   object{"count": len(plan.images), "bytes": plan.total, "revision": plan.revision, "status": plan.status},
+		"reclaim": object{"count": len(plan.images), "bytes": plan.total, "revision": plan.revision, "status": plan.status,
+			"in_use": plan.inUse, "unverified": plan.unverified},
 	}, nil
 }
 
-type idleImage struct {
-	entry os.FileInfo
-	size  int64
-}
 type cacheSelection struct {
-	images           []idleImage
-	origins          map[string]string
-	total            int64
-	status, revision string
+	images            []idleImage
+	origins           map[string]string
+	total             int64
+	status, revision  string
+	inUse, unverified int
+}
+
+// Preview-only and already reclaimed directories can still contain loaders,
+// backups and unrelated files. They consume quota, but are not extractions.
+// This check only affects the displayed count, never permission to delete.
+func hasPreparationFiles(root *os.Root, digest string) bool {
+	entries, err := fs.ReadDir(root.FS(), digest)
+	if err != nil {
+		return true
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, "image-") || strings.HasPrefix(name, "prepared-") || name == "payload" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Station) idleImages(ctx context.Context) cacheSelection {
@@ -124,18 +140,28 @@ func (s *Station) idleImages(ctx context.Context) cacheSelection {
 			return cacheSelection{status: "unavailable"}
 		}
 		if imageInUse(*snapshot, origins, s.imageDir(entry.Name())) {
+			plan.inUse++
 			continue
 		}
-		size := s.disposableImageBytes(ctx, entry.Name())
-		if size > 0 {
-			plan.images = append(plan.images, idleImage{entry, size})
-			plan.total += size
-			fmt.Fprintf(&keys, "%s %d %d\n", entry.Name(), entry.ModTime().UnixNano(), size)
+		item, ok := s.disposableImage(ctx, entry)
+		if !ok {
+			if hasPreparationFiles(root, entry.Name()) {
+				plan.unverified++
+			}
+			continue
+		}
+		plan.images = append(plan.images, item)
+		plan.total += item.size
+		fmt.Fprintf(&keys, "%s %d %d\n", entry.Name(), entry.ModTime().UnixNano(), item.size)
+		for _, part := range item.parts {
+			fmt.Fprintf(&keys, "%q %d %d\n", part.Name(), part.ModTime().UnixNano(), part.Size())
 		}
 	}
 	if len(plan.images) > 0 {
 		plan.status = "ready"
 		plan.revision = fingerprint(keys.String())
+	} else if plan.inUse == 0 && plan.unverified == 0 {
+		plan.status = "empty"
 	}
 	return plan
 }
@@ -167,10 +193,10 @@ func (s *Station) clearImageCache(ctx context.Context, revision string) (int, ob
 		if ctx.Err() != nil || s.registry.Degraded() {
 			break
 		}
-		if s.disposableImageBytes(ctx, item.entry.Name()) != item.size {
+		if current, ok := s.disposableImage(ctx, item.entry); !ok || current.size != item.size {
 			continue
 		}
-		if name := s.detachCachedImage(ctx, root, item.entry, plan.origins, false); name != "" && root.RemoveAll(name) == nil {
+		if name := s.detachCachedImage(ctx, root, item, plan.origins, false); name != "" && root.RemoveAll(name) == nil {
 			released += item.size
 			removed++
 		}
