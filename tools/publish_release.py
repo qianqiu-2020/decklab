@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tools.release_inputs import updates
 from tools.check_published_editions import (CHECKSUM_MANIFEST, OPTIONAL_COMPONENTS, UBUNTU_KIT_KEYS,
-                                            read_candidate, read_public_tag)
+                                            read_candidate, read_metadata, read_public_tag)
 from tools.build_go_fleet_center import archive_name as center_archive_name
 from tools.ubuntu_offline import OFFLINE_ASSETS, offline_names
 from tools.release_notes import REFERENCE_LINK, extract
@@ -151,9 +151,24 @@ def checksum_bytes(files):
     return ''.join(f'{row["sha256"]}  {name}\n' for name, row in sorted(files.items())).encode('ascii')
 
 
-def tagged_run(tag, commit):
-    runs = github_metadata('api', '--method', 'GET', f'repos/{REPO}/actions/workflows/release.yml/runs',
-                           '-f', 'head_sha=' + commit, '-f', 'event=push', '-F', 'per_page=50')['workflow_runs']
+def published_release(tag, release_id=None, *, latest=False):
+    """Read only public releases, without a GitHub credential or the GitHub CLI."""
+    url = updates.LATEST if latest else updates.LATEST.rsplit('/', 1)[0] + '/tags/' + tag
+    row = read_metadata(url, updates.open_github)
+    if (row.get('tag_name') != tag or row.get('draft') is not False or row.get('prerelease') is not False
+            or not row.get('id') or (release_id is not None and row['id'] != release_id)):
+        raise ValueError('Expected the published GitHub release for ' + tag)
+    return row
+
+
+def tagged_run(tag, commit, *, public_only=False):
+    if public_only:
+        path = updates.LATEST.split('/releases/', 1)[0] + '/actions/workflows/release.yml/runs?'
+        query = urlencode({'head_sha': commit, 'event': 'push', 'per_page': 50})
+        runs = read_metadata(path + query, updates.open_github)['workflow_runs']
+    else:
+        runs = github_metadata('api', '--method', 'GET', f'repos/{REPO}/actions/workflows/release.yml/runs',
+                               '-f', 'head_sha=' + commit, '-f', 'event=push', '-F', 'per_page=50')['workflow_runs']
     matches = [run for run in runs if run.get('path') == '.github/workflows/release.yml'
                and run.get('event') == 'push' and run.get('head_branch') == tag
                and run.get('head_sha') == commit]
@@ -163,14 +178,19 @@ def tagged_run(tag, commit):
     return matches[0]
 
 
-def verified_draft(version, commit, notes):
+def verified_draft(version, commit, notes, *, public_only=False):
     """Use the tagged job's GitHub metadata. Never fetch an Actions archive or a release file."""
     tag = 'v' + version
-    run = tagged_run(tag, commit)
+    run = tagged_run(tag, commit, public_only=public_only)
     with ThreadPoolExecutor(max_workers=1) as pool:
         proof = pool.submit(read_public_tag, version, commit, updates.open_github)
-        release = release_info(tag)
+        release = published_release(tag) if public_only else release_info(tag)
         annotation = proof.result()
+    return verify_workflow_release(version, commit, notes, run, release, annotation)
+
+
+def verify_workflow_release(version, commit, notes, run, release, annotation):
+    tag = 'v' + version
     if (not release or (release.get('author') or {}).get('login') != 'github-actions[bot]'
             or type(release.get('draft')) is not bool):
         raise ValueError('Expected a release created by the tagged workflow')
@@ -393,6 +413,9 @@ def publish(args, pair, commit, notes, history, temporary):
     tag = 'v' + args.version
     community, internal = (pair['assets'][edition] for edition in ('community', 'internal'))
     workflow = pair.get('github_workflow')
+    nexus_only = getattr(args, 'nexus_only', False)
+    if nexus_only and (args.community is not None or not workflow):
+        raise ValueError('Nexus-only publication requires a verified public workflow')
     if args.community is not None:
         checked_assets(args.community, community)
     elif not workflow or workflow['commit'] != commit or 'darwin' not in community:
@@ -416,7 +439,8 @@ def publish(args, pair, commit, notes, history, temporary):
     expected[CHECKSUM_MANIFEST] = release_file(checksum)
 
     release_id = workflow['release_id'] if workflow else None
-    existing = release_info(tag, release_id)
+    lookup = published_release if nexus_only else release_info
+    existing = lookup(tag, release_id)
     if 'darwin' in community:
         check_workflow_draft(existing, tag, community, notes)
     if existing:
@@ -432,7 +456,10 @@ def publish(args, pair, commit, notes, history, temporary):
     recorded_history, _ = nexus.read(history_path)
     if recorded_history is not None and recorded_history != history:
         raise ValueError('Nexus already has a different versioned changelog')
-    check_latest_version(args.version)
+    if nexus_only:
+        published_release(tag, release_id, latest=True)
+    else:
+        check_latest_version(args.version)
     if workflow:
         ensure_tag(tag, commit, create=False, verified_object=workflow['tag_object'])
     else:
@@ -446,6 +473,24 @@ def publish(args, pair, commit, notes, history, temporary):
     nexus.write_manifest(relative, internal_data, recorded, {'If-None-Match': '*'})
     print('Nexus versioned files and SHA-256 verified', flush=True)
 
+    if nexus_only:
+        formal = published_release(tag, release_id, latest=True)
+    else:
+        formal = publish_github(args, tag, community, notes, temporary, checksum, existing, expected, workflow)
+    if not formal or formal['draft']:
+        raise ValueError('GitHub did not confirm the formal release')
+    verify_github_assets(formal, expected, workflow)
+    now, _ = nexus.read('latest.json')
+    if now not in (latest, internal_data):
+        raise ValueError('Nexus latest changed while publishing; the GitHub release is already public')
+    condition = ({'If-Match': latest_headers['etag']} if 'etag' in latest_headers else
+                 {'If-None-Match': '*'} if latest is None else None)
+    nexus.write_manifest('latest.json', internal_data, now, condition)
+    return {'github': formal['html_url'], 'nexus_manifest_sha256': sha256(internal_data).hexdigest()}
+
+
+def publish_github(args, tag, community, notes, temporary, checksum, existing, expected, workflow):
+    release_id = workflow['release_id'] if workflow else None
     if not existing:
         paths = [args.community / row['name'] for row in community.values()] + [checksum]
         notes_file = temporary / 'release-notes.md'
@@ -465,17 +510,7 @@ def publish(args, pair, commit, notes, history, temporary):
             verify_github_assets(current, expected, workflow)
         # Read back the original release even if the write response is lost. Never repeat it.
         gh('release', 'edit', tag, '--draft=false', '--latest', check=False)
-    formal = release_info(tag, release_id)
-    if not formal or formal['draft']:
-        raise ValueError('GitHub did not confirm the formal release')
-    verify_github_assets(formal, expected, workflow)
-    now, _ = nexus.read('latest.json')
-    if now not in (latest, internal_data):
-        raise ValueError('Nexus latest changed while publishing; the GitHub release is already public')
-    condition = ({'If-Match': latest_headers['etag']} if 'etag' in latest_headers else
-                 {'If-None-Match': '*'} if latest is None else None)
-    nexus.write_manifest('latest.json', internal_data, now, condition)
-    return {'github': formal['html_url'], 'nexus_manifest_sha256': sha256(internal_data).hexdigest()}
+    return release_info(tag, release_id)
 
 
 def readback(command, version):
@@ -501,13 +536,15 @@ def readback(command, version):
     return result
 
 
-def record_publication(receipt, report, audited):
+def record_publication(receipt, report, audited, *, mirror_enabled=True):
     audit = json.loads(audited.stdout)
     report.update(readback=audit, result=audit['result'])
     receipt.write_text(json.dumps(report, indent=2) + '\n')
     print(report['result'])
     if audited.returncode or audit['result'] != 'both_current':
         return audited.returncode or 1
+    if not mirror_enabled:
+        return 0
     # Preserve the successful two-channel receipt even if the optional mirror is unavailable.
     try:
         mirror = sync_release(report)
@@ -540,7 +577,11 @@ def main():
                               help='check the published downloads on both channels against this candidate')
     parser.add_argument('--receipt', required=True, type=Path, help='write the release and readback report here')
     parser.add_argument('--publish', action='store_true', help='publish after checking both channels')
+    parser.add_argument('--nexus-only', action='store_true',
+                        help='require an already published GitHub release, never write to GitHub or push a mirror')
     args = parser.parse_args()
+    if args.nexus_only and args.community is not None:
+        parser.error('--nexus-only reads the public workflow and cannot take --community')
     try:
         if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', args.version):
             raise ValueError('Expected a three-part release version')
@@ -556,7 +597,7 @@ def main():
                 if args.community_windows_checkout_crlf or args.xterm_go_source:
                     parser.error('Local checkout options require --community')
                 from tools.check_release_editions import check_internal_release
-                public, workflow = verified_draft(args.version, commit, notes)
+                public, workflow = verified_draft(args.version, commit, notes, public_only=args.nexus_only)
                 verified = check_internal_release(ROOT, commit, args.version, args.internal.resolve(),
                                                   args.internal_config.resolve(), public)
                 native_installs = verified.pop('native_installs')
@@ -606,7 +647,7 @@ def main():
             elif args.verify_github_downloads:
                 command.append('--verify-downloads')
             audited = readback(command, args.version)
-            return record_publication(args.receipt, report, audited)
+            return record_publication(args.receipt, report, audited, mirror_enabled=not args.nexus_only)
     except (OSError, KeyError, ValueError, updates.UpdateError, http.client.HTTPException,
             subprocess.CalledProcessError) as error:
         if isinstance(error, subprocess.CalledProcessError):

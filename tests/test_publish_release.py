@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from tools import publish_release as release
+from tools import publish_community, publish_release as release
 
 
 class PublishReleaseTests(unittest.TestCase):
@@ -133,7 +133,7 @@ class PublishReleaseTests(unittest.TestCase):
         if version == '1.19.226':
             names['arch'] = 'decklab-1.19.226-1-x86_64.pkg.tar.zst'
         names.update({role: release.updates.component_name(role, version) for role in release.OPTIONAL_COMPONENTS})
-        public = {role: dict(name=name, size=len(name), sha256=sha256(name.encode()).hexdigest())
+        public = {role: dict(name=name, size=len(name) + 2, sha256=sha256(b'MZ' + name.encode()).hexdigest())
                   for role, name in names.items()}
         data = release.checksum_bytes({item['name']: item for item in public.values()})
         rows = [*public.values(), dict(name=release.CHECKSUM_MANIFEST, size=len(data), sha256=sha256(data).hexdigest())]
@@ -144,6 +144,72 @@ class PublishReleaseTests(unittest.TestCase):
                                   created_at=run['run_started_at'], updated_at=run['updated_at'],
                                   digest='sha256:' + row['sha256']) for i, row in enumerate(rows, 1)])
         return version, commit, public, run, draft
+
+    def test_tag_job_promotes_only_its_checked_draft_and_rechecks_on_lost_response(self):
+        version, commit, public, run, draft = self.workflow_release('1.19.226')
+        env = dict(GITHUB_REPOSITORY=release.REPO, GITHUB_REF='refs/tags/v' + version,
+                   GITHUB_SHA=commit, GITHUB_EVENT_NAME='push', GITHUB_RUN_ID=str(run['id']))
+        current = dict(run, status='in_progress', conclusion=None)
+        formal = dict(draft, draft=False)
+        annotation = dict(status='verified', tag_object='b' * 40)
+        with (TemporaryDirectory() as directory, patch.object(release, 'git', return_value=commit),
+              patch.object(release, 'github_metadata', return_value=current),
+              patch.object(release, 'read_public_tag', return_value=annotation),
+              patch.object(release, 'release_info') as lookup,
+              patch.object(release, 'check_latest_version'),
+              patch.object(subprocess, 'run', return_value=SimpleNamespace(returncode=1)) as write):
+            root = Path(directory)
+            for row in public.values():
+                (root / row['name']).write_bytes(b'MZ' + row['name'].encode())
+            sums = release.checksum_bytes({a['name']: a for a in public.values()})
+            (root / release.CHECKSUM_MANIFEST).write_bytes(sums)
+            for invalid in (dict(env, GITHUB_REF='refs/heads/main'), dict(env, GITHUB_RUN_ID='100')):
+                with self.assertRaises(ValueError):
+                    publish_community.promote(invalid, version, root, 'notes')
+            lookup.return_value = draft
+            (root / release.CHECKSUM_MANIFEST).write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'attachments'):
+                publish_community.promote(env, version, root, 'notes')
+            write.assert_not_called()
+            (root / release.CHECKSUM_MANIFEST).write_bytes(sums)
+            lookup.side_effect = [draft, formal]
+            publish_community.promote(env, version, root, 'notes')
+            write.assert_called_once()
+            self.assertIn('repos/' + release.REPO + '/releases/9', write.call_args.args[0])
+            lookup.assert_called_with(draft['tag_name'], 9)
+
+    def test_nexus_only_never_needs_a_github_credential_and_rejects_drafts(self):
+        version, commit, public, run, draft = self.workflow_release('1.19.226')
+        formal = dict(draft, draft=False)
+        annotation = dict(status='verified', tag_object='b' * 40)
+        with (TemporaryDirectory() as directory, patch.object(release, 'read_public_tag', return_value=annotation),
+              patch.object(release, 'read_metadata') as read, patch.object(release, 'ensure_tag') as ensure,
+              patch.object(release, 'Nexus') as nx, patch.object(release, 'publish_github') as write,
+              patch.object(release, 'github_metadata') as cli, patch.object(release, 'gh') as gh):
+            for bad in (draft, dict(formal, tag_name='v2.2.2'), dict(formal, prerelease=True)):
+                read.side_effect = [dict(workflow_runs=[run]), bad]
+                with self.assertRaisesRegex(ValueError, 'published GitHub release'):
+                    release.verified_draft(version, commit, 'notes', public_only=True)
+            read.side_effect = [dict(workflow_runs=[run]), formal]
+            assets, proof = release.verified_draft(version, commit, 'notes', public_only=True)
+            root = Path(directory)
+            args = SimpleNamespace(version=version, community=None, internal=root, internal_config=root,
+                                   nexus_only=True)
+            for row in public.values():
+                (root / row['name']).write_bytes(b'MZ' + row['name'].encode())
+            pair = dict(github_workflow=proof, assets=dict(community=assets, internal=public))
+            nx.return_value.read.return_value = None, {}
+            read.side_effect = [formal, dict(formal, id=17)]
+            with self.assertRaisesRegex(ValueError, 'published GitHub release'):
+                release.publish(args, pair, commit, 'notes', b'{}', root)
+            nx.return_value.verify_asset.assert_not_called()
+            read.side_effect = [formal, formal, formal]
+            release.publish(args, pair, commit, 'notes', b'{}', root)
+            ensure.assert_called_once_with('v' + version, commit, create=False, verified_object='b' * 40)
+            self.assertEqual(nx.return_value.write_manifest.call_args.args[0], 'latest.json')
+            write.assert_not_called()
+            cli.assert_not_called()
+            gh.assert_not_called()
 
     def test_arch_installer_uses_its_own_channel_and_keeps_the_ubuntu_default(self):
         version, commit, public, run, draft = self.workflow_release('1.19.226')
@@ -224,7 +290,7 @@ class PublishReleaseTests(unittest.TestCase):
                   patch.object(release, 'check_release', side_effect=AssertionError('redundant unpack')),
                   patch.object(release, 'publish') as publish):
                 self.assertEqual(release.main(), 0)
-                remote.assert_called_once_with(version, commit, 'notes')
+                remote.assert_called_once_with(version, commit, 'notes', public_only=False)
                 local.assert_called_once_with(release.ROOT, commit, version, Path(folder).resolve(),
                                               Path(folder).resolve(), public)
                 publish.assert_not_called()

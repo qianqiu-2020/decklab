@@ -173,7 +173,7 @@ def plan(root, paths):
             suites.add('test_native_install.py')
         elif name in ('tools/build_local_release.py', 'tools/verify_windows_install.py'):
             suites.update(('test_verify_release.py', 'test_windows_native.py'))
-        elif name in ('tools/publish_release.py', 'tools/check_published_editions.py', 'tools/sync_release_mirror.py'):
+        elif name in ('tools/publish_community.py', 'tools/publish_release.py', 'tools/check_published_editions.py', 'tools/sync_release_mirror.py'):
             suites.update(('test_publish_release.py', 'test_sync_release_mirror.py', 'test_check_published_editions.py'))
         elif name.startswith('tools/') and path.suffix == '.py':
             suite = 'test_' + path.name

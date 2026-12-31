@@ -100,4 +100,4 @@ python3 tools/check_flash_release.py flash-regression.json --version "$VERSION" 
 
 审阅人核对板卡、镜像、启动和读回证据后填写 `reviewed_by`，并将通过的用例标为 `passed`。校验工具检查所选范围内的记录、任务回执、原包摘要关联和两个安装包的 SHA-256。发现失败或缺证据时，保留原记录并在复测后归档新回执。
 
-GitHub 标签工作流在创建草稿前用 `tools/verify_release.py` 验收社区版。发布机按[发布流程](release.md#一键发布-github-和-nexus)核对草稿元数据和内部版，正式发布后只做一次用户下载核对。需要调查旧版本的出包记录时，可参考[历史验收记录](https://github.com/qianqiu-2020/decklab/blob/f0ffcbc/docs/RELEASE_ACCEPTANCE.md)。
+GitHub 标签工作流在创建草稿前用 `tools/verify_release.py` 验收社区版，核对附件后自动发布。内部版流水线按[发布流程](release.md#一键发布-github-和-nexus)核对同版公开元数据和内部版，正式发布后只做一次用户下载核对。需要调查旧版本的出包记录时，可参考[历史验收记录](https://github.com/qianqiu-2020/decklab/blob/f0ffcbc/docs/RELEASE_ACCEPTANCE.md)。
