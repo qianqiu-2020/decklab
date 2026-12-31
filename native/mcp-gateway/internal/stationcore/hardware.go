@@ -181,6 +181,9 @@ func (r request) checkControlInput(v view) error {
 	if v.a == nil {
 		return nil
 	}
+	if err := r.checkDesktopInput(v.a); err != nil {
+		return err
+	}
 	if v.a.transfer.Load() != nil {
 		return problem(423, "file transfer in progress")
 	}
@@ -265,11 +268,14 @@ func (s *Station) submitHardware(r request) (object, error) {
 	if e != nil {
 		return nil, e
 	}
-	if kind == "hardware-flash" && v.a != nil {
+	if v.a != nil {
 		if !v.a.remoteInput.TryLock() {
 			return nil, problem(423, "terminal input busy")
 		}
 		defer v.a.remoteInput.Unlock()
+		if err := r.checkDesktopInput(v.a); err != nil {
+			return nil, err
+		}
 	}
 	id, e = j.launch()
 	if e != nil {

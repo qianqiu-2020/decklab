@@ -14,12 +14,20 @@ import (
 	"decklab/mcp-gateway/internal/stationlease"
 )
 
+// In-flight operations use the terminal ID or a distinct value outside the
+// terminal ID grammar. Leave stream empty for board-wide operations. This
+// field never selects a cached proof or grants authority over a channel.
+const (
+	openTerminalStream = ":open"
+	desktopStream      = ":desktop"
+)
+
 type operationKey struct {
 	caller   [32]byte
 	resource string
 	channel  string
 	name     string
-	terminal string // only for in-flight PTY operations, never a proof selector
+	stream   string
 }
 
 func (key operationKey) crossesScope(other operationKey) bool {
@@ -28,6 +36,7 @@ func (key operationKey) crossesScope(other operationKey) bool {
 
 type heldLease struct {
 	proof      Object
+	expired    Object // receipt identity only, never a token
 	connection string
 	expires    float64
 	uncertain  bool
@@ -64,9 +73,12 @@ func (w *writes) prune() {
 		if v.uncertain || v.expires > now {
 			continue
 		}
-		if v.expires+3600 <= now {
+		// Only bound the lifetime of an unacknowledged local write guard.
+		// An exact release receipt or a fresh claim clears it immediately.
+		if v.expires+time.Hour.Seconds() <= now {
 			delete(w.leases, key)
 		} else if v.proof != nil {
+			v.expired = fields(v.proof, []string{"id", "generation"})
 			v.proof = nil
 			w.leases[key] = v
 		}
@@ -98,11 +110,11 @@ func (w *writes) beginLocked(key operationKey, lease bool) (func(), error) {
 		if lease && mutating && key.crossesScope(pending) {
 			return nil, failure("busy", "Wait for the pending lease response before changing scope")
 		}
-		// A command waiting for a PTY frame only blocks its own terminal
+		// A pending input only blocks its own terminal or desktop stream
 		// and operations that affect the whole attachment (e.g. close-all).
 		if key.caller == pending.caller && key.resource == pending.resource && key.channel == "" && pending.channel == "" &&
-			(key.terminal == "" || pending.terminal == "") {
-			return nil, failure("busy", "Wait for the pending terminal or board operation")
+			(key.stream == "" || pending.stream == "") {
+			return nil, failure("busy", "Wait for the pending input or board operation")
 		}
 	}
 	if w.busy == nil {
@@ -120,13 +132,13 @@ func (w *writes) get(key operationKey) (heldLease, bool) {
 	return v, ok
 }
 
-// A read can arrive after a later claim. Only retire the uncertain proof
+// A read can arrive after a later claim. Only retire the expired or uncertain lease
 // named by the collector's release receipt, never infer release from absence.
 func (w *writes) confirmRelease(key operationKey, receipt Object) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	entry := w.leases[key]
-	if _, busy := w.busy[key]; busy || !entry.uncertain || !entry.matchesRelease(key, receipt) {
+	if _, busy := w.busy[key]; busy || (!entry.uncertain && entry.expired == nil) || !entry.matchesRelease(key, receipt) {
 		return false
 	}
 	delete(w.leases, key)
@@ -134,8 +146,12 @@ func (w *writes) confirmRelease(key operationKey, receipt Object) bool {
 }
 
 func (v heldLease) matchesRelease(key operationKey, receipt Object) bool {
-	return v.proof != nil && receipt["serial"] == key.resource && receipt["id"] == v.proof["id"] &&
-		receipt["generation"] == v.proof["generation"]
+	identity := v.proof
+	if identity == nil {
+		identity = v.expired
+	}
+	return identity != nil && receipt["serial"] == key.resource && receipt["id"] == identity["id"] &&
+		receipt["generation"] == identity["generation"]
 }
 
 func (w *writes) save(key operationKey, v heldLease) {
@@ -338,7 +354,7 @@ func (s *Session) Lease(ctx context.Context, a Attachment, action string, args O
 		}
 	case "release_board", "renew_board":
 		if prior.proof == nil {
-			return nil, failure("lease-proof-unavailable", "MCP has no usable lease proof; inspect public ownership and recover the original lease")
+			return nil, failure("lease-proof-unavailable", "MCP has no usable lease proof; check get_input_owner and claim again if free")
 		}
 		if action == "renew_board" {
 			path = "/api/input-renew"
@@ -427,10 +443,10 @@ func (s *Session) hasCachedLease() bool {
 	return false
 }
 func (s *Session) Write(a Attachment, args Object) (*Session, func(), error) {
-	return s.write(a, args, "", "")
+	return s.write(a, args, "", "", true)
 }
 
-func (s *Session) write(a Attachment, args Object, channel, terminal string) (*Session, func(), error) {
+func (s *Session) write(a Attachment, args Object, channel, stream string, requireActive bool) (*Session, func(), error) {
 	name, err := requestedSession(args, channel)
 	if err != nil {
 		return nil, nil, err
@@ -457,12 +473,12 @@ func (s *Session) write(a Attachment, args Object, channel, terminal string) (*S
 		return nil, nil, failure("invalid-argument", "A named session requires an identified board and its cached proof")
 	}
 	pending := key
-	pending.terminal = terminal
+	pending.stream = stream
 	unlock, e := w.try(pending)
 	if e != nil {
 		return nil, nil, e
 	}
-	v, err := s.authorizedKey(a, args, true, key)
+	v, err := s.authorizedKey(a, args, requireActive, key)
 	if err != nil {
 		unlock()
 		return nil, nil, err
@@ -482,7 +498,7 @@ func (s *Session) authorizedKey(a Attachment, args Object, requireActive bool, k
 		if lease, ok := s.server.writes.get(key); ok {
 			if lease.uncertain || lease.proof == nil {
 				if requireActive {
-					return nil, failure("lease-unconfirmed", "Board lease is unconfirmed or expired; inspect ownership and renew or recover it")
+					return nil, failure("lease-unconfirmed", "Board lease is unconfirmed or expired; check get_input_owner before claiming again")
 				}
 			} else if key.channel != "" && (lease.connection == "" || lease.connection != a.Connection) {
 				return nil, errors.New(staleConnection)

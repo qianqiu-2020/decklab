@@ -55,14 +55,15 @@ type desktopSession struct {
 	mu, stageMu                           sync.Mutex
 	closed, systemLogin, autoUSB          bool
 	autoDetect                            bool
+	usesADB                               atomic.Bool
 	serialLink                            *desktopSerialLink
 	config                                object
 	stage, usbBoot                        string
 	initialUser                           *initialDesktop
 	worker                                *stationdesktop.Worker
 	streamDone                            chan struct{}
-	owner                                 object
-	attachment                            *attachment
+	streamViewOnly                        bool
+	control                               *desktopInputOwner
 	frame                                 desktopFrame
 	preview                               string
 	previewAt                             time.Time
@@ -132,15 +133,33 @@ func (p *desktopPool) close(actor string) {
 		d.close()
 	}
 }
-func (d *desktopSession) release() {
-	if d.owner == nil {
-		return
-	}
-	a := d.attachment
-	r := request{actor: d.actor, client: d.client, path: "input-release", data: object{"id": d.owner["id"]}}
-	_, _ = a.input.handoff(r, a.id, func(actor string) bool { return d.s.grants.CheckActor(context.Background(), actor, 0) == nil })
-	d.owner, d.attachment = nil, nil
+
+// Published once per keyboard handoff. A lease only owns a control
+// acquired with that exact proof, never a viewer or an older controller.
+type desktopInputOwner struct {
+	session    *desktopSession
+	target     *attachment
+	leaseID    string
+	generation int64
 }
+
+// The session's actor, client and membership already identify its only
+// controller. Control lasts until confirmed key-up or close, independently
+// of terminal ownership. Never clear a replacement session's control.
+func (d *desktopSession) release() {
+	if c := d.control; c != nil {
+		c.target.desktopInput.CompareAndSwap(c, nil)
+		d.control = nil
+	}
+}
+
+func (r request) checkDesktopInput(a *attachment) error {
+	if c := a.desktopInput.Load(); c != nil && !c.session.controls(r) {
+		return problem(423, "desktop input is controlled by another client")
+	}
+	return nil
+}
+
 func (d *desktopSession) close() {
 	d.cancel()
 	d.mu.Lock()
@@ -171,6 +190,33 @@ func (d *desktopSession) close() {
 func (d *desktopSession) log(action, detail string) {
 	_ = d.s.registry.DesktopActivity(context.Background(), d.serial, d.actor, action, detail)
 }
+
+// A stream and an input handoff are separate. An observer never acquires
+// the keyboard. Avoid waiting on an RDP or VNC operation in the directory.
+func (d *desktopSession) activity() object {
+	status := object{"mode": "busy", "actor": d.actor, "client_id": d.client}
+	if !d.mu.TryLock() {
+		return status
+	}
+	defer d.mu.Unlock()
+	if d.closed || d.worker == nil || d.ctx.Err() != nil {
+		return status
+	}
+	status["transport"] = d.transport()
+	if provider := text(d.config, "provider"); provider == "rdp" || provider == "vnc" {
+		status["provider"] = provider
+	}
+	switch {
+	case d.control != nil:
+		status["mode"] = "control"
+	case d.streamDone != nil && d.streamViewOnly:
+		status["mode"] = "view"
+	default:
+		status["mode"] = "connected"
+	}
+	return status
+}
+
 func (d *desktopSession) controls(r request) bool {
 	return d.actor == r.actor && d.client == r.client && (r.actor != "web" || text(d.member, "id") == text(r.member, "id"))
 }
@@ -805,6 +851,9 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	d := &desktopSession{s: s, id: "desktop-" + randomID(), serial: v.serial(), connection: v.connection(), actor: r.actor, client: r.client, member: r.member, created: epoch(), ctx: ctx, cancel: cancel, config: saved}
+	// Publish the ADB dependency before checking for a concurrent adbd
+	// recovery. A quick probe may later select a network-only endpoint.
+	d.usesADB.Store(quick)
 	d.autoUSB = autoUSB
 	d.autoDetect = autoDetect
 	if r.reservedDesktop() {
@@ -838,9 +887,6 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 	detach := context.AfterFunc(d.ctx, stop)
 	defer detach()
 	r.ctx = openCtx
-	if e := s.checkChannelReservations(r.ctx, v); e != nil {
-		return nil, e
-	}
 	check := func() error {
 		if e := s.checkReserved(r, v); e != nil {
 			return e
@@ -872,7 +918,7 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 		if !v.live() {
 			return nil, problem(409, "自动连接需要在线板卡")
 		}
-		if e := s.serialAllowed(r.ctx, r, v, false); e != nil {
+		if e := s.remoteAccess(r.ctx, r, v); e != nil {
 			return nil, e
 		}
 		c, stage, e := d.quickConfig(r, v, saved, false, system)
@@ -988,7 +1034,7 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 		diagnose := r.owner || r.desktopMaintainer && r.actor != "web" && stationdesktop.AgentAllowed(saved) && !r.reservedDesktop()
 		if diagnose && !usb && d.stage == "" && text(r.data, "connection_id") != "" && s.desktopUSBAvailable(v, saved) &&
 			slices.Contains([]string{"desktop-network-failed", "desktop-connection-failed", "desktop-connection-refused", "desktop-connection-timeout"}, text(details, "code")) &&
-			s.serialAllowed(r.ctx, r, v, false) == nil {
+			s.remoteAccess(r.ctx, r, v) == nil {
 			probe := r
 			ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
 			defer cancel()
@@ -1012,6 +1058,7 @@ func (s *Station) openDesktop(r request, v view, saved object, quick bool) (obje
 		return failedOpen, problem(502, "远程桌面连接失败")
 	}
 	d.worker = worker
+	d.usesADB.Store(d.transport() == "usb")
 	if e = check(); e != nil {
 		return nil, e
 	}

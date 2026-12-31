@@ -80,7 +80,7 @@ func TestInteractiveADBDiagnosis(t *testing.T) {
 }
 
 func TestInteractiveADBReconnect(t *testing.T) {
-	for _, scenario := range []string{"same-board", "wrong-boot", "usb-changed", "already-back", "already-rebooted"} {
+	for _, scenario := range []string{"same-board", "usb-desktop", "network-desktop", "wrong-boot", "usb-changed", "already-back", "already-rebooted"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := apiStation(t, false)
 			p := f.interactive()
@@ -113,12 +113,22 @@ func TestInteractiveADBReconnect(t *testing.T) {
 				}
 			}
 			args, reply := f.diagnoseADBLoss(t, &online)
+			if strings.HasSuffix(scenario, "-desktop") {
+				ctx, cancel := context.WithCancel(t.Context())
+				desk := &desktopSession{s: f.s, serial: f.a.serial(), connection: f.a.id, ctx: ctx, cancel: cancel}
+				desk.usesADB.Store(scenario == "usb-desktop")
+				pool := &f.s.desktops
+				pool.mu.Lock()
+				pool.boards = map[string]*desktopSession{desk.serial: desk}
+				pool.mu.Unlock()
+				defer desk.close()
+			}
 			back := strings.HasPrefix(scenario, "already-")
 			if back {
 				online.Store(true)
 			}
 			id := text(f.call(t, "task-start", args, 202)["task"].(object), "id")
-			if !back {
+			if !back && scenario != "usb-desktop" {
 				// The request may be retried before its HTTP response reaches the browser.
 				if text(f.call(t, "task-start", args, 202)["task"].(object), "id") != id {
 					t.Fatal("repeated in-flight recovery")
@@ -127,7 +137,7 @@ func TestInteractiveADBReconnect(t *testing.T) {
 			}
 			task := f.waitJob(t, id)
 			result, _ := task["result"].(object)
-			if scenario == "same-board" || scenario == "already-back" {
+			if scenario == "same-board" || scenario == "already-back" || scenario == "network-desktop" {
 				if task["state"] != "completed" || result["recover_from"] != args["recover_from"] || text(result, "sid") == "" || dialed.Load() != 1 || p.count.Load() != 1 {
 					t.Fatal("missing original diagnosis or terminal", task["state"], task["error"], result)
 				}

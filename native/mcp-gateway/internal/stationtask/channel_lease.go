@@ -106,6 +106,9 @@ func readChannelLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, no
 			WHERE id=? AND state='active'`, now, row.ID); err != nil {
 			return nil, false, err
 		}
+		if err := recordLeaseExpiry(ctx, tx, req.Serial, row.ID, now); err != nil {
+			return nil, false, err
+		}
 		row.State = "recovery"
 	}
 	return row, expired, nil

@@ -32,6 +32,37 @@ type filePlan struct {
 
 var errTransferCleanupUnknown = errors.New("暂存文件清理未确认")
 
+// Use the validated endpoint selections of active jobs. A board copy may
+// use a different transport on each end. Never copy paths or artifact IDs.
+func (p *jobPool) transferActivity() map[string]object {
+	if !p.mu.TryLock() {
+		return nil
+	}
+	defer p.mu.Unlock()
+	out := map[string]object{}
+	for _, j := range p.active {
+		if j.transfer == nil {
+			continue
+		}
+		for i, target := range j.transfer.Targets {
+			key := "channel"
+			if j.kind == "file-copy" {
+				if i == 0 {
+					key = "source_channel"
+				} else {
+					key = "destination_channel"
+				}
+			}
+			channel := text(j.r.data, key)
+			if channel == "" {
+				channel = "serial"
+			}
+			out[target.ConnectionID] = object{"channel": channel, "actor": j.transfer.Actor, "client_id": j.transfer.ClientID}
+		}
+	}
+	return out
+}
+
 func (s *Station) submitTransfer(r request) (object, error) {
 	m := r.data
 	kind := text(m, "kind")

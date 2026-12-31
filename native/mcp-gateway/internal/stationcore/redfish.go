@@ -19,6 +19,11 @@ func (s *Station) checkClaimBinding(r request, v view, q *stationtask.LeaseReque
 		if !v.live() || !s.config.simulated && !stationuart.Attached(s.config.Directory, v.a.port) {
 			return stale
 		}
+		if q.Channel == "" {
+			if err := r.checkDesktopInput(v.a); err != nil {
+				return err
+			}
+		}
 		if owner := v.a.input.owner(); (q.Channel == "" || q.Channel == "serial") && owner != nil && (q.Channel != "" || !r.owns(owner)) {
 			return problem(423, "serial input already owned")
 		}

@@ -71,7 +71,7 @@ func TestBoardIdentityAttachesNewSerialGenerationWithoutRewritingBoard(t *testin
 		t.Fatalf("attachment rewrote board metadata: %+v %v", after, err)
 	}
 	for _, generation := range []string{oldGeneration, newGeneration} {
-		if err := desktopValidateTarget(ctx, tx, generation, board.Serial); err != nil {
+		if err := boardValidateTarget(ctx, tx, board.Serial, generation); err != nil {
 			t.Fatal(err)
 		}
 	}

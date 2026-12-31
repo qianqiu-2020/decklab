@@ -90,7 +90,7 @@ func terminalInput(data object, limit int) (string, bool) {
 // Exclude an input that has already passed its lease check until the
 // registry has committed the flash hold. An unbound USB target is fenced
 // across all boards, matching checkOperationHolds. Never wait for a PTY.
-func (s *Station) reserveFlashInput(serial string) (func(), error) {
+func (s *Station) reserveFlashInput(r request, serial string) (func(), error) {
 	var locked []*attachment
 	release := func() {
 		for _, a := range locked {
@@ -107,6 +107,10 @@ func (s *Station) reserveFlashInput(serial string) (func(), error) {
 			return nil, problem(423, "terminal input busy")
 		}
 		locked = append(locked, v.a)
+		if err := r.checkDesktopInput(v.a); err != nil {
+			release()
+			return nil, err
+		}
 	}
 	return release, nil
 }
@@ -116,36 +120,35 @@ func (s *Station) shellControl(r request, v view) (object, error) {
 	if sid == "" || sid == "serial" {
 		return nil, problem(400, "invalid terminal session")
 	}
-	if r.share != "" {
-		h := v.shell(sid)
-		if h == nil || h.kind != "adb" || h.share != r.share || r.actor != "web" {
-			return nil, problem(403, "分享访客只能操作自己创建的 ADB 终端")
-		}
+	h := v.shell(sid)
+	if r.share != "" && (h == nil || h.kind != "adb" || h.share != r.share || r.actor != "web") {
+		return nil, problem(403, "分享访客只能操作自己创建的 ADB 终端")
 	}
 	if r.path != "session-close" {
 		if s.degrading() {
 			return nil, stationtask.ErrRegistryLost
 		}
-		proof, e := r.proof()
-		if e != nil {
-			return nil, e
-		}
-		q := stationtask.LeaseRequest{Action: "check", Actor: r.actor, ClientID: r.client, Serial: v.serial(), Proof: proof}
-		if h := v.shell(sid); h != nil && v.a != nil && (proof == nil || r.path == "session-send") {
-			if proof == nil {
-				q.Channel, q.ConnectionID = h.kind, v.connection()
-			}
+		if h != nil && v.a != nil {
 			if !v.a.remoteInput.TryRLock() {
 				return nil, problem(423, "terminal input busy")
 			}
 			defer v.a.remoteInput.RUnlock()
 		}
-		if _, e = s.registry.Lease(r.ctx, q); e != nil {
-			return nil, e
-		}
-		if r.path == "session-send" {
-			if e = s.checkRemoteInput(r.ctx, v); e != nil {
-				return nil, e
+		if r.path == "session-send" && h != nil {
+			if err := s.remoteAccess(r.ctx, r, v); err != nil {
+				return nil, err
+			}
+		} else {
+			proof, err := r.proof()
+			if err != nil {
+				return nil, err
+			}
+			q := stationtask.LeaseRequest{Action: "check", Actor: r.actor, ClientID: r.client, Serial: v.serial(), Proof: proof}
+			if h != nil && v.a != nil && proof == nil {
+				q.Channel, q.ConnectionID = h.kind, v.connection()
+			}
+			if _, err = s.registry.Lease(r.ctx, q); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -163,7 +166,6 @@ func (s *Station) shellControl(r request, v view) (object, error) {
 		_, e = s.registry.Terminal(r.ctx, q)
 		return object{}, e
 	}
-	h := v.shell(sid)
 	if h == nil || !h.alive() {
 		return nil, problem(404, "no such session")
 	}
@@ -335,19 +337,21 @@ func (h *shell) feedbackAllowed() bool {
 	if h.s.grants.CheckActor(ctx, h.actor, h.generation) != nil {
 		return false
 	}
-	if _, e := h.s.registry.Lease(ctx, stationtask.LeaseRequest{Action: "check", Serial: h.v.serial(), Channel: h.kind, ConnectionID: h.v.connection(), Actor: "service"}); e != nil {
-		return false
-	}
-	return h.s.checkRemoteInput(ctx, h.v) == nil
+	return h.s.remoteAccess(ctx, request{actor: "service"}, h.v) == nil
 }
 
-// The same registry check covers pending slot work, board operations
-// and recovery holds for terminal feedback and explicit input alike.
-func (s *Station) checkRemoteInput(ctx context.Context, v view) error {
-	if v.a == nil {
-		return problem(409, "terminal connection changed")
+// Remote terminals and desktop sessions have their own controllers. They
+// still share the attachment identity and whole-board exclusion boundary.
+func (s *Station) remoteAccess(ctx context.Context, r request, v view) error {
+	if err := s.checkAttachment(ctx, r, v); err != nil {
+		return err
 	}
-	_, err := s.registry.Lease(ctx, stationtask.LeaseRequest{Action: "serial-access", Actor: "service", Serial: v.serial(), ConnectionID: v.connection(), UARTPath: v.a.port.Key})
+	proof, e := r.proof()
+	if e != nil {
+		return e
+	}
+	_, err := s.registry.Lease(ctx, stationtask.LeaseRequest{Action: "remote-input", Actor: r.actor, ClientID: r.client,
+		Serial: v.serial(), ConnectionID: v.connection(), Proof: proof})
 	return err
 }
 func remoteSID(sid string) bool {

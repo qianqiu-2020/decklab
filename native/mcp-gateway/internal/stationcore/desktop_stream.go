@@ -96,6 +96,7 @@ func (s *Station) desktopStream(w http.ResponseWriter, raw *http.Request, r requ
 		return
 	}
 	d.streamDone = make(chan struct{})
+	d.streamViewOnly = protocol == desktopView
 	d.mu.Unlock()
 	defer func() { d.mu.Lock(); close(d.streamDone); d.streamDone = nil; d.mu.Unlock() }()
 	up := websocket.Upgrader{HandshakeTimeout: 4 * time.Second, Subprotocols: []string{protocol}}
@@ -130,11 +131,8 @@ func (l *desktopLive) watch() error {
 	if e := stationdesktop.CheckReservation(ctx, l.d.config, expected...); e != nil {
 		return e
 	}
-	if l.d.owner != nil {
-		if owner := l.v.a.input.owner(); owner == nil || owner["id"] != l.d.owner["id"] {
-			return stationdesktop.ErrWorker
-		}
-		return l.d.s.serialAllowed(ctx, l.r, l.v, true)
+	if l.d.control != nil {
+		return l.d.s.remoteAccess(ctx, l.r, l.v)
 	}
 	return nil
 }
@@ -274,11 +272,11 @@ func (l *desktopLive) activity(state string) error {
 	return stationdesktop.Activity(ctx, l.d.config, state)
 }
 func (l *desktopLive) input(event object) (object, error) {
-	if !l.validEvent(event) || !l.v.live() || !l.v.a.write.TryLock() {
+	if !l.validEvent(event) || !l.v.live() || !l.v.a.remoteInput.TryRLock() {
 		return nil, errDesktopPacket
 	}
-	defer l.v.a.write.Unlock()
-	if e := l.d.authorize(l.r, l.v, true); e != nil {
+	defer l.v.a.remoteInput.RUnlock()
+	if e := l.d.authorize(l.r, l.v, event["type"] != "clipboard-read"); e != nil {
 		return nil, e
 	}
 	if !l.running && l.d.config["reservation"] != nil {
@@ -343,7 +341,7 @@ func (l *desktopLive) packet(m object) error {
 		}
 	}
 	if m["type"] == "bind" {
-		if e := l.d.s.serialAllowed(l.r.ctx, l.r, l.v, false); e != nil {
+		if e := l.d.s.remoteAccess(l.r.ctx, l.r, l.v); e != nil {
 			return e
 		}
 		return l.send(object{"type": "bound", "ok": true})

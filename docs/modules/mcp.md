@@ -668,6 +668,14 @@ SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用�
 
 主访问客户端和板卡维护者都可用 `manage_terminal_input` 接管、交还串口、ADB 或 SSH 输入。先通过 `list_terminal_sessions` 读取原连接编号和控制版本。板卡维护者通过各自的授权标识控制终端，可继续使用 `read_terminal` 和 `send_input`。主访问客户端用 `control_id` 区分客户端。接管应答丢失时，工位会回查原会话，不会重复接管。
 
+#### 归还串口输入
+
+整板预约和串口键盘分别管理。只读日志无需占用，用 `execute_session_command` 跑命令也无需另外占键盘。遇到 `serial-input-held`，由原操作者确认工作已停后处理。
+
+1. 调用 `list_terminal_sessions`，核对原连接和 `serial_input_owner`。若输入由自己的远程桌面持有，先关闭该桌面会话再查。
+2. 仍由自己持有时，用 `manage_terminal_input` 归还，传入 `sid="serial"`、`action="release"`、当前 `connection_id` 和 `observed=serial_input_owner.id`。即使预约过期，也能归还自己的输入。主访问客户端沿用原 `control_id`。
+3. 再查 `list_terminal_sessions`。若已交回上一位操作者，联系对方，勿接管。确认串口空闲后用 `get_input_owner` 核对原预约及代次，再按下文处理。回执丢失时也先查这两项，避免重复操作。
+
 ### 主访问工具
 
 板控插件的 `list_board_control_plugins` 与 `install_board_control_plugin` 使用网页相同的目录、发行渠道和安装回执。安装完成后可从列表读取用于板控配置的清单路径。
@@ -757,12 +765,14 @@ SSH 命令通过独立的 ADB 连接核实板号和主机公钥。ADB 不可用�
 5. 新版采集器在归还时返回 `released_lease`，其中 `serial`、`id`、`generation` 必须与原预约相同。响应丢失后，用同一客户端、授权和原作用域调用 `get_input_owner`，只核对该预约。旧版可能没有此字段。`input_owner` 为空本身无法证明归还的是哪一次预约。
 
 占用只约束当前采集器。云平台的业务设备需要另行申请。整板占用在采集器正常重启后，首次扫描[核实原串口与板卡](device-identity.md)，且没有任务中断或待恢复操作时，原租约继续有效。用 `list_devices` 刷新连接编号，保留原证明续期或释放。通路预约始终绑定原连接，重启后需恢复。
-到期、撤销、异常退出或交接核对失败时，占用进入恢复。不要换一个占用重试。
-如果 MCP 服务也重启了，内存中的证明会丢失。先用 `get_input_owner` 查看。
-`claim_board` 或 `release_board` 返回 `lease-proof-unavailable` 时，读取 `get_input_owner`。
-先请操作者确认原进程已停止。原证明无法找回时，由工位管理员或该板卡的维护者调用
-`recover_board_lease`，将 `input_owner.generation` 传给 `expected_generation`，并提供
-`process_stopped_confirmed=true` 和实际原因 `reason`。如果只恢复命令通路，查询和恢复时均须传入该通路的 `channel`。各通路和整板独立计数，不能仅凭相同代次认定是同一预约。占用代次变化时需重新核对。不能用它接管活动进程或资源中心分配的板卡。
+**到期或回执不明**　直连预约默认 5 分钟，工作未结束时提前用 `renew_board` 续约。到期后，旧证明立即失效。工位在原连接上自动归还已空闲的预约，整板预约还会归还申请时同一操作者持有且未发生交接的串口输入。独立 SSH、ADB 预约分别归还。无需等待板上后台程序结束。
+
+- 用 `get_input_owner` 核对原范围和会话。若原预约已归还，无需人工恢复。要继续操作可重新申请。返回的 `released_lease` 与原预约匹配时，MCP 立即清除该次写入保护。丢失回执时先查原任务，勿重发。
+- 工位仍在操作、连接变化或重启后无法核实原预约时，可能显示 `recovery`。中心分配由中心管理。
+
+- 收到 `lease-proof-unavailable` 或 `lease-unconfirmed`，先用 `get_input_owner` 核对原预约。若有 `blocking_task_id`，用 `get_task` 查原任务。若有 `serial-input-held`，请原操作者[归还串口输入](#归还串口输入)。
+- 确认原进程已停止且无法正常归还时，工位管理员或该板维护者可调用 `recover_board_lease`，传入原预约的 `expected_generation`、`process_stopped_confirmed=true` 和真实原因 `reason`。
+- 整板取 `input_owner.generation`。命令通路取 `channel_owners` 中目标通路的代次，查询和恢复均传该 `channel`。各通路与整板独立计数，代次有变需重新核对。不得接管活动进程或资源中心分配的板卡。
 
 #### 板卡维护者的恢复权限
 
@@ -902,6 +912,8 @@ SSH 会话仍可能被其他客户端使用，操作前应协调操作者，避�
 主访问和全设备授权可以使用三种通路及板间复制。单板授权可以在授权板上上传下载。连接授权只能在原连接使用串口上传下载。ADB 与 SSH 需要已识别并核实身份的板卡。 [通路和回执](file-transfer.md)
 
 ## 图形操作
+
+桌面键鼠由原桌面会话控制。使用 `desktop_input` 无需申请串口键盘或结束其他人的 ADB、SSH 调试。用 `close_desktop` 关闭自己的桌面后，串口输入仍归原操作者。只需观察时可用 `watch_desktop`。
 
 具有相应板卡操作权限的 AI 默认可用桌面。先用 `list_desktop_sessions` 查看支持情况。调用 `open_desktop` 时，工位优先使用已保存的桌面连接。没有保存连接时，工位会核对当前连接、板号和启动编号，通过 USB ADB 自动连接。请求结果不明时先查原会话。若主用户已关闭该板的 AI 桌面访问，自动连接、旁观和图形用例都遵守该设置。单串口授权不能操作桌面。
 

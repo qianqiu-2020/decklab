@@ -310,7 +310,7 @@ func (s *Station) commitWiring(r request, tx *stationconfig.Transaction, edited 
 			if !v.live() || !s.current(v) || !stationuart.Attached(s.config.Directory, v.a.port) {
 				return staleWiring()
 			}
-			if v.a.operation.Load() != nil || v.a.transfer.Load() != nil || v.a.input.owner() != nil {
+			if v.a.operation.Load() != nil || v.a.transfer.Load() != nil || v.a.input.owner() != nil || v.a.desktopInput.Load() != nil {
 				return problem(423, "所选接口仍在使用，请释放后再改接线")
 			}
 		}

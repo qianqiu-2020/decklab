@@ -245,9 +245,9 @@ func (r *LocalRegistry) Identity(ctx context.Context, q IdentityRequest) (Identi
 	return useLocal(ctx, r, true, func(ctx context.Context, c *sql.Conn) (IdentityReply, error) { return mutateBoardIdentity(ctx, c, q) })
 }
 func (r *LocalRegistry) Lease(ctx context.Context, q LeaseRequest) (LeaseReply, error) {
-	mutation := q.Action != "status" && q.Action != "serial-access" && q.Action != "check"
+	mutation := q.Action != "status" && q.Action != "serial-access" && q.Action != "remote-input" && q.Action != "check"
 	op := "lease"
-	if q.Action == "serial-access" || q.Action == "serial-write-access" || q.Action == "check" {
+	if q.Action == "serial-access" || q.Action == "serial-write-access" || q.Action == "remote-input" || q.Action == "check" {
 		op = "input-check"
 	}
 	return useLocalOp(ctx, r, mutation, op, func(ctx context.Context, c *sql.Conn) (LeaseReply, error) { return mutateBoardLease(ctx, c, q) })

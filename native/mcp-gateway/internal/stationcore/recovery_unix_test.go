@@ -83,3 +83,36 @@ func TestRecoveryActorAndBoardScope(t *testing.T) {
 		t.Fatal("recovered center allocation")
 	}
 }
+
+func TestBoardRecoveryDistinguishesSerialKeyboardFromTaskHold(t *testing.T) {
+	f := apiStation(t, false)
+	const path = "input-owner?serial=BOARD-1"
+	input := object{"serial": "BOARD-1", "connection_id": f.a.id, "client_id": "tab-a"}
+	keyboard := child(f.call(t, "input-claim", input, 200), "input_owner")
+	board := child(f.call(t, "input-claim", object{"serial": "BOARD-1", "connection_id": f.a.id, "client_id": "tab-a", "scope": "board"}, 200), "input_owner")
+	row := f.call(t, "devices?session_activity=1", nil, 200)["devices"].([]any)[0].(object)
+	if child(row, "input_owner")["id"] != board["id"] || child(row, "serial_input_owner")["id"] != keyboard["id"] || row["task_busy"] != false {
+		t.Fatal("the directory must report both owners and task activity independently")
+	}
+	req := object{"serial": "BOARD-1", "scope": "board", "expected_generation": board["generation"], "process_stopped_confirmed": true, "reason": "fixture idle"}
+	busy := f.call(t, "input-release", req, 423)
+	if busy["code"] != "serial-input-held" || busy["blocking_task_id"] != nil {
+		t.Fatalf("keyboard conflict was misreported as a task: %v", busy)
+	}
+	if child(f.call(t, path, nil, 200), "input_owner")["state"] != "recovery" || child(f.call(t, path+"&scope=serial", nil, 200), "input_owner")["id"] != keyboard["id"] {
+		t.Fatal("failed recovery changed owners")
+	}
+	input["id"] = keyboard["id"]
+	input["client_id"] = "another-tab"
+	f.call(t, "input-release", input, 403)
+	input["client_id"] = "tab-a"
+	f.call(t, "input-release", input, 200)
+	if child(f.call(t, path, nil, 200), "input_owner")["state"] != "recovery" {
+		t.Fatal("returning keyboard retired board lease")
+	}
+	f.call(t, "input-release", req, 200)
+	if f.call(t, path, nil, 200)["input_owner"] != nil || f.call(t, path+"&scope=serial", nil, 200)["input_owner"] != nil {
+		t.Fatal("input still owned")
+	}
+	f.expect(t, "")
+}

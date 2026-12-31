@@ -149,10 +149,8 @@ func (link *desktopSerialLink) check(r request, s *Station, v view) error {
 	if !desktopAutoOwner(r) || !s.current(v) || v.serial() != link.device.Serial || r.ctx.Err() != nil {
 		return problem(409, "板卡连接已变化，请重新打开桌面")
 	}
-	if err := s.checkChannelReservations(r.ctx, v); err != nil {
-		return err
-	}
-	return s.serialAllowed(r.ctx, r, v, false)
+	// The UART probe has ended. This link reuses only its SSH evidence.
+	return s.remoteAccess(r.ctx, r, v)
 }
 
 func (link *desktopSerialLink) connect(r request, s *Station, v view) (stationadb.Channel, error) {

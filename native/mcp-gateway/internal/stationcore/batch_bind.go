@@ -109,7 +109,7 @@ func (b *identificationBatch) attach(row *batchRow) error {
 			return false
 		}
 		owner := v.a.input.owner()
-		return owner == nil || b.r.owns(owner)
+		return (owner == nil || b.r.owns(owner)) && b.r.checkDesktopInput(v.a) == nil
 	}
 	s.mu.RLock()
 	old := s.boards[a.serial]

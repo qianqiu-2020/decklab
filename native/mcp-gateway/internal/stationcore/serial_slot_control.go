@@ -73,7 +73,7 @@ func (s *Station) startSerialSlotControl(r request, p *slotPlan, w *wiring, owne
 	}
 	id, err := j.launch()
 	if err != nil {
-		return s.slotConflict(r, stationtask.BlockingTask(err), err)
+		return s.taskConflict(r, stationtask.BlockingTask(err), err)
 	}
 	return s.readJob(r, id)
 }

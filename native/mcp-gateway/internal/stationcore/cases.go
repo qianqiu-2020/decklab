@@ -450,6 +450,9 @@ func (s *Station) submitCase(r request) (object, error) {
 	}
 	j.target = v
 	checkInput := func() error {
+		if err := r.checkDesktopInput(v.a); err != nil {
+			return err
+		}
 		if v.a.transfer.Load() != nil {
 			return problem(423, "file transfer in progress")
 		}
@@ -471,6 +474,10 @@ func (s *Station) submitCase(r request) (object, error) {
 		return nil, err
 	}
 	defer leave()
+	if !v.a.remoteInput.TryLock() {
+		return nil, problem(423, "terminal input busy")
+	}
+	defer v.a.remoteInput.Unlock()
 	if e = checkInput(); e != nil {
 		return nil, e
 	}

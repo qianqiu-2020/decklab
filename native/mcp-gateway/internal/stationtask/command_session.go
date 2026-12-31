@@ -223,7 +223,7 @@ func sessionSummary(ctx context.Context, db journalReader, record *TaskReceipt) 
 	return err
 }
 
-func closeCommandSessions(ctx context.Context, tx *sql.Tx, serial string, owner *boardLeaseRow, now float64) error {
+func closeCommandSessions(ctx context.Context, tx *sql.Tx, serial string, owner *boardLeaseRow, interrupted bool, now float64) error {
 	ids, err := readStrings(ctx, tx, `SELECT t.id FROM tasks t JOIN task_board_targets b ON b.task_id=t.id
 		WHERE t.kind='command-session' AND t.state='running' AND b.serial=? AND json_extract(t.result,'$.reservation_id')=?
 		AND json_extract(t.result,'$.lease_generation')=?`, serial, owner.ID, owner.Generation)
@@ -245,7 +245,7 @@ func closeCommandSessions(ctx context.Context, tx *sql.Tx, serial string, owner 
 		if s.Unknown > 0 {
 			outcome = "unknown"
 		}
-		if owner.State == "recovery" {
+		if interrupted {
 			state, outcome = "interrupted", "unknown"
 		}
 		updated, err := tx.ExecContext(ctx, `UPDATE tasks SET state=?,updated=?,

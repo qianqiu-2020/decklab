@@ -218,6 +218,10 @@ func validateBoardLeaseRequest(req boardLeaseRequest) error {
 			(req.ConnectionID != "" && !pendingUART) {
 			return &QueueFailure{400, "invalid serial maintenance check"}
 		}
+	case "remote-input":
+		if !boundUART || req.Channel != "" || req.Required {
+			return &QueueFailure{400, "invalid remote input target"}
+		}
 	case "serial-write-access":
 		if req.Actor != "web" || !boundUART || req.UARTPath == "" {
 			return &QueueFailure{400, "invalid serial write access check"}
@@ -264,6 +268,14 @@ func validateBoardLeaseRequest(req boardLeaseRequest) error {
 	return nil
 }
 
+// A write or status read can notice expiry before the collector's timer.
+// Mark only this transition. A later recovery fence supersedes it.
+func recordLeaseExpiry(ctx context.Context, tx *sql.Tx, serial, id string, now float64) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO events(serial,ts,actor,action,detail)
+		VALUES(?,?,'service','input-expired',?)`, serial, now, id)
+	return err
+}
+
 func readBoardLease(ctx context.Context, tx *sql.Tx, serial string, now float64) (*boardLeaseRow, bool, error) {
 	var row boardLeaseRow
 	err := tx.QueryRowContext(ctx, `SELECT id,actor,client_id,generation,token_hash,state,expires
@@ -279,6 +291,9 @@ func readBoardLease(ctx context.Context, tx *sql.Tx, serial string, now float64)
 	if expired {
 		if _, err := tx.ExecContext(ctx, `UPDATE board_input_owners SET state='recovery',updated=?
 			WHERE serial=? AND state='active'`, now, serial); err != nil {
+			return nil, false, err
+		}
+		if err := recordLeaseExpiry(ctx, tx, serial, row.ID, now); err != nil {
 			return nil, false, err
 		}
 		row.State = "recovery"
@@ -362,6 +377,15 @@ func checkBoardHoldsIgnoring(ctx context.Context, tx *sql.Tx, serial, serialTask
 	return checkOperationHolds(ctx, tx, serial, serialTaskID, connection, ignoredTask)
 }
 
+// Only a board operation or an unresolved operation can fence an
+// independent remote input. A live command on its own channel cannot.
+func checkRemoteHolds(ctx context.Context, tx *sql.Tx, serial string) error {
+	if err := checkOperationHolds(ctx, tx, serial, "", "", ""); err != nil {
+		return err
+	}
+	return checkChannelRecovery(ctx, tx, serial)
+}
+
 func checkOperationHolds(ctx context.Context, tx *sql.Tx, serial, serialTaskID, connection, ignoredTask string) error {
 	var holder string
 	// An unbound download target with a hold cannot prove it belongs to a
@@ -403,6 +427,7 @@ func pendingBoardTasks(ctx context.Context, tx *sql.Tx, serial, ignoredTask, cha
 	var pending string
 	err := tx.QueryRowContext(ctx, `SELECT t.id FROM tasks t
 		WHERE t.state IN ('queued','running') AND t.kind NOT IN ('team-plan','case-plan','command-session') AND t.id<>?
+		AND NOT (?<>'' AND t.kind='desktop-input')
 		AND NOT (?<>'' AND (?<>'serial' OR t.kind<>'serial-command')
 			AND EXISTS(SELECT 1 FROM flash_resource_holds h JOIN channel_input_owners o
 				ON h.resource='channel:'||o.channel||':'||o.id||':'||o.serial
@@ -413,7 +438,7 @@ func pendingBoardTasks(ctx context.Context, tx *sql.Tx, serial, ignoredTask, cha
 			EXISTS (SELECT 1 FROM task_board_targets x WHERE x.task_id=t.id AND x.serial=?) OR
 			EXISTS (SELECT 1 FROM task_flash_targets x JOIN flash_targets f ON f.id=x.target_id
 				WHERE x.task_id=t.id AND (f.serial=? OR f.serial IS NULL OR f.serial=''))
-		) ORDER BY t.id LIMIT 1`, ignoredTask, channel, channel, serial, serial, serial, serial, serial).Scan(&pending)
+		) ORDER BY t.id LIMIT 1`, ignoredTask, channel, channel, channel, serial, serial, serial, serial, serial).Scan(&pending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -501,11 +526,7 @@ func applyBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, row
 		}
 	case "claim":
 		if req.ManagementID == "" {
-			if err := desktopValidateTarget(ctx, tx, req.ConnectionID, req.Serial); err != nil {
-				var failure *QueueFailure
-				if errors.As(err, &failure) && failure.Status == 409 {
-					return boardLeaseReply{}, &QueueFailure{409, "board connection identity changed"}
-				}
+			if err := boardValidateTarget(ctx, tx, req.Serial, req.ConnectionID); err != nil {
 				return boardLeaseReply{}, err
 			}
 		}
@@ -608,7 +629,10 @@ func releaseBoardLease(ctx context.Context, tx *sql.Tx, req boardLeaseRequest, r
 	if err := checkLeaseIdle(ctx, tx, req, row); err != nil {
 		return err
 	}
-	if err := closeCommandSessions(ctx, tx, req.Serial, row, now); err != nil {
+	// Observing an ordinary timeout before the timer runs must not turn
+	// already completed commands into interrupted ones.
+	interrupted := row.State == "recovery" && req.Action != "expire"
+	if err := closeCommandSessions(ctx, tx, req.Serial, row, interrupted, now); err != nil {
 		return err
 	}
 	table, where, args := req.leaseTarget()
@@ -644,6 +668,9 @@ func fenceBoardLeaseRecovery(ctx context.Context, db *sql.Conn, req boardLeaseRe
 	})
 }
 
+// The collector checks the keyboard separately from durable task holds.
+var ErrSerialInputHeld = &QueueFailure{423, "release serial input before recovering the lease"}
+
 func releaseRecoveredBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest, id string) (boardLeaseReply, error) {
 	return desktopTransaction(ctx, db, func(tx *sql.Tx) (boardLeaseReply, error) {
 		var row boardLeaseRow
@@ -658,7 +685,7 @@ func releaseRecoveredBoardLease(ctx context.Context, db *sql.Conn, req boardLeas
 			return boardLeaseReply{}, err
 		}
 		if req.LocalBusy {
-			return boardLeaseReply{}, &QueueFailure{423, "board operation or recovery hold is active"}
+			return boardLeaseReply{}, ErrSerialInputHeld
 		}
 		return boardLeaseReply{}, releaseBoardLease(ctx, tx, req, &row, desktopJournalTime())
 	})
@@ -692,7 +719,8 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 	}
 	var denied error
 	reply, err := desktopTransaction(ctx, db, func(tx *sql.Tx) (boardLeaseReply, error) {
-		if req.Action == "serial-write-access" && req.Proof == nil {
+		remote := req.Action == "remote-input"
+		if (req.Action == "serial-write-access" || remote) && req.Proof == nil {
 			// Without a hold or execution lease there is no owner to check or expire.
 			// Validate the attachment in the same transaction and fall through to
 			// the original checks whenever a hold or lease exists.
@@ -700,7 +728,7 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 			if err := tx.QueryRowContext(ctx, `SELECT
 				NOT EXISTS (SELECT 1 FROM flash_resource_holds) AND
 				NOT EXISTS (SELECT 1 FROM `+executionOwners+` WHERE serial=? AND state IS NOT 'released'),
-				EXISTS (`+desktopBoundConnection+`)`,
+				EXISTS (`+boardBoundConnection+`)`,
 				req.Serial, req.ConnectionID, req.Serial).Scan(&idle, &bound); err != nil {
 				return boardLeaseReply{}, err
 			}
@@ -711,7 +739,18 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 				return boardLeaseReply{}, nil
 			}
 		}
-		if req.Action == "serial-access" || req.Action == "serial-write-access" {
+		// A PTY or desktop is not a UART writer. Check the exact live
+		// attachment, disruptive work and the whole-board lease, but never
+		// grant or consume another channel's command reservation.
+		if remote {
+			if err := boardValidateTarget(ctx, tx, req.Serial, req.ConnectionID); err != nil {
+				return boardLeaseReply{}, err
+			}
+			if err := checkRemoteHolds(ctx, tx, req.Serial); err != nil {
+				return boardLeaseReply{}, err
+			}
+			req.Action = "check"
+		} else if req.Action == "serial-access" || req.Action == "serial-write-access" {
 			if req.Action == "serial-access" && req.TaskID == "" {
 				// All three hold checks below read flash_resource_holds in this
 				// transaction. Avoid preparing their joins on each idle UART burst.
@@ -734,11 +773,7 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 			if err := checkChannelRecovery(ctx, tx, req.Serial); err != nil || req.Action == "serial-access" {
 				return boardLeaseReply{}, err
 			}
-			if err := desktopValidateTarget(ctx, tx, req.ConnectionID, req.Serial); err != nil {
-				var failure *QueueFailure
-				if errors.As(err, &failure) && failure.Status == 409 {
-					return boardLeaseReply{}, &QueueFailure{409, "board connection identity changed"}
-				}
+			if err := boardValidateTarget(ctx, tx, req.Serial, req.ConnectionID); err != nil {
 				return boardLeaseReply{}, err
 			}
 			req.Action = "check"
@@ -769,7 +804,7 @@ func mutateBoardLease(ctx context.Context, db *sql.Conn, req boardLeaseRequest) 
 					return boardLeaseReply{}, err
 				}
 			}
-		} else if req.Action == "check" && req.Proof == nil {
+		} else if !remote && req.Action == "check" && req.Proof == nil {
 			if err := checkChannelOwners(ctx, tx, req.Serial); err != nil {
 				return boardLeaseReply{}, err
 			}

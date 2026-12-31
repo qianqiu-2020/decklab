@@ -84,10 +84,13 @@ func (s *Session) Action(ctx context.Context, a Attachment, name string, args Ob
 		}
 	case "start_task":
 		if args["kind"] == "ssh-connect" && args["new_session"] == true || args["kind"] == "adb-connect" && str(args, "recover_from") == "" {
-			terminal = ":open"
+			terminal = openTerminalStream
 		}
 	}
-	writer, done, e := s.write(a, args, channel, terminal)
+	// Returning the observed keyboard does not write to the board. Recovery
+	// itself needs the keyboard to be free, even if the lease proof expired.
+	returnInput := name == "manage_terminal_input" && terminal == "serial" && args["action"] == "release"
+	writer, done, e := s.write(a, args, channel, terminal, !returnInput)
 	if e != nil {
 		return nil, e
 	}

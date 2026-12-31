@@ -29,6 +29,9 @@ func (p *slotPlan) console(s *Station, r request) error {
 	if !v.live() || !s.current(v) || v.a.controllerReady() || !stationuart.Attached(s.config.Directory, v.a.port) {
 		return problem(409, "待识别串口已变化，无法核对接线")
 	}
+	if err := r.checkDesktopInput(v.a); err != nil {
+		return err
+	}
 	if owner := v.a.input.owner(); v.a.transfer.Load() != nil || owner != nil && !r.owns(owner) {
 		return problem(423, "待识别串口正在使用，请结束后重试")
 	}
@@ -64,14 +67,6 @@ func (p *slotPlan) check(s *Station, r request) error {
 		}
 	}
 	return nil
-}
-func (s *Station) slotConflict(r request, id string, e error) (object, error) {
-	if id != "" {
-		if _, access := s.readJob(r, id); access == nil {
-			return object{"blocking_task_id": id}, e
-		}
-	}
-	return nil, e
 }
 
 func networkSlot(w *wiring, scan *controlScan, key string, doc *object) (*slotPlan, error) {
@@ -193,7 +188,7 @@ func (s *Station) startSlot(r request, cfg *stationconfig.Snapshot) (object, err
 		}
 	}
 	if sn := plan.admission.PriorSerial; !verify && sn != "" && w.online(sn) {
-		return s.slotConflict(r, s.registry.Occupant(r.ctx, sn), problem(423, "该槽位的原板卡在线或仍被任务占用"))
+		return s.taskConflict(r, s.registry.Occupant(r.ctx, sn), problem(423, "该槽位的原板卡在线或仍被任务占用"))
 	}
 	if anyUART {
 		d := sha256.Sum256([]byte("slot-any-uart\x00" + id + "\x00" + digest))
@@ -223,7 +218,7 @@ func (s *Station) startSlot(r request, cfg *stationconfig.Snapshot) (object, err
 	j.run = func(j *job) error { return (&slotAttempt{plan: plan, pair: pair}).run(j) }
 	tid, e := j.launch()
 	if e != nil {
-		return s.slotConflict(r, stationtask.BlockingTask(e), e)
+		return s.taskConflict(r, stationtask.BlockingTask(e), e)
 	}
 	return s.readJob(r, tid)
 }

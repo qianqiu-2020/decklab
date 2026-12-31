@@ -146,8 +146,8 @@ func TestDesktopRecoveryUSBProtocol(t *testing.T) {
 				t.Fatal("desktop summary confused the active session with the saved USB binding")
 			}
 			d := f.s.desktops.get(f.a.serial())
-			if d == nil {
-				t.Fatal("desktop vanished before close")
+			if d == nil || !d.usesADB.Load() {
+				t.Fatal("USB desktop did not retain its ADB dependency")
 			}
 			d.mu.Lock()
 			config := maps.Clone(d.config)

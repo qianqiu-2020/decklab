@@ -41,7 +41,7 @@ func (s *Station) acceptedFlash(r request, id string) (int, object, error) {
 }
 func (j *job) launchFlash(id, serial string) (int, object, error) {
 	r := j.r
-	release, e := j.s.reserveFlashInput(serial)
+	release, e := j.s.reserveFlashInput(r, serial)
 	if e != nil {
 		return 0, nil, e
 	}

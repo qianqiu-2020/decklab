@@ -149,6 +149,13 @@ func (s *Station) prepareSwitch(r request) (object, error) {
 		return nil, busy
 	}
 	defer a.write.Unlock()
+	if !a.remoteInput.TryLock() {
+		return nil, busy
+	}
+	defer a.remoteInput.Unlock()
+	if err := r.checkDesktopInput(a); err != nil {
+		return nil, err
+	}
 	current := func() error {
 		if s.degrading() {
 			return stationtask.ErrRegistryLost

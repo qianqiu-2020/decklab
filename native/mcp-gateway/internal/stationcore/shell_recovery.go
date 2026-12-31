@@ -181,8 +181,15 @@ func (t *terminalJob) recoverADB(j *job) (stationadb.Device, error) {
 	var none stationadb.Device
 	// Restarting the daemon affects every ADB stream. The connection task
 	// hold prevents new reservations while this check and the restart run.
-	if err := j.s.checkChannelReservations(j.ctx, j.target); err != nil {
+	status, err := j.s.owners(j.ctx, j.target)
+	if err != nil {
 		return none, err
+	}
+	if len(status.ChannelOwners) != 0 {
+		return none, problem(423, "a command channel is reserved or requires recovery")
+	}
+	if desktop := j.s.desktops.get(j.target.serial()); desktop != nil && desktop.usesADB.Load() {
+		return none, problem(423, "远程桌面正在使用 ADB，暂不能重启 ADB 服务")
 	}
 	for _, h := range j.target.a.shells.all() {
 		if h.kind == "adb" && h.alive() {

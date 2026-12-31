@@ -46,8 +46,12 @@ func failureDetails(err error) (stationapi.Object, string) {
 			}
 		}
 		switch code {
+		case "serial-input-held":
+			hint = "Check list_terminal_sessions on this board. After confirming work stopped, close your own desktop if it owns input, or return your own keyboard with manage_terminal_input(sid=serial, action=release, connection_id, observed=serial_input_owner.id). Never take over another controller. Verify serial_input_owner is null, then recheck get_input_owner and the original generation before recovery."
+		case "lease-unconfirmed":
+			hint = "Check get_input_owner and the original operation. If free, use claim_board again. Do not repeat an uncertain write. After work stops you can still return your own serial input via list_terminal_sessions and manage_terminal_input(action=release), or close your own desktop. Never restart or change credentials to clear a lease."
 		case "lease-proof-unavailable":
-			hint = "Check get_input_owner. For board recovery use expected_generation=input_owner.generation. For a command session select the exact entry in channel_owners and use its channel and generation. Only an authorized maintainer or owner, after the operator confirms the original process stopped, may use recover_board_lease with process_stopped_confirmed=true and a reason. Never take over active or center-managed work."
+			hint = "Check get_input_owner. If the requested resource is free, use claim_board again. For board recovery use expected_generation=input_owner.generation. For a command session select the exact entry in channel_owners and use its channel and generation. Only an authorized maintainer or owner, after the operator confirms the original process stopped, may use recover_board_lease with process_stopped_confirmed=true and a reason. Never take over active or center-managed work."
 		case "stream-prepare-required":
 			hint = "Check flash_capabilities, then use prepare_stream_flash with binding_revision. Review result.stream_preparation and its new USB generation before confirmation."
 		case "removable-media-unavailable":

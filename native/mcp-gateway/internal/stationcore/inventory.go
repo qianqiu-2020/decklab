@@ -207,16 +207,27 @@ func (s *Station) degrading() bool {
 }
 
 // A quiet terminal or desktop can outlive its opening task and hold no
-// input lease. Report only activity to the owner, never session details.
+// input lease. Only the owner can request activity. Exclude commands,
+// target addresses, file names, frames and session handles.
 func (s *Station) describeSessionActivity(ctx context.Context, rows []object) {
 	views, _ := s.views()
 	active := make(map[string]bool)
+	byConnection := make(map[string]view)
+	counts := make(map[string]map[string]int)
 	for _, v := range views {
 		if v.a == nil || v.b == nil {
 			continue
 		}
+		byConnection[v.connection()] = v
+		used := make(map[string]int)
+		counts[v.connection()] = used
 		set := &v.a.shells
 		set.mu.Lock()
+		for _, h := range set.active {
+			if h.kind == "ssh" || h.kind == "adb" {
+				used[h.kind]++
+			}
+		}
 		inUse := set.pending > 0 || len(set.active) > 0
 		set.mu.Unlock()
 		if inUse || v.a.transfer.Load() != nil {
@@ -226,11 +237,35 @@ func (s *Station) describeSessionActivity(ctx context.Context, rows []object) {
 	// A missing task_busy means the collector could not verify this board.
 	// Keep the existing operation and session indicators independent.
 	tasks, err := s.registry.BoardTaskActivity(ctx)
+	transfers := s.jobs.transferActivity()
 	for _, row := range rows {
 		if sn := text(row, "serial"); sn != "" {
-			row["session_active"] = active[sn] || s.desktops.get(sn) != nil
-			if busy, known := tasks[sn]; err == nil && known && !s.degrading() {
-				row["task_busy"] = busy
+			desktop := s.desktops.get(sn)
+			row["session_active"] = active[sn] || desktop != nil
+			// The effective input owner can mask a separate serial keyboard.
+			// Report the two independently, only for this attachment. Counts
+			// do not expose another terminal's command, title, IP or handle.
+			conn := text(row, "connection_id")
+			if v, ok := byConnection[conn]; ok && v.serial() == sn && s.current(v) && !s.degrading() && row["registry_degraded"] != true {
+				keyboard := v.a.input.owner()
+				if desktop != nil && desktop.connection == conn {
+					counts[conn]["desktop"] = 1
+					row["desktop_activity"] = desktop.activity()
+				}
+				if transfer := v.a.transfer.Load(); transfer != nil {
+					counts[conn]["transfer"] = 1
+					row["transfer_activity"] = object{"channel": "serial", "actor": transfer.actor, "client_id": transfer.client}
+				} else if summary := transfers[conn]; summary != nil {
+					row["transfer_activity"] = summary
+				}
+				row["session_counts"] = counts[conn]
+				row["serial_input_owner"] = keyboard
+			}
+			if activity, known := tasks[sn]; err == nil && known && !s.degrading() && row["registry_degraded"] != true {
+				row["task_busy"] = activity.Busy
+				if activity.Busy {
+					row["task_activity"] = object{"exclusive": activity.Exclusive, "recovery": activity.Recovery, "paths": activity.Paths}
+				}
 			}
 		}
 	}

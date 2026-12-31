@@ -143,7 +143,7 @@ func (s *Session) InputOwner(ctx context.Context, a Attachment, args Object) (Ob
 			query["session_name"] = name
 		}
 	}
-	if entry, ok := s.server.writes.get(key); ok && entry.uncertain {
+	if entry, ok := s.server.writes.get(key); ok && (entry.uncertain || entry.expired != nil) {
 		if channel == "" {
 			query = Object{"scope": "board"}
 		}

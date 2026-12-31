@@ -16,6 +16,9 @@ func (s *Station) checkBoardInput(r request, sn string) error {
 		return e
 	}
 	if v.a != nil {
+		if err := r.checkDesktopInput(v.a); err != nil {
+			return err
+		}
 		if o := v.a.input.owner(); o != nil && !r.owns(o) {
 			return problem(423, "board input is owned by another client")
 		}

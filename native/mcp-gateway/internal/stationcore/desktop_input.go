@@ -202,33 +202,43 @@ func (d *desktopSession) observed(r request, v view, age time.Duration) error {
 	return d.check(r, v)
 }
 
-// Hold the attachment write lock only around the authority checks and
-// dispatch. This is the same input owner used by serial and terminal tools.
+// The caller holds d.mu and the shared remote-input gate around dispatch.
+// A live session permits one controller. No UART ownership changes here.
 func (d *desktopSession) authorize(r request, v view, claim bool) error {
 	if e := d.check(r, v); e != nil {
 		return e
 	}
-	if e := d.s.serialAllowed(r.ctx, r, v, true); e != nil {
+	if !d.controls(r) {
+		return problem(403, "desktop input belongs to another client")
+	}
+	if e := d.s.remoteAccess(r.ctx, r, v); e != nil {
 		return e
 	}
-	if claim {
-		safe := request{actor: r.actor, client: r.client, path: "input-claim"}
-		owner, e := v.a.input.handoff(safe, v.connection(), nil)
-		if e != nil {
-			return e
+	if claim && d.control == nil {
+		c := &desktopInputOwner{session: d, target: v.a}
+		proof, err := r.proof()
+		if err != nil {
+			return err
 		}
-		d.owner, d.attachment = owner, v.a
+		if proof != nil {
+			c.leaseID, c.generation = proof.ID, proof.Generation
+		}
+		if !v.a.desktopInput.CompareAndSwap(nil, c) {
+			return problem(423, "desktop input is controlled by another client")
+		}
+		d.control = c
 	}
 	return nil
 }
+
 func (d *desktopSession) readClipboard(r request, v view) (object, error) {
 	if e := d.observed(r, v, 30*time.Second); e != nil {
 		return nil, e
 	}
-	if !v.live() || !v.a.write.TryLock() {
-		return nil, problem(423, "serial input busy")
+	if !v.live() || !v.a.remoteInput.TryRLock() {
+		return nil, problem(423, "board operation in progress")
 	}
-	defer v.a.write.Unlock()
+	defer v.a.remoteInput.RUnlock()
 	if e := d.authorize(r, v, false); e != nil {
 		return nil, e
 	}
@@ -323,13 +333,20 @@ func (d *desktopSession) dispatch(r request, v view, command object, issue func(
 			return problem(409, "输入坐标超出已观察画面")
 		}
 	}
-	if !v.live() || !v.a.write.TryLock() {
-		return problem(423, "serial input busy")
+	if !v.live() || !v.a.remoteInput.TryRLock() {
+		return problem(423, "board operation in progress")
 	}
-	defer v.a.write.Unlock()
+	defer v.a.remoteInput.RUnlock()
+	// A failure before issue must not leave a new controller behind.
+	claimed := d.control == nil
 	if e := d.authorize(r, v, true); e != nil {
 		return e
 	}
+	defer func() {
+		if claimed {
+			d.release()
+		}
+	}()
 	if e := stationdesktop.Activity(r.ctx, d.config, "running"); e != nil {
 		return e
 	}
@@ -341,6 +358,7 @@ func (d *desktopSession) dispatch(r request, v view, command object, issue func(
 		_ = stationdesktop.Activity(context.Background(), d.config, "idle")
 		return e
 	}
+	claimed = false
 	_, e := d.worker.Call(r.ctx, cmd)
 	if e == nil {
 		e = d.authorize(r, v, false)

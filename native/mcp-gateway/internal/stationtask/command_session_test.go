@@ -358,3 +358,44 @@ func TestCommandSessionStorage(t *testing.T) {
 		t.Error("command history did not shrink")
 	}
 }
+
+func TestIdleLeaseExpiryClosesObservedSession(t *testing.T) {
+	for _, firstRead := range []bool{false, true} {
+		t.Run(fmt.Sprintf("read-first-%t", firstRead), func(t *testing.T) {
+			ctx := t.Context()
+			conn, q := commandJournal(t)
+			registry := &LocalRegistry{conn: conn, token: make(chan struct{}, 1)}
+			id := completeSessionCommand(t, conn, q)
+			parent := ReadReceipt(ctx, conn, ReceiptQuery{Actor: q.Actor, TaskID: &id}).Task.CommandSessionID
+			query := boardLeaseRequest{Action: "status", Serial: q.Serial, Actor: q.Actor, ClientID: q.ClientID}
+			lease, err := mutateBoardLease(ctx, conn, query)
+			if err != nil || lease.InputOwner == nil {
+				t.Fatal("missing lease", err)
+			}
+			owner := *lease.InputOwner
+			// Emulate a timer that fired before the renewal reply was delivered.
+			owner.Expires = 1
+			expiry, err := registry.ExpireIdleLease(ctx, owner, q.ConnectionID)
+			if err != nil || expiry.Released || expiry.Next != lease.InputOwner.Expires {
+				t.Fatal("renewal ignored", expiry, err)
+			}
+			if _, err = conn.ExecContext(ctx, "UPDATE board_input_owners SET expires=1"); err != nil {
+				t.Fatal(err)
+			}
+			if firstRead {
+				r, err := mutateBoardLease(ctx, conn, query)
+				if err != nil || r.InputOwner == nil || r.InputOwner.State != "recovery" {
+					t.Fatal("expired status", err)
+				}
+			}
+			expiry, err = registry.ExpireIdleLease(ctx, owner, q.ConnectionID)
+			if err != nil || !expiry.Released {
+				t.Fatal("did not release idle reservation", expiry, err)
+			}
+			got := ReadReceipt(ctx, conn, ReceiptQuery{Actor: q.Actor, TaskID: &parent})
+			if got.Status != 200 || got.Task.State != "completed" || !strings.Contains(string(got.Task.Result), `"lease_released":true`) {
+				t.Fatalf("lost observed result for %s: %+v", parent, got)
+			}
+		})
+	}
+}

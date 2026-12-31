@@ -128,7 +128,11 @@ func (s *Session) desktopCall(ctx context.Context, a Attachment, name string, ar
 		d["action"], d["frame_id"] = "read", args["frame_id"]
 		return client.Post(ctx, a, desktopBase+"clipboard", d)
 	}
-	client, unlock, e := s.Write(a, args)
+	// Closing the original session is cleanup even after lease expiry.
+	// Taking over a different desktop still requires active authority.
+	// Reserve the single managed desktop, not every terminal on the
+	// attachment. Keep the board proof lookup and board-wide interlock.
+	client, unlock, e := s.write(a, args, "", desktopStream, name != "close_desktop")
 	if e != nil {
 		return nil, e
 	}

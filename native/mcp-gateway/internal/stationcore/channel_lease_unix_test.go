@@ -317,30 +317,60 @@ func TestChannelLeaseContendingClaims(t *testing.T) {
 	}
 }
 
-func TestChannelLeaseExcludesDesktop(t *testing.T) {
+func TestChannelLeaseAlongsideDesktop(t *testing.T) {
 	f := desktopFixture(t)
-	peer := f.channelClaim(t, "ssh")
-	base := object{"serial": f.a.serial(), "client_id": "tabA"}
-	setup := child(f.call(t, "desktop/sessions?serial="+f.a.serial(), nil, 200), "setup")
-	f.call(t, "desktop/configure", object{"serial": f.a.serial(), "revision": setup["revision"], "provider": "vnc", "host": "127.0.0.1", "port": 5900}, 200)
-	f.call(t, "desktop/open", base, 423)
-	if f.s.desktops.get(f.a.serial()) != nil {
-		t.Fatal("rejected desktop left a session")
+	sn := f.a.serial()
+	v, e := f.s.selectView("", sn, f.a.id)
+	if e != nil {
+		t.Fatal(e)
 	}
-	f.call(t, "input-release", peer, 200)
-	// A desktop opening on another client already occupies the board,
-	// including the interval before its first frame.
+	r := request{actor: "web", client: "desk"}
+	// An existing SSH command session cannot prevent a desktop input.
+	ssh := f.channelClaim(t, "ssh")
+	if err := f.s.remoteAccess(t.Context(), r, v); err != nil {
+		t.Fatal(err)
+	}
+	// Nor can an existing desktop prevent new command reservations.
+	d := &desktopSession{serial: sn, connection: f.a.id, actor: r.actor, client: r.client}
 	p := &f.s.desktops
 	p.mu.Lock()
-	p.boards[f.a.serial()] = &desktopSession{serial: f.a.serial()}
+	p.boards = map[string]*desktopSession{sn: d}
 	p.mu.Unlock()
+	d.control = &desktopInputOwner{target: f.a, session: d}
+	f.a.desktopInput.Store(d.control)
 	defer func() {
+		d.release()
 		p.mu.Lock()
-		delete(p.boards, f.a.serial())
+		delete(p.boards, sn)
 		p.mu.Unlock()
 	}()
-	delete(peer, "execution_lease")
-	f.call(t, "input-claim", peer, 423)
+	for _, arg := range []object{f.channelClaim(t, "serial"), f.channelClaim(t, "adb"), ssh} {
+		if err := f.s.remoteAccess(t.Context(), r, v); err != nil {
+			t.Fatal(err)
+		}
+		wrong := r
+		wrong.data = arg
+		if err := f.s.remoteAccess(t.Context(), wrong, v); err == nil {
+			t.Fatal("channel proof accepted for desktop")
+		}
+		f.call(t, "input-release", arg, 200)
+	}
+	other := request{actor: "web", client: "other"}
+	if other.checkControlInput(v) == nil || f.s.checkBoardInput(other, sn) == nil {
+		t.Fatal("other controller may interrupt the desktop")
+	}
+	if release, err := f.s.reserveFlashInput(other, sn); err == nil {
+		release()
+		t.Fatal("desktop lost conflict with flash")
+	}
+	whole := object{"scope": "board", "serial": sn, "client_id": "other", "connection_id": f.a.id}
+	f.call(t, "input-claim", whole, 423)
+	d.release()
+	whole["execution_lease"] = f.call(t, "input-claim", whole, 200)["execution_lease"]
+	if err := f.s.remoteAccess(t.Context(), r, v); err == nil {
+		t.Fatal("desktop bypassed exclusive board reservation")
+	}
+	f.call(t, "input-release", whole, 200)
 }
 
 // Exercise the two independent workers while the first command is waiting
@@ -355,6 +385,11 @@ func TestChannelLeaseConcurrentCommands(t *testing.T) {
 	id := text(first, "id")
 	if first["lease_channel"] != "serial" || f.readWire(t, id, "\r") != "\r" {
 		t.Fatal("missing serial probe")
+	}
+	row := f.call(t, "devices?session_activity=1", nil, 200)["devices"].([]any)[0].(object)
+	act := child(row, "task_activity")
+	if row["task_busy"] != true || act["exclusive"] != false || child(act, "paths")["serial"] != "running" {
+		t.Fatal("channel command reported as exclusive", act)
 	}
 	f.call(t, "input-renew", serial, 200)
 	f.call(t, "input-release", serial, 423)

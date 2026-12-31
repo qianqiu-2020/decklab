@@ -1111,7 +1111,8 @@ Check `flash_mode_current` for a verified current mode. `flash_mode` and
 or degraded observation cannot establish a verified serial in the directory.
 
 The directory and the live terminal read committed ownership snapshots. An
-expired lease appears as `recovery` until an authorized operation settles it.
+expired lease may briefly appear as `recovery` while the collector checks the
+original connection for conflicting work.
 Every write checks the current owner and attachment again. A directory row
 cannot authorize a write or confirm release. Missing optional SSH metadata
 does not by itself make a serial terminal read-only.
@@ -1454,7 +1455,20 @@ The command lease selector `session_name` does not select an interactive termina
 | `/api/switch-mode` | Prepare this physical attachment for another board or change how this interface is managed |
 | `/api/rescue` | Explicit host USB recovery where supported |
 
-For the owner, `GET /api/devices?session_activity=1` includes `session_active` and `task_busy` per identified board. A pending or running job and unreleased resource holds also block worker retirement. Missing activity or a degraded directory cannot establish that a board is idle.
+For the owner, `GET /api/devices?session_activity=1` includes `session_active` and
+`task_busy` per identified board. A missing status or a degraded directory cannot establish that a board is idle.
+A pending or running job and unreleased holds also block worker retirement.
+
+| Optional field | Meaning |
+| --- | --- |
+| `serial_input_owner` | Current serial keyboard owner, independent of the effective `input_owner` |
+| `session_counts` | Open SSH and ADB terminals, with 1 for an active desktop or direct serial transfer. Omitted counts in a present map mean zero. A missing map means unknown |
+| `desktop_activity` | Actor and client on the current connection, with mode `view`, `control`, `connected` or `busy`. Provider and transport may be absent during setup or I/O |
+| `transfer_activity` | Actor, client and transfer channel on this connection |
+| `task_activity` | When busy, `exclusive` indicates a board-level conflict and `recovery` flags unresolved work. Optional `paths` maps serial, adb, ssh, desktop, flash, transfer or control to queued, running, held or recovery |
+
+An unbound USB task can block the board without identifying a specific path.
+These fields are display hints. Always check authorization and current connection at admission.
 
 Each `GET /api/devices` row has a `management_mode`. The default is `board`.
 In `port` mode an active UART has an empty `serial`, a stable key and a fresh
@@ -1658,22 +1672,42 @@ With `execution_lease.restart="preserve-on-verified-handoff"`, a clean collector
 restart keeps the original proof, generation and expiry if the first scan
 verifies the same serial attachment and board, the lease is valid, and there
 is no interrupted task or outstanding hold. Refresh the connection ID before
-writing. Expiry, revocation, a crash or a failed handoff puts the owner into
-recovery. A primary human credential can recover a lost
+writing. Revocation, a crash or a failed handoff can require recovery.
+
+Expiry invalidates the old proof immediately. Once a second, the original
+collector checks expired direct claims on the same live connection. It releases
+the matching idle reservation and, for a board claim, the original same-owner
+keyboard if unchanged and no handoff is pending. Active writes, transfers and
+conflicting task holds prevent release. Separate command channels are checked
+individually. This check does not query processes running on the board. Center
+allocations and ambiguous handoffs are excluded.
+
+A primary human credential or an authorized board maintainer can recover a lost
 proof with `/api/input-release`, `scope="board"`, `expected_generation`,
 `process_stopped_confirmed=true` and a reason after verifying the original
 execution stopped. This does not prove the board's final contents or boot state.
-Pass `scope=serial` to read the owner visible to the serial terminal, including
-any active board reservation that takes precedence over the terminal owner.
+Use `GET /api/input-owner` with `scope=serial` to check the keyboard owner
+independently of a board or channel lease. Recovery blocked by that owner
+returns HTTP 423 with `code="serial-input-held"`. Once work has stopped, the
+original controller can return the observed keyboard via `/api/input-release`
+with its `id` and current `connection_id`, omitting `scope`. Recheck the keyboard
+and the lease generation separately. A handoff may restore the previous
+controller. A task conflict can include `blocking_task_id` if the caller can
+read that task.
 
 MCP exposes `claim_board`, `renew_board`, `release_board` and `get_input_owner`.
 Its bounded in-memory credential cache is keyed by the authenticated Bearer,
 selected board serial and optional command channel. Tools return only public ownership. Normal writes use
 the cached proof or a per-call `execution_lease`. Unconfirmed lease changes
 retain the proof but block subsequent writes pending explicit reconciliation.
-Expiry removes a known expired secret. Restarting MCP loses the cache: inspect
-public ownership and recover the original lease; do not claim again to replace
-missing proof. The collector remains the sole lease authority.
+For a known expiry MCP discards the secret. For up to an hour, a local guard
+prevents the same credential from silently falling back to unreserved writes.
+It reserves no station resource. A matching `released_lease` from
+`get_input_owner` or a new successful claim clears that guard immediately.
+A missing renewal reply requires explicit reconciliation. Returning your own serial keyboard and closing your own desktop
+remain available in either case. Neither operation clears the board lease.
+Restarting MCP loses the cache. Inspect public ownership and recover the
+original lease if it remains unresolved. The collector remains the sole lease authority.
 
 Pending attachment labels use the existing label format (1–64 ASCII letters,
 digits, dots, underscores or hyphens). They persist by the serial attachment's
@@ -1863,7 +1897,10 @@ Low-level POST `/api/file-transfer/start`, `/api/file-transfer/chunk`,
 `/api/file-transfer/batch`, `/api/file-transfer/finish` and
 `/api/file-transfer/abort` remain available. They use a
 transfer ID, connection ID and byte offsets; new clients should prefer tasks to
-avoid coordinating serial chunks themselves. Hardware task configuration and
+avoid coordinating serial chunks themselves. A direct transfer locks the UART.
+Independent ADB and SSH command leases may coexist with that transfer. SSH host
+key discovery over the UART must still wait for the transfer to finish.
+Task-based transfers retain their own admission checks. Hardware task configuration and
 exclusive UART ownership are documented in [HARDWARE_EXTENSIONS.md](../modules/hardware-control.md).
 
 ### Board-level flashing
@@ -2839,6 +2876,15 @@ No client token/cookie is forwarded to image servers. URL imports are denied
 to Agent tokens. Downloading never prepares or writes a board.
 
 ## Desktop sessions
+
+Remote keyboard, pointer and clipboard writes use the managed desktop controller.
+They do not acquire or return serial keyboard ownership. Serial, ADB and SSH command
+reservations can coexist with desktop control. A serial discovery probe still
+needs the UART. A whole-board reservation, a disruptive operation or a recovery
+hold can still block desktop input. Viewing does not acquire keyboard control.
+When the collector returns an expired local board reservation, it closes the
+desktop controller acquired with that exact reservation. Viewers and controls
+established independently of the reservation are unaffected.
 
 `GET /api/desktop/sessions?key=...&serial=...` reports configured support, display and managed sessions. Owner responses also include redacted connection metadata and the existing settings revision for the device connection form. `POST /api/desktop/discover` identifies VNC/RDP on at most four known board IPs and fixed ports, without authentication or graphical input. The human owner may instead supply an explicit `host`, `port`, and `provider`. An RDP request for 3389 or 3390 checks both ports on that host; custom RDP ports and VNC check only the supplied port. Agent grants cannot choose arbitrary targets. `POST /api/desktop/configure` is owner-only and saves the selected device into the existing private desktop settings document with revision checking, preserving other devices and original reservation constraints. It applies that binding without restarting the collector; an active graphical session must first be explicitly closed. Newly observed RDP pins are saved only by the owner configure action. New Web connections default to accepting the current certificate for the selected endpoint. Choosing fixed SHA-256 enables fingerprint checking on subsequent connections. Discovery alone never saves trust. Passwords and credential-bearing URLs are never returned. `POST /api/desktop/open` uses the same board selector and opens one server-managed native connection. `GET /api/desktop/frame` adds `sid` and the Web `client_id`, and returns PNG plus frame ID, dimensions, scale, display kind and capture time. Connection-scoped Agent grants are denied.
 

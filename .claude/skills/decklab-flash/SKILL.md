@@ -114,4 +114,6 @@ K3 从 BootROM 启动临时加载器时默认优先尝试 USB 3.0。若单独使
 - 取回备份时优先用 `get_artifact` 的 HTTPS 下载路径。代理保管令牌时用 `prepare_direct_download` 申请单文件凭证，在本地核对大小和 SHA-256。不要把密钥或文件正文传入对话。
 - 启动后核对实际启动盘和系统版本。已获准使用板端 SSH 时，调用 `execute_command` 分别读取 `findmnt -no SOURCE /`、`lsblk -o NAME,PKNAME,SIZE,MODEL` 和 `cat /etc/os-release`，检查退出码并把根分区对应到实际磁盘。缺少工具或证据时记录待核实项。测试 OTA 先记录旧版本，只在授权升级后执行并复查启动、版本和服务。
 - `cancel_task` 成功仅表示请求已处理。若 `cancel_requested=true` 且任务仍在运行，核对 `cancel_requested_at` 和进度，继续等原任务。长时间停滞请维护者检查进程。取消不能回滚已写数据。
-- 原工作已结束才 `release_board` 释放自己申请的占用。遇到 `lease-proof-unavailable` 先查 `get_input_owner`。仅当操作者确认原进程确实停止后，管理员或该板维护者才可用 `input_owner.generation` 作为 `expected_generation`，带 `process_stopped_confirmed=true` 和真实 `reason` 调用 `recover_board_lease`。登录板卡时使用用户授权的凭据，不猜密码。
+- 只读日志无需占用。刷机无需另占串口键盘。工作结束后用 `release_board` 归还自己的预约。遇到 `lease-proof-unavailable` 或 `lease-unconfirmed` 先查 `get_input_owner`。直连预约到期后，工位自动归还原连接上的空闲预约。已归还时无需人工恢复，刷机结果不明时仍须先核对原任务。登录板卡时使用用户授权的凭据，不猜密码。
+- `serial-input-held` 表示串口输入仍有人持有。确认工作已停，用 `list_terminal_sessions` 核对原连接与持有者。只关闭自己的控制桌面，或用 `manage_terminal_input(sid="serial", action="release", connection_id=当前连接, observed=serial_input_owner.id)` 归还自己的串口。复查输入为空、原板及预约代次未变。只有操作者确认原进程已停止后，管理员或该板维护者才可用 `input_owner.generation` 作为 `expected_generation`，带 `process_stopped_confirmed=true` 和实际 `reason` 调用 `recover_board_lease`。勿更换令牌或重启来解锁。
+- 桌面键鼠和串口输入可分别使用。遇到其他人正在控制桌面时，刷写或复位前先协调对方结束控制。归还串口不会关闭桌面。

@@ -349,7 +349,7 @@ type terminalIdentityReader interface {
 
 func terminalIdentityProof(ctx context.Context, db terminalIdentityReader, serial, connection string) (bool, error) {
 	var known bool
-	err := db.QueryRowContext(ctx, "SELECT EXISTS("+desktopBoundConnection+")", connection, serial).Scan(&known)
+	err := db.QueryRowContext(ctx, "SELECT EXISTS("+boardBoundConnection+")", connection, serial).Scan(&known)
 	return known, err
 }
 

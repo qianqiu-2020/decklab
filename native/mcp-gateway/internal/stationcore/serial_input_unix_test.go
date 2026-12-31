@@ -47,7 +47,9 @@ func TestLostADBPreparationBlocksSerialUpload(t *testing.T) {
 	upload["titanx"] = object{"job_id": "test-job", "command_id": "stage-19", "case_code": "TC-1", "round": 19}
 	f.call(t, "task-start", upload, 423)
 	lease := object{"serial": f.a.serial(), "scope": "board", "connection_id": f.a.id, "client_id": args["client_id"], "execution_lease": args["execution_lease"]}
-	f.call(t, "input-release", lease, 423)
+	if conflict := f.call(t, "input-release", lease, 423); conflict["blocking_task_id"] != id {
+		t.Fatal("missing original blocking task", conflict)
+	}
 	if child(f.call(t, "task-start", args, 202), "task")["id"] != id {
 		t.Fatal("replay replaced the original network operation")
 	}

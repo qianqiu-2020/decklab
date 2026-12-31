@@ -86,6 +86,7 @@ type Options struct {
 }
 
 type Station struct {
+	leaseDeadlines sync.Map // reservation ID -> *leaseDeadline, current collector only
 	hiddenSerial   atomic.Pointer[map[string]bool]
 	serialWarnings atomic.Pointer[[]object]
 	journal        captureJournal
@@ -235,13 +236,11 @@ type attachment struct {
 	done                 chan struct{}
 	write                sync.Mutex
 	consoleTurns         consoleTurns
-	// PTY streams are independent. Only a whole-board transition needs
-	// to wait for their writers. Remote command preflight is per lease.
-	remoteInput sync.RWMutex
-	preparing   sync.Map
-	// Serialize channel admission against the two live operations which
-	// don't have a durable task until after opening.
-	channelAdmission  sync.Mutex
+	// PTYs and desktop events share only a read lock. Board changes
+	// take the write side until admission commits its durable hold.
+	desktopInput      atomic.Pointer[desktopInputOwner]
+	remoteInput       sync.RWMutex
+	preparing         sync.Map
 	inputs            terminalInputHistory
 	lastTerminalInput time.Time // protected by write, scoped to this connection
 	turnPending       *int64    // same lock, last typed setup without a confirmed reply
@@ -523,6 +522,7 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	s.journal.done = s.ctx.Done()
 	s.workers.Go(s.runCaptureJournal)
 	s.workers.Go(s.expireStagedFiles)
+	s.workers.Go(s.expireLeases)
 	return s, nil
 }
 

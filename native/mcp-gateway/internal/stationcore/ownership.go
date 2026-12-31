@@ -159,27 +159,6 @@ func (s *Station) ownership(ctx context.Context, v view, serial bool) (any, erro
 	return visibleOwner(status, v, serial), e
 }
 
-// Direct serial transfers and desktop connections register in memory.
-// Call after publishing their in-progress entry, before any device I/O.
-// A racing claim must either see that entry or commit before this read.
-func (s *Station) checkChannelReservations(ctx context.Context, v view) error {
-	if v.b == nil {
-		return nil
-	}
-	if v.a != nil {
-		v.a.channelAdmission.Lock()
-		defer v.a.channelAdmission.Unlock()
-	}
-	status, err := s.owners(ctx, v)
-	if err != nil {
-		return err
-	}
-	if len(status.ChannelOwners) != 0 {
-		return problem(423, "a command channel is reserved or requires recovery")
-	}
-	return nil
-}
-
 func (s *Station) boardLease(r request, v view) (object, error) {
 	if v.serial() == "" || r.connection != "" {
 		return nil, problem(409, "choose an identified board")
@@ -222,13 +201,6 @@ func (s *Station) boardLease(r request, v view) (object, error) {
 				return nil, problem(423, "serial input busy")
 			}
 			defer v.a.write.Unlock()
-		}
-		if q.Channel != "" && r.path == "input-claim" {
-			v.a.channelAdmission.Lock()
-			defer v.a.channelAdmission.Unlock()
-			if v.a.transfer.Load() != nil || s.desktops.get(v.serial()) != nil {
-				return nil, problem(423, "file transfer or desktop session is active")
-			}
 		}
 		if q.Channel == "" && r.path == "input-claim" {
 			if !v.a.remoteInput.TryLock() {
@@ -302,8 +274,12 @@ func (s *Station) boardLease(r request, v view) (object, error) {
 	}
 	result, e := s.applyBoardLease(r, v, q)
 	if e != nil {
-		return nil, e
+		if errors.Is(e, stationtask.ErrSerialInputHeld) {
+			return object{"code": "serial-input-held"}, e
+		}
+		return s.taskConflict(r, stationtask.BlockingTask(e), e)
 	}
+	s.trackLease(v, q, result)
 	if v.a != nil && r.path == "input-release" {
 		switch q.Channel {
 		case "":
@@ -341,15 +317,22 @@ func (s *Station) boardLease(r request, v view) (object, error) {
 func (s *Station) serialAllowed(ctx context.Context, r request, v view, checkInput bool) error {
 	return s.checkUART(ctx, r, v, checkInput, "")
 }
-func (s *Station) checkUART(ctx context.Context, r request, v view, checkInput bool, task string) error {
+
+// Validate the actual connection and caller before granting any input.
+// A live attachment is an identity check, not ownership of its UART.
+func (s *Station) checkAttachment(ctx context.Context, r request, v view) error {
 	if s.degrading() {
 		return stationtask.ErrRegistryLost
 	}
 	if !v.live() || !s.current(v) || !(s.config.simulated || stationuart.Attached(s.config.Directory, v.a.port)) {
-		return problem(409, "serial connection changed")
+		return problem(409, "board connection changed")
 	}
-	if e := s.grants.CheckActor(ctx, r.actor, r.generation); e != nil {
-		return e
+	return s.grants.CheckActor(ctx, r.actor, r.generation)
+}
+
+func (s *Station) checkUART(ctx context.Context, r request, v view, checkInput bool, task string) error {
+	if err := s.checkAttachment(ctx, r, v); err != nil {
+		return err
 	}
 	if checkInput {
 		if owner := v.a.input.owner(); owner != nil && !r.owns(owner) {
@@ -420,6 +403,9 @@ func (s *Station) control(r request, v view) (object, error) {
 			}
 		}
 		owner, e := a.input.handoff(r, a.id, func(actor string) bool { return s.grants.CheckActor(r.ctx, actor, 0) == nil })
+		if e == nil && r.path == "input-claim" {
+			s.trackLeaseKeyboard(r, owner)
+		}
 		return object{"input_owner": owner}, e
 	}
 	if r.path == "session-resize" {

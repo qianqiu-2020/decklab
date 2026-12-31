@@ -136,7 +136,7 @@ func (s *Station) identifyBatch(r request) (object, error) {
 	b.job.run = b.runBatch
 	tid, e := b.launch()
 	if e != nil {
-		return s.slotConflict(r, stationtask.BlockingTask(e), e)
+		return s.taskConflict(r, stationtask.BlockingTask(e), e)
 	}
 	return s.readJob(r, tid)
 }

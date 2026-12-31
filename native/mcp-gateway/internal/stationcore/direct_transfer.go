@@ -140,11 +140,8 @@ func (s *Station) transferFile(r request) (object, error) {
 	defer cancel()
 	detach := context.AfterFunc(r.ctx, cancel)
 	defer detach()
-	if start {
-		if e = s.checkChannelReservations(ctx, v); e != nil {
-			return nil, e
-		}
-	}
+	// The transfer holds a.write from start to finish. Like any other
+	// UART writer, recheck only the UART, board and recovery fences.
 	if e = s.checkUART(ctx, r, v, true, ""); e != nil {
 		return nil, e
 	}

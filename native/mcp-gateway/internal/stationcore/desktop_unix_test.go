@@ -113,7 +113,8 @@ func TestTitanXDesktopAccessUsesActiveSettings(t *testing.T) {
 		raw, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil || resp.StatusCode != 200 || !bytes.Contains(raw, []byte(sn)) ||
-			bytes.Contains(raw, []byte("desktop_access")) || bytes.Contains(raw, []byte("session_active")) || bytes.Contains(raw, []byte("task_busy")) {
+			bytes.Contains(raw, []byte("desktop_access")) || bytes.Contains(raw, []byte("session_active")) || bytes.Contains(raw, []byte("task_busy")) || bytes.Contains(raw, []byte("session_counts")) || bytes.Contains(raw, []byte("serial_input_owner")) || bytes.Contains(raw, []byte("desktop_activity")) ||
+			bytes.Contains(raw, []byte("task_activity")) || bytes.Contains(raw, []byte("transfer_activity")) {
 			t.Fatalf("unexpected directory for non-owner %s, status %d", actor, resp.StatusCode)
 		}
 	}
@@ -206,6 +207,9 @@ func TestTitanXActivityIncludesQuietSessions(t *testing.T) {
 	f.a.shells.add(h)
 	defer f.a.shells.remove(h)
 	check(endpoint, true)
+	if counts := child(f.call(t, endpoint, nil, 200)["devices"].([]any)[0].(object), "session_counts"); counts["adb"] != float64(1) || len(counts) != 1 {
+		t.Fatalf("expected a single ADB session, got %v", counts)
+	}
 	check("devices", nil)
 	f.a.shells.remove(h)
 	check(endpoint, false)
@@ -470,18 +474,112 @@ func TestDesktopNativeLifecycle(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("missing clipboard input")
 	}
-	if f.a.input.owner() == nil {
-		t.Fatal("input owner missing")
+	if f.a.input.owner() != nil || f.a.desktopInput.Load() == nil {
+		t.Fatal("desktop affected UART input")
 	}
 	other["takeover"], other["connection_id"] = true, f.a.id
 	f.call(t, "desktop/close", other, 200)
-	if f.a.input.owner() != nil {
+	if f.a.input.owner() != nil || f.a.desktopInput.Load() != nil {
 		t.Fatal("input owner leaked")
+	}
+}
+
+func (f *apiFixture) checkDesktopActivity(t *testing.T, mode string) {
+	t.Helper()
+	until := time.Now().Add(time.Second)
+	for {
+		row := f.call(t, "devices?session_activity=1", nil, 200)["devices"].([]any)[0].(object)
+		projection := child(row, "desktop_activity")
+		if mode == "" {
+			if projection != nil || child(row, "session_counts")["desktop"] != nil {
+				t.Fatal("stale desktop", projection)
+			}
+			return
+		}
+		if projection["mode"] == "busy" && time.Now().Before(until) {
+			time.Sleep(5 * time.Millisecond)
+			continue
+		}
+		if projection["mode"] != mode || projection["client_id"] != "tabA" || projection["provider"] != "vnc" ||
+			projection["transport"] != "network" || len(projection) != 5 || child(row, "session_counts")["desktop"] != float64(1) ||
+			(f.a.desktopInput.Load() != nil) != (mode == "control") {
+			t.Fatal("desktop/keyboard mismatch", projection, mode)
+		}
+		return
+	}
+}
+
+func TestAutoReturnWithDesktopViewer(t *testing.T) {
+	f, base, _ := openSynthetic(t)
+	f.checkDesktopActivity(t, "connected")
+	data := object{"serial": f.a.serial(), "connection_id": f.a.id, "scope": "board", "client_id": "different"}
+	f.call(t, "input-claim", data, 200)
+	f.expireLeaseRow(t, "UPDATE board_input_owners SET expires=1")
+	f.s.expireDueLeases(epoch() + 600)
+	if f.call(t, "input-owner?serial="+f.a.serial(), nil, 200)["input_owner"] != nil {
+		t.Fatal("idle desktop kept the board reservation")
+	}
+	f.checkDesktopActivity(t, "connected")
+	f.call(t, "desktop/close", base, 200)
+	f.checkDesktopActivity(t, "")
+}
+
+func TestDesktopNativeSeparateInputs(t *testing.T) {
+	for _, peer := range []string{"raw", "same-tab", "desktop-first", "serial", "ssh", "adb"} {
+		t.Run(peer, func(t *testing.T) {
+			f, base, _ := openSynthetic(t)
+			var arg object
+			serialKeyboard := func(client string) object {
+				raw := object{"serial": f.a.serial(), "connection_id": f.a.id, "client_id": client}
+				raw["id"] = child(f.call(t, "input-claim", raw, 200), "input_owner")["id"]
+				return raw
+			}
+			switch peer {
+			case "raw":
+				arg = serialKeyboard("uart")
+			case "same-tab":
+				arg = serialKeyboard("tabA")
+			case "desktop-first":
+				// Acquire and release UART while remote control is still live.
+			default:
+				arg = f.channelClaim(t, peer)
+			}
+			frame := child(f.call(t, "desktop/frame?serial="+f.a.serial()+"&sid="+text(base, "sid")+"&client_id=tabA", nil, 200), "frame")
+			cmd := maps.Clone(base)
+			cmd["frame_id"], cmd["action"], cmd["request_id"], cmd["keys"] = frame["id"], "key", "desktop-independent", []string{"a"}
+			// A physical UART writer may hold this lock for a full command.
+			done := func() object {
+				f.a.write.Lock()
+				defer f.a.write.Unlock()
+				task := child(f.call(t, "desktop/input", cmd, 202), "task")
+				return f.waitJob(t, text(task, "id"))
+			}()
+			if done["state"] != "completed" {
+				t.Fatal(done["error"])
+			}
+			f.checkDesktopActivity(t, "control")
+			if peer == "desktop-first" {
+				f.call(t, "input-release", serialKeyboard("uart"), 200)
+				f.checkDesktopActivity(t, "control")
+			}
+			f.call(t, "desktop/close", base, 200)
+			if f.a.desktopInput.Load() != nil {
+				t.Fatal("stale desktop control")
+			}
+			// A successful release of the exact original ID proves desktop
+			// control and close neither took nor released this peer's input.
+			if arg != nil {
+				f.call(t, "input-release", arg, 200)
+			}
+		})
 	}
 }
 
 func TestDesktopNativeStream(t *testing.T) {
 	f, base, events := openSynthetic(t)
+	raw := object{"serial": f.a.serial(), "connection_id": f.a.id, "client_id": "uart"}
+	raw["id"] = child(f.call(t, "input-claim", raw, 200), "input_owner")["id"]
+	defer f.call(t, "input-release", raw, 200)
 	addr := "ws" + strings.TrimPrefix(f.server.URL, "http") + "/api/desktop/stream?" + url.Values{"key": {f.a.key()}, "sid": {text(base, "sid")}, "client_id": {"tabA"}}.Encode()
 	for _, protocol := range []string{desktopControl, desktopView} {
 		dial := websocket.Dialer{Subprotocols: []string{protocol}}
@@ -514,6 +612,11 @@ func TestDesktopNativeStream(t *testing.T) {
 		if read("ready")["view_only"] != (protocol == desktopView) {
 			t.Fatal("wrong stream privilege")
 		}
+		if protocol == desktopView {
+			f.checkDesktopActivity(t, "view")
+		} else {
+			f.checkDesktopActivity(t, "connected")
+		}
 		frame := read("frame")
 		if frame["reset"] != true || frame["rect_width"] != float64(4) {
 			t.Fatal("incomplete initial frame")
@@ -525,6 +628,10 @@ func TestDesktopNativeStream(t *testing.T) {
 			read("error")
 		} else {
 			read("ack")
+			f.checkDesktopActivity(t, "control")
+			if f.a.input.owner()["id"] != raw["id"] {
+				t.Fatal("live input took over UART")
+			}
 			select {
 			case msg := <-events:
 				if msg[0] != 5 || msg[1] != 1 {
@@ -537,6 +644,7 @@ func TestDesktopNativeStream(t *testing.T) {
 			if read("ack")["release_confirmed"] != true {
 				t.Fatal("release unconfirmed")
 			}
+			f.checkDesktopActivity(t, "connected")
 			if read("frame")["frame_id"] == frame["frame_id"] {
 				t.Fatal("release did not fence stale observations")
 			}
@@ -596,16 +704,67 @@ func TestDesktopNativeRevocation(t *testing.T) {
 	cmd["frame_id"], cmd["action"], cmd["request_id"], cmd["keys"] = reply["frame"].(object)["id"], "key", "desktop-agent", []string{"a"}
 	task := f.call(t, "desktop/input", cmd, 202)["task"].(object)
 	done := f.waitJob(t, text(task, "id"))
-	if done["state"] != "completed" || f.a.input.owner() == nil {
+	if done["state"] != "completed" || f.a.desktopInput.Load() == nil || f.a.input.owner() != nil {
 		t.Fatal("missing agent input receipt or owner", done["error"])
 	}
 	f.call(t, "agent-revoke", object{"actor": actor, "revocation_generation": 1}, 200)
-	if f.a.input.owner() != nil || f.s.desktops.get(f.a.serial()) != nil {
+	if f.a.input.owner() != nil || f.a.desktopInput.Load() != nil || f.s.desktops.get(f.a.serial()) != nil {
 		t.Fatal("revocation left an active desktop")
 	}
 	f.call(t, "desktop/open", base, 403)
 }
 
+func TestDesktopNativeBoardExpiry(t *testing.T) {
+	for _, scenario := range []string{"lease-input", "independent-input", "view"} {
+		t.Run(scenario, func(t *testing.T) {
+			f, base, _ := openSynthetic(t)
+			claim := object{"serial": f.a.serial(), "scope": "board", "connection_id": f.a.id, "client_id": "tabA"}
+			session := f.s.desktops.get(f.a.serial())
+			press := func(proof any) {
+				cmd := maps.Clone(base)
+				if proof != nil {
+					cmd["execution_lease"] = proof
+				}
+				frame := child(f.call(t, "desktop/frame?serial="+f.a.serial()+"&sid="+text(base, "sid")+"&client_id=tabA", nil, 200), "frame")
+				cmd["frame_id"], cmd["action"], cmd["request_id"], cmd["keys"] = frame["id"], "key", "expiry-input", []string{"a"}
+				row := child(f.call(t, "desktop/input", cmd, 202), "task")
+				if task := f.waitJob(t, text(row, "id")); task["state"] != "completed" {
+					t.Fatal(task["error"])
+				}
+			}
+			if scenario == "independent-input" {
+				press(nil)
+			}
+			proof := f.call(t, "input-claim", claim, 200)["execution_lease"]
+			if scenario == "lease-input" {
+				press(proof)
+			}
+			f.expireLeaseRow(t, "UPDATE board_input_owners SET expires=1")
+			f.s.expireDueLeases(epoch() + 700)
+			if f.call(t, "input-owner?serial="+f.a.serial(), nil, 200)["input_owner"] != nil {
+				t.Fatal("idle board was not returned")
+			}
+			if scenario == "lease-input" {
+				select {
+				case <-session.ctx.Done():
+				case <-time.After(time.Second):
+					t.Fatal("expired desktop controller still blocks the next reservation")
+				}
+				for until := time.Now().Add(2 * time.Second); f.a.desktopInput.Load() != nil && time.Now().Before(until); {
+					time.Sleep(5 * time.Millisecond)
+				}
+				claim["client_id"] = "next"
+				claim["execution_lease"] = f.call(t, "input-claim", claim, 200)["execution_lease"]
+				f.call(t, "input-release", claim, 200)
+			} else {
+				if session.ctx.Err() != nil || (f.a.desktopInput.Load() != nil) != (scenario == "independent-input") {
+					t.Fatal("unrelated desktop was interrupted")
+				}
+				f.call(t, "desktop/close", base, 200)
+			}
+		})
+	}
+}
 func TestDesktopNativeLeaseAndStaleConnection(t *testing.T) {
 	f, base, events := openSynthetic(t)
 	data := object{"serial": f.a.serial(), "scope": "board", "connection_id": f.a.id, "client_id": "different"}

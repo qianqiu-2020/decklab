@@ -211,16 +211,16 @@ func TestChannelLeaseLegacyAndLostRenewal(t *testing.T) {
 	}
 	stale := a
 	stale.Connection = "changed"
-	if _, _, err = s.write(stale, nil, "adb", ""); err == nil {
+	if _, _, err = s.write(stale, nil, "adb", "", true); err == nil {
 		t.Fatal("stale connection accepted")
 	}
 	if err = lease("renew_board", "adb"); err == nil || renews.Load() != 1 {
 		t.Fatal("lost renewal replayed or assumed successful")
 	}
-	if _, _, err = s.write(a, nil, "adb", ""); err == nil {
+	if _, _, err = s.write(a, nil, "adb", "", true); err == nil {
 		t.Fatal("unconfirmed reservation used")
 	}
-	v, done, err := s.write(a, nil, "serial", "")
+	v, done, err := s.write(a, nil, "serial", "", true)
 	if err != nil || v.proof["channel"] != "serial" {
 		t.Fatal("other channel blocked", err)
 	}
@@ -440,6 +440,136 @@ func TestBoardReleaseReceiptAndReadOnlyReconciliation(t *testing.T) {
 				}
 			} else if len(receipt) != 3 || receipt["id"] != "ours" || receipt["serial"] != a.Serial || receipt["generation"] != json.Number("7") {
 				t.Fatal("wrong or unsafe receipt")
+			}
+		})
+	}
+}
+
+// A serial input reservation is independent of a board lease. Its owner
+// must be able to give it back even when the lease proof cannot be used.
+func TestExpiredBoardAllowsOnlyReturningSerialInput(t *testing.T) {
+	const id = "abcdef0123456789abcdef01"
+	a := Attachment{Key: "fixture", Serial: "board", Connection: "wire"}
+	var posts atomic.Int32
+	station := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/access" {
+			io.WriteString(w, `{"grant_actor":"shared-agent/0123456789abcdef"}`)
+			return
+		}
+		posts.Add(1)
+		var p Object
+		if r.URL.Path != "/api/input-release" || json.NewDecoder(r.Body).Decode(&p) != nil || p["id"] != id ||
+			p["connection_id"] != a.Connection || p["serial"] != a.Serial || has(p, "scope") || has(p, "execution_lease") || has(p, "takeover") {
+			t.Error("unexpected action or proof", r.URL.Path)
+		}
+		io.WriteString(w, `{"ok":true,"input_owner":null}`)
+	})
+	server := station.server
+	ctx := t.Context()
+	now := time.Unix(10_000, 0)
+	server.writes.now = func() time.Time { return now }
+	for _, uncertain := range []bool{false, true} {
+		s := server.Session("Bearer agent", "shared-agent/0123456789abcdef", "")
+		key := s.operationKey(a.Serial)
+		release := func(connection string) (Object, error) {
+			return s.Action(ctx, a, "manage_terminal_input", Object{"action": "release", "sid": "serial", "connection_id": connection, "observed": id})
+		}
+		if _, err := release("old"); err == nil {
+			t.Fatal("accepted stale connection")
+		}
+		unlock, err := server.writes.try(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server.writes.save(key, heldLease{expires: server.writes.clock() - 2, proof: Object{"id": "reserved"}, uncertain: uncertain})
+		if _, err := release(a.Connection); err == nil {
+			t.Error("crossed an in-flight write")
+		}
+		unlock()
+		if _, err := s.Action(ctx, a, "manage_terminal_input", Object{"sid": "serial", "action": "release", "connection_id": a.Connection, "observed": ""}); err == nil {
+			t.Fatal("returned serial input without an observation")
+		}
+		original := posts.Load()
+		got, err := release(a.Connection)
+		if err != nil || got["ok"] != true || got["input_owner"] != nil {
+			t.Fatalf("serial return after expiry (uncertain=%v): %v", uncertain, err)
+		}
+		for op, args := range map[string]Object{
+			"manage_terminal_input":    {"action": "claim", "sid": "serial", "connection_id": a.Connection, "observed": id},
+			"send_input":               {"data": "text", "sid": "serial", "connection_id": a.Connection},
+			"execute_terminal_command": {"command": "pwd", "sid": "serial", "connection_id": a.Connection},
+		} {
+			if _, e := s.Action(ctx, a, op, args); e == nil || !strings.Contains(e.Error(), "unconfirmed") {
+				t.Fatalf("%s did not retain the board fence: %v", op, e)
+			}
+		}
+		if posts.Load() != original+1 {
+			t.Error("unexpected request count")
+		}
+		entry, ok := server.writes.get(key)
+		if !ok || entry.uncertain != uncertain || (entry.proof != nil) != uncertain {
+			t.Error("serial return corrupted the board fence")
+		}
+		now = now.Add(time.Hour - 3*time.Second)
+		if _, ok := server.writes.get(key); !ok {
+			t.Error("retired the write fence too early")
+		}
+		now = now.Add(time.Second)
+		if _, ok := server.writes.get(key); ok != uncertain {
+			t.Error("only the ordinary expiry fence should age out")
+		}
+		server.writes.save(key, heldLease{})
+	}
+}
+
+func TestExpiredLeaseReceiptDropsGuardWithoutWaiting(t *testing.T) {
+	for _, channel := range []string{"", "ssh"} {
+		t.Run("scope-"+channel, func(t *testing.T) {
+			a := Attachment{Key: "device", Serial: "original", Connection: "here"}
+			var reads int
+			api := InProcess(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != "/api/input-owner" || r.URL.Query().Get("check_release") != "1" {
+					t.Errorf("unexpected query %s", r.URL)
+					return
+				}
+				reads++
+				response := Object{"ok": true, "input_owner": nil}
+				if channel != "" {
+					response["channel"] = channel
+				}
+				receipt := Object{"serial": a.Serial, "id": "ours", "generation": 7}
+				if reads == 2 {
+					receipt["generation"] = 11
+				}
+				if reads > 1 {
+					response["released_lease"] = receipt
+				}
+				json.NewEncoder(w).Encode(response)
+			}))
+			s := api.Session("Bearer fixture", "web", "worker")
+			args := Object{}
+			if channel != "" {
+				args["channel"] = channel
+			}
+			key := s.leaseKey(a.Serial, channel)
+			unlock, e := api.writes.try(key)
+			if e != nil {
+				t.Fatal(e)
+			}
+			api.writes.save(key, heldLease{proof: Object{"id": "ours", "generation": json.Number("7"), "token": "sensitive"}, expires: api.writes.clock() - 1})
+			unlock()
+			for i := 0; i < 3; i++ {
+				guard, ok := api.writes.get(key)
+				if !ok || guard.proof != nil || len(guard.expired) != 2 || guard.expired["token"] != nil {
+					t.Fatal("missing guard or token retained")
+				}
+				result, e := s.InputOwner(t.Context(), a, args)
+				if e != nil || has(result, "released_lease") != (i == 2) {
+					t.Fatal("missing or mismatched receipt", e)
+				}
+			}
+			if _, held := api.writes.get(key); held {
+				t.Fatal("exact release was confirmed but writes still fenced")
 			}
 		})
 	}

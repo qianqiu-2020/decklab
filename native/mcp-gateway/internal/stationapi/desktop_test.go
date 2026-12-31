@@ -102,7 +102,58 @@ func TestAgentDesktopOpenPinsSelectedConnection(t *testing.T) {
 		}
 	})
 	s.actor = "decklab-mcp"
-	if _, e := s.Desktop(t.Context(), "open_desktop", Object{"device": serial}); e != nil || opened.Load() != 1 {
-		t.Fatal("agent open failed", e)
+	for _, pending := range []string{"serial", "ssh1", "adb1", openTerminalStream, desktopStream, ""} {
+		key := s.operationKey(serial)
+		key.stream = pending
+		done, err := s.server.writes.try(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := opened.Load()
+		_, e := s.Desktop(t.Context(), "open_desktop", Object{"device": serial})
+		done()
+		if pending == desktopStream || pending == "" {
+			if e == nil || !strings.Contains(e.Error(), "busy") || opened.Load() != before {
+				t.Fatalf("desktop bypassed %q: %v", pending, e)
+			}
+		} else if e != nil || opened.Load() != before+1 {
+			t.Fatalf("desktop blocked by stream %q: %v", pending, e)
+		}
+	}
+}
+
+func TestExpiredBoardCanCloseOwnDesktopButNotTakeOver(t *testing.T) {
+	var posts atomic.Int32
+	s := httpStation(t, func(w http.ResponseWriter, r *http.Request) {
+		enc := json.NewEncoder(w)
+		if r.URL.Path == "/api/devices" {
+			enc.Encode(Object{"devices": []Object{{"serial": serial, "connection_id": generation, "key": "k", "alive": true}}})
+			return
+		}
+		var body Object
+		if r.URL.Path != "/api/desktop/close" || json.NewDecoder(r.Body).Decode(&body) != nil || body["sid"] != "desktop-example" || has(body, "takeover") || has(body, "execution_lease") {
+			t.Error("unexpected call during lease recovery", r.URL.Path)
+		}
+		posts.Add(1)
+		enc.Encode(Object{"ok": true})
+	})
+	key := s.operationKey(serial)
+	unlock, err := s.server.writes.try(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	s.server.writes.save(key, heldLease{expires: s.server.writes.clock() - 1, proof: Object{"id": "reserved"}})
+	args := Object{"device": serial, "control_id": strings.Repeat("a", 32), "sid": "desktop-example", "connection_id": generation, "confirmed": true}
+	if _, err := s.Desktop(t.Context(), "close_desktop", args); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"disconnect_previous_desktop", "desktop_input", "open_desktop"} {
+		if _, err := s.Desktop(t.Context(), op, args); err == nil || !strings.Contains(err.Error(), "lease-unconfirmed") {
+			t.Errorf("%s: %v", op, err)
+		}
+	}
+	if posts.Load() != 1 {
+		t.Fatal("unexpected desktop dispatch")
 	}
 }

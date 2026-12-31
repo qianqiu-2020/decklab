@@ -39,41 +39,93 @@ func IdleForRemoval(ctx context.Context, db *sql.Conn) (bool, error) {
 	return !pending && err == nil, err
 }
 
+// BoardActivity is an owner-only display snapshot. Do not expose task
+// documents, arguments, endpoints or a task ID as part of device discovery.
+type BoardActivity struct {
+	Busy      bool
+	Exclusive bool
+	Recovery  bool
+	Paths     map[string]string
+}
+
+func activityPath(kind string) string {
+	switch kind {
+	case flashPrepareKind, flashPreviewKind, flashProbeKind, ramBootKind:
+		return "flash"
+	case sshBoardTask, sshOpenTask, sshEnableKind:
+		return "ssh"
+	case adbBoardTask, adbOpenTask:
+		return "adb"
+	case serialBoardTask, uartIdentifyKind, serialRescueKind, identifyBatchKind:
+		return "serial"
+	case desktopTaskKind:
+		return "desktop"
+	}
+	if transferTaskKind(kind) {
+		return "transfer"
+	}
+	if controlTaskKind(kind) {
+		return "control"
+	}
+	return ""
+}
+
 // A delegated plan may hold only team-plan:<serial>, even after interruption.
-// Include all live tasks and unreleased holds in one snapshot, without reading
-// task documents. As in checkBoardHolds, an unbound flash target cannot be
-// proved to belong to a different board.
-func readBoardTaskActivity(ctx context.Context, db journalReader) (map[string]bool, error) {
+// A target without a serial can conflict with every board, but is not evidence
+// that any particular board is being flashed.
+func readBoardTaskActivity(ctx context.Context, db journalReader) (map[string]BoardActivity, error) {
 	rows, err := db.QueryContext(ctx, `WITH occupied(task_id) AS MATERIALIZED (
 		SELECT id FROM tasks WHERE state IN ('queued','running') AND kind IS NOT 'command-session'
 		UNION SELECT task_id FROM flash_resource_holds
-	), targets(serial) AS MATERIALIZED (
-		SELECT b.serial FROM occupied JOIN task_board_targets b USING(task_id)
-		UNION SELECT t.serial FROM occupied JOIN task_targets t USING(task_id) WHERE t.serial<>''
-		UNION SELECT c.serial FROM occupied JOIN task_targets t USING(task_id)
+	), targets(serial,task_id) AS MATERIALIZED (
+		SELECT b.serial,task_id FROM occupied JOIN task_board_targets b USING(task_id)
+		UNION SELECT t.serial,task_id FROM occupied JOIN task_targets t USING(task_id) WHERE t.serial<>''
+		UNION SELECT c.serial,task_id FROM occupied JOIN task_targets t USING(task_id)
 			JOIN connection_identities c USING(connection_id)
-		UNION SELECT coalesce(f.serial,'') FROM occupied JOIN task_flash_targets x USING(task_id)
+		UNION SELECT coalesce(f.serial,''),task_id FROM occupied JOIN task_flash_targets x USING(task_id)
 			JOIN flash_targets f ON f.id=x.target_id
+		UNION SELECT b.serial,h.task_id FROM boards b JOIN flash_resource_holds h
+			ON h.resource IN ('board:'||b.serial,'team-plan:'||b.serial)
 	)
-	SELECT b.serial, b.serial IN (SELECT serial FROM targets) OR EXISTS(SELECT 1 FROM targets WHERE serial='')
-		OR EXISTS(SELECT 1 FROM flash_resource_holds
-			WHERE resource IN ('board:'||b.serial,'team-plan:'||b.serial))
-	FROM boards b`)
+	SELECT b.serial,x.task_id IS NOT NULL,x.serial IS '',coalesce(t.kind,''),coalesce(t.state,''),
+		EXISTS(SELECT 1 FROM flash_resource_holds h WHERE h.task_id=x.task_id AND h.state='recovery'),
+		EXISTS(SELECT 1 FROM flash_resource_holds h JOIN channel_input_owners o
+			ON h.resource='channel:'||o.channel||':'||o.id||':'||o.serial
+			WHERE h.task_id=x.task_id AND h.state='active' AND o.serial=b.serial AND o.state='active' AND t.kind=o.channel||'-command')
+	FROM boards b LEFT JOIN targets x ON x.serial=b.serial OR x.serial='' LEFT JOIN tasks t ON t.id=x.task_id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	activity := make(map[string]bool)
+	activity := make(map[string]BoardActivity)
 	for rows.Next() {
-		var serial string
-		var busy bool
-		if err := rows.Scan(&serial, &busy); err != nil {
+		var serial, kind, state string
+		var busy, unbound, recovery, scoped bool
+		if err := rows.Scan(&serial, &busy, &unbound, &kind, &state, &recovery, &scoped); err != nil {
 			return nil, err
 		}
-		activity[serial] = busy
+		a := activity[serial]
+		a.Busy = a.Busy || busy
+		a.Recovery = a.Recovery || recovery
+		a.Exclusive = a.Exclusive || busy && (!scoped && kind != desktopTaskKind || recovery || unbound)
+		if path := activityPath(kind); path != "" && !unbound {
+			if a.Paths == nil {
+				a.Paths = make(map[string]string)
+			}
+			// A recovery hold takes precedence over pending and running work.
+			switch {
+			case recovery:
+				a.Paths[path] = "recovery"
+			case a.Paths[path] == "recovery":
+			case state == "running":
+				a.Paths[path] = "running"
+			case state == "queued" && a.Paths[path] != "running":
+				a.Paths[path] = "queued"
+			case a.Paths[path] == "":
+				a.Paths[path] = "held"
+			}
+		}
+		activity[serial] = a
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return activity, nil
+	return activity, rows.Err()
 }

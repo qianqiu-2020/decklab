@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationlease"
 	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationshell"
 	"decklab/mcp-gateway/internal/stationtask"
@@ -398,7 +399,10 @@ func (s *Station) submit(r request) (object, error) {
 	if (kind == "adb-command" || kind == "adb-connect") && !s.config.ADB.Ready() {
 		return nil, problem(503, "本工位缺少 ADB 工具，请安装包含平台工具的工位包")
 	}
-	if v.a.transfer.Load() != nil {
+	// Direct transfers own the UART. An independent remote command uses
+	// its own stream. A fallback UART identity probe still takes a.write.
+	independent := stationlease.SharedChannel(channel) && kind == channel+"-command"
+	if v.a.transfer.Load() != nil && !independent {
 		return nil, problem(423, "file transfer in progress")
 	}
 	remoteTerminal := v.b != nil && (kind == "ssh-connect" || kind == "adb-connect")
@@ -436,12 +440,7 @@ func (s *Station) submit(r request) (object, error) {
 	}
 	id, e = j.launch()
 	if e != nil {
-		if other := stationtask.BlockingTask(e); other != "" {
-			if _, check := s.readJob(r, other); check == nil {
-				return object{"blocking_task_id": other}, e
-			}
-		}
-		return nil, e
+		return s.taskConflict(r, stationtask.BlockingTask(e), e)
 	}
 	return s.readJob(r, id)
 }
@@ -510,6 +509,16 @@ func (s *Station) requireStopped(task *stationtask.TaskReceipt) error {
 		return problem(503, "无法确认原任务的执行程序是否已退出，请稍后再试。")
 	}
 	return nil
+}
+
+// Share a blocking task ID only with callers who can inspect its receipt.
+func (s *Station) taskConflict(r request, id string, e error) (object, error) {
+	if id != "" {
+		if _, access := s.readJob(r, id); access == nil {
+			return object{"blocking_task_id": id}, e
+		}
+	}
+	return nil, e
 }
 
 func (s *Station) readJob(r request, id string) (object, error) {

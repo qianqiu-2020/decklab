@@ -321,9 +321,15 @@ func matchBoardRequest(ctx context.Context, db *sql.Conn, needle boardRequestMat
 	return &id, nil
 }
 
+const boardBoundConnection = `
+	SELECT 1 FROM connection_identities AS c JOIN boards AS b ON b.serial=c.serial
+	WHERE c.connection_id=? AND c.serial=?
+	AND NOT EXISTS (SELECT 1 FROM identity_conflicts WHERE serial=c.serial)
+	AND NOT EXISTS (SELECT 1 FROM events WHERE serial=c.serial AND action='serial-attachment-retired' AND detail=c.connection_id)`
+
 func boardValidateTarget(ctx context.Context, tx *sql.Tx, serial, connection string) error {
 	var attached int
-	err := tx.QueryRowContext(ctx, desktopBoundConnection, connection, serial).Scan(&attached)
+	err := tx.QueryRowContext(ctx, boardBoundConnection, connection, serial).Scan(&attached)
 	if errors.Is(err, sql.ErrNoRows) {
 		return &QueueFailure{409, "board connection identity changed"}
 	}

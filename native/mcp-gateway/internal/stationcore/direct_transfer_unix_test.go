@@ -115,6 +115,10 @@ func TestSerialTransferHTTP(t *testing.T) {
 		return f.call(t, "file-transfer/"+op, args, want)
 	}
 	row := call("start", args, 200)
+	active := f.call(t, "devices?session_activity=1", nil, 200)["devices"].([]any)[0].(object)
+	if projection := child(active, "transfer_activity"); projection["channel"] != "serial" || projection["actor"] != "web" || len(projection) != 3 || child(active, "session_counts")["transfer"] != float64(1) {
+		t.Fatal("missing direct transfer", projection)
+	}
 	if row["sha256"] != nil || row["offset"] != float64(0) || row["batch_size"] != float64(30720) {
 		t.Fatal(row)
 	}
@@ -190,11 +194,31 @@ func TestSerialTransferDisconnect(t *testing.T) {
 		t.Fatal(e)
 	}
 	args := object{"serial": "BOARD-1", "connection_id": f.a.id, "client_id": "first", "direction": "download", "path": file}
-	other := f.channelClaim(t, "adb")
+	serial := f.channelClaim(t, "serial")
 	f.call(t, "file-transfer/start", args, 423)
-	f.call(t, "input-release", other, 200)
+	f.call(t, "input-release", serial, 200)
+
+	// UART ownership and remote command sessions are independent in
+	// both admission orders. Only a probe using this UART must wait.
+	adb := &simulatedCommand{sent: make(chan string, 4)}
+	f.s.config.ADB = adb.client()
+	other := f.channelClaim(t, "adb")
 	f.call(t, "file-transfer/start", args, 200)
-	f.call(t, "input-claim", object{"serial": f.a.serial(), "scope": "channel", "channel": "adb", "client_id": "peer", "connection_id": f.a.id}, 423)
+	for _, channel := range []string{"serial", ""} {
+		req := object{"serial": f.a.serial(), "scope": "board", "client_id": "peer", "connection_id": f.a.id}
+		if channel != "" {
+			req["scope"], req["channel"] = "channel", channel
+		}
+		f.call(t, "input-claim", req, 423)
+	}
+	task := child(f.call(t, "task-start", channelCommand(other), 202), "task")
+	if done := f.waitJob(t, text(task, "id")); done["state"] != "completed" || child(child(done, "result"), "adb_receipt")["exit_code"] != float64(7) {
+		t.Fatal(done)
+	}
+	f.call(t, "input-release", other, 200)
+	for _, channel := range []string{"adb", "ssh"} {
+		f.call(t, "input-release", f.channelClaim(t, channel), 200)
+	}
 	if f.a.write.TryLock() {
 		f.a.write.Unlock()
 		t.Fatal("overlapping serial input")

@@ -220,12 +220,28 @@ func TestSerialWriteAccessChecksCurrentAttachmentHoldAndLease(t *testing.T) {
 	}
 	stale := request
 	stale.ConnectionID = strings.Repeat("b", 24)
-	_, err := mutateBoardLease(ctx, conn, stale)
-	checkDesktopFailure(t, err, 409)
+	// PTY and desktop use the same remote check. A stale connection must
+	// produce the same board identity error with or without a lease.
+	checkChanged := func(proof *boardLeaseProof) {
+		t.Helper()
+		for _, action := range []string{"serial-write-access", "remote-input"} {
+			changed := stale
+			changed.Action, changed.Proof = action, proof
+			if action == "remote-input" {
+				changed.UARTPath = ""
+			}
+			_, err := mutateBoardLease(ctx, conn, changed)
+			checkDesktopFailure(t, err, 409)
+			if err.Error() != "board connection identity changed" {
+				t.Fatalf("%s misreported the changed connection: %v", action, err)
+			}
+		}
+	}
+	checkChanged(nil)
 	exec("INSERT INTO tasks(id,kind,state) VALUES('rescue-hold',?,'interrupted')", serialRescueKind)
 	physicalResource := (uartIdentifyAttachment{Path: request.UARTPath}).pathResource()
 	exec("INSERT INTO flash_resource_holds VALUES(?, 'rescue-hold', 'recovery', 1)", physicalResource)
-	_, err = mutateBoardLease(ctx, conn, request)
+	_, err := mutateBoardLease(ctx, conn, request)
 	if err == nil || err.Error() != "pending UART is reserved for slot identification" {
 		t.Fatalf("UART path hold was ignored without a lease: %v", err)
 	}
@@ -240,6 +256,7 @@ func TestSerialWriteAccessChecksCurrentAttachmentHoldAndLease(t *testing.T) {
 	if _, err := mutateBoardLease(ctx, conn, request); err != nil {
 		t.Fatal(err)
 	}
+	checkChanged(issued.ExecutionLease)
 	other := request
 	other.ClientID = "another-page"
 	_, err = mutateBoardLease(ctx, conn, other)
@@ -365,7 +382,7 @@ func TestBoardLeasePersistsRecoveryAndAuditsWithoutProof(t *testing.T) {
 		Scan(&actions, &details); err != nil {
 		t.Fatal(err)
 	}
-	if actions != "input-claim-board,input-release-board" || strings.Contains(details, proof.Token) {
+	if actions != "input-claim-board,input-expired,input-release-board" || strings.Contains(details, proof.Token) {
 		t.Fatal("lease audit does not describe claim and release without disclosing the proof")
 	}
 	req.Action, req.Proof = "claim", nil

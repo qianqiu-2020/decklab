@@ -120,21 +120,6 @@ func validateDesktopAdmission(a desktopAdmission) error {
 	}
 }
 
-const desktopBoundConnection = `
-	SELECT 1 FROM connection_identities AS c JOIN boards AS b ON b.serial=c.serial
-	WHERE c.connection_id=? AND c.serial=?
-	AND NOT EXISTS (SELECT 1 FROM identity_conflicts WHERE serial=c.serial)
-	AND NOT EXISTS (SELECT 1 FROM events WHERE serial=c.serial AND action='serial-attachment-retired' AND detail=c.connection_id)`
-
-func desktopValidateTarget(ctx context.Context, tx *sql.Tx, connection, serial string) error {
-	var bound int
-	err := tx.QueryRowContext(ctx, desktopBoundConnection, connection, serial).Scan(&bound)
-	if errors.Is(err, sql.ErrNoRows) {
-		return &QueueFailure{409, "desktop board connection identity changed"}
-	}
-	return err
-}
-
 func acceptDesktop(ctx context.Context, db *sql.Conn, a desktopAdmission) (desktopAdmissionResult, error) {
 	return acceptDesktopTask(ctx, db, a, false)
 }
@@ -172,11 +157,11 @@ func acceptDesktopTask(ctx context.Context, db *sql.Conn, a desktopAdmission, in
 		}
 		// The durable connection identity is a historical binding. The desktop
 		// adapter also checks the live device/connection ID before physical input.
-		if err := desktopValidateTarget(ctx, tx, a.ConnectionID, a.Serial); err != nil {
+		if err := boardValidateTarget(ctx, tx, a.Serial, a.ConnectionID); err != nil {
 			return reply, err
 		}
 		if inspectBoardHolds {
-			if err := checkBoardHolds(ctx, tx, a.Serial); err != nil {
+			if err := checkRemoteHolds(ctx, tx, a.Serial); err != nil {
 				return reply, err
 			}
 		}
@@ -338,11 +323,11 @@ func changeDesktopTask(ctx context.Context, db *sql.Conn, req desktopTransition,
 			if err != nil {
 				return false, err
 			}
-			if err := desktopValidateTarget(ctx, tx, connection, serial); err != nil {
+			if err := boardValidateTarget(ctx, tx, serial, connection); err != nil {
 				return false, err
 			}
 			if inspectBoardHolds {
-				if err := checkBoardHolds(ctx, tx, serial); err != nil {
+				if err := checkRemoteHolds(ctx, tx, serial); err != nil {
 					return false, err
 				}
 			}

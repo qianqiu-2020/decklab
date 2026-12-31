@@ -110,6 +110,9 @@ func (w *restoreWatch) reset(b *identificationBatch) error {
 		if v.a.operation.Load() != nil || v.a.transfer.Load() != nil {
 			return problem(423, "board-busy")
 		}
+		if err := b.r.checkDesktopInput(v.a); err != nil {
+			return err
+		}
 		if owner := v.a.input.owner(); owner != nil && !b.r.owns(owner) {
 			return problem(423, "board-busy")
 		}
