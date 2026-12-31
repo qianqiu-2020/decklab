@@ -12,7 +12,7 @@ let warnings=[{port:'3-4',chip:'CH340',brltty_rule:true}];
 const errors=[];
 const server=http.createServer((req,res)=>{
   assert.equal(req.method,'GET','device sorting must never mutate the backend');
-  if(req.url==='/api/devices'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({devices,usb_serial_warnings:warnings}));return;}
+  if(req.url==='/api/devices?session_activity=1'){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({devices,usb_serial_warnings:warnings}));return;}
   if(req.url==='/'){
     res.setHeader('Content-Type','text/html');
     res.end(`<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/static/app.css">

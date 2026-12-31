@@ -21,7 +21,13 @@ module.exports = async function localScripts({evaluate, rpc, until, saveScreensh
     window.writeCase=(s,v)=>{const el=document.querySelector(s);el.value=v;el.dispatchEvent(new Event('input',{bubbles:true}));};
     window.caseCalls=[];
     const localFetch=window.fetch;
-    window.fetch=(url,init)=>{if (init?.method==='POST') caseCalls.push([String(url),JSON.parse(init.body)]); return localFetch(url,init);};`);
+    window.fetch=(url,init)=>{
+      // Switching viewport can send a delayed terminal resize during form validation.
+      if (init?.method==='POST' && new URL(url,location.href).pathname!=='/api/session-resize') {
+        caseCalls.push([String(url),JSON.parse(init.body)]);
+      }
+      return localFetch(url,init);
+    };`);
   await view(false);
   for (const target of ['board','pc']) {
     await evaluate("localCaseField('new-case').click()");
