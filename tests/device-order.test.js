@@ -119,7 +119,7 @@ function harness(storage = new Map(), clock = Date) {
     },
     async poll(devices, warnings) {
       controller.poll();
-      const index = requests.findIndex(request => request.url === '/api/devices');
+      const index = requests.findIndex(request => request.url === '/api/devices?session_activity=1');
       requests.splice(index, 1)[0]({ devices, usb_serial_warnings:warnings });
       await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
     },
@@ -873,7 +873,7 @@ test('empty inventories keep alias removal blocked until station health recovers
   assert.ok(remove());
   for (const state of [true, undefined, false]) {
     h.controller.poll();
-    await h.answer('/api/devices', {devices:[], registry_degraded:state});
+    await h.answer('/api/devices?session_activity=1', {devices:[], registry_degraded:state});
     assert.equal(!!remove(), state === false);
   }
 });

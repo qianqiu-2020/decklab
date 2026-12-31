@@ -548,6 +548,55 @@
   .tabs .x:hover{color:var(--dead)}
   .tabs .sp{margin-left:auto;display:flex;gap:6px}
   .tabs .sp button{background:transparent;border:0;color:var(--accent)}
+  #transport-status{flex:none;display:flex;align-items:center;margin-inline-end:8px}
+  #transport-status::before{content:"";height:16px;border-inline-start:1px solid var(--line-strong);margin-inline-end:6px}
+  #b-transport{white-space:nowrap;gap:9px;min-height:31px;color:var(--ink-2)}
+  #b-transport:hover{background:var(--surface)}
+  .transport-state{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:550;line-height:1.5}
+  .transport-state::before{content:"";width:7px;height:7px;flex:none;border-radius:50%;background:currentColor}
+  .transport-idle{color:var(--live)}
+  .transport-used{color:var(--accent)}
+  .transport-warn{color:var(--idle)}
+  .transport-unknown{color:var(--ink-3);font-weight:400}
+  .transport-unknown::before{background:transparent;border:1px solid currentColor;box-sizing:border-box}
+  .transport-restricted{color:var(--ink-2);font-weight:400;gap:4px}
+  .transport-restricted::before{display:none}
+  .transport-restricted .icon{width:13px;height:13px}
+  #transport-panel{width:336px;gap:0;padding:0;overscroll-behavior:contain;border-color:var(--line);
+    border-radius:10px;
+    box-shadow:0 4px 10px -4px rgb(0 0 0 / 14%),var(--shadow);line-height:1.45;overflow-wrap:anywhere}
+  #transport-panel>*{flex:none}
+  .transport-head{display:flex;align-items:center;gap:6px;padding:9px 10px 9px 18px;
+    position:sticky;top:0;background:var(--surface);border-bottom:1px solid var(--line)}
+  .transport-head strong{flex:1;font-size:15px;font-weight:650}
+  .transport-head button{width:auto;min-height:30px;justify-content:center;padding:4px 8px}
+  .transport-head .icon-button{padding:0}
+  .transport-head .transport-tasks{color:var(--accent)}
+  .transport-group{padding:6px 8px}
+  .transport-group+.transport-group{border-top:1px solid var(--line)}
+  .transport-row{display:grid;grid-template-columns:17px minmax(0,1fr) auto;align-items:center;
+    gap:3px 10px;min-height:37px;padding:9px 10px;border-radius:6px}
+  .transport-row>.icon{color:var(--ink-2);stroke-width:1.8}
+  .transport-name{font-size:13px;font-weight:550}
+  .transport-note{grid-column:2/-1;font-size:12px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+  .transport-group [data-state="used"]:has(.transport-note){background:var(--accent-soft)}
+  .transport-group [data-state="used"]>.icon{color:var(--accent)}
+  .transport-group [data-state="warn"]>.icon{color:var(--idle)}
+  .transport-board{background:var(--surface-2);border-top:1px solid var(--line);padding:4px 8px}
+  .transport-board p{font-size:12px;line-height:1.6;padding:0 10px 10px;margin:0;color:var(--idle)}
+  body.terminal-max #transport-status{display:none}
+  @media(max-width:900px){
+    #b-transport{gap:5px;padding-inline:6px}
+    #b-transport .transport-state span{display:none}
+    #transport-status{margin-inline-end:4px}
+    #transport-status::before{margin-inline-end:2px}
+    .session-bar .desktop-entry{max-width:44%;overflow-x:auto;margin-inline:2px}
+    .session-bar .desktop-entry>button{flex:none;padding-inline:6px}
+  }
+  @media(max-width:480px){
+    #b-transport::after{display:none}
+    #transport-panel{width:calc(100vw - 16px)}
+  }
   .session-bar{display:flex;align-items:center;flex:none;min-width:0;border-bottom:1px solid var(--line);background:var(--surface-2)}
   .session-bar .tabs{flex:1;min-width:0;border-bottom:0}
   .info{background:var(--surface);border-bottom:1px solid var(--line)}
@@ -2673,6 +2722,10 @@ ul.wiring-pin-list { list-style: none; padding-inline-start: 0; }
 .wiring-board-photo[data-header=true] .wiring-photo-pin::after { height: calc(.85 * var(--badge)); }
 .wiring-board-photo[data-outside=true] .wiring-photo-pin, .wiring-skip-pin { margin-top: calc(1.35 * var(--badge)); }
 .wiring-board-photo[data-outside=true] .wiring-photo-pin::after { top: auto; bottom: 100%; }
+.wiring-console-photo .wiring-photo-pin,
+.wiring-console-photo .wiring-photo-pin::after { background: var(--wire-color); }
+.wiring-console-photo .wiring-photo-pin[data-wire=white] { color: #182127; }
+.wiring-console-photo .wiring-photo-pin::after { width: 4px; box-shadow: 0 0 0 1px #182127, 0 0 0 2px #fff; }
 .wiring-skip-pin { position: absolute; display: grid; place-items: center; transform: translate(-50%, -50%); color: #59697c; background: #fff; border: 1px dashed #677c93; border-radius: 50%; font: 600 .7rem/1 system-ui; }
 .wiring-photo-port { position: absolute; width: 1.5rem; height: 2.1rem; transform: translate(-50%, -50%); border: 3px solid #1760b5; outline: 2px solid white; border-radius: .3rem; }
 .wiring-jacks { display: grid; grid-template-columns: 1fr 1fr; gap: .44rem; max-width: 18rem; padding: .6rem; background: var(--surface-2); border: 1px solid var(--line); border-radius: .55rem; }

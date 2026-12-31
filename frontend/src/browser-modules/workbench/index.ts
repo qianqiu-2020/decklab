@@ -1,3 +1,4 @@
+import {renderResources} from './resources';
 import {packageUpdate as packageUpdateModule} from '../package-update';
 import {mountSharing} from '../sharing';
 import {mountDeviceAgent} from '../device-agent';
@@ -82,7 +83,11 @@ function startWorkbench(browser: Window) {
     advance: function () { deviceDirectory.advanceOwnership(); },
     rememberOwner: function (ctx, owner) {
       const board = deviceDirectory.find(ctx.key);
-      if (board) board.input_owner = owner;
+      if (board) {
+        board.input_owner = owner;
+        if (!owner?.scope) board.serial_input_owner = owner;
+        showResources(board);
+      }
     }
   });
   let boardRecoveryAuthorized = false, desktopPreviewAuthorized = false, desktopQuickConnect = false;
@@ -279,6 +284,7 @@ function startWorkbench(browser: Window) {
       ssh.check();
     },
     devicesUnavailable() {
+      showResources(null);
       wiringEntry.unavailable();
       terminalView.wiringAvailable(false);
     },
@@ -302,6 +308,7 @@ function startWorkbench(browser: Window) {
     },
     updateBoardHeading(view, board) {
       const degraded = deviceDirectory.degraded();
+      showResources(board);
       const replacement = boardHeading.updateBoard(view, board, degraded);
       if (!degraded && replacement?.restored && isCurrent(view)) terminalView.retireSerial(view);
     },
@@ -607,11 +614,15 @@ function startWorkbench(browser: Window) {
     },
     refreshDevices: pollDevices
   });
+  function showResources(board?: Board | null) {
+    renderResources($('transport-status'), board, terminalView.current, terminalControllerName, () => records.open('tasks'));
+  }
   function renderInfo(info: Board['info'] | undefined, board?: Board) {
     boardControl.refresh(terminalView.current);
     desktop.refresh(terminalView.current);
     const box = $('d-info');
     const selected = board || (terminalView.current && deviceDirectory.find(terminalView.current.key));
+    showResources(selected);
     const visible = renderDeviceInfo(box, info, selected?.links, deviceDirectory.describeWiring(selected));
     deviceMenu.setDegraded(!selected || deviceDirectory.degraded());
     deviceMenu.setInfoAvailable(visible);

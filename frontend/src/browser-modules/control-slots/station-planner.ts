@@ -20,6 +20,7 @@ type Props = {guide: import('./model').WiringGuide; example?:Example; locate?: (
 type State = PlanSettings & {estimating: boolean; monitor:boolean};
 
 const museSupply = 'K1 共用左侧 USB-C 口供电和刷机。使用可传数据且供电足够的接口和线缆，先核对坞口供电能力。';
+const controllerUsb = 'PCB1 背面的 USB-C 用数据线接拓展坞 09，给 ESP32 供电并收发串口指令。';
 
 function lengthCell(r: Route, detail: boolean) {
   return h('td', {'data-port':r.port || undefined},
@@ -80,7 +81,7 @@ export class StationPlanner extends Component<Props, State> {
       state.monitor ? h(StationMonitor,{plan,focus,selection:guide,watch:guide.watchRack,example,locate:locate || (() => {}),
         preview:inspect => h(StationDisplay,{plan,focus:inspect.selected.layer,selectLayer,inspect})}) :
       h('div', {className:'station-overview', hidden:state.estimating},
-        h(SlotGuide, {advice:'只看日志无需板控。按层选板型或「空层」。从下往上接 Board0–3 时，Board0 选「第 1 层」。「自动」优先选 CoM260。'}),
+        h(SlotGuide, {advice:'只看日志无需板控。按层选板型或「空层」。从下往上接 Board0–3 时，Board0 选「第 1 层」。「自动」优先选 CoM260。Pico-ITX 和 MUSE Pi Pro 接板控前，请硬件同事引出 4 根公头线。'}),
         h('div', {className:'station-workbench'},
           h(StationDisplay, {plan, focus, selectLayer}),
           h(RackSetup, {boards:plan.boards, focus, layout:state, selectLayer,
@@ -108,7 +109,10 @@ export class StationPlanner extends Component<Props, State> {
           h('details',{className:'station-help'},h('summary',null,'接口对照'),
             h('p',null,'01–08 按层配对，奇数接刷机 OTG，偶数接 USB 转串口。09 接 PCB1，10 备用。电脑接坞的独立上行口。'),
             hasMuse && h('p',null,museSupply),
-            h('p',null,'PCB1 四个 USB 口对面是 DC IN，侧边是 DC OUT。'),
+            h('p',null,controllerUsb),
+            h('p',null,switched
+              ? '适配器接四个 USB 口对面的 DC IN，侧边 DC OUT 接'+layerNames[switched.layer]+' CoM260。'
+              : 'PCB1 的 DC IN 和 DC OUT 留空。'),
             h('a', {href:'/static/wiring/u4f-ports.jpg', target:'_blank', rel:'noopener noreferrer'}, '电源与板控接线图（默认示例）'))),
         trayNote()),
       state.estimating && h('div', {className:'station-estimate'},
@@ -190,7 +194,7 @@ function portNote(angle: number, kind: Display['kind'], {focus, plan}: StationVi
   if (angle === 5) {
     if (kind === 'power') return switched ? '适配器接四个 USB 口对面的 DC IN，侧边 DC OUT 接'+source+'。'
       : 'PCB1 的 DC IN 和 DC OUT 留空。';
-    if (kind === 'controller') return 'PCB1 后面的 USB-C 接拓展坞 09。';
+    if (kind === 'controller') return controllerUsb;
     return '正对四个口，左上 Board2、左下 Board3、右上 Board0、右下 Board1。';
   }
   if (layer?.board === musePiPro) {
@@ -198,7 +202,7 @@ function portNote(angle: number, kind: Display['kind'], {focus, plan}: StationVi
     if (kind === 'control') return layer.slot === 0
       ? '公头按焊点核对，飞线颜色不限。ESP32 红白母头接 FDL 隔离常开触点，白线母头不能接地。绿黑母头接 PWR 电源键。'
       : '公头按焊点核对，飞线颜色不限。ESP32 红白母头接 FDL 隔离常开触点，白线母头不能接地。绿黑母头接 RST 复位键。';
-    if (kind === 'uart') return 'J24 只看靠板边的外排。从 USB-C 端跳过两根，第 3、4、5 根依次接转接器 GND、RX、TX。VCC 留空。';
+    if (kind === 'uart') return 'J24 只看靠板边的外排。从 USB-C 端跳过两根，第 3、4、5 根依次接转接器 GND、RX、TX。转接器的电源线不接。';
     if (kind === 'all') return ['网口与 USB-A 朝前，左侧 USB-C 供电及刷机，右侧 J24 接串口。', museModel];
   }
   if (angle === 4 && focus) {

@@ -1,3 +1,4 @@
+import {boardAvailability} from './availability';
 import type {DeviceInfo} from '../board-links/model';
 import {linkedArchive} from '../archives/model';
 import type {Board, BrowserFetch, ById, DeviceReply, Overview, PortAliases, SerialWarning, TerminalView} from './model';
@@ -417,7 +418,7 @@ function create(options: Options) {
     const flashAge = device.serial && !device.alive && !flashOnly && device.flash_last_seen ? ago(device.flash_last_seen) : '';
     const portAlias = portAliases[portOf(device)] || '';
     const prior = previousBoard(device), archive = previousArchive(device);
-    const identity = JSON.stringify([language, portAlias, prior?.serial, archive?.key, device.key, device.label, device.attachment_label, device.hostname,
+    const identity = JSON.stringify([language, boardAvailability(device).badge, portAlias, prior?.serial, archive?.key, device.key, device.label, device.attachment_label, device.hostname,
       device.state, device.management_mode, device.alive, device.serial, device.dev, device.last_dev, device.by_path,
       !!device.management, device.management?.reachable, device.management?.power_state, flashOnly, flashAge,
       device.management_observation?.reachable, device.management_observation?.identity_verified,
@@ -539,7 +540,17 @@ function create(options: Options) {
         view.registryDegraded = blocked;
         view.channelOwners = blocked ? undefined : current?.channel_owners;
         options.updateInputOwner?.(view, blocked ? null : current?.input_owner, transition);
-      } else if (current) current.input_owner = view.inputOwner;
+      } else if (current) {
+        current.input_owner = view.inputOwner;
+        current.channel_owners = view.channelOwners;
+        current.serial_input_owner = !view.inputOwner?.scope ? view.inputOwner : undefined;
+        current.session_counts = undefined;
+        current.desktop_activity = undefined;
+        current.transfer_activity = undefined;
+        current.task_activity = undefined;
+        current.task_busy = undefined;
+        current.session_active = undefined;
+      }
       if (options.updateBoardHeading) options.updateBoardHeading(view, current);
       else if (current?.state === 'pending') $('d-name').textContent = current.label || current.key;
     }
@@ -557,7 +568,7 @@ function create(options: Options) {
     if (periodic && polling >= 2) return;
     polling++;
     const seq = ++pollSeq, ownerRevision = ownershipRevision;
-    return fetch('/api/devices', {cache: 'no-store'}).then(response => {
+    return fetch('/api/devices?session_activity=1', {cache: 'no-store'}).then(response => {
       if (!response.ok) throw new Error('inventory unavailable');
       return response.json();
     }).then((reply: DeviceReply) => {
@@ -579,7 +590,9 @@ function create(options: Options) {
       // Empty legacy inventories have no recovery signal.
       registryDegraded = slow || (!rows.length && reply.registry_degraded == null && registryDegraded);
       const source = late ? lastDevices : rows;
-      const list = registryDegraded ? source.map(row => ({...row, registry_degraded:true, input_owner:null, channel_owners:undefined})) : source;
+      const list = registryDegraded ? source.map(row => ({...row, registry_degraded:true, input_owner:null,
+        serial_input_owner:null, channel_owners:undefined, session_counts:undefined, task_busy:undefined,
+        task_activity:undefined, desktop_activity:undefined, transfer_activity:undefined, session_active:undefined})) : source;
       lastDevices = list;
       order.indexAttachments(list);
       if (wiringChecks.size) {

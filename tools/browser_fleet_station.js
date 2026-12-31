@@ -398,6 +398,15 @@ module.exports = async function checkFleetStation({address, fixture, evaluate, r
     await chooseWiring('board', 'muse-pi-pro');
     await click('[data-photo=uart]');
     await checkHeader({3:786, 4:767, 5:748}, 577.5, true);
+    assert.deepEqual(await evaluate(`(() => {
+      const pins = [...document.querySelectorAll('.wiring-console-photo .wiring-photo-pin')];
+      const sockets = [...document.querySelectorAll('.wiring-wire-key')];
+      const colors = pins.map(pin => getComputedStyle(pin).backgroundColor);
+      return [colors.length, new Set(colors).size, pins.every((pin, i) =>
+        colors[i] === getComputedStyle(pin, '::after').backgroundColor &&
+        colors[i] === getComputedStyle(sockets[i], '::before').backgroundColor &&
+        colors[i] !== getComputedStyle(pin).color)];
+    })()`), [3, 3, true]);
     assert.equal(await evaluate('document.querySelectorAll(".wiring-skip-pin").length'), 2);
     assert.equal(await evaluate('!!document.querySelector(".wiring-control-cable")'), false);
     await chooseWiring('bay', '1');

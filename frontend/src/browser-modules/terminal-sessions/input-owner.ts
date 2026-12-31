@@ -12,7 +12,10 @@ interface View {
   canTakeover?: boolean;
   inputOwner?: Owner | null; ownerPending?: boolean | 'stale';
 }
-interface Receipt {ok?: boolean; error?: string; input_owner?: Owner | null; channel?: CommandChannel}
+interface Receipt {
+  ok?: boolean; error?: string; input_owner?: Owner | null; channel?: CommandChannel;
+  blocking_task_id?: string;
+}
 interface Options {
   current(): View | null;
   isCurrent(view: View | null): view is View;
@@ -263,14 +266,25 @@ function create(options: Options) {
     const reason = window.prompt(translate('填写已确认原执行停止的核查说明（必填）'), '')?.trim();
     if (!current()) return;
     if (!reason) { notice('未填写停止核查说明，执行占用仍保留'); return; }
-    const reply = await post('input-release', {key:view.key, serial, actor:'web', scope:channel ? 'channel' : 'board', channel,
-      expected_generation:generation, process_stopped_confirmed:true, reason});
-    const receipt: Receipt = await reply.json();
+    // After dispatch a lost reply cannot tell us whether the collector released it.
+    let reply: Response, receipt: Receipt;
+    try {
+      reply = await post('input-release', {key:view.key, serial, actor:'web', scope:channel ? 'channel' : 'board', channel,
+        expected_generation:generation, process_stopped_confirmed:true, reason});
+      receipt = await reply.json();
+    } catch {
+      throw new Error('恢复尚未确认');
+    }
     if (!current()) return;
-    if (!reply.ok || !receipt.ok || receipt.input_owner !== null || receipt.channel !== channel) {
+    if (!reply.ok && reply.status >= 400 && reply.status < 500 && reply.status !== 408 && receipt?.ok === false) {
+      const task = receipt.blocking_task_id;
       const detail = reply.status === 403 ? '需要工位管理员或板卡维护者恢复执行占用；当前占用仍保留'
         : (errorMessage(receipt.error) || '恢复尚未确认') + '；执行占用仍保留';
-      throw new Error(detail);
+      notice(detail + (task && /^[a-f0-9]{24}$/.test(task) ? translate('（阻塞任务：') + task + '）' : ''));
+      return;
+    }
+    if (!reply.ok || !receipt?.ok || receipt.input_owner !== null || receipt.channel !== channel) {
+      throw new Error('恢复尚未确认');
     }
     options.advance();
     if (channel && view.channelOwners) {
@@ -312,8 +326,7 @@ function create(options: Options) {
     } catch (error) {
       if (!current()) return;
       const detail = error instanceof Error ? error.message : String(error);
-      notice(boardOwner ? detail + (detail.includes('占用仍保留') ? '' : '；执行占用仍保留')
-        + '；请先查询原操作，不重复恢复' : detail);
+      notice(boardOwner ? detail + '；请先查询原操作，不重复恢复' : detail);
     } finally {
       view.ownerPending = false;
       if (options.isCurrent(view)) refresh(view);

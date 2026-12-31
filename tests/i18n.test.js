@@ -140,9 +140,11 @@ assert.equal(english.translate('白线母头'), 'White socket');
 assert.match(english.translate('板端飞线颜色和摆放顺序都不固定。'), /lead colors and order vary/);
 assert.match(english.translate('右起第 4 根 · TX → 转串口 RX'), /4 from right · TX → adapter RX/);
 assert.match(english.translate('左起第 9 根 · UART_TXD → 转串口 RX'), /9 from left · UART_TXD → adapter RX/);
-assert.match(english.translate('Board0–3 是 ESP32 控制板 PCB1 的按键接口，每口接一块板。'), /Board0–3.*button ports.*PCB1.*one per board/);
-assert.match(english.translate('Board0 接电源键，Board1–3 接复位键。槽位号与机架层号、板号、COM 和 USB 口编号无关。'),
-  /Board0.*power button.*Board1–3.*reset.*bays.*board serials.*COM.*USB/);
+assert.match(english.translate('按 ESP32 上的实际插口选 Board0–3，每口接一块板。'), /Board0–3.*physical ports.*ESP32.*one board per port/);
+assert.match(english.translate('Board0 接电源键和下载键。除复位和进刷机模式外，还能开机、唤醒、强制关机。'),
+  /Board0.*Power and Download.*reset.*download mode.*power on.*wake.*force shutdown/);
+assert.match(english.translate('Board1–3 接复位键和下载键，只能复位和进刷机模式。'),
+  /Board1–3.*Reset and Download.*only support reset and download mode/);
 assert.match(english.translate('沿控制线找实际插口。例如，插在左下的 Board3 就选槽位 3。'), /Board3.*lower left.*slot 3/);
 assert.match(english.translate('仅供静置试装。左前弹扣只锁抽屉，板卡未固定。'), /stationary fit checks.*holds the drawer.*board rests loose/);
 assert.match(english.translate('K1 样板未装散热器。模型中短铜柱约 6 mm，长铜柱约 13 mm。尺寸未经实测，请以实物为准。'),

@@ -1,19 +1,21 @@
 # DeckLab 开发板工作台
 
-**昨晚板子启动失败，今天串口又换了号。按板名找到它，出错那次的日志还在。**
+**开发板接到一台电脑，团队和 AI 就能按授权一起调试。**
 
-DeckLab 是给 OS 和 BSP 开发者用的工作台。板子接到 Windows、Ubuntu 电脑或搭载 Apple 芯片的 Mac 上，就能在浏览器里看串口、连 SSH、对比启动日志、远程刷机，也能授权同事和 AI 一起排障。
+DeckLab 把同一块板的串口、刷机 USB、ESP32 板控、ADB、SSH 和远程桌面放在一个工作台里。你可以在浏览器里调试，邀请同事一起看现场，也可以让 AI 通过 MCP 选镜像、刷系统、查启动日志。只接需要的通路就能开始。
 
-[下载 Windows、Ubuntu 或 macOS 安装包](https://github.com/qianqiu-2020/decklab/releases/latest) · [macOS 安装说明（Apple 芯片）](docs/operations/install-macos.md) · [使用文档](docs/index.md) · [English](README.md)
+[下载 Windows、Ubuntu、Arch Linux 或 macOS 安装包](https://github.com/qianqiu-2020/decklab/releases/latest) · [macOS 安装说明（Apple 芯片）](docs/operations/install-macos.md) · [使用文档](docs/index.md) · [English](README.md)
+
+![浏览器和 AI 都连接工位电脑。串口收发命令，USB 用于刷机或 ADB，ESP32 控制按键，网络提供 SSH 和远程桌面。](docs/assets/decklab-system.png)
 
 ## 为什么用 DeckLab
 
-- **串口换号，不用重新认板。** `COM5` 变成了 `COM8`，或 `/dev/ttyUSB0` 变成了 `/dev/ttyUSB2`，按原来的板名找就行。名称和历史跟着[已核实的板卡序列号](docs/modules/device-identity.md)走。
-- **昨晚的启动失败，今天还能查。** 只要工位在采集，关掉浏览器也会留下串口日志。SSH 连不上时，按启动次数回看从 U-Boot 到内核的输出，和升级前或另一块正常的板逐行对比。
 - **两个人调同一块板，不用抢串口。** 发一个授权链接，对方就能在浏览器里看实时输出。串口输入权可以交接，需要各自跑命令时可以分开用 SSH。
-- **板子没配好网络，照样能传文件。** 有可用的串口 Shell，就能上传补丁、取回日志，或在两块板之间中转文件并校验内容。
+- **让 AI 直接查板，省掉反复复制日志。** 通过 MCP 授权后，Agent 可以查询设备、检索串口日志，或在你核对写入范围后刷机。你能在网页里核对它操作了哪块板、做了什么、结果如何。
 - **调试时少跑几趟机房。** 接上支持的板控器，从网页就能复位、进下载模式。接好刷机 USB 线后，支持的板型还能先从内存试启动新镜像，再决定是否写盘。
-- **让 AI 直接查板，省掉反复复制日志。** 通过 MCP 授权后，Agent 可以查询设备、检索启动记录、跟踪任务。你能在网页里核对它操作了哪块板、做了什么、结果如何。
+- **串口换号，不用重新认板。** `COM5` 变成了 `COM8`，或 `/dev/ttyUSB0` 变成了 `/dev/ttyUSB2`，按原来的板名找就行。名称和历史跟着[已核实的板卡序列号](docs/modules/device-identity.md)走。
+- **板子没配好网络，照样能传文件。** 有可用的串口 Shell，就能上传补丁、取回日志，或在两块板之间中转文件并校验内容。
+- **关掉网页也能留日志。** 工位持续采集串口输出。出了问题，按时间和关键词找回原文，标记后交给同事接着查。
 
 ## 先接一根串口线
 
@@ -22,8 +24,12 @@ DeckLab 是给 OS 和 BSP 开发者用的工作台。板子接到 Windows、Ubun
    - [Ubuntu amd64](docs/operations/install-linux.md) · 用 `sudo apt install ./decklab_<版本>_amd64.deb` 安装，换成实际文件名。点桌面顶栏的 **D** 图标打开工位，也可以运行 `decklab-open`。
    - [Arch Linux x86_64](docs/operations/install-linux.md#arch-linux-x86_64) · 用 `sudo pacman -U ./<文件名>.pkg.tar.zst` 安装原生完整包，运行 `decklab-open` 打开工位。
    - [Mac（Apple 芯片）](docs/operations/install-macos.md) · 需要 macOS 14 或更高版本。打开 DMG，双击「安装 DeckLab」。
-2. 在这台电脑的[本机工作台](http://127.0.0.1:8898/)设置管理员密码。接好 UART 日志串口并给板卡供电，在「先看串口日志」点 **打开串口**。待识别的板也能看日志。详见[第一次使用和排查](docs/operations/first-run.md)。
-3. 核对板卡身份，起个好认的名字。下次重启后，点[历史日志](docs/operations/log-operations.md#boot-records)回看输出，或点 **启动对比** 比较两次启动。
+2. 在这台电脑的[本机工作台](http://127.0.0.1:8898/)设置管理员密码。先给板卡断电，按[串口针脚图](docs/modules/hardware-control.md#日志串口接哪三根)接好日志线。在「先看串口日志」选新接入的端口，点 **打开串口**，再给板卡供电。待识别的板也能看日志。详见[第一次使用和排查](docs/operations/first-run.md)。
+3. 核对板卡身份，起个好认的名字。点[历史日志](docs/operations/log-operations.md#boot-records)找到出错的那一行，分享给有权限的同事。
+
+**要用 ESP32 控制板卡？** 先[选控制口](docs/modules/hardware-control.md#先认清-esp32-专用控制线)。K3 Pico-ITX 和 K1 MUSE Pi Pro 装架前，请硬件同事从两个按键各引出两根带公头的线，标明焊脚。CoM260 直接接 J14。
+
+打开 **系统配置 → 刷机与接线 → 初始化向导**，按板型看图接线，在「识别与绑定」核对板号。没有机架可以跳过打印装架。
 
 **只接了刷机线？** 让板卡进入下载模式，在向导或设备列表点 **仅接 USB 刷机**。按 USB 位置选设备，核对板号后就能[刷写板卡、制作启动卡或量产卡](docs/modules/flashing.md)。
 
@@ -31,13 +37,19 @@ DeckLab 是给 OS 和 BSP 开发者用的工作台。板子接到 Windows、Ubun
 
 一台电脑就能用，安装包自带网页和命令行。浏览器和 AI 客户端可以在其他电脑上。实验室有多台工位时，[资源中心](docs/modules/fleet.md)可以按项目分配板卡，到期自动回收。
 
-## 让 Agent 帮你查一次启动故障
+## 一句话让 AI 刷最新镜像
 
-在设备页打开 **AI 接入**。只想让 AI 看这块板的日志，可以把授权范围改为 **当前设备**，设备操作权限选 **旁观者**。点 **生成并复制给 AI**，将页面预览的内容粘贴到可信的 MCP 客户端，再发一句话。
+以已配对刷机 USB、接好串口的 K3 为例。先备份 SSD，确认这块板可以重启。
 
-> 只查看这块板最近两次启动。找出第一处可能影响启动的差异，贴出前后几行原始日志，并说明下一步该查什么。不要重启，也不要写入板子。
+1. 选中板卡，打开 **AI 接入**，把范围改为 **当前设备**。刷机选 **维护者**，只查日志选 **旁观者**。选择 AI 客户端能访问的工位地址。
+2. 点 **生成并复制给 AI**，把整段提示词粘贴到可信、支持远程 MCP 的客户端私人会话。让 AI 配置连接，保留其他服务，先列出板号。已经连过这台工位，可点 **复制设备任务提示**。
+3. 核对板号后，发这一句。
 
-默认授权范围是 **全部设备**。提示词里的板名帮 AI 选目标，真正的访问限制由[授权范围和角色](docs/modules/agent-access.md)决定。复制的配置含访问凭据，请勿公开。
+> 把这块 K3 的 SSD 刷成镜像商店里最新的 Bianbu Minimal 正式版，只刷系统盘，写入前让我确认，刷完从串口检查启动。
+
+确认前看清镜像文件、目标盘编号、容量和覆盖范围。找不到匹配的正式版或目标盘不明确时先停下。写入结束后，核对刷机记录和本次启动日志。
+
+默认授权范围是 **全部设备**。提示词里的板名帮助选板，实际权限由[授权范围和角色](docs/modules/agent-access.md)决定。复制的配置含访问凭据，请勿公开。
 
 ### 跟踪耗时操作
 

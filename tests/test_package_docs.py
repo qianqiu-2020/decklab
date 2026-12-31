@@ -1,5 +1,6 @@
 """Check shipped relative links in every release layout, without installation."""
 from pathlib import Path
+import base64
 import hashlib
 import json
 import re
@@ -61,6 +62,26 @@ class PackageDocsTests(unittest.TestCase):
                 for detail in ('noVNC 1.7.0', 'MPL-2.0', 'vendor/novnc/source.json', 'Gorilla WebSocket',
                                'xterm-go', 'third-party/mcp-gateway/inventory.json'):
                     self.assertIn(detail, text)
+
+    def test_windows_diagrams_preserve_previous_installer_paths(self):
+        assets = Path(__file__).resolve().parents[1] / 'docs/assets'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            publish(root, 'windows')
+            self.assertEqual({p.name for p in (root / 'docs/assets').iterdir()},
+                             {'board-uart.png', 'com260-j14.png', 'esp32-control-cable.png',
+                              'muse-pi-pro-buttons.png', 'pico-buttons.png'})
+            self.assertEqual((root / 'docs/assets/board-uart.png').read_bytes(),
+                             (assets / 'uart-sockets.png').read_bytes())
+            for doc, names in [('README-project.md', ['decklab-system-en']),
+                               ('README.zh-CN.md', ['decklab-system']),
+                               ('docs/modules/hardware-control.md', ['esp32-connections', 'usb-ports'])]:
+                text = (root / doc).read_text(encoding='utf-8')
+                for name in names:
+                    label = f'[decklab-image-{name}]'
+                    self.assertIn(']' + label, text)
+                    encoded = text.split(f'\n{label}: data:image/png;base64,', 1)[1].splitlines()[0]
+                    self.assertEqual(base64.b64decode(encoded, validate=True), (assets / (name + '.png')).read_bytes())
 
     def test_all_published_relative_links_and_images_resolve_on_every_platform(self):
         for platform in ('linux', 'windows', 'darwin'):

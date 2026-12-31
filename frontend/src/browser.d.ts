@@ -59,6 +59,7 @@ interface TerminalInputLease {
   connection_id?: string;
   serial?: string;
   generation?: number;
+  expires?: number;
   state?: string;
   return_controller?: TerminalInputLease;
 }

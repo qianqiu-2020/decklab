@@ -58,6 +58,23 @@ export interface Board {
   needs_provisioning?: boolean;
   controller?: {provider: string; controller_identity?: string} | null;
   input_owner?: InputOwner | null;
+  serial_input_owner?: InputOwner | null;
+  session_counts?: Partial<Record<'adb' | 'ssh' | 'desktop' | 'transfer', number>>;
+  desktop_activity?: Pick<InputOwner, 'actor' | 'client_id'> & {
+    mode: 'control' | 'view' | 'connected' | 'busy';
+    transport?: string;
+    provider?: string;
+  };
+  transfer_activity?: Pick<InputOwner, 'actor' | 'client_id' | 'channel'>;
+  task_busy?: boolean;
+  task_activity?: {
+    exclusive: boolean;
+    recovery: boolean;
+    paths?: Partial<Record<'serial' | 'adb' | 'ssh' | 'desktop' | 'flash' | 'transfer' | 'control',
+      'running' | 'queued' | 'held' | 'recovery'>> | null;
+  };
+  session_active?: boolean;
+  operation?: {kind?: string};
   channel_owners?: ChannelOwners;
   management?: {reachable: boolean; power_state?: string};
   management_observation?: DeviceBmcObservation;

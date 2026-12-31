@@ -1,5 +1,6 @@
 """Publish selected release documentation with links matching installed layout."""
 import argparse
+import base64
 import os
 from pathlib import Path
 import re
@@ -9,6 +10,10 @@ from urllib.parse import quote, unquote, urlsplit
 ROOT = Path(__file__).resolve().parent.parent
 LINK = re.compile(r'(!?\[[^\]\n]*\]\()([^\s)]+)(\))')
 NOR = ROOT / 'packaging/flash-components/k3-nor'
+# The previous Windows installer can only retire paths it knows. Use its
+# existing UART asset path and embed the new diagrams in the offline manual.
+WINDOWS_EMBEDDED = {ROOT / 'docs/assets' / name for name in (
+    'decklab-system.png', 'decklab-system-en.png', 'esp32-connections.png', 'usb-ports.png')}
 
 
 def nor_sources():
@@ -28,7 +33,11 @@ def document_map(platform):
     pairs['.claude/skills/decklab-flash/SKILL.md'] = 'examples/decklab-flash.md'
     for source in sorted((ROOT / 'docs').rglob('*')):
         if source.is_file() and source.suffix in ('.md', '.json', '.svg', '.png', '.dot'):
+            if platform == 'windows' and source in WINDOWS_EMBEDDED:
+                continue
             pairs[source.relative_to(ROOT).as_posix()] = prefix + source.relative_to(ROOT / 'docs').as_posix()
+    if platform == 'windows':
+        pairs['docs/assets/uart-sockets.png'] = 'docs/assets/board-uart.png'
     for path in ('examples/profiles.json', 'examples/hardware.json', 'examples/hardware-bmc.json', 'examples/hardware-redfish.json',
                  'examples/hardware-serial-relay.json', 'examples/home_assistant_control.py', 'examples/flash.json',
                  'examples/serial-drivers/board.json', 'examples/serial-drivers/relay.json', 'examples/serial-drivers/meter.json',
@@ -65,14 +74,19 @@ def document_map(platform):
             for source, target in pairs.items()}
 
 
-def render(source, target, mapping, *, inline_nor=False):
+def render(source, target, mapping, *, inline_nor=False, embedded=()):
     text = source.read_text(encoding='utf-8')
+    references = {}
 
     def replace(match):
         url = urlsplit(match[2])
         if url.scheme or url.netloc or not url.path or url.path.startswith('/'):
             return match[0]
         original = (source.parent / unquote(url.path)).resolve()
+        if original in embedded:
+            label = 'decklab-image-' + original.stem
+            references[label] = original
+            return match[1][:-1] + '[' + label + ']'
         if inline_nor and original == NOR / 'integration.patch':
             return match[1] + '#k3-nor' + match[3]
         destination = mapping.get(original)
@@ -92,6 +106,11 @@ def render(source, target, mapping, *, inline_nor=False):
         for path in nor_sources():
             language = 'go' if path.suffix == '.go' else 'diff'
             result += f'\n### `{path.name}`\n\n~~~~{language}\n' + path.read_text(encoding='utf-8') + '~~~~\n'
+    # Keep the source text readable in a plain text editor, with the encoded
+    # image definitions at the end of the document.
+    for label, path in references.items():
+        data = base64.b64encode(path.read_bytes()).decode('ascii')
+        result += f'\n[{label}]: data:image/png;base64,{data}\n'
     return result
 
 
@@ -119,7 +138,8 @@ def publish(destination, platform):
         text = None
         if source.suffix == '.md':
             inline_nor = platform == 'windows' and source == ROOT / 'docs/development/complete-build.md'
-            text = render(source, target, mapping, inline_nor=inline_nor)
+            text = render(source, target, mapping, inline_nor=inline_nor,
+                          embedded=WINDOWS_EMBEDDED if platform == 'windows' else ())
         elif source.suffix == '.py':
             text = source_example(source)
         prepared.append((source, target, text))

@@ -4,6 +4,7 @@ export interface BoardLink {
   capabilities?: string[];
   location?: string;
   routes?: Record<string, string[]>;
+  providers?: string[];
 }
 
 export type WireKind = 'serial' | 'adb' | 'flash';

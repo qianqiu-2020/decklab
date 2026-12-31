@@ -1570,7 +1570,7 @@ test('continuous slow device replies advance the directory with bounded periodic
     const oldest = h.take('/api/devices');
     tick();
     tick();
-    assert.equal(h.requests.filter(r => r.url === '/api/devices' && !r.taken).length, 1);
+    assert.equal(h.requests.filter(r => r.url === '/api/devices?session_activity=1' && !r.taken).length, 1);
     oldest.resolve({devices:[{key, alive:true}]});
     await drain();
     assert.deepEqual(h.get('grid').children.map(card => card.dataset.key), [key]);
@@ -2062,13 +2062,102 @@ async function boardReservation(options = {}) {
     generation: 7, state: 'recovery', expires: 100, ...options.owner};
   h.take('/api/devices').resolve({devices: [
     {key: 'A', label: 'A', serial: 'SN-A', connection_id: 'old-uart', alive: true,
-      input_owner:options.owner === null ? null : owner, channel_owners:options.channels},
+      input_owner:options.owner === null ? null : owner, channel_owners:options.channels, ...options.resources},
     {key: 'B', label: 'B', serial: 'SN-B', connection_id: 'other-uart', alive: true}
   ]});
   await drain();
   const terminal = h.select('A');
   return {h, owner, terminal};
 }
+
+test('the transport summary separates board, raw keyboard and individual command reservations', async () => {
+  const {h} = await boardReservation({resources:{task_busy:false,
+    serial_input_owner:{id:'keyboard', actor:'shared-agent/abcdef0123456789',connection_id:'old-uart'}}});
+  const summary = h.get('transport-status');
+  assert.match(summary.textContent,/整板待恢复/);
+  assert.match(summary.textContent,/串口输入.*shared-agent\/abcdef0123456789/);
+  assert.doesNotMatch(summary.textContent,/可预约/);
+  h.select('B');
+  assert.doesNotMatch(summary.textContent,/shared-agent|待恢复|可预约/);
+});
+
+test('ADB and SSH sessions may be shared while flash USB and the whole board need exclusive access', async () => {
+  const peer = {id:'one', scope:'channel',serial:'SN-A', actor:'shared-agent/a', channel:'ssh',
+    generation:4, connection_id:'old-uart',session_name:'compiling', state:'active', expires:2000000000};
+  const {h} = await boardReservation({owner:null,channels:{ssh:[peer, {...peer,id:'two',generation:5,session_name:'test-run'}]},
+    resources:{task_busy:false,serial_input_owner:null,session_counts:{adb:1},flash_connected:true,
+      links:{serial:{state:'connected'},ssh:{state:'observed'},adb:{state:'connected'},fastboot:{state:'connected'}}}});
+  const row = h.get('transport-status');
+  assert.match(row.textContent,/串口可输入/);
+  assert.match(row.textContent,/SSH可并行/);
+  assert.match(row.textContent,/ADB可并行/);
+  assert.match(row.textContent,/刷机 USB需独占/);
+  assert.match(row.textContent,/compiling.*到期.*test-run/);
+  assert.match(row.textContent,/整板通路使用中/);
+  assert.doesNotMatch(row.textContent,/可预约/);
+});
+
+test('desktop control, file transfer and scoped work do not invent an exclusive board owner', async () => {
+  const {h} = await boardReservation({owner:null,resources:{
+    session_counts:{desktop:1,ssh:2,transfer:1},task_busy:true,session_active:true,
+    task_activity:{exclusive:false,recovery:false,paths:{ssh:'running',transfer:'queued'}},
+    desktop_activity:{mode:'control',actor:'shared-agent/display',provider:'rdp',transport:'network'},
+    transfer_activity:{channel:'adb',actor:'shared-agent/file'},
+    links:{control:{state:'configured',providers:['esphome-board','home-assistant','redfish']},
+      serial:{state:'connected'},adb:{state:'connected'},ssh:{state:'connected'}}
+  }});
+  const panel = h.get('transport-status');
+  assert.match(panel.textContent,/串口可输入/);
+  assert.match(panel.textContent,/远程桌面键鼠控制/);
+  assert.match(panel.textContent,/shared-agent\/display.*RDP/);
+  assert.match(panel.textContent,/SSH执行中 · 2/);
+  assert.match(panel.textContent,/文件传输排队中.*ADB · shared-agent\/file/);
+  assert.match(panel.textContent,/板控已配置.*ESP32 USB.*Home Assistant.*Redfish/);
+  assert.match(panel.textContent,/整板通路使用中/);
+  assert.doesNotMatch(panel.textContent,/任务占用|串口已占用|整板可预约/);
+  h.select('B');
+  assert.doesNotMatch(panel.textContent,/shared-agent|键鼠控制|串口可输入|可预约/);
+});
+
+test('a direct transfer occupies the UART without blocking independent remote commands', async () => {
+  const {h} = await boardReservation({owner:null,resources:{
+    session_counts:{transfer:1,adb:1},task_busy:false,session_active:true,
+    transfer_activity:{channel:'serial',actor:'web',client_id:'peer'},
+    links:{serial:{state:'connected'},adb:{state:'connected'},ssh:{state:'connected'}}
+  }});
+  const panel = h.get('transport-status');
+  assert.match(panel.textContent,/串口文件传输中/);
+  assert.match(panel.textContent,/传输期间不能向串口输入/);
+  assert.match(panel.textContent,/ADB可并行/);
+  assert.match(panel.textContent,/SSH可并行/);
+  assert.doesNotMatch(panel.textContent,/串口可输入|整板可预约/);
+});
+
+test('view-only desktop, unverified inventory and recovery are distinct from keyboard control', async () => {
+  const {h} = await boardReservation({owner:null,resources:{session_counts:{desktop:1},task_busy:false,
+    desktop_activity:{mode:'view',actor:'web',client_id:'peer'}}});
+  const panel = h.get('transport-status');
+  assert.match(panel.textContent,/远程桌面仅查看/);
+  assert.match(panel.textContent,/串口可输入/);
+  assert.doesNotMatch(panel.textContent,/键鼠控制|串口已占用/);
+  const {h:legacy} = await boardReservation({owner:null,resources:{links:{adb:{state:'connected'}}}});
+  assert.doesNotMatch(legacy.get('transport-status').textContent,/可输入|可预约|未占用|可并行/);
+  const {h:blocked} = await boardReservation({owner:null,resources:{task_busy:true,session_counts:{},
+    task_activity:{exclusive:true,recovery:true,paths:{flash:'recovery'}}}});
+  const summary = blocked.get('transport-status');
+  assert.match(summary.textContent,/刷机 USB待恢复/);
+  assert.match(summary.textContent,/整板待恢复/);
+  assert.doesNotMatch(summary.textContent,/可输入|可预约|未占用/);
+});
+
+test('only a verified idle inventory advertises a free board, separate from USB connectivity', async () => {
+  const {h} = await boardReservation({owner:null,resources:{serial_input_owner:null,task_busy:false,session_counts:{}}});
+  assert.match(h.get('transport-status').textContent,/整板可预约/);
+  assert.doesNotMatch(h.get('transport-status').textContent,/刷机 USB可刷写/);
+  const {h:busy} = await boardReservation({owner:null,resources:{task_busy:true,session_counts:{}}});
+  assert.match(busy.get('transport-status').textContent,/任务占用/);
+  assert.doesNotMatch(busy.get('transport-status').textContent,/可预约/);
+});
 
 test('serial command lease is read-only and recovery cannot target a different connection, channel or generation', async () => {
   for (const changed of [{connection_id:'new-uart'}, {generation:8}, {channel:'ssh'}, {scope:'board'}, null]) {
@@ -2195,19 +2284,34 @@ test('changed board reservation requires a new click instead of reusing recovery
   }
 });
 
-test('busy, forbidden and lost board recovery receipts retain the read-only reservation', async () => {
-  for (const failure of ['busy', 'forbidden', 'lost']) {
+test('board recovery distinguishes an occupied keyboard, a task hold and a missing receipt', async () => {
+  const task = 'f'.repeat(24);
+  for (const failure of ['busy', 'keyboard', 'task', 'forbidden', 'lost', 'invalid']) {
     const {h, owner} = await boardReservation();
     h.get('b-input-owner').click();
     h.take('/api/input-owner').resolve({input_owner: owner}); await drain();
     const recovery = h.take('/api/input-release');
     if (failure === 'lost') recovery.reject(new Error('connection lost'));
+    else if (failure === 'invalid') recovery.resolve({ok:true});
+    else if (failure === 'keyboard') recovery.resolve({ok:false, code:'serial-input-held',
+      error:'release serial input before recovering the lease'}, 423);
+    else if (failure === 'task') recovery.resolve({ok:false, error:'board task is still active',
+      blocking_task_id:task}, 423);
     else recovery.resolve({ok: false, error: failure, code: failure}, failure === 'busy' ? 423 : 403);
     await drain();
     assert.equal(h.get('d-in').disabled, true, failure);
     assert.equal(h.get('input-owner-label').textContent, '恢复执行占用', failure);
     assert.equal(h.get('b-input-owner').disabled, false, failure);
-    assert.match(h.get('d-status').textContent, /占用仍保留/, failure);
+    const message = h.get('d-status').textContent;
+    if (failure === 'lost' || failure === 'invalid') {
+      assert.match(message, /恢复尚未确认.*不重复恢复/, failure);
+      assert.doesNotMatch(message, /占用仍保留/, failure);
+    } else if (failure === 'keyboard') {
+      assert.match(message, /归还串口输入/);
+      assert.doesNotMatch(message, /任务记录|HTTP 423/);
+    } else if (failure === 'task') {
+      assert.ok(message.includes(task) && message.includes('任务'));
+    } else assert.match(message, /占用仍保留/, failure);
     assert.equal(h.requests.filter(r => r.url === '/api/input-release').length, 1, 'no automatic replay');
     assert.equal(h.requests.filter(r => r.url === '/api/input-claim').length, 0);
   }
@@ -2567,7 +2671,8 @@ test('UART silence shows the selected model wiring without any probe and clears 
   stream.emit({...readResponse('A',''),alive:true}); await drain();
   assert.match(host.textContent,/尚未收到数据/);
   assert.match(host.textContent,/已供电/);
-  assert.match(host.textContent,/TX → 转串口 RX.*RX → 转串口 TX/);
+  assert.match(host.textContent,/TX → 转串口 RX白线母头.*RX → 转串口 TX绿线母头/);
+  assert.match(host.textContent,/GND → 转串口 GND黑线母头/);
   assert.match(host.textContent,/GND/);
   assert.ok(all(host).some(n => n.tagName === 'img' && /muse/i.test(n.getAttribute('src'))));
   assert.doesNotMatch(host.textContent,/接反/);
@@ -9949,7 +10054,7 @@ test('verified wiring requires a second confirmation and a single revision-pinne
   p.accept = false;
   p.restore.click();
   assert.match(h.dialogs.at(-1).text, /确认复位回系统？\nController A · 槽位 2\n已绑定板卡：SN-EXAMPLE/);
-  assert.equal(h.requests.filter(r => r.url === '/api/devices' && !r.taken).length, 0);
+  assert.equal(h.requests.filter(r => r.url === '/api/devices?session_activity=1' && !r.taken).length, 0);
   p.accept = true;
   await p.directory();
   p.restore.click();
@@ -10201,7 +10306,7 @@ test('the initialization guide links to HTTPS and verifies two boards in success
 
 test('the guide explains PCB1 before the first slot choice on each direct entry path', async () => {
   for (const [step, id, advice] of [
-    ['overview', 'station-slot0', /只看日志无需板控.*按层选板型.*空层.*从下往上接 Board0–3.*第 1 层.*自动/],
+    ['overview', 'station-slot0', /只看日志无需板控.*按层选板型.*空层.*从下往上接 Board0–3.*第 1 层.*自动.*Pico-ITX 和 MUSE Pi Pro 接板控前，请硬件同事引出 4 根公头线/],
     ['connect', 'wiring-diagram-slot', /手动修改.*只看日志.*只接日志串口.*实际插口/],
     ['identify', 'wiring-local-slot', /实际插口.*左下的 Board3.*槽位 3/],
   ]) {
@@ -10223,7 +10328,9 @@ test('the guide explains PCB1 before the first slot choice on each direct entry 
     const choice = h.findId(dialog, id);
     assert.ok(children(dialog).indexOf(hint) < children(dialog).indexOf(choice));
     assert.match(choice.getAttribute('aria-describedby'), /\bwiring-slot-guide\b/);
-    assert.match(hint.textContent, /Board0–3.*PCB1.*按键接口.*Board0 接电源键.*Board1–3 接复位键.*机架层号.*板号.*COM.*USB/);
+    assert.match(hint.textContent, /ESP32.*实际插口.*Board0–3.*每口接一块板/);
+    assert.match(hint.textContent, /Board0 接电源键和下载键.*复位和进刷机模式.*开机、唤醒、强制关机/);
+    assert.match(hint.textContent, /Board1–3 接复位键和下载键，只能复位和进刷机模式/);
     assert.match(hint.textContent, /正对 PCB1.*左上 Board2.*右上 Board0.*左下 Board3.*右下 Board1/);
     assert.match(hint.textContent, advice);
     if (step === 'identify') assert.equal(choice.value, '', 'a wiring example must not select a real slot');
@@ -10569,6 +10676,8 @@ test('reordering and emptying rack bays changes diagrams and estimates without c
   assert.match(dialog.textContent,/右起第 4 根 · TX → 转串口 RX/);
   attr('data-photo','controller').click();
   assert.match(dialog.textContent,/第 4 层 → PCB1 · 右上 Board0/);
+  assert.match(dialog.textContent,/USB-C PD 供电。PCB1 的两个圆口留空/);
+  assert.doesNotMatch(dialog.textContent,/DC OUT 用配套/);
   await choose(field('wiring-diagram-slot'),'serial');
   assert.equal(attr('data-photo','control'), undefined);
   assert.match(dialog.textContent,/第 4 层 · UART 08 · 本层已修改/);
@@ -10783,7 +10892,18 @@ test('the initialization guide registers by name and shows board-specific pin po
   assert.match(dialog.textContent, /通用托盘.*四脚对准外圈杯座/);
   assert.ok(children(dialog).some(node => node.getAttribute?.('download') === 'DeckLab-U4F-Tray.3mf'));
   advance('接日志串口');
-  assert.match(dialog.textContent, /USB 转串口线 · 只接三根.*板端 TX → 转串口 RX.*VCC 留空/);
+  assert.match(dialog.textContent, /USB 转串口线 · 只接三根.*板端 TX → 转串口 RX.*电源线不接.*单独绝缘/);
+  const checkSerialColors = () => {
+    const expected = {white:'#fff', green:'#057349', black:'#182127'};
+    const marks = children(dialog).filter(node => node.getAttribute?.('data-wire'));
+    assert.deepEqual(Object.fromEntries(marks.map(node =>
+      [node.getAttribute('data-wire'), node.style['--wire-color']])), expected);
+    assert.match(dialog.textContent, /TXD? → 转串口 RX白线母头.*RXD? → 转串口 TX绿线母头/);
+    assert.match(dialog.textContent, /GND → 转串口 GND黑线母头/);
+    assert.match(dialog.textContent, /配套串口线的母头.*其他线按转接器的 TX、RX、GND 标记接/);
+    assert.doesNotMatch(dialog.textContent, /红线母头/);
+  };
+  checkSerialColors();
   advance('接控制线');
   assert.equal(h.requests.length, beforePlan);
   enroll.resolve({enrolled:true});
@@ -10807,6 +10927,8 @@ test('the initialization guide registers by name and shows board-specific pin po
     field('wiring-diagram-slot').value = mode;
     field('wiring-diagram-slot').emit('change');
     assert.deepEqual(children(dialog).map(node => node.getAttribute?.('data-controller-slot')).filter(Boolean), positions);
+    assert.match(dialog.textContent, /ESP32 背面的 USB-C 接到工位电脑.*供电并收发串口指令/);
+    assert.equal(dialog.textContent.includes('PCB1 的两个圆口留空'), mode === '0');
   }
   field('wiring-diagram-slot').value = '0';
   field('wiring-diagram-slot').emit('change');
@@ -10845,7 +10967,7 @@ test('the initialization guide registers by name and shows board-specific pin po
     assert.match(dialog.textContent, /板端飞线颜色和摆放顺序都不固定.*断电后从公头沿线找到焊点.*无法确认时先别接/);
   };
   checkButtonPads({red:4, white:3, green:1, black:2}, [5,6]);
-  assert.match(dialog.textContent, /ESP32 专用 USB 控制线.*四个母头.*日志串口另用一根线.*Board0.*公头.*FDL 下载键和 PWR 电源键各焊出两根/);
+  assert.match(dialog.textContent, /ESP32 专用 USB 控制线.*四个母头.*日志串口另用一根线.*Board0.*公头.*请硬件同事从 FDL 下载键和 PWR 电源键各焊出两根/);
   assert.match(dialog.textContent, /PWR 左脚 · POWERKEY绿线母头.*PWR 右脚 · GND黑线母头.*FDL 左脚 · GND白线母头.*FDL 右脚 · REC红线母头.*DC 转 ATX/);
   field('wiring-diagram-slot').value = '1-3';
   field('wiring-diagram-slot').emit('change');
@@ -10858,17 +10980,22 @@ test('the initialization guide registers by name and shows board-specific pin po
   checkHeader({red:3, white:4, green:1, black:2});
   assert.deepEqual(sockets(), ['green','black','red','white'], 'J14 sockets follow the header from PWR_BTN');
   assert.match(dialog.textContent, /CoM260 直接用 J14 公针，无需另焊引线/);
+  assert.doesNotMatch(dialog.textContent, /请硬件同事/);
   assert.match(dialog.textContent, /USB 口朝下，J14 从左往右数.*左端 PWR_BTN 算第 1 根.*核对信号名/);
   assert.ok(children(dialog).some(node => node.getAttribute?.('href') === '/static/wiring/com260-header.png'));
   assert.match(dialog.textContent, /左起第 1 根 · PWR_BTN绿线母头.*左起第 3 根 · FC_REC红线母头.*四个 USB 口对面是 DC IN，侧边是 DC OUT.*DC OUT 用配套 DC 转 DC 线接 CoM260 的 DC IN/);
+  photo('controller');
+  assert.match(dialog.textContent, /只用一只适配器，接 PCB1 的 DC IN.*DC OUT 用配套 DC 转 DC 线接 CoM260 的 DC IN.*开发板单独供电，两个圆口都留空/);
   photo('uart');
+  assert.doesNotMatch(dialog.textContent, /DC OUT|收发串口指令/);
   checkHeader({black:6, white:9, green:10});
   assert.deepEqual(sockets(), []);
-  assert.doesNotMatch(dialog.textContent, /白线|绿线|黑线/);
+  checkSerialColors();
   assert.match(dialog.textContent, /左起第 6 根 · GND → 转串口 GND.*左起第 9 根 · UART_TXD.*左起第 10 根 · UART_RXD/);
   field('wiring-diagram-slot').value = '1-3';
   field('wiring-diagram-slot').emit('change');
   checkHeader({black:2, white:9, green:10});
+  checkSerialColors();
   assert.match(dialog.textContent, /左起第 2 根 · GND → 转串口 GND/);
   photo('control');
   checkHeader({red:3, white:4, green:5, black:6});
@@ -10884,7 +11011,8 @@ test('the initialization guide registers by name and shows board-specific pin po
   photo('uart');
   checkHeader({black:3, white:4, green:5}, -1); // J24 outside row, counted from the mounting hole.
   assert.match(dialog.textContent, /J24 靠板边的外排.*右侧螺丝孔往左数.*前两根留空.*第 3 根开始.*右起第 3 根 · GND/);
-  assert.doesNotMatch(dialog.textContent, /红线|绿线|黑线|白线|偶数排|公头|母头/);
+  checkSerialColors();
+  assert.doesNotMatch(dialog.textContent, /偶数排|公头/);
   assert.deepEqual(children(dialog).filter(node => node.className === 'wiring-skip-pin').map(node => node.textContent), ['1','2']);
   assert.match(dialog.textContent, /右起第 4 根 · TX → 转串口 RX.*右起第 5 根 · RX → 转串口 TX/);
   photo('usb');
@@ -10895,7 +11023,7 @@ test('the initialization guide registers by name and shows board-specific pin po
   checkButtonPads({red:5, white:6, green:4, black:3}, [1,2]);
   assert.match(dialog.textContent, /RST 左脚 · GND黑线母头.*RST 右脚 · RESET绿线母头.*FDL 左脚 · 隔离触点红线母头.*FDL 右脚 · 隔离触点白线母头/);
   photo('place');
-  assert.match(dialog.textContent, /4 根带公头的引线.*FDL 下载键和 RST 复位键各焊出两根.*板端飞线颜色和摆放顺序都不固定.*从正上方放入板卡/);
+  assert.match(dialog.textContent, /4 根带公头的引线.*请硬件同事从 FDL 下载键和 RST 复位键各焊出两根.*板端飞线颜色和摆放顺序都不固定.*从正上方放入板卡/);
   step('identify');
   h.take('/api/control-slots').resolve({revision:'revision-0', connections:[], controllers:[], bindings:[],
     boards:[], serial_controllers:[controller], pending_uarts:[],
@@ -12564,7 +12692,7 @@ test('the wiring guide covers a board connected by its console alone', async () 
   assert.doesNotMatch(dialog.textContent, /控制线依次接/);
   button('接日志串口').click();
   assert.equal(button('接控制线'), undefined);
-  assert.match(dialog.textContent, /USB 转串口线 · 只接三根.*板端 TX → 转串口 RX.*VCC 留空/);
+  assert.match(dialog.textContent, /USB 转串口线 · 只接三根.*板端 TX → 转串口 RX.*电源线不接.*单独绝缘/);
   assert.doesNotMatch(dialog.textContent, /FDL 右脚|刷机 USB ·/);
   assert.equal(field('wiring-local-slot'), undefined);
   button('已接好，去识别').click();

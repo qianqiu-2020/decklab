@@ -1,3 +1,4 @@
+import {boardAvailability} from './availability';
 import {captureWarning, previousBoard, reconnection} from './serial-conflict';
 import type {Board, Translate} from './model';
 import {usageMetrics, usageValue, type DeviceUsage, type DeviceUsageKey, type DeviceUsagePoint} from './usage-model';
@@ -22,6 +23,7 @@ interface CardProps {
   name: string;
   pending: boolean;
   status: string;
+  occupancy?: string;
   tone: 'dead' | 'flash' | 'live' | 'pending';
   connection: string;
   hostname?: string;
@@ -119,6 +121,7 @@ export function cardContent(d: Board, props: CardOptions): CardProps {
         + new Date(row.observed_at * 1000).toLocaleString() + ')') : undefined,
     candidateHint:reconnection(d),
     degraded:d.registry_degraded ? translate('注册库响应慢，暂时无法写入，请等待恢复') : undefined,
+    occupancy:translate(boardAvailability(d).badge),
     name:props.name, pending:props.pending, status:conflict?.label ?? translate(status), tone, connection,
     hostname:d.hostname !== d.label ? d.hostname : '',
     serial:d.serial ? 'SN ' + d.serial : prior ? translate('上次是') + ' SN ' + prior.serial
@@ -141,6 +144,8 @@ function DeviceCard(props: CardProps & {telemetry: Telemetry}) {
       props.portAlias ? h('span', {className:'pill port-alias', title:'接口别名'},
         h('span', {'data-i18n-ignore':''}, props.portAlias)) : null,
       h('span', {className:'pill ' + props.tone}, props.status),
+      props.occupancy ? h('span', {className:'pill ' + (props.occupancy === '待恢复' ? 'pending' : 'flash')},
+        props.occupancy) : null,
       props.hostname ? h('span', {className:'pill sniff'}, props.hostname) : null),
     h('div', {className:'meta'},
       h('span', null, props.connection),

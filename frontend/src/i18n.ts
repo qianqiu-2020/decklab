@@ -897,6 +897,8 @@
     '请先核对板卡当前状态和本次回执，再继续操作。':'Check the board state and this task receipt before continuing.',
     '请先核对本次任务回执，再决定是否重试。':'Check this task receipt before deciding whether to retry.',
     '板卡有操作正在执行或等待恢复。请先查看板卡的任务记录。':'A board operation is active or awaiting recovery. Check the board task history first.',
+    '串口输入仍在使用。请原操作者停止操作并归还串口输入，再恢复执行占用。':'Serial input is still in use. Ask the controller to stop and return serial input before recovering the reservation.',
+    '板卡任务尚未结束，请查看任务记录。':'A board task is still active. Check the task history.',
     '板卡或刷机 USB 正被其他任务占用。':'Another task is holding the board or its flash USB connection.',
     '原任务仍占用板卡或 USB。':'The original task still holds the board or USB connection.',
     '查看占用任务':'View blocking task',
@@ -2122,6 +2124,25 @@
     '仅在已独立确认原任务和外部执行进程停止后恢复。恢复不代表操作成功，也不会回滚板卡改动。是否确认已停止？': 'Recover only after independently confirming that the original task and external executor have stopped. Recovery does not imply success or roll back board changes. Have you confirmed they stopped?',
     '填写已确认原执行停止的核查说明（必填）': 'Describe how you confirmed the original execution stopped (required)',
     '占用者：': 'Owner: ', '状态：': 'State: ', '占用代次：': 'Reservation generation: ',
+    '串口输入': 'Serial input', '命令预约': 'Command reservation', '到期': 'Expires',
+    '已预约': 'Reserved', '串口占用': 'Serial in use', '已占用': 'In use', '可输入': 'Writable',
+    '键鼠控制': 'In control', '桌面控制': 'Desktop control', '仅查看': 'View only', '会话中': 'In session',
+    '未占用': 'Free', '桌面与串口独立控制。旁观不占用键鼠。': 'Desktop and serial controls are separate. Viewing does not claim input.',
+    '文件传输中': 'Transferring files', '传输期间不能向串口输入。': 'Serial input is unavailable during this transfer.',
+    '可通过串口、ADB 或 SSH 传输。': 'Transfer via serial, ADB or SSH.',
+    '电源、复位和下载模式共用板控。': 'Power, reset and download mode use the same controller.',
+    '通路状态': 'Channel status', '使用中': 'In use', '整板可预约': 'Board available',
+    '整板': 'Board', '任务占用': 'Task active', '可并行': 'Parallel', '通路使用中': 'Channels in use',
+    '可预约': 'Available', '需独占': 'Needs exclusive access', '查看任务': 'View tasks',
+    '日志可同时查看，输入由一人控制。': 'Anyone with access can read logs. Only one writer at a time.',
+    '可新建独立会话。': 'You can open an independent session.',
+    '尚未确认连接。': 'Connection not confirmed.',
+    '已检测到刷机 USB。': 'Flash USB detected.', '尚未确认刷机 USB。': 'Flash USB not confirmed.',
+    '刷写或复位前需核对其他通路的占用。': 'Check other channels before flashing or resetting.',
+    '本机预约到期且通路空闲时自动归还。中心分配请到中心管理。':
+      'Idle local reservations are released on expiry. Manage center allocations at the center.',
+    '待恢复时先在任务中核实原操作。串口下方可恢复整板或串口预约，其他预约见输入选项。':
+      'Check the original task before recovery. Board and serial recovery are below the console. See Input options for other channels.',
     '待恢复': 'Recovery required', '活动占用': 'Active reservation',
     '无法核对当前执行占用；原占用仍保留': 'Could not verify the current execution reservation; the original reservation remains',
     '执行占用已变化，请核对当前状态后再操作': 'The execution reservation changed; inspect the current state before continuing',
@@ -4043,8 +4064,8 @@
       'Trace each board lead to its pad regardless of color. Use isolated normally open contacts for the red and white FDL sockets. Keep white off ground. Connect green and black to the power button (PWR).',
     '公头按焊点核对，飞线颜色不限。ESP32 红白母头接 FDL 隔离常开触点，白线母头不能接地。绿黑母头接 RST 复位键。':
       'Trace each board lead to its pad regardless of color. Use isolated normally open contacts for the red and white FDL sockets. Keep white off ground. Connect green and black to the reset button (RST).',
-    'J24 只看靠板边的外排。从 USB-C 端跳过两根，第 3、4、5 根依次接转接器 GND、RX、TX。VCC 留空。':
-      'Use the outer row of J24. Skip two positions at the USB-C end. Connect positions 3, 4 and 5 to adapter GND, RX and TX. Leave VCC open.',
+    'J24 只看靠板边的外排。从 USB-C 端跳过两根，第 3、4、5 根依次接转接器 GND、RX、TX。转接器的电源线不接。':
+      'Use the outer row of J24. Skip two positions at the USB-C end. Connect positions 3, 4 and 5 to adapter GND, RX and TX. Leave the adapter’s power wire disconnected.',
     '网口与 USB-A 朝前，左侧 USB-C 供电及刷机，右侧 J24 接串口。':
       'Ethernet and USB-A face forward. Use USB-C on the left for power and flashing, and J24 on the right for UART. ',
     '正在读取工位布局…': 'Loading the rack layout…',
@@ -4060,13 +4081,15 @@
     '布局仅保存在当前浏览器': 'Layout saved in this browser only',
     '浏览器无法保存布局，关闭后修改将丢失。': 'Browser storage unavailable. Changes will be lost when you close the guide.',
     '每层放什么板': 'Board layout', '恢复示例': 'Reset layout', '空层': 'Empty',
-    'Board0–3 是 ESP32 控制板 PCB1 的按键接口，每口接一块板。':
-      'Board0–3 are the button ports on the ESP32 controller (PCB1), one per board.',
-    'Board0 接电源键，Board1–3 接复位键。槽位号与机架层号、板号、COM 和 USB 口编号无关。':
-      'Board0 uses the power button, Board1–3 use reset. Slots, bays, board serials, COM and USB ports have separate numbers.',
+    '按 ESP32 上的实际插口选 Board0–3，每口接一块板。':
+      'Match Board0–3 to the physical ports on the ESP32. Connect one board per port.',
+    'Board0 接电源键和下载键。除复位和进刷机模式外，还能开机、唤醒、强制关机。':
+      'Connect Board0 to Power and Download. It can reset the board, enter download mode, power on, wake, and force shutdown.',
+    'Board1–3 接复位键和下载键，只能复位和进刷机模式。':
+      'Connect Board1–3 to Reset and Download. These ports only support reset and download mode.',
     '正对 PCB1 接口': 'Facing the PCB1 ports',
-    '只看日志无需板控。按层选板型或「空层」。从下往上接 Board0–3 时，Board0 选「第 1 层」。「自动」优先选 CoM260。':
-      'Logs need no controller. Pick a model per bay and set unused bays to Empty. For Board0–3 from bottom to top, set Board0 to Bay 1. Auto prefers a CoM260.',
+    '只看日志无需板控。按层选板型或「空层」。从下往上接 Board0–3 时，Board0 选「第 1 层」。「自动」优先选 CoM260。Pico-ITX 和 MUSE Pi Pro 接板控前，请硬件同事引出 4 根公头线。':
+      'Logs need no controller. Pick a model per bay and set unused bays to Empty. For Board0–3 from bottom to top, set Board0 to Bay 1. Auto prefers a CoM260. For ESP32 control on Pico-ITX or MUSE Pi Pro, ask your hardware team to bring out four leads with male pins.',
     '展开「手动修改」选择接线方式。只看日志选「只接日志串口」，接板控按实际插口选槽位。':
       'Open “Adjust wiring”. Choose “Log UART only” for logs or match the slot to the control cable’s port.',
     '只看日志选「只接日志串口」。接板控时按实际插口选槽位。':
@@ -4194,8 +4217,8 @@
     '断电接线，每块板标好串口。': 'Power off before wiring. Label each UART.',
     '日志串口可看日志、登录终端。': 'Use UART for logs and terminal access.',
     '断电接线 · 识别时再选实际槽位': 'Power off to wire · Choose the slot during identification',
-    '按转接器上的信号名接，不按线色接。VCC 留空并单独绝缘。':
-      'Follow the signal labels on the adapter, regardless of wire color. Leave VCC disconnected and insulate it separately.',
+    '针脚上的颜色对应配套串口线的母头。其他线按转接器的 TX、RX、GND 标记接。开发板单独供电，转接器的电源线不接，线头单独绝缘。':
+      'The pin colors show which socket of the supplied serial cable to connect. For other cables, follow the TX, RX and GND labels on the adapter. Power the board separately. Leave the adapter’s power wire disconnected and insulate its end.',
     'ESP32 专用 USB 控制线': 'Dedicated ESP32 USB control cable',
     '一个 Board 口接一根专用线，红、白、绿、黑四个母头按线色区分。日志串口另用一根线。':
       'One dedicated cable per Board port. Identify the four sockets by wire color (red, white, green, black). Use a separate cable for serial logs.',
@@ -4212,7 +4235,7 @@
       'One dedicated cable from one ESP32 Board port. Match its red, white, green and black sockets to the indicated J14 pins.',
     '只选一个 Board 口插 ESP32 专用 USB 控制线。另一端四个母头接开发板，勿插电脑或 USB 数据口。':
       'Plug the dedicated ESP32 control cable into one Board port. Connect its four sockets to the board. Keep this cable away from computers and USB data ports.',
-    '先检查板端有没有 4 根带公头的引线。': 'Check for four board leads with male pins first.',
+    '装架前，检查板上有没有 4 根带公头的引线。': 'Before mounting the board, check for four leads with male pins.',
     'CoM260 直接用 J14 公针，无需另焊引线。': 'Use the existing J14 pins on CoM260. No soldering is needed.',
     'USB 转串口线 · 只接三根': 'USB to UART · three leads only',
     '若第 6 根已接复位控制线，串口 GND 改接第 2 根。': 'If position 6 is used for reset control, connect UART GND to position 2 instead.',
@@ -4232,10 +4255,10 @@
     'J14 从 PWR_BTN 起 · 3–6': 'J14 from PWR_BTN · 3–6',
     'J14 从 PWR_BTN 起 · 2 / 9 / 10': 'J14 from PWR_BTN · 2 / 9 / 10',
     'J14 从 PWR_BTN 起 · 6 / 9 / 10': 'J14 from PWR_BTN · 6 / 9 / 10',
-    '还没引线时，断电拔线后请硬件人员从 FDL 下载键和 PWR 电源键各焊出两根，逐根标记并绝缘。':
-      'If missing, disconnect power and cables. Have a technician solder two leads each to FDL and PWR, then label and insulate each lead.',
-    '还没引线时，断电拔线后请硬件人员从 FDL 下载键和 RST 复位键各焊出两根，逐根标记并绝缘。':
-      'If missing, disconnect power and cables. Have a technician solder two leads each to FDL and RST, then label and insulate each lead.',
+    '还没有？断电拔线，请硬件同事从 FDL 下载键和 PWR 电源键各焊出两根，逐根标记并绝缘。':
+      'If missing, disconnect power and cables. Ask your hardware team to solder two leads each to FDL and PWR, then label and insulate each lead.',
+    '还没有？断电拔线，请硬件同事从 FDL 下载键和 RST 复位键各焊出两根，逐根标记并绝缘。':
+      'If missing, disconnect power and cables. Ask your hardware team to solder two leads each to FDL and RST, then label and insulate each lead.',
     'Pico V1.1 · 元件面朝上，USB 朝下。从左到右为 PWR、FDL、RST，只看靠板内的两脚。':
       'Pico V1.1 · Component side up, USB facing down. From left to right, PWR, FDL, RST. Use the two inner pads on each switch.',
     'CoM260 Kit 俯视图，USB 接口朝下，J14 针脚从画面左侧开始计数。': 'CoM260 Kit from above, USB facing down. Count the J14 pins from the left.',
@@ -4274,7 +4297,8 @@
       'Stop the task and disconnect power. Unplug all five leads and move them aside. Only the short ATX and switch tails stay on the board. Press the front left latch. Support the tray and pull it out level.',
     '试抽假设按键焊线带可拔接头。若实物是一整根线，请先从 PCB1 端拔下并理出整根线。':
       'The simulation assumes a detachable joint on the soldered switch wires. For a continuous lead, unplug it at PCB1 and free the entire cable first.',
-    'PCB1 后面的 USB-C 接拓展坞 09。': 'Connect the rear USB-C on PCB1 to hub port 09.',
+    'PCB1 背面的 USB-C 用数据线接拓展坞 09，给 ESP32 供电并收发串口指令。': 'Connect the rear USB-C port on PCB1 to hub port 09 with a data cable for ESP32 power and serial control.',
+    '用 USB 数据线把 ESP32 背面的 USB-C 接到工位电脑，给控制板供电并收发串口指令。': 'Connect the rear USB-C port on the ESP32 to the workstation with a data cable for power and serial control.',
     '正对四个口，左上 Board2、左下 Board3、右上 Board0、右下 Board1。':
       'Facing the ports, Board2 and Board3 are on the left and Board0 and Board1 on the right, top to bottom.',
     '正对接口，把网线插入 RJ45 口。交换机端口号与层号一致。': 'Connect the RJ45 Ethernet jack to the switch port matching the bay number.',
@@ -4352,8 +4376,10 @@
     '左起第 1 根 · PWR_BTN': '1 from left · PWR_BTN', '左起第 2 根 · GND': '2 from left · GND',
     '左起第 3 根 · FC_REC': '3 from left · FC_REC', '左起第 4 根 · GND': '4 from left · GND',
     '左起第 5 根 · SYS_RST': '5 from left · SYS_RST', '左起第 6 根 · GND': '6 from left · GND',
-    '槽位 0 使用受控供电时，适配器接控制板 DC IN。DC OUT 用配套 DC 转 DC 线接 CoM260 的 DC IN。': 'For switched power on slot 0, connect the adapter to controller DC IN. Use a matching DC-to-DC cable from DC OUT to CoM260 DC IN.',
-    '槽位 0 使用受控供电时，适配器接控制板 DC IN。Pico 端需要 DC 转 ATX 线，请核对与 DC OUT 的转接方式。': 'For switched power on slot 0, connect the adapter to controller DC IN. Check how the Pico DC-to-ATX lead connects to DC OUT.',
+    '只用一只适配器，接 PCB1 的 DC IN。DC OUT 用配套 DC 转 DC 线接 CoM260 的 DC IN。': 'Use one adapter. Plug it into DC IN on PCB1. Run the matching DC cable from DC OUT to DC IN on the CoM260.',
+    '接电前核对电压、极性、插头和额定电流。如果开发板单独供电，两个圆口都留空。': 'Check voltage, polarity, plug size and current ratings before connecting power. Leave both jacks empty if the board has its own direct supply.',
+    'Pico-ITX 用独立适配器经 DC 转 ATX 线供电。': 'Power the Pico-ITX directly with its own adapter and a DC-to-ATX cable.',
+    'PCB1 的两个圆口留空，Board0 仍可控制电源键。': ' Leave both DC jacks on PCB1 empty. Board0 can still operate the power button.',
     'Pico-ITX V1.1：俯视板卡，USB 接口朝下，左上三个按键从左到右为 PWR、FDL、RST。使用每个按钮靠板内的两脚。':
       'Pico-ITX V1.1, viewed from above with the USB ports at the bottom. The top-left buttons are PWR, FDL, and RST, from left to right. Use the two pads facing the center of the board.',
     'Pico-ITX 的绿线母头和黑线母头不能反接。断电后用万用表通断档复核黑线母头所接焊脚与板上 GND 导通。反接可能导致串口无输出，纠正后要重新插拔电源。':

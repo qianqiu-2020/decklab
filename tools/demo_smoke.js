@@ -792,12 +792,18 @@ async function until(check, description) {
   assert.ok(logs.boots.some(boot => boot.cross_day));
   await evaluate('demoTerm.paste("dmesg\\r")');
   await until(() => evaluate(contents + '.includes("mmc0: initialized")'), 'demo overview output');
+  await until(() => evaluate('document.querySelector("#b-transport")?.textContent.includes("整板可预约")'),
+    'verified idle transport inventory');
+  assert.equal(await evaluate('document.querySelector("#transport-panel").offsetHeight'), 0);
+  await evaluate('document.querySelector("#terminal-view-menu")?.hidePopover?.()');
   await saveScreenshot('demo-overview.png');
   await evaluate('window.originalDemoTerm=demoTerm;window.originalClientId=DeckLabUI.clientId;DeckLabI18n.setLocale("en")');
   await until(() => evaluate('document.querySelector("#b-input-owner").textContent.includes("Reserve input")'), 'English UI');
   assert.equal(await evaluate('demoTerm===originalDemoTerm && DeckLabUI.clientId===originalClientId'), true);
   assert.equal(await evaluate('document.querySelector("#b-agent-share").textContent.includes("AI access")'), true);
   assert.equal(await evaluate('document.querySelector("#decklab-version").textContent'), 'Demo station');
+  await until(() => evaluate('document.querySelector("#b-transport")?.textContent.includes("Board available")'),
+    'English resource status');
   await saveScreenshot('demo-overview-en.png');
   await evaluate('DeckLabI18n.setLocale("zh-CN")');
   // Two independent page instances use the production ownership API and UI.
@@ -811,6 +817,28 @@ async function until(check, description) {
   await evaluate('peerPage.contentDocument.querySelector(\'[data-key="demo-k1"]\').click()');
   await until(() => evaluate('peerPage.contentDocument.querySelector("#d-in").disabled'
     + ' && peerPage.contentDocument.querySelector("#input-owner-label").textContent === "接管输入"'), 'second page spectator');
+  await until(() => evaluate('peerPage.contentDocument.querySelector("#b-transport")?.textContent.includes("串口占用")'),
+    'second page sees the exact keyboard conflict');
+  const terminalHeight = () => evaluate('document.querySelector("#d-term").getBoundingClientRect().height');
+  const beforePanel = await terminalHeight();
+  assert.ok(beforePanel > 0);
+  await evaluate('document.querySelector("#b-transport").click()');
+  await until(() => evaluate('document.querySelector("#b-transport").getAttribute("aria-expanded") === "true"'
+    + ' && document.querySelector("#transport-panel").offsetHeight > 0'), 'channel panel opened');
+  assert.equal(await terminalHeight(), beforePanel, 'opening the channel panel does not resize the terminal');
+  assert.equal(await evaluate('document.activeElement.id'), 'b-transport', 'keyboard focus leaves the terminal while inspecting channels');
+  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll("#transport-panel .transport-name"), el => el.textContent)'),
+    ['串口', 'ADB', 'SSH', '远程桌面', '文件传输', '刷机 USB', '板控', '整板']);
+  assert.equal(await evaluate('document.querySelector("#transport-panel .transport-restricted")?.textContent'), '需独占');
+  assert.ok(await evaluate('document.querySelector("#transport-status .transport-body").textContent.includes("当前页面")'));
+  await until(() => evaluate('document.querySelector(\'#grid [data-key="demo-k1"]\')?.textContent.includes("串口占用")'), 'serial ownership badge');
+  assert.ok(await evaluate('document.querySelector("#transport-status .transport-body").textContent.includes("远程桌面未占用")'));
+  await saveScreenshot('demo-resources.png');
+  for (const type of ['keyDown', 'keyUp']) {
+    await rpc('Input.dispatchKeyEvent', {type, key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+  }
+  await until(() => evaluate('document.querySelector("#b-transport").getAttribute("aria-expanded") === "false"'
+    + ' && !document.querySelector("#transport-panel").offsetHeight'), 'channel panel dismissed');
   const deniedInput = await evaluate(`peerPage.contentWindow.DeckLabUI.fetch('/api/session-send', {
     method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({key:'demo-k1',sid:'serial',data:'blocked\\r',actor:'web'})
@@ -823,6 +851,10 @@ async function until(check, description) {
   await until(() => evaluate('document.querySelector("#input-owner-label").textContent === "释放输入"'), 'serial input returned to the first page');
   await evaluate('document.querySelector("#b-input-owner").click()');
   await until(() => evaluate('document.querySelector("#input-owner-label").textContent === "占用输入"'), 'shared input restored');
+
+  await until(() => evaluate('document.querySelector("#b-transport")?.textContent.includes("整板可预约")'
+    + ' && document.querySelector("#transport-panel").textContent.includes("串口可输入")'),
+    'keyboard released in the resource summary');
 
   // The demo SSH transport shares one shell and one input owner across both pages.
   assert.ok(await evaluate(`!performance.getEntriesByType('resource').some(entry =>

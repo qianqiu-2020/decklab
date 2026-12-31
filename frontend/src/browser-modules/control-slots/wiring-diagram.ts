@@ -43,12 +43,24 @@ function ControllerJacks({ports}: {ports: Port[]}) {
       controllerPositions[slot].pin, ' Board'+slot)));
 }
 
+function BoardZeroPower({board}: {board: WiringBoard}) {
+  if (board === 'com260') return h(Fragment, null,
+    h('p', null, 'PCB1 四个 USB 口对面是 DC IN，侧边是 DC OUT。'),
+    h('p', null, '只用一只适配器，接 PCB1 的 DC IN。DC OUT 用配套 DC 转 DC 线接 CoM260 的 DC IN。'),
+    h('p', {className:'log-note'}, '接电前核对电压、极性、插头和额定电流。如果开发板单独供电，两个圆口都留空。'));
+  return h('p', null, board === 'pico'
+    ? 'Pico-ITX 用独立适配器经 DC 转 ATX 线供电。'
+    : '槽位 0 使用与板卡匹配的 USB-C PD 供电。',
+    'PCB1 的两个圆口留空，Board0 仍可控制电源键。');
+}
+
 // Each step is also a direct entry point. The rack plan never selects a real slot.
 export function SlotGuide({advice, showPorts = true}: {advice:string; showPorts?:boolean}) {
   return h('div', {className:'wiring-slot-guide', id:'wiring-slot-guide', role:'note'},
     h('div', null,
-      h('strong', null, 'Board0–3 是 ESP32 控制板 PCB1 的按键接口，每口接一块板。'),
-      h('p', null, 'Board0 接电源键，Board1–3 接复位键。槽位号与机架层号、板号、COM 和 USB 口编号无关。'),
+      h('strong', null, '按 ESP32 上的实际插口选 Board0–3，每口接一块板。'),
+      h('p', null, 'Board0 接电源键和下载键。除复位和进刷机模式外，还能开机、唤醒、强制关机。'),
+      h('p', null, 'Board1–3 接复位键和下载键，只能复位和进刷机模式。'),
       h('p', null, advice)),
     showPorts && h('div', {className:'wiring-slot-face'}, '正对 PCB1 接口', h(ControllerJacks, {ports:[]})));
 }
@@ -130,7 +142,7 @@ function WiringPhoto({photo, leads = [], unused = [], ports = [], serial = false
     unused.map(pad => h('span', {key:'skip'+pad.position, className:'wiring-unused-pad', 'aria-hidden':'true',
       style:position(pad.at)}, String(pad.position))),
     leads.map(({wire, at, position:ordinal}, index) => h('span', {key:wire, className:'wiring-photo-pin', 'data-wire':wire, 'aria-hidden':'true',
-      style:position(at)}, String(ordinal ?? index + 1))),
+      style:serial ? {...position(at), '--wire-color':wireColors[wire].color} : position(at)}, String(ordinal ?? index + 1))),
     ports.map(port => h('span', {key:port.pin, className:'wiring-photo-port', 'aria-hidden':'true', 'data-controller-slot':port.slot,
       style:position(port.at)})));
 }
@@ -155,15 +167,14 @@ export function SerialWiring({board, mode = 'serial'}: {board: WiringBoard; mode
       board === 'muse-pi-pro' && h('p', null, '只看 J24 靠板边的外排。从图右侧螺丝孔往左数，前两根留空，从第 3 根开始连续接三根。'),
       board === 'com260' && h(J14Key, null),
       board === 'com260' && mode === 'serial' && h('p', null, '若第 6 根已接复位控制线，串口 GND 改接第 2 根。'),
-      h(serialLeads[0]?.position ? 'ul' : 'ol', {className:'wiring-pin-list'},
-        serialLeads.map(({wire, pin}) => h('li', {key:wire}, pin))),
-      h('p', {className:'wiring-polarity'}, '按转接器上的信号名接，不按线色接。VCC 留空并单独绝缘。')));
+      h(WireList, {leads:serialLeads, numbered:board === 'pico'}),
+      h('p', {className:'wiring-polarity'}, '针脚上的颜色对应配套串口线的母头。其他线按转接器的 TX、RX、GND 标记接。开发板单独供电，转接器的电源线不接，线头单独绝缘。')));
 }
 
-function ControlList({board, leads}: {board: WiringBoard; leads: ControlLead[]}) {
-  return h('ul', {className:'wiring-pin-list wiring-pad-list'}, leads.map(({wire, pin, position}) =>
+function WireList({leads, numbered}: {leads: Lead[]; numbered:boolean}) {
+  return h('ul', {className:'wiring-pin-list wiring-pad-list'}, leads.map(({wire, pin, position}, index) =>
     h('li', {key:wire},
-      board !== 'com260' && h('span', {className:'wiring-pad-number'}, position),
+      numbered && h('span', {className:'wiring-pad-number'}, position ?? index + 1),
       h('span', null, pin),
       h('span', {className:'wiring-wire-key', style:{'--wire-color':wireColors[wire].color}}, wireColors[wire].name))));
 }
@@ -174,9 +185,9 @@ function modeOf(value: string): WiringMode { return value === 'serial' ? 'serial
 function BoardPrep({board, power}: {board:WiringBoard; power:boolean}) {
   if (board === 'com260') return h('p', {className:'wiring-prep'}, 'CoM260 直接用 J14 公针，无需另焊引线。');
   return h('div', {className:'wiring-prep'},
-    h('strong', null, '先检查板端有没有 4 根带公头的引线。'),
-    h('p', null, power ? '还没引线时，断电拔线后请硬件人员从 FDL 下载键和 PWR 电源键各焊出两根，逐根标记并绝缘。'
-      : '还没引线时，断电拔线后请硬件人员从 FDL 下载键和 RST 复位键各焊出两根，逐根标记并绝缘。'),
+    h('strong', null, '装架前，检查板上有没有 4 根带公头的引线。'),
+    h('p', null, power ? '还没有？断电拔线，请硬件同事从 FDL 下载键和 PWR 电源键各焊出两根，逐根标记并绝缘。'
+      : '还没有？断电拔线，请硬件同事从 FDL 下载键和 RST 复位键各焊出两根，逐根标记并绝缘。'),
     h('p', null, h('strong', null, '板端飞线颜色和摆放顺序都不固定。')),
     h('p', null, '断电后从公头沿线找到焊点，按键名和左右脚做标记。无法确认时先别接。'));
 }
@@ -314,8 +325,10 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
         h(WiringPhoto, {photo:controllerPhoto, ports:physicalSlots}),
         h('div', null,
           h('h3',null, socket ? [layerNames[socket.layer], ' → PCB1 · ', physicalSlots[0].pin, ' Board'+socket.slot] : 'PCB1'),
+          h('p', null, '用 USB 数据线把 ESP32 背面的 USB-C 接到工位电脑，给控制板供电并收发串口指令。'),
           h(ControllerJacks, {ports:physicalSlots}),
-          h('p', null, '只选一个 Board 口插 ESP32 专用 USB 控制线。另一端四个母头接开发板，勿插电脑或 USB 数据口。'))) :
+          h('p', null, '只选一个 Board 口插 ESP32 专用 USB 控制线。另一端四个母头接开发板，勿插电脑或 USB 数据口。'),
+          power && h(BoardZeroPower, {board}))) :
       page === 'usb' ? h(Fragment, null,
         h(WiringPhoto, {photo:flash, ports:[flash]}),
         h('div', null, h('h3', null, flash.pin), h('p', null, board === 'muse-pi-pro'
@@ -332,12 +345,8 @@ export function WiringDiagram({state, actions}: {state: WiringState; actions: Wi
           h(WiringPhoto, {photo:controlPhotos[board], leads,
             unused:board === 'com260' ? [] : switchPads(board, power).filter(pad => !pad.connected)}),
           board !== 'com260' && h('p', null, '蓝色编号标焊点，虚线圈留空。')),
-        h('div', null, h(ControlList, {board, leads}),
-          power && board !== 'muse-pi-pro' && h('p', null, 'PCB1 四个 USB 口对面是 DC IN，侧边是 DC OUT。'),
-          power ? h('p', null, bay && board === 'pico' ? '本层由独立适配器经 DC 转 ATX 供电。' : board === 'muse-pi-pro'
-            ? '槽位 0 使用与板卡匹配的 USB-C PD 供电。'
-            : board === 'com260' ? '槽位 0 使用受控供电时，适配器接控制板 DC IN。DC OUT 用配套 DC 转 DC 线接 CoM260 的 DC IN。'
-            : '槽位 0 使用受控供电时，适配器接控制板 DC IN。Pico 端需要 DC 转 ATX 线，请核对与 DC OUT 的转接方式。') : null,
+        h('div', null, h(WireList, {leads, numbered:board !== 'com260'}),
+          power && h(BoardZeroPower, {board}),
           board === 'muse-pi-pro' && h('p', {className:'wiring-polarity'},
             'MUSE Pi Pro 的 FDL 只接隔离常开触点。控制线的红白两路须隔离，白线母头不能接地。'),
           board === 'pico' && h('p', {className:'wiring-polarity'},

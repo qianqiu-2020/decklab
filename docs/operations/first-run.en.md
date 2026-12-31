@@ -6,6 +6,8 @@ Install DeckLab on the computer connected to the board. This computer is the **w
 
 ## Open the workbench
 
+Choose the package for the workstation on the [release page](https://github.com/qianqiu-2020/decklab/releases/latest) or use your organization’s download page. Run Linux installation commands from the download directory using the actual filename.
+
 | Workstation | First launch |
 | --- | --- |
 | [Windows x64](install-windows.md) | Run the full installer under your usual account. For serial logs you can skip the flashing driver and container software. Open **DeckLab** from Start or click the DeckLab icon in the system tray. |
@@ -27,17 +29,31 @@ If setup switches to a verified HTTPS domain, check the address. With one-time f
 
 Before sharing a Windows workstation, check **Windows Firewall** in the collaboration dialog. Test the workstation home page from the other computer. Local serial viewing needs no inbound firewall exception.
 
+## Choose a path in the setup guide
+
+- **Read one board’s logs.** Stay on **Access** and follow the steps below. If you only have a flashing cable, select **Flash via USB only**.
+- **Set up a rack.** In **Overview**, choose the boards from the bottom layer up and leave unused layers empty. Use **Build rack** to download the print files and follow the [assembly illustrations](../modules/hardware-control.md#选择整架或补打单件). Skip straight to **Wiring** if the rack is ready.
+- **Prepare the button leads.** For ESP32 control of a K3 Pico-ITX or K1 MUSE Pi Pro, ask your hardware team to bring out four labeled male pins before mounting the board. Use Download and Power on Board0, or Download and Reset on Board1–3. CoM260 has pins on J14. Skip this step for serial logs alone.
+- **Pair an ESP32.** Connect one board at a time. Under **Identify**, select its serial port, controller and actual slot. Confirm it is safe to restart that board before entering download mode. Check the serial number and flashing USB port, then save the pairing.
+- **Work with a colleague or AI.** Check the workstation address from the other computer before sending an invitation or pasting the connection prompt into a trusted AI client.
+
+To return to the guide, open **System settings → Flashing & wiring → Setup wizard**.
+
 ## Find your port
 
-1. Connect the board’s **UART** or **Debug** port to the workstation, then power the board. A charge-only cable or a flashing port may carry no serial output.
+The [pin diagram](../assets/uart-sockets.png) marks the supplied adapter’s female sockets on the board pins. White receives board TX, green sends to board RX and black connects ground. For other adapters, follow their signal labels.
+
+1. Power off the board. Locate **UART** or **Debug** and check the signal voltage in the board manual. Connect board TX to adapter RX, RX to TX and GND to GND. Leave the supply wire disconnected and insulated. Plug the adapter into the workstation.
 2. In **View serial logs**, find the port, such as `COM8`, `/dev/ttyUSB0` or `/dev/cu.usbserial-1`. Leave the guide open while connecting the cable. If other ports are already present, choose **Show only new ports** to narrow the list.
-3. Choose **Open serial**. Boot messages or a login prompt confirm the connection. You can read the output even before the board is identified. If you closed the guide, select the port in the device list.
+3. Choose **Open serial**, then power on the board. Boot messages or a login prompt confirm the connection. You can read the output even before the board is identified. If you closed the guide, select the port in the device list.
 
 | What you see | What to check |
 | --- | --- |
 | No ports | Open **USB topology**, clear **Show DeckLab branches only** and look for the hub and adapter. Check [Mac serial ports](install-macos.md#插上线后找不到串口) under `/dev/cu.*`, Ports in Windows Device Manager, or `/dev/ttyUSB*` and `/dev/ttyACM*` on Linux. If the adapter is missing, check the data cable and driver. |
 | Busy or access denied | Close your own connection in any other serial program. Check port permissions on the workstation. DeckLab retries automatically. |
-| No output, or garbled text | Check **History logs** and the board’s baud rate. A board that has finished booting may be quiet until its next normal start. |
+| No new output | Check **History logs**. If a normal power-on produces no messages, switch the board off before checking that TX and RX cross and the ground lead is secure. |
+| Logs appear but typing fails | Leave the read-only history view. Check your permissions and the input owner, then check adapter TX to board RX. |
+| Garbled output | Check the baud rate and ground connection. |
 | Another computer cannot open DeckLab | Use the workstation’s actual HTTPS address. The address `127.0.0.1` always points to the computer running the browser. Check the workstation’s network settings and firewall. |
 | Forgotten password | Open **Forgot the administrator password?** on the login page. Follow the instructions for the workstation’s operating system. Keep the data directory. |
 

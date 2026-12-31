@@ -1,4 +1,5 @@
-// Only the sockets on the ESP32 cable have a known wire color.
+// Colors describe the supplied cables' female ends. Never infer the signal
+// from the color of a jumper soldered to the board.
 export const wireColors = {
   red: {name:'红线母头', color:'#b52337'},
   white: {name:'白线母头', color:'#fff'},

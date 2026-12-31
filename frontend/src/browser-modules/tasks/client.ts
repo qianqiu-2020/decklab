@@ -39,6 +39,12 @@ export function errorMessage(message?: string) {
   if (message === 'execution lease requires recovery') {
     return '板卡执行占用待恢复。请联系工位管理员，核实原操作已停止后，在串口页点击「恢复执行占用」。';
   }
+  if (message === 'release serial input before recovering the lease') {
+    return '串口输入仍在使用。请原操作者停止操作并归还串口输入，再恢复执行占用。';
+  }
+  if (message === 'board task is still active') {
+    return '板卡任务尚未结束，请查看任务记录。';
+  }
   if (message === 'board operation or recovery hold is active') {
     return '板卡有操作正在执行或等待恢复。请先查看板卡的任务记录。';
   }

@@ -1,6 +1,13 @@
 # DeckLab 技术文档
 
-初次配置时，从控制机的操作系统选择安装说明。排查设备或开发集成时，按负责该操作的模块查找。
+初次使用，先在接板的电脑上[安装并打开 DeckLab](operations/first-run.md#安装和首次登录)。进入向导后，按手边的设备选择下一步。
+
+| 想做什么 | 从这里开始 |
+| --- | --- |
+| 看第一行串口日志 | [接三根串口线](modules/hardware-control.md#日志串口接哪三根)，[打开串口并排查无输出](operations/first-run.md#看到第一行输出) |
+| 用 ESP32 复位或进入刷机模式 | [选控制口和板型](modules/hardware-control.md#先认清-esp32-专用控制线)。K3 Pico-ITX 和 K1 MUSE Pi Pro 请硬件同事先引出四根带公头的线，再按[装配图](modules/hardware-control.md#选择整架或补打单件)装架 |
+| 刷写系统 | [找到刷机 USB 口](modules/hardware-control.md#刷机-usb-接哪个口)，[核对板号、镜像和写入范围](modules/flashing.md) |
+| 交给同事或 AI 操作 | [从其他电脑访问](operations/first-run.md#从其他电脑访问)，[复制提示词配置 AI](modules/agent-access.md#复制提示词让-ai-配置连接)，试试[一句话刷最新镜像](modules/agent-access.md#一句话刷最新镜像) |
 
 ## 安装与维护
 

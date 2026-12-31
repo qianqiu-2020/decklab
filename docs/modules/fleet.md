@@ -232,11 +232,11 @@ decklab-center --db "$db" invite team --station-name "Firmware bench" \
 
 「放板接线」按工位全景从下往上逐层显示接线图，跳过空层。只看日志或登录终端时，展开「手动修改」，在「接线方式」里选「只接日志串口」。这时只显示日志串口的接法和检测到的串口，不需要控制器、控制槽位和刷机 USB。未配置机架且没有控制器时，向导默认显示这种方式，可直接修改板型和接法。
 
-「放板接线」可切换 Pico-ITX、CoM260 Kit 或 K1 MUSE Pi Pro 以及控制槽位。ESP32 控制线的绿线母头在槽位 0 接电源键，在槽位 1 至 3 接复位键。分别点击「控制线」「日志串口」「刷机 USB」查看对应照片和落点。日志串口另用 USB 转串口线，按信号标记接线。开发板 TX 接转接器 RX，RX 接转接器 TX，GND 接 GND。VCC 留空并单独绝缘。
+「放板接线」可切换 Pico-ITX、CoM260 Kit 或 K1 MUSE Pi Pro 以及控制槽位。ESP32 控制线的绿线母头在槽位 0 接电源键，在槽位 1 至 3 接复位键。分别点击「控制线」「日志串口」「刷机 USB」查看对应照片和落点。日志串口另用 USB 转串口线。[金属针上的色标](../assets/uart-sockets.png)对应配套串口线的母头。开发板 TX 接转接器 RX（白），RX 接 TX（绿），GND 接 GND（黑）。其他转接线先核对信号标记。开发板单独供电，多出的电源线不接，线头单独绝缘。刷机时对照[整板图](hardware-control.md#刷机-usb-接哪个口)找 USB-C。
 
 面向四槽位控制器的接口时，左上是 Board2，左下是 Board3，右上是 Board0，右下是 Board1。向导的「控制器槽位」会框出当前选择的接口。一根 [ESP32 专用 USB 控制线](hardware-control.md#先认清-esp32-专用控制线)插一个 Board 口，末端的红、白、绿、黑四个母头分别接板端的四个公头。CoM260 Kit 直接插 J14 公针，从 PWR_BTN 端数。
 
-**母头看 ESP32 控制线的颜色，公头看板端焊点。** Pico-ITX 和 MUSE Pi Pro 装板前需从两个按键各引出两根公头线。飞线颜色和摆放顺序都不固定，断电后从公头沿线找到焊点，标好按键名和左右脚再接。
+**母头看 ESP32 控制线的颜色，公头看板端焊点。** K3 Pico-ITX 和 K1 MUSE Pi Pro 接板控前，请硬件同事从两个按键各引出两根带公头的线并标好焊点。Board0 用 PWR 和 FDL，Board1–3 用 RST 和 FDL。飞线颜色和摆放顺序都不固定，断电后从公头沿线找到焊点，标好按键名和左右脚再接。
 
 Pico-ITX V1.1 的左右脚以 USB 接口朝下的俯视方向为准。FDL 用右脚接信号、左脚接地，PWR 和 RST 用左脚接信号、右脚接地。断电后复核地脚。ESP32 的绿黑母头接反时，修正后需重新插拔电源。K1 MUSE Pi Pro V1.1 的 FDL 需要隔离常开触点跨接两个焊脚。接线前确认控制线的红白两路对地隔离，白线母头不能接地。K1 的日志串口只接 J24 靠板边的外排。从 USB-C 端跳过两根，第 3、4、5 根依次接转接器 GND、RX、TX。USB-C 刷机口与供电共用。可对照 [Pico-ITX V1.1 硬件设计资料](https://forum.spacemit.com/t/topic/1407)、[CoM260 Kit 硬件指南](https://forum.spacemit.com/t/topic/983) 和 [K1 MUSE Pi Pro 硬件设计资料](https://github.com/spacemit-com/docs-product/blob/main/zh/k1_series/k1_muse_pi_pro/pi_pro_hw.md)。
 
