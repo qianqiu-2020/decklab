@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+## [1.19.231] - 2027-01-01
+
+### Added
+
+- 安装配套清单的工位可在「测试计划 → Debian 发版自测」中选择桌面基础、应用、外观、声音、网页视频和升级后桌面检查。原有桌面组保留。
+- 桌面回放可核对操作前后的画面、输入和系统读回结果。需要系统读回的步骤在缺少证据时不会判定通过。
+
+### Changed
+
+- K1 和 K3 共用 Debian 日常八项用例。预检会核对项目、板型和脚本版本，重启检查按芯片选择对应的启动介质。
+
 ## [1.19.230] - 2027-01-01
 
 ### Changed
@@ -1673,7 +1684,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.230...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.231...HEAD
+[1.19.231]: https://github.com/qianqiu-2020/decklab/compare/v1.19.230...v1.19.231
 [1.19.230]: https://github.com/qianqiu-2020/decklab/compare/v1.19.229...v1.19.230
 [1.19.229]: https://github.com/qianqiu-2020/decklab/compare/v1.19.228...v1.19.229
 [1.19.228]: https://github.com/qianqiu-2020/decklab/compare/v1.19.227...v1.19.228
