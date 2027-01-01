@@ -6,6 +6,14 @@
 
 ## [Unreleased]
 
+## [1.19.230] - 2027-01-01
+
+### Changed
+
+- 开发分支一次构建即可生成 Ubuntu 和 Arch Linux 测试包。前端与打包任务共用已核验的网页文件，Go 测试复用编译缓存并重新执行。
+- Linux 打包时按源码变化重建终端、远程桌面和图形用例执行器。Windows 安装验收分别记录安装、升级和回退耗时。
+- 双渠道发布可在同一进程中复用预检结果。发布前仍核对版本、提交、标签和文件摘要，发布后回读下载文件。
+
 ## [1.19.229] - 2026-12-31
 
 ### Changed
@@ -1665,7 +1673,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.229...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.230...HEAD
+[1.19.230]: https://github.com/qianqiu-2020/decklab/compare/v1.19.229...v1.19.230
 [1.19.229]: https://github.com/qianqiu-2020/decklab/compare/v1.19.228...v1.19.229
 [1.19.228]: https://github.com/qianqiu-2020/decklab/compare/v1.19.227...v1.19.228
 [1.19.227]: https://github.com/qianqiu-2020/decklab/compare/v1.19.226...v1.19.227

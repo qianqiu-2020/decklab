@@ -47,6 +47,14 @@ if (!$Station) {
     }
 }
 if ($PreflightOnly) { return }
+# Keep elapsed times out of the receipt and the success stream of Test-RunningUpgrade.
+$installerStep = [Diagnostics.Stopwatch]::StartNew()
+function Write-InstallerTiming([string]$Phase) {
+    $ms = $installerStep.ElapsedMilliseconds
+    $installerStep.Restart()
+    Write-Host "CI_TIME installer $Phase $ms ms"
+}
+
 # CI runs this source-only fixture once alongside both installer profiles.
 if (-not $SkipRetirementFixture) { & (Join-Path $PSScriptRoot 'test_windows_retirement.ps1') }
 
@@ -245,6 +253,7 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
         $log = Join-Path $target 'data\running-upgrade.log'
         $options = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/DECKLABUPDATE=1',
             '/LOGCLOSEAPPLICATIONS', '/MERGETASKS=!usbdriver', '/LANG=english', ('/DIR="' + $target + '"'), ('/LOG="' + $log + '"'))
+        Write-InstallerTiming host-and-https
         # Only wait for Setup. Its restarted DeckLab process must stay running.
         $installer = Start-Process -FilePath $setup -ArgumentList $options -PassThru
         if (!$installer.WaitForExit(90000)) {
@@ -255,6 +264,7 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
             Get-Content -LiteralPath $log -Tail 20 | Write-Host
             throw "Automatic upgrade failed: $($installer.ExitCode)"
         }
+        Write-InstallerTiming live-upgrade
         $after = Get-RunningHost $before.supervisor_pid $version -RequireTray
         Test-Https $version $after.web_pid
         if ((Get-FileHash -LiteralPath $webSettings).Hash -ne $tlsConfigHash -or
@@ -276,6 +286,7 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
 
         # Match an existing LAN launcher with explicit HTTPS addresses and no
         # saved HTTP bind. Both HTTPS routes must survive a cold restart.
+        Write-InstallerTiming upgraded-https
         Stop-RunningHost (Get-Process -Id $after.supervisor_pid)
         $configuration = Get-Content -LiteralPath $webSettings -Raw | ConvertFrom-Json
         $configuration.environment.PSObject.Properties.Remove('BIND')
@@ -309,12 +320,14 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
             https_restart_with_launch_bind = $true
             python_inventory = ($runtimeReport | ConvertFrom-Json)
         }
+        Write-InstallerTiming restart-and-inventory
         # Keep this upgrade's data, issuer and independent proxy for the reverse trip.
         if ($CheckRollback) {
             Confirm-InstalledBundle (Get-FileHash -LiteralPath (Join-Path $bundle 'bundle-manifest.json')).Hash
             $settingsHash = (Get-FileHash -LiteralPath $webSettings).Hash
             if ((Get-FileHash -LiteralPath $PreviousSetup).Hash -ne $previousHash) { throw 'Baseline changed.' }
             Run-Setup -Installer $PreviousSetup -Options $baselineOptions
+            Write-InstallerTiming rollback-install
             Confirm-InstalledBundle $originalInventory
             if ((Get-FileHash -LiteralPath $stationCa).Hash -ne $caHash -or
                 (Get-FileHash -LiteralPath $webSettings).Hash -ne $settingsHash -or
@@ -333,6 +346,7 @@ function Test-RunningUpgrade([string]$BeforeVersion = $version) {
                 throw 'Previous login or collector did not recover.'
             }
             Stop-RunningHost $restored
+            Write-InstallerTiming rollback-checks
             $result.rollback = @{version = $BeforeVersion; verified_installed_files = $true
                 saved_login_tls_and_data = $true; verified_direct_and_proxy = $true; collector_verified = $true}
         }
@@ -424,7 +438,9 @@ try {
     Set-Content -LiteralPath $sentinel -Value 'logs and configuration must survive' -Encoding ASCII
     $installLog = Join-Path $target 'data\install.log'
     $tasks = if ($driverAvailable) { 'desktopicon,usbdriver' } else { 'desktopicon' }
+    Write-InstallerTiming fixtures
     Run-Setup -Options @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LANG=english', "/TASKS=$tasks", "/DIR=`"$target`"", "/LOG=`"$installLog`"")
+    Write-InstallerTiming first-install
     if (Test-Path -LiteralPath $startupLink) { throw 'First install enabled startup without a request.' }
     if (Test-Path -LiteralPath $retiredHost) { throw 'Legacy host executable remained after the rename upgrade.' }
     foreach ($name in $retiredFiles) {
@@ -452,6 +468,7 @@ try {
     if ((Get-Content -LiteralPath $sentinel -Raw).Trim() -ne 'logs and configuration must survive') { throw 'Upgrade damaged runtime data.' }
     $sourceReadme = Join-Path $bundle 'README.md'
     if ((Get-FileHash -LiteralPath $programFile).Hash -ne (Get-FileHash -LiteralPath $sourceReadme).Hash) { throw 'Upgrade did not replace old program files.' }
+    Write-InstallerTiming reinstall
     & (Join-Path $target 'decklab.exe') --help | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Installed host launcher failed.' }
     & (Join-Path $target 'platform-tools\adb.exe') version
@@ -510,6 +527,7 @@ try {
                 ('/DIR="' + $target + '"'), "/MERGETASKS=$tasks")
         }
     }
+    Write-InstallerTiming launchers-and-shortcuts
     $receipt = if ($Station) { 'windows-station-install-verification.json' } else { 'windows-install-verification.json' }
     $verification = if ($ReceiptPath) { $ReceiptPath } else { Join-Path (Join-Path $root 'dist') $receipt }
     $extra = @()
@@ -539,6 +557,7 @@ try {
         throw "Installed distribution content verification failed ($($verifier.ExitCode)). $detail"
     }
     Remove-Item -LiteralPath $verifyErrors -ErrorAction SilentlyContinue
+    Write-InstallerTiming installed-content
     if (!$Station) {
         $previousHash = $null
         if ($PreviousSetup) {
@@ -549,6 +568,7 @@ try {
             if (!(Test-Path -LiteralPath $sentinel)) { throw 'The candidate uninstall removed user data.' }
             if (Test-Path -LiteralPath $desktopLink) { throw 'The candidate left a desktop shortcut.' }
             if (Test-Path -LiteralPath $startupLink) { throw 'The candidate left a startup shortcut.' }
+            Write-InstallerTiming uninstall-candidate
             $previousHash = (Get-FileHash -LiteralPath $PreviousSetup).Hash.ToLowerInvariant()
             $baselineOptions = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
                 '/SP-', '/MERGETASKS=!usbdriver', '/LANG=english', ('/DIR="' + $target + '"'))
@@ -556,6 +576,7 @@ try {
             if ((Get-Content -LiteralPath $editionPath -Raw).Trim() -ne $expectedEdition) {
                 throw 'The prior Windows installer is from a different release channel.'
             }
+            Write-InstallerTiming install-baseline
             if ($OppositeSetup) { $conflict = Test-EditionConflict }
         }
         $upgrade = Test-RunningUpgrade $previousVersion
@@ -572,11 +593,13 @@ try {
         $recordJson = $record | ConvertTo-Json -Depth 30
         [IO.File]::WriteAllText((Resolve-Path -LiteralPath $verification).Path, $recordJson + "`n", [Text.UTF8Encoding]::new($false))
     }
+    Write-InstallerTiming upgrade-receipt
     $process = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
     if ($process.ExitCode -ne 0) { throw 'Uninstall failed.' }
     if (-not (Test-Path -LiteralPath $sentinel)) { throw 'Uninstall removed user data.' }
     if (Test-Path -LiteralPath $desktopLink) { throw 'Uninstall left the DeckLab desktop shortcut.' }
     if (Test-Path -LiteralPath $startupLink) { throw 'Uninstall left the DeckLab startup shortcut.' }
+    Write-InstallerTiming final-uninstall
     Write-Host 'Installer migration, remembered upgrade directory, runtime preservation, shortcut icons and uninstall passed.'
 } finally {
     if (Test-Path -LiteralPath $uninstaller) {
