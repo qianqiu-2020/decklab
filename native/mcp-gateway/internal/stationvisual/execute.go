@@ -163,6 +163,11 @@ func (w *execution) summarizeTeam() {
 			}
 			w.record["pinyin_input_confirmed"] = true
 		}
+		if len(cases) == 2 && cases[1]["team_only"] == true && !stationcases.VerifiedDesktopResults(w.record, str(w.record, "case_id"), str(cases[1], "desktop_probe")) {
+			w.record["team_stopped_at"] = cases[1]["id"]
+			w.record["error"] = "桌面步骤、系统读回或恢复记录不完整"
+			return
+		}
 		w.record["team_verdict"] = "PASS"
 	}
 }
@@ -327,6 +332,9 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 	var paths, issues map[string]string
 	if len(fixtures) > 0 {
 		f := w.fixture("media")
+		if len(visual) == 1 && visual[0]["desktop_probe"] != nil {
+			f.record["desktop_probe"] = visual[0]["desktop_probe"]
+		}
 		f.record["state"] = "preparing"
 		if err = w.checkpoint(); err != nil {
 			return err
@@ -400,7 +408,13 @@ func (w *execution) execute(ctx context.Context, bind Bind, load LoadModel) erro
 			}
 		}
 		w.safe = false
-		result, e := w.runCase(ctx, b, w.store, model, c, session)
+		var result Object
+		var e error
+		if c["desktop_probe"] != nil {
+			result, e = w.runDesktopCheck(ctx, model, c, session)
+		} else {
+			result, e = w.runCase(ctx, b, w.store, model, c, session)
+		}
 		if result != nil {
 			w.record["results"] = append(rows(w.record["results"]), result)
 			if session == "" {

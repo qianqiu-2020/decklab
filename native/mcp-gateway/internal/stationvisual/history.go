@@ -183,6 +183,19 @@ func evidence(result Object) Object {
 	return frames
 }
 
+// Auxiliary playback observations have their own turn IDs, but do not
+// increase the count of reviewed business steps in a team case.
+func replayResults(run Object) []Object {
+	out := rows(run["results"])
+	p := obj(run, "desktop_check")
+	for _, key := range []string{"primary", "second", "stop"} {
+		if r := obj(p, key); r != nil && find(out, str(r, "id")) == nil {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func (s *Service) Archive(runID string) (string, Object, error) {
 	m, err := s.Status(runID, "web", "")
 	var issue *Error
@@ -193,7 +206,7 @@ func (s *Service) Archive(runID string) (string, Object, error) {
 		return "", nil, err
 	}
 	frames := Object{}
-	for _, r := range rows(m["results"]) {
+	for _, r := range replayResults(m) {
 		if turn := str(r, "turn_id"); turn != "" {
 			frames[turn] = evidence(r)
 		}
@@ -234,7 +247,7 @@ func (s *Service) Screenshot(run, caseID, principal, serial, before string) ([]b
 	if err != nil {
 		return nil, err
 	}
-	raw, _, err := s.recorded(run, caseID, before, find(m["results"], caseID))
+	raw, _, err := s.recorded(run, caseID, before, find(replayResults(m), caseID))
 	return raw, err
 }
 
@@ -294,9 +307,12 @@ func (s *Service) Replay(ctx context.Context, chats Chats, serial string, q Obje
 	}
 	c := find(m["cases"], id)
 	if c == nil {
+		c = find(m["desktop_steps"], id)
+	}
+	if c == nil {
 		return nil, nil, problem(404, "找不到图形测试回放")
 	}
-	result := find(m["results"], id)
+	result := find(replayResults(m), id)
 	if result == nil {
 		result = Object{}
 	}
@@ -317,6 +333,9 @@ func (s *Service) Replay(ctx context.Context, chats Chats, serial string, q Obje
 		return saved()
 	}
 	replay := Object{"run_id": run, "case_id": id, "case_title": c["title"], "steps_expected": c["steps"], "assertion": c["assertion"], "catalogue_revision": m["revision"], "board": m["board"], "run_state": m["state"], "result": result}
+	if c["team_only"] == true && m["desktop_check"] != nil {
+		replay["desktop_check"] = m["desktop_check"]
+	}
 	for _, k := range []string{"desktop_transport", "desktop_connection"} {
 		if m[k] != nil {
 			replay[k] = m[k]

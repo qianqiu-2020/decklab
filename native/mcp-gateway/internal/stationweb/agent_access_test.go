@@ -199,7 +199,8 @@ func TestAgentWorkerTLSAndPrincipalMatrix(t *testing.T) {
 	body := agentBody(object{"stage": "team-setup", "desktop_transport": "usb"})
 	for _, token := range []string{owner, maintainer, all} {
 		catalogue := output(t, call(t, s, bearer(request("/api/visual-case-catalog", ""), token), 200))
-		if catalogue["desktop_usb_supported"] != true || catalogue["session_handoff_supported"] != true || catalogue["pinyin_input_supported"] != true || catalogue["debian_release_k1_login"] != false {
+		if catalogue["desktop_usb_supported"] != true || catalogue["session_handoff_supported"] != true || catalogue["pinyin_input_supported"] != true || catalogue["debian_release_k1_login"] != false ||
+			catalogue["desktop_checks_supported"] != false || has(catalogue, "desktop_workflows") {
 			t.Fatal("unexpected USB capability", catalogue)
 		}
 		// A new worker must route the private path to visual board validation.

@@ -262,6 +262,7 @@ func (s *Station) cases(r request) (int, object, error) {
 		if err == nil && reply != nil && r.data == nil && r.q.Get("action") == "devices" && r.managesCases() {
 			index, e := stationcases.InstalledReleaseIndex(s.config.Base, s.config.BundleRoot)
 			reply["debian_release_template"] = e == nil && index != nil
+			reply["desktop_checks_supported"] = e == nil && index.SupportsDesktopChecks()
 			reply["plan_temporary_upload"] = true
 			reply["plan_team_batch"] = true
 			reply["debian_release_batch"] = e == nil && index.HasBatch()

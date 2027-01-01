@@ -5,7 +5,7 @@ import {requestID,type Target} from './station-runs';
 import {taskError,type createClient} from '../tasks/client';
 import {confirmedGroups,joinPrevious,channelName,conditionText,handoffText,matchesUpload,temporaryLabel,validHandoff,localStep,readPlan,routeText,routes,sameBoard,sameStep,stageName,stepChannels,stepName,usbDesktopStage,
   type Channel,type Image,type Plan,type Preview,type Run,type Step,type Summary} from './case-plan-model';
-import {aging,graphical,suites,exclusions,k1Group,hasPinyin,withPinyin,releaseRequest,checkedTemplate,confirmedVisual,
+import {aging,graphical,desktopSuite,releaseSuites,exclusions,k1Group,hasPinyin,withPinyin,releaseRequest,checkedTemplate,confirmedVisual,
   type ReleaseCatalogue,type ReleaseCheck,type TemplateDraft,type TemplateForm,type TemplateResponse} from './release-template';
 import {pinyin,pinyinStep,pinyinUnavailable} from './pinyin';
 import type {Details} from './team-catalogue';
@@ -32,7 +32,7 @@ interface Options {
 }
 interface Check {board:Target; preview?:Preview; error?:string}
 type Panel='template'|'add'|'json'|'review'|'policy'|'';
-interface Graphical {id:string; title:string; session:string; login_action?:string; camera_test_card?:boolean}
+interface Graphical {id:string; title:string; session:string; login_action?:string; camera_test_card?:boolean; team_only?:boolean}
 interface Catalog extends ReleaseCatalogue {cases:Graphical[]}
 
 function identity({key,serial,connection_id}:Target) {return {key,serial,connection_id};}
@@ -90,11 +90,11 @@ export function createPlans(o:Options) {
   let template:TemplateDraft|undefined,checks:ReleaseCheck[]=[];
   let cases:Case[]=[], visual:Catalog|undefined, images:Image[]=[];
   let origin:{board:Target;id?:string;use:boolean}|undefined;
-  const testSuite=()=>!!visual?.test_user && ['login','desktop','local-desktop'].includes(form.suite);
+  const testSuite=()=>!!visual?.test_user && (['login','desktop','local-desktop'].includes(form.suite) || desktopSuite(form.suite));
   const templateForm=()=>testSuite() ? {...form,usb:true} : form;
   function eligibleOrigin() {
     return origin && selected.length===1 && sameBoard(origin.board,selected[0]) &&
-      (form.check===pinyin.id || templateForm().usb && (form.suite==='login'||form.suite==='desktop')) ? origin : undefined;
+      (form.check===pinyin.id || templateForm().usb && (form.suite==='login'||form.suite==='desktop'||desktopSuite(form.suite))) ? origin : undefined;
   }
   const titles=new Map<string,string>();
   const title=(s:Step)=>titles.get(s.case_id || s.artifact_id || '') || stepName(s);
@@ -293,6 +293,7 @@ export function createPlans(o:Options) {
         if (id!==undefined) origin={board,id:id||undefined,use:true};
       }
       checks=visual?.release_checks || [];
+      if (!releaseSuites(visual).some(([key])=>key===form.suite)) form.suite='release';
       form.check='';
       if (!cases.some(c=>c.id===form.verify)) form.verify='';
     }
@@ -320,7 +321,7 @@ export function createPlans(o:Options) {
     reviews=batch;
     paint();
     const pinyinPlan=plan.steps.some(pinyinStep);
-    const fresh=bound || pinyinPlan
+    const fresh=bound || pinyinPlan || plan.steps.some(s=>s.stage==='team-login-desktop')
       ? request<Catalog>('/api/visual-case-catalog') : undefined;
     await Promise.all(batch.map(async row=>{
       try {
@@ -459,7 +460,7 @@ export function createPlans(o:Options) {
         h('p',null,'每次按一块板的芯片和已评审的用例生成草稿。生成时不刷机、不执行，也不更改共享库。'),
         h('div',{class:'plan-fields plan-template-fields'},
           chooser('芯片与板载存储',[['K1','K1 · eMMC'],['K3','K3 · UFS']],form.chip,v=>{form.chip=v;form.check='';}),
-          chooser('测试阶段',suites,form.suite,v=>{form.suite=v;form.check='';},''),
+          chooser('测试阶段',releaseSuites(visual),form.suite,v=>{form.suite=v;form.check='';},''),
           !!options.length && chooser('检查范围',options,form.check,v=>form.check=v,
             setup?'只观察首屏':interactive?'请选择检查范围':extra?'仅系统与版本核对':'本阶段全部可用项'),
           aging(form.suite) && field('每项老化轮数',h('input',{type:'number',min:1,max:500,value:form.rounds,disabled:pending,
@@ -478,13 +479,17 @@ export function createPlans(o:Options) {
         !binding && !visual?.test_user && selected.length===1 && visual?.initial_user_supported && (form.check===pinyin.id ||
           form.usb && ['login','desktop'].includes(form.suite)) && h('p',{class:'log-note'},
           '要沿用首用户，请在本板的图形执行记录中打开建号记录，选择“沿用此用户”。'),
+        desktopSuite(form.suite) && h('p',{class:'log-note'},'仅 USB 桌面 · 使用专用测试用户。',
+          form.suite==='upgrade-desktop' ? '按原顺序复查四项，系统升级与包版本另行核对。' :
+          form.suite==='video-site' && !visual?.video_site_available ? '请先由工位维护者配置测试视频地址。' :
+          form.suite==='sound' ? '测试输出须空闲、未静音，支持左右声道。' : ''),
         form.suite==='local-desktop' && h('p',null,'本机补充检查仅使用 USB 桌面。'),
         setup && h('p',null,'K1 通过 USB 可只观察首屏，也可检查完整四项。完整检查会操作辅助功能菜单和语言搜索框。'),
         interactive && h('p',null,'选择完整检查前，请连接 USB 并退出已有图形会话。'),
         extra && form.check===pinyin.id && h('p',null,'系统检查后用专用账号登录，再按原顺序执行 10 步拼音检查。'),
         !form.verify && h('p',{class:'plan-warn'},'未选核版脚本，无法核对具体候选镜像、固件和包清单。'),
         selected.length!==1 && h('small',null,'请先选择一块已识别板卡。'),
-        entry('生成计划草稿',()=>void generateTemplate(),selected.length!==1 || !form.chip || !!interactive && !form.check || !!binding?.use && !binding.id,'pri')));
+        entry('生成计划草稿',()=>void generateTemplate(),selected.length!==1 || !form.chip || form.suite==='video-site' && !visual?.video_site_available || !!interactive && !form.check || !!binding?.use && !binding.id,'pri')));
   }
   function coveragePanel({coverage:c,pinyinDevice,chip}:TemplateDraft) {
     const names=new Map(checks.map(x=>[x.id,x.title]));
@@ -509,7 +514,7 @@ export function createPlans(o:Options) {
         chooser(composition?'上位机或板端脚本':'工位脚本与内置用例',available.map(c=>[c.id,c.name+' · '+(c.kind==='mixed'?'混合':c.target==='pc'?'上位机':'板端')]),'',id=>{
           const item=cases.find(c=>c.id===id);if (item) add(localStep(item),item.name);
         },available.length ? '选择已保存的用例' : '暂无用例'),
-        chooser('DeckLab AI · 远程桌面',(visual?.cases||[]).filter(c=>!c.camera_test_card).map(c=>[c.id,stageName(c.session)+' · '+c.title]),'',id=>{
+        chooser('DeckLab AI · 远程桌面',(visual?.cases||[]).filter(c=>!c.camera_test_card && !c.team_only).map(c=>[c.id,stageName(c.session)+' · '+c.title]),'',id=>{
           const item=visual?.cases.find(c=>c.id===id);
           if (!visual || !item) return;
           const prepare=item.session==='desktop' && visual.test_user && visual.desktop_usb_supported &&
@@ -658,6 +663,7 @@ export function createPlans(o:Options) {
             info.temporary_command_sha256 && h('small',null,'脚本命令 SHA-256 ',info.temporary_command_sha256),
             info.temporary_role==='cleanup' && h('small',{class:'plan-warn'},'准备成功后，测试失败或取消也会在确认已停止后尝试清理一次。结果不明时停止。'),
             info.fixture && h('small',null,'媒体样例 ',info.fixture),
+            info.desktop_probe && h('small',null,'同时核对系统读回和清理回执'),
             info.session_handoff && h('small',{class:'plan-warn'},'通过后 · ',handoffText(info.session_handoff)),
             info.session_handoff && !preview.steps[i-1]?.session_handoff && h('small',null,'连续登录开始前须退出已有图形用户会话。'),
             info.code && h('small',null,'用例编号 ',info.code),

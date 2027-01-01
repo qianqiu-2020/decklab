@@ -39,6 +39,7 @@ type DesktopTurn struct {
 	retained                  int
 	reserved, openUnconfirmed bool
 	initialSetup              bool
+	document                  *documentInput
 	pinyin                    *pinyinStep
 	setup                     *setupComparison
 	volume                    *volumeComparison
@@ -289,6 +290,9 @@ func (d *DesktopTurn) Input(ctx context.Context, name string, args Object) (Obje
 		}
 		op["text"] = text
 	}
+	if !d.document.permits(op) {
+		return nil, fail(409, "请按用例逐键选字或点击屏幕键盘，不能粘贴测试正文")
+	}
 	var next pinyinProgress
 	if d.pinyin != nil {
 		var ok bool
@@ -320,6 +324,9 @@ func (d *DesktopTurn) Input(ctx context.Context, name string, args Object) (Obje
 	}
 	n := len(d.IntermediateScreenshots)
 	receipt := d.sendInput(ctx, op)
+	if receipt["state"] == "completed" && receipt["outcome"] == "acknowledged" {
+		d.document.observe(op)
+	}
 	if d.pinyin != nil {
 		d.acknowledgePinyin(next, receipt)
 	}

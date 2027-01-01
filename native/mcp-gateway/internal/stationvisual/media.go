@@ -225,15 +225,21 @@ func (s *Service) mediaRoot() string {
 }
 
 func (s *Service) prepare(ctx context.Context, board *fixtureBoard, user string, required map[string]bool, expectedSession desktopIdentity) (map[string]string, map[string]string, error) {
-	root := s.mediaRoot()
 	paths, issues := map[string]string{}, map[string]string{}
 	files, expected := map[string][]byte{}, map[string]string{}
 	remaining := int64(mediaByteLimit)
 	for _, name := range slices.Sorted(maps.Keys(required)) {
-		if !slices.Contains(samples, name) {
+		if !knownSample(name) {
 			return nil, nil, problem(400, "无效的媒体样例")
 		}
-		file, e := os.Open(filepath.Join(root, name))
+		path := filepath.Join(s.mediaRoot(), name)
+		if board.record["desktop_probe"] != nil {
+			path = s.desktopFile(name)
+			if info, e := os.Lstat(path); e != nil || !info.Mode().IsRegular() || info.Size() > mediaByteLimit {
+				return nil, nil, problem(409, "未核对本次桌面测试素材，请检查安装")
+			}
+		}
+		file, e := os.Open(path)
 		if errors.Is(e, os.ErrNotExist) {
 			issues[name] = "工位尚未安装此项的媒体样例"
 			continue
@@ -248,6 +254,9 @@ func (s *Service) prepare(ctx context.Context, board *fixtureBoard, user string,
 			return nil, nil, problem(409, "工位媒体样例大小无效")
 		}
 		files[name], expected[name] = raw, digest(raw)
+		if board.record["desktop_probe"] != nil && expected[name] != desktopFixtures[name] {
+			return nil, nil, problem(409, "桌面测试素材摘要不匹配，已停止传送")
+		}
 	}
 	if len(files) == 0 {
 		return paths, issues, nil

@@ -530,10 +530,10 @@ def build(output, version, runtime=None, flash_executor=None, flash_notices=None
             stage_batch(update_dir, release_batch)
             install_members(stage, [update_dir / BATCH_FILE])
         if visual_fixtures is not None:
-            from tools.release_inputs.visual_fixtures import NAMES, stage_samples
+            from tools.release_inputs.visual_fixtures import stage_samples
             samples = update_dir / 'visual-fixtures'
-            stage_samples(visual_fixtures, samples)
-            install_members(stage, (samples / name for name in NAMES))
+            staged_samples = stage_samples(visual_fixtures, samples)
+            install_members(stage, (samples / name for name in staged_samples))
         bundled_tools = bundle_platform_tools and architecture == 'amd64'
         if bundled_tools:
             stage_platform_tools('linux', stage / 'usr/lib/decklab/platform-tools')
@@ -732,7 +732,7 @@ if __name__ == '__main__':
     parser.add_argument('--legacy-components', type=Path, help='compatibility data for existing organization inputs')
     parser.add_argument('--release-batch', type=Path, help='reviewed release source for the optional board script group')
     parser.add_argument('--visual-cases', type=Path, help='registered graphical case catalogue')
-    parser.add_argument('--visual-fixtures', type=Path, help='directory of four pinned graphical test samples')
+    parser.add_argument('--visual-fixtures', type=Path, help='directory of pinned graphical test samples')
     parser.add_argument('--station-root-ca', type=Path, help='approved single PEM organization root for internal installers')
     parser.add_argument('--nexus-update-base', help='raw repository directory for private installer updates')
     parser.add_argument('--nexus-update-ca', type=Path, help='PEM CA for the packaged private Nexus update directory')

@@ -23,6 +23,8 @@ var releaseSuites = map[string]string{
 	"check": "系统与版本核对", "smoke": "基础冒烟", "reboot": "软件重启", "suspend": "挂起唤醒",
 	"aging": "重启与挂起老化", "release": "冒烟与老化", "setup": "首次设置", "login": "专用账号登录",
 	"desktop": "登录后桌面", "local-desktop": "本机桌面补充检查",
+	"desktop-basics": "桌面基础", "applications": "桌面应用", "appearance": "桌面外观", "sound": "声音与本地播放",
+	"video-site": "网页视频", "upgrade-desktop": "升级后桌面复查",
 }
 
 func parseReleaseOptions(m Object) (releaseOptions, error) {
@@ -39,7 +41,7 @@ func parseReleaseOptions(m Object) (releaseOptions, error) {
 				return o, invalid
 			}
 		case "checks":
-			if !slices.Contains([]string{"smoke", "setup", "login", "desktop", "local-desktop"}, o.suite) || len(list(m, k)) < 1 || len(list(m, k)) > 28 {
+			if !stationcases.DesktopWorkflow(o.suite) && !slices.Contains([]string{"smoke", "setup", "login", "desktop", "local-desktop"}, o.suite) || len(list(m, k)) < 1 || len(list(m, k)) > 28 {
 				return o, invalid
 			}
 			for _, v := range list(m, k) {
@@ -50,7 +52,7 @@ func parseReleaseOptions(m Object) (releaseOptions, error) {
 				o.checks = append(o.checks, id)
 			}
 		case "desktop_transport":
-			if o.transport != "usb" || !slices.Contains([]string{"setup", "login", "desktop", "local-desktop"}, o.suite) {
+			if o.transport != "usb" || !stationcases.DesktopWorkflow(o.suite) && !slices.Contains([]string{"setup", "login", "desktop", "local-desktop"}, o.suite) {
 				return o, invalid
 			}
 		default:
@@ -92,7 +94,7 @@ func (o releaseOptions) selection(idx *stationcases.ReleaseIndex) ([]string, err
 		ids = aging
 	case "setup", "desktop", "login", "local-desktop":
 		for _, row := range idx.Checks {
-			if row.Mode == o.suite && row.Reference(o.chip) != nil || o.suite == "local-desktop" && row.Mode == "desktop" && row.Both == nil && row.K1 == nil && row.K3 == nil {
+			if row.Mode == o.suite && row.DesktopSuite() == "" && row.Reference(o.chip) != nil || o.suite == "local-desktop" && row.Mode == "desktop" && row.Both == nil && row.K1 == nil && row.K3 == nil {
 				ids = append(ids, row.ID)
 			}
 		}
@@ -109,6 +111,21 @@ func (o releaseOptions) selection(idx *stationcases.ReleaseIndex) ([]string, err
 				j++
 			}
 			ids = slices.Insert(ids, j, before)
+		}
+	default:
+		ids = idx.DesktopSelection(o.suite)
+		if len(ids) == 0 {
+			return nil, errors.New("请安装包含已核对桌面专项的工位版本")
+		}
+		if len(o.checks) > 0 {
+			if o.suite == "upgrade-desktop" && !slices.Equal(ids, o.checks) {
+				return nil, errors.New("升级后桌面复查需要完整的四项原顺序")
+			}
+			selected := slices.DeleteFunc(ids, func(id string) bool { return !slices.Contains(o.checks, id) })
+			if !slices.Equal(selected, o.checks) {
+				return nil, errors.New("请按原顺序选择当前桌面专项的检查项")
+			}
+			return selected, nil
 		}
 	}
 	if len(ids) == 0 {
@@ -157,6 +174,11 @@ func (s *Session) releaseStep(ctx context.Context, a Attachment, o releaseOption
 		ref.Target != "desktop" && (item["execution_mode"] != "script" || item["script_sha256"] != ref.SHA) {
 		return step, "", errors.New("团队用例的授权、执行位置、评审或内容摘要与发版清单不一致")
 	}
+	if step.Kind == "visual" {
+		if err := shared.index.CheckDesktopStep(step, item, str(obj(a.Row, "info"), "model")); err != nil {
+			return step, "", err
+		}
+	}
 	project, err := row.Project(o.chip, item)
 	if err != nil && o.chip == "K1" && step.Kind == "visual" {
 		if !shared.index.K1Selection(o.suite, o.checks) {
@@ -190,6 +212,12 @@ func (s *Session) ReleaseTemplate(ctx context.Context, a Attachment, opts Object
 	}
 	if !a.releaseBoard(o.chip) {
 		return nil, errors.New("所选芯片与当前连接的实板型号不符，或尚未完成板卡识别")
+	}
+	if o.suite == "local-desktop" && idx.SupportsDesktopChecks() {
+		o.suite = "desktop-basics"
+	}
+	if stationcases.DesktopWorkflow(o.suite) {
+		o.transport = "usb"
 	}
 	ids, err := o.selection(idx)
 	if err != nil {
@@ -249,6 +277,9 @@ func (s *Session) ReleaseTemplate(ctx context.Context, a Attachment, opts Object
 		}
 		plan.Steps = append(plan.Steps, step)
 		info := Object{"id": id, "title": row.Title, "step": len(plan.Steps)}
+		if row.DesktopProbe != "" {
+			info["desktop_probe"] = row.DesktopProbe
+		}
 		if project != "" {
 			info["project"] = project
 		}

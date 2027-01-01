@@ -8,7 +8,8 @@ import tempfile
 import unittest
 
 from tools.release_inputs.selftest import (
-    BATCH_FILE, batch_index, check_packaged_batch, stage_batch, validate_batch, with_release_plan,
+    BASICS, BATCH_FILE, FIXTURES, PROBES, batch_index, check_packaged_batch, extend_desktop,
+    stage_batch, validate_batch, validate_index, with_release_plan,
 )
 from tools.release_inputs.visual_suites import load_catalogue
 
@@ -52,6 +53,66 @@ class ReleaseInputTests(unittest.TestCase):
                  titanx_case_id=n, board_script_sha256=f'{n:064x}',
                  steps='inventory detail excluded') for n in range(10, 15)]
         return self.source
+
+    def desktop_source(self):
+        screen = dict(id='GUI-04', title='Desktop', steps='Observe', assertion='Visible',
+                      desktop='observe', session='desktop')
+        self.original['gui_checks'].insert(0, screen)
+        self.source['gui_checks'].insert(0, deepcopy(screen))
+        source = deepcopy(self.source)
+        extra = source['desktop_checks'] = []
+        for key, probe in PROBES.items():
+            row = dict(id=key, title=probe, steps='Inspect', assertion='Confirmed',
+                       desktop='interact', session='desktop', probe=probe,
+                       required_inputs=['click_desktop'], internal_note='excluded')
+            if probe in FIXTURES:
+                row.update(fixture=FIXTURES[probe], steps='Open {sample}')
+            elif probe in ('keyboard', 'writer', 'codium'):
+                row['steps'] = 'Save {file}'
+            elif probe == 'firefox':
+                row['steps'] = 'Play {url}'
+            extra.append(row)
+        for n, row in enumerate(source['gui_checks'][:3] + extra, 100):
+            row['station_visual'] = dict(case_id=n, case_code=f'EXAMPLE_{n}', visual_sha256=f'{n:064x}')
+        return source
+
+    def test_desktop_from_source_and_packaged_input_match(self):
+        source = self.desktop_source()
+        old = with_release_plan(self.original, self.source)
+        self.assertFalse(any(c.get('both') for c in old['release_plan']['checks'] if c['id'] in BASICS))
+        new = with_release_plan(self.original, source)
+        extend_desktop(old, source)
+        self.assertEqual(old, new)
+        extend_desktop(old, source)
+        self.assertEqual(old, new)
+        self.assertNotIn('internal_note', json.dumps(new))
+        self.assertEqual(17, len(self.read(new)['cases']))
+        checks = {c['id']: c for c in new['release_plan']['checks']}
+        self.assertEqual('open-window', checks['GUI-07']['input_proof'])
+        self.assertEqual('edit-document', checks['GUI-14']['input_proof'])
+        for key in (*BASICS, *PROBES):
+            self.assertEqual('desktop', checks[key]['both']['target'])
+            self.assertEqual(PROBES.get(key), checks[key].get('desktop_probe'))
+
+    def test_partial_or_changed_desktop_extension_is_rejected(self):
+        source = self.desktop_source()
+        for change in (lambda r: r.pop(), lambda r: r[0].pop('station_visual'),
+                       lambda r: r[1].update(probe='writer'), lambda r: r[0].update(steps='Save'),
+                       lambda r: r[3].update(fixture='release-document.pdf'),
+                       lambda r: r[-1].update(required_inputs=[])):
+            altered = deepcopy(source)
+            change(altered['desktop_checks'])
+            with self.assertRaises(ValueError):
+                with_release_plan(self.original, altered)
+        new = with_release_plan(self.original, source)
+        for key in ('GUI-04', 'GUI-14', 'GUI-39'):
+            plan = deepcopy(new['release_plan'])
+            next(row for row in plan['checks'] if row['id'] == key).pop('both')
+            with self.assertRaises(ValueError):
+                validate_index(plan, new['gui_checks'])
+        source['gui_checks'][1]['steps'] = 'Changed'
+        with self.assertRaises(ValueError):
+            extend_desktop(new, source)
 
     def test_batch_keeps_the_existing_catalogue(self):
         source = self.batch_source()

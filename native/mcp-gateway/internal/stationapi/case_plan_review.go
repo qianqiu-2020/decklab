@@ -248,8 +248,18 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 				if err == nil && stationcases.IsPinyin(step.CaseID, str(row, "code"), step.VisualSHA) && visual["pinyin_input_supported"] != true {
 					return r, fmt.Errorf("第 %d 步需要支持拼音逐键核验的执行器", i+1)
 				}
-				if id := stationcases.VisualProfile(str(row, "prerequisite")); id != "" {
+				if err == nil {
+					err = idx.CheckDesktopStep(step, row, model)
+				}
+				if id := stationcases.VisualProfile(str(row, "prerequisite")); err == nil && id != "" {
 					profile = byID(list(visual, "cases"), id)
+					if probe := stationcases.DesktopProbe(id); probe != "" {
+						if visual["desktop_checks_supported"] != true || profile["desktop_probe"] != probe || profile["session"] != "desktop" || str(profile, "fixture") != "" && profile["fixture_available"] != true {
+							err = errors.New("请先核对工位版本、桌面专项和测试素材")
+						} else if probe == "firefox" && visual["video_site_available"] != true {
+							err = errors.New("请先由工位维护者指定获准的 HTTPS 测试视频")
+						}
+					}
 				}
 			} else {
 				row = byID(list(visual, "cases"), step.CaseID)
@@ -258,7 +268,7 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 				if stage == "login-desktop" {
 					stage = "desktop"
 				}
-				if row == nil || row["session"] != stage {
+				if row["team_only"] == true || stationcases.DesktopProbe(step.CaseID) != "" || row == nil || row["session"] != stage {
 					err = errors.New("所选用例与桌面阶段不符")
 				} else if row["camera_test_card"] == true {
 					err = errors.New("请通过单独运行确认摄像头测试卡")
@@ -420,6 +430,15 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 			}
 			if handoff != "" {
 				summary["session_handoff"] = handoff
+			}
+			if profile["team_only"] == true {
+				if account["source"] != "titanx" || visual["desktop_checks_supported"] != true {
+					return r, errors.New("需要支持原组桌面专项的工位和专用登录账号")
+				}
+				summary["desktop_profile"] = profile["id"]
+			}
+			if probe := str(profile, "desktop_probe"); probe != "" {
+				summary["desktop_probe"] = probe
 			}
 			if profile["fixture_available"] == true {
 				summary["fixture"] = profile["fixture"]

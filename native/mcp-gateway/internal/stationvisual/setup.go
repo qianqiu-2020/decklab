@@ -13,6 +13,10 @@ func checkVisualLink(caller Caller, board, payload, item, catalogue Object) erro
 	if item["project"] == "Debian" && str(item, "device_code") == "" {
 		return problem(409, "请核对 Debian 图形用例的个人设备")
 	}
+	index, _ := catalogue["_release_index"].(*stationcases.ReleaseIndex)
+	if err := index.CheckDesktopStep(visualStep(payload), item, str(board, "model")); err != nil {
+		return problem(409, err.Error())
+	}
 	q := caller.Sequence
 	if q == nil || q.Release == nil {
 		if payload["stage"] != "team-setup" && stationcases.VisualNeedsBinding(stationcases.BoardChip(str(board, "model")), item) {

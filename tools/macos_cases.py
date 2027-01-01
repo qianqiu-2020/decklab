@@ -14,6 +14,7 @@ NOTICES = visual.NOTICES
 PUBLIC = {RUNNER, f'{NOTICES}/source.json', f'{NOTICES}/{visual.LICENSE_ARCHIVE}'}
 TEAM = {'visual-cases.json', selftest.BATCH_FILE, legacy_components.FILENAME,
         *(f'visual-fixtures/{name}' for name in visual_fixtures.NAMES)}
+OPTIONAL_MEDIA = {'visual-fixtures/' + visual_fixtures.AV}
 PROGRAMS = ('titanx/edge', 'titanx/case-cli')
 WORKER = {*PROGRAMS, 'titanx/manifest.json'}
 
@@ -26,7 +27,7 @@ def executables(inventory):
         return ()
     if files == PUBLIC:
         return (RUNNER,)
-    if files == PUBLIC | TEAM | WORKER:
+    if files - OPTIONAL_MEDIA == PUBLIC | TEAM | WORKER:
         return (RUNNER, *PROGRAMS)
     raise ValueError('Incomplete or unrecognized macOS case components')
 
@@ -43,7 +44,7 @@ def check_source(source, internal):
             raise ValueError('Unrecognized macOS case input or link')
         if path.is_file():
             names.add(name)
-    if names != allowed:
+    if names != allowed and not (internal and names == allowed | OPTIONAL_MEDIA):
         raise ValueError('Expected only the reviewed runner and, for --internal, all team components')
 
 

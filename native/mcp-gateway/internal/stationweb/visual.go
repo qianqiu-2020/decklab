@@ -341,6 +341,9 @@ func (s *Server) visualTool(ctx context.Context, r *http.Request, p principal, b
 		list, _ := catalog["cases"].([]object)
 		entries := []object{}
 		for _, c := range list {
+			if c["team_only"] == true {
+				continue
+			}
 			entries = append(entries, object{"id": c["id"], "title": c["title"], "session": c["session"], "requirement": c["requirement"]})
 		}
 		return object{"revision": catalog["revision"], "cases": entries}, nil

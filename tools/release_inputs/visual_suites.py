@@ -5,7 +5,7 @@ import json
 import re
 
 from .legacy_components import LOGIN_ACTIONS, read_legacy_components
-from .visual_fixtures import ACCOUNT, NAMES
+from .visual_fixtures import ACCOUNT, AV, NAMES
 from .selftest import validate_index
 
 DESKTOP_INPUTS = {'click_desktop': 'click', 'press_desktop_key': 'key',
@@ -68,7 +68,7 @@ def load_catalogue(path, *, component_root=None):
             if input_limits is not None and (row['session'] == 'login' or Counter(required) - Counter(input_limits)):
                 raise ValueError
             fixture, camera = row.get('fixture', ''), row.get('camera_test_card', False)
-            if (not isinstance(fixture, str) or fixture and (fixture not in NAMES or '{sample}' not in row['steps'])
+            if (not isinstance(fixture, str) or fixture and (fixture not in NAMES | {AV} or '{sample}' not in row['steps'])
                     or type(camera) is not bool):
                 raise ValueError
             requirement = ('需要已保存的专用 GNOME 登录账号' if row['session'] == 'login'
@@ -91,8 +91,9 @@ def load_catalogue(path, *, component_root=None):
             for case in cases:
                 check = by_id[case['id']]
                 case['required_system'] = 'debian'
-                if 'input_proof' in check:
-                    case['input_proof'] = check['input_proof']
+                for key in ('input_proof', 'desktop_probe'):
+                    if key in check:
+                        case[key] = check[key]
             identity.append(index)
         encoded = json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()
         return {'revision': hashlib.sha256(encoded).hexdigest(), 'cases': cases, 'media_test_user': media_user}

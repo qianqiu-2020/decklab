@@ -98,6 +98,9 @@ export interface VisualCase extends VisualInputPolicy {
   step_pairs?: {command: string; expected: string}[];
   requirement?: string;
   custom?: boolean;
+  team_only?: boolean;
+  desktop_probe?: string;
+  fixture_available?: boolean;
   version?: number;
   session?: string;
   login_action?: string;
@@ -108,6 +111,9 @@ export interface VisualCase extends VisualInputPolicy {
 interface VisualResult {
   id: string;
   verdict: string;
+  visual_verdict?: string;
+  input_confirmed?: boolean;
+  nonblack_ratio?: number;
   input_unconfirmed?: boolean;
   pinyin_input_confirmed?: boolean;
   answer?: string;
@@ -132,6 +138,12 @@ export interface VisualRun extends TeamReceipt {
   released_lease?: InitialRun['released_lease'];
   cases: VisualCase[];
   results: VisualResult[];
+  desktop_steps?: VisualCase[];
+  desktop_check?: {
+    probe: string; primary?: VisualResult; second?: VisualResult; stop?: VisualResult;
+    confirmed?: boolean; cleanup_confirmed?: boolean; error?: string;
+    task_receipts?: {task_id?: string; step?: string; state?: string}[];
+  };
   stage?: string;
   team_case?: VisualDefinition;
   desktop_cleanup_confirmed?: boolean;
@@ -278,9 +290,13 @@ export class VisualResults extends Component<VisualResultsProps & import('preact
     const running = run.state === 'running' || run.state === 'queued';
     const interrupted = run.state === 'interrupted' ? run.current_case || run.stopped_at : undefined;
     const interruptedReplay = run.board?.serial === serial ? interrupted : undefined;
+    const check = run.desktop_check;
     const rows = new Map(run.results.map(row => [row.id, row]));
+    for (const result of [check?.primary, check?.second, check?.stop]) {
+      if (result && !rows.has(result.id)) rows.set(result.id, result);
+    }
     // Keeping each case keyed preserves the user's opened evidence during polling.
-    return h(Fragment, null, run.cases.map(item => {
+    return h(Fragment, null, [...run.cases, ...run.desktop_steps || []].map(item => {
       const row = rows.get(item.id);
       const state = row ? verdicts[row.verdict] : interrupted === item.id || run.stopped_at === item.id ? '执行中断'
         : running ? run.current_case === item.id ? '运行中' : '等待执行' : '未执行';
@@ -305,6 +321,16 @@ export class VisualResults extends Component<VisualResultsProps & import('preact
             h('span', {'data-i18n-ignore':''}, item.assertion)),
         explanation && h('p', null, row?.answer && h('strong', null, '判定依据 · '),
           h('span', {'data-i18n-ignore':''}, explanation)),
+        row?.visual_verdict && h('p', null, '画面 · ', verdicts[row.visual_verdict] || '无结论',
+          row.nonblack_ratio !== undefined && ' · 非黑像素 ' + (row.nonblack_ratio * 100).toFixed(1) + '%',
+          item.desktop !== 'observe' && (row.input_confirmed ? ' · 输入已确认' : ' · 输入未确认')),
+        item.desktop_probe && check && h('div', null,
+          h('p', null, '系统读回 · ', check.confirmed ? '已确认' : running ? '待核对' : '未确认',
+            ' · 清理 · ', check.cleanup_confirmed ? '已确认' : running ? '待核对' : '未确认'),
+          check.error && check.error !== explanation && h('p', {class:'plan-warn'}, check.error),
+          !!check.task_receipts?.length && h('details', null,
+            h('summary', null, '系统任务回执 · ', check.task_receipts.length),
+            check.task_receipts.map(task => h('p', null, task.step, ' · ', task.state, ' · ', h('code', null, task.task_id))))),
         item.session === 'desktop' && row?.pinyin_input_confirmed !== undefined &&
           h('p', null, pinyinLabel(!row.input_unconfirmed && row.pinyin_input_confirmed)),
         volume && h('p', null, '滑块右端 ',volume.initial_x,' → ',volume.lower_x,' → ',volume.current_x,' px · ',

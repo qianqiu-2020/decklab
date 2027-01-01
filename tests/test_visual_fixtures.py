@@ -25,6 +25,20 @@ class VisualFixtureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_samples(self.source, ['../release-image.png'])
 
+    def test_single_case_video_has_its_own_limit(self):
+        video = self.source / 'release-av.mp4'
+        video.write_bytes(b'x' * (1024 * 1024))
+        self.assertEqual(set(stage_samples(self.source, self.target)), set(self.samples) | {video.name})
+        self.assertEqual(video.read_bytes(), (self.target / video.name).read_bytes())
+        for data in (b'', b'x' * (1024 * 1024 + 1)):
+            video.write_bytes(data)
+            with self.assertRaises(ValueError):
+                stage_samples(self.source, self.target)
+        video.unlink()
+        video.symlink_to(self.source / 'release-video.mp4')
+        with self.assertRaises(ValueError):
+            stage_samples(self.source, self.target)
+
     def test_missing_and_empty_samples_are_rejected_before_staging(self):
         image = self.source / 'release-image.png'
         image.unlink()

@@ -12,6 +12,73 @@ import re
 from .request_json import load_object
 
 
+# An opt-in extension, independent of the ordinary post-login suite. A
+# station without these reviewed references keeps its three local checks.
+BASICS = ('GUI-04', 'GUI-07', 'GUI-14')
+PROBES = {f'GUI-{n}': probe for n, probe in enumerate((
+    'codium', 'keyboard', 'wallpaper', 'image', 'solid', 'mute', 'volume',
+    'balance', 'music', 'mpv', 'firefox', 'writer', 'about',
+), 29)}
+FIXTURES = {'image': 'release-image.png', 'music': 'release-tone.ogg', 'mpv': 'release-av.mp4'}
+PROFILE_FIELDS = ('id', 'title', 'session', 'desktop', 'steps', 'assertion', 'required_inputs',
+                  'fixture', 'pixel_check', 'input_limits', 'camera_test_card', 'login_action')
+
+
+def desktop_profiles(source):
+    rows = source.get('desktop_checks', [])
+    if not any('station_visual' in row for row in rows):
+        return []
+    if (len(rows) != len(PROBES) or {r['id'] for r in rows} != PROBES.keys()
+            or any(r.get('probe') != PROBES[r['id']] or 'station_visual' not in r for r in rows)):
+        raise ValueError('Incomplete desktop references')
+    return [{k: row[k] for k in PROFILE_FIELDS if k in row} for row in rows]
+
+
+def check_desktop(check, row):
+    key = check['id']
+    probe = PROBES.get(key)
+    if 'desktop_probe' in check or probe:
+        if (not probe or check.get('desktop_probe') != probe or not check.get('both')
+                or check['mode'] != 'desktop' or row['desktop'] != 'interact' or 'input_proof' in check
+                or row.get('fixture', '') != FIXTURES.get(probe, '') or not row.get('required_inputs')):
+            raise ValueError('Invalid desktop probe')
+        for field, needed in (('file', probe in ('codium', 'keyboard', 'writer')),
+                              ('sample', probe in FIXTURES), ('url', probe == 'firefox')):
+            if row['steps'].count('{' + field + '}') != int(needed):
+                raise ValueError('Unexpected desktop placeholder')
+    if key in BASICS and (check['mode'] != 'desktop' or 'k1' in check or 'k3' in check
+                          or row['desktop'] != ('observe' if key == 'GUI-04' else 'interact')):
+        raise ValueError('Invalid basic desktop check')
+
+
+def extend_desktop(visual, source):
+    """Bind new team references without importing source controls into the previous package."""
+    base = [row for row in source['gui_checks'] if row['id'] in BASICS]
+    extra = desktop_profiles(source)
+    if not extra and not any('station_visual' in r for r in base):
+        return
+    profiles = {row['id']: row for row in visual['gui_checks']}
+    checks = {row['id']: row for row in visual['release_plan']['checks']}
+    if len(base) != len(BASICS) or {r['id'] for r in base} != set(BASICS) or not extra:
+        raise ValueError('Incomplete desktop overlay')
+    for row in base:
+        key = row['id']
+        if any(row.get(k) != profiles[key].get(k) for k in PROFILE_FIELDS):
+            raise ValueError('Unexpected change to a basic desktop definition')
+        checks[key]['both'] = reference(row['station_visual'], 'desktop')
+    for profile, item in zip(extra, source['desktop_checks']):
+        key = profile['id']
+        if key in profiles or key in checks:
+            if profiles.get(key) != profile or checks.get(key, {}).get('desktop_probe') != item['probe']:
+                raise ValueError('Unexpected change to an existing desktop definition')
+        else:
+            checks[key] = dict(id=key, mode='desktop', title=profile['title'], desktop_probe=item['probe'])
+            visual['gui_checks'].append(profile)
+            visual['release_plan']['checks'].append(checks[key])
+        checks[key]['both'] = reference(item['station_visual'], 'desktop')
+    validate_index(visual['release_plan'], visual['gui_checks'])
+
+
 def validate_index(index, profiles):
     """Reject unexpected release inputs before either installer copies them."""
     if (not isinstance(index, dict) or set(index) != {'id', 'version', 'checks'}
@@ -22,7 +89,7 @@ def validate_index(index, profiles):
     if len(gui) != len(profiles):
         raise ValueError('Repeated graphical profile')
     checks, identifiers, codes = {}, set(), set()
-    allowed = {'id', 'mode', 'title', 'k1', 'k3', 'both', 'input_proof'}
+    allowed = {'id', 'mode', 'title', 'k1', 'k3', 'both', 'input_proof', 'desktop_probe'}
     for check in index['checks']:
         key, mode, title = check['id'], check['mode'], check['title']
         if (set(check) - allowed or key in checks or not re.fullmatch(r'[A-Z]{2,8}-[0-9]{2,3}', key)
@@ -32,18 +99,19 @@ def validate_index(index, profiles):
         graphical = key.startswith('GUI-')
         if graphical:
             row = gui.pop(key)
+            check_desktop(check, row)
             if title != row['title'] or mode != ('manual' if row.get('camera_test_card') else row['session']):
                 raise ValueError('Graphical profile mismatch')
-        elif mode not in {'host', 'board', 'serial', 'flash', 'reboot', 'decklab', 'manual', 'titanx'}:
+        elif 'desktop_probe' in check or mode not in {'host', 'board', 'serial', 'flash', 'reboot', 'decklab', 'manual', 'titanx'}:
             raise ValueError('Invalid release mode')
         targets = set(check) & {'k1', 'k3', 'both'}
         if 'both' in targets and len(targets) != 1:
             raise ValueError('Ambiguous chip reference')
         if 'input_proof' in check:
-            if (not graphical or mode != 'desktop' or targets or row['desktop'] != 'interact'
+            if (key not in ('GUI-07', 'GUI-14') or mode != 'desktop' or row['desktop'] != 'interact'
                     or check['input_proof'] not in ('open-window', 'edit-document')):
                 raise ValueError('Invalid proof requirement')
-        if key in ('GUI-07', 'GUI-14') and not targets:
+        if key in ('GUI-07', 'GUI-14'):
             expected = 'open-window' if key == 'GUI-07' else 'edit-document'
             if check.get('input_proof') != expected:
                 raise ValueError('Missing proof requirement')
@@ -58,6 +126,9 @@ def validate_index(index, profiles):
                 raise ValueError('Invalid or repeated reference')
             codes.add(ref['code'])
             identifiers.add(ref['id'])
+    supplemental = set(PROBES).intersection(checks) | {k for k in BASICS if checks.get(k, {}).get('both')}
+    if supplemental and supplemental != set(PROBES).union(BASICS):
+        raise ValueError('Incomplete desktop extension')
     expected = {'SYS-08': {'both'}, 'SYS-09': {'both'}, 'SYS-11': {'both'},
                 'RBT-01': {'k1', 'k3'}, 'PWR-02': {'both'}}
     if gui or any(not required.issubset(checks.get(key, {})) or
@@ -78,7 +149,8 @@ def reference(item, target):
 
 def plan_index(source):
     checks = []
-    for item in source['cases'] + source['gui_checks']:
+    extra = desktop_profiles(source)
+    for item in source['cases'] + source['gui_checks'] + (source['desktop_checks'] if extra else []):
         key = item['id']
         title = item['title'].strip()
         if (not re.fullmatch(r'[A-Z]{2,8}-[0-9]{2,3}', key) or not 0 < len(title) <= 140
@@ -91,7 +163,9 @@ def plan_index(source):
                 check['mode'] = 'manual'
             if 'station_visual' in item:
                 check['both'] = reference(item['station_visual'], 'desktop')
-            elif key in ('GUI-07', 'GUI-14'):
+            if key in PROBES:
+                check['desktop_probe'] = item['probe']
+            if key in ('GUI-07', 'GUI-14'):
                 if check['mode'] != 'desktop' or item['desktop'] != 'interact':
                     raise ValueError(f'{key} requires an interactive desktop')
                 # Additional evidence checks do not grant input or alter the
@@ -108,7 +182,7 @@ def plan_index(source):
                 check[chip] = reference(fields, 'pc')
         checks.append(check)
     index = {'id': 'debian-release', 'version': 1, 'checks': checks}
-    validate_index(index, source['gui_checks'])
+    validate_index(index, source['gui_checks'] + extra)
     return index
 
 
@@ -190,15 +264,18 @@ def with_release_plan(visual, source):
     # Never import arbitrary fields from the release harness.
     if 'gui_checks' not in visual or set(visual) - {'gui_checks', 'media_test_user', 'release_plan'}:
         raise ValueError('Expected a standalone visual suite')
-    original = {row['id']: row for row in source['gui_checks']}
-    if len(visual['gui_checks']) != len(original) or set(original) != {row['id'] for row in visual['gui_checks']}:
+    extra = desktop_profiles(source)
+    original = {row['id']: row for row in source['gui_checks'] + extra}
+    rows = visual['gui_checks']
+    if extra and not any(row['id'] in PROBES for row in rows):
+        rows = rows + extra
+    if len(rows) != len(original) or set(original) != {row['id'] for row in rows}:
         raise ValueError('The graphical catalogue has changed')
-    for row in visual['gui_checks']:
-        for name in ('title', 'session', 'desktop', 'steps', 'assertion', 'login_action',
-                     'camera_test_card', 'required_inputs', 'fixture', 'pixel_check', 'input_limits'):
+    for row in rows:
+        for name in PROFILE_FIELDS:
             if row.get(name) != original[row['id']].get(name):
                 raise ValueError(f"{row['id']} does not match the approved {name}")
-    return dict(visual, release_plan=plan_index(source))
+    return dict(visual, gui_checks=rows, release_plan=plan_index(source))
 
 
 def main():

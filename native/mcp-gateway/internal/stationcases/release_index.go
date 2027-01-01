@@ -19,6 +19,7 @@ type ReleaseIndex struct {
 	batch        []ReleaseReference
 	setup        []visualPin
 	login        map[string]visualPin
+	desktop      map[string]visualPin
 	debianGroups map[string]bool
 	ID           string         `json:"id"`
 	Version      int            `json:"version"`
@@ -26,14 +27,15 @@ type ReleaseIndex struct {
 }
 
 type ReleaseCheck struct {
-	batchOnly  bool
-	ID         string            `json:"id"`
-	Title      string            `json:"title"`
-	InputProof string            `json:"input_proof,omitempty"`
-	Mode       string            `json:"mode"`
-	K1         *ReleaseReference `json:"k1,omitempty"`
-	K3         *ReleaseReference `json:"k3,omitempty"`
-	Both       *ReleaseReference `json:"both,omitempty"`
+	batchOnly    bool
+	ID           string            `json:"id"`
+	Title        string            `json:"title"`
+	InputProof   string            `json:"input_proof,omitempty"`
+	DesktopProbe string            `json:"desktop_probe,omitempty"`
+	Mode         string            `json:"mode"`
+	K1           *ReleaseReference `json:"k1,omitempty"`
+	K3           *ReleaseReference `json:"k3,omitempty"`
+	Both         *ReleaseReference `json:"both,omitempty"`
 }
 
 type ReleaseReference struct {
@@ -82,21 +84,27 @@ func ParseReleaseIndex(raw any, profiles []object) (*ReleaseIndex, error) {
 		}
 	}
 	checks, ids, codes := map[string]ReleaseCheck{}, map[string]bool{}, map[string]bool{}
+	extended := 0
 	for _, c := range index.Checks {
 		if !releaseCheckID.MatchString(c.ID) || checks[c.ID].ID != "" || strings.TrimSpace(c.Title) == "" || utf8.RuneCountInString(c.Title) > 140 || strings.Contains(c.Title, "://") || strings.ContainsFunc(c.Title, func(r rune) bool { return !unicode.IsPrint(r) }) || !slices.Contains([]string{"host", "board", "serial", "flash", "reboot", "decklab", "manual", "titanx", "login", "setup", "desktop"}, c.Mode) || c.Both != nil && (c.K1 != nil || c.K3 != nil) {
 			return nil, ErrReleaseIndex
 		}
 		checks[c.ID] = c
 		graphical := strings.HasPrefix(c.ID, "GUI-")
-		if c.InputProof != "" && (!graphical || c.Mode != "desktop" || c.Both != nil || c.K1 != nil || c.K3 != nil ||
+		if !c.validDesktop(gui[c.ID]) {
+			return nil, ErrReleaseIndex
+		}
+		if c.DesktopSuite() != "" {
+			extended++
+		}
+		if c.InputProof != "" && (!graphical || c.Mode != "desktop" || (c.Both != nil && !basicDesktop(c.ID)) || c.K1 != nil || c.K3 != nil ||
 			gui[c.ID]["desktop"] != "interact" || c.InputProof != "open-window" && c.InputProof != "edit-document") {
 			return nil, ErrReleaseIndex
 		}
 		if graphical {
 			p := gui[c.ID]
 			delete(gui, c.ID)
-			if c.Both == nil && c.K1 == nil && c.K3 == nil &&
-				(c.ID == "GUI-07" && c.InputProof != "open-window" || c.ID == "GUI-14" && c.InputProof != "edit-document") {
+			if c.ID == "GUI-07" && c.InputProof != "open-window" || c.ID == "GUI-14" && c.InputProof != "edit-document" {
 				return nil, ErrReleaseIndex
 			}
 			if p == nil || p["title"] != c.Title || p["camera_test_card"] == true && c.Mode != "manual" || p["camera_test_card"] != true && p["session"] != c.Mode {
@@ -115,7 +123,7 @@ func ParseReleaseIndex(raw any, profiles []object) (*ReleaseIndex, error) {
 			ids[v.ID], codes[v.Code] = true, true
 		}
 	}
-	if len(gui) != 0 {
+	if len(gui) != 0 || extended != 0 && extended != len(probeNames)+3 {
 		return nil, ErrReleaseIndex
 	}
 	for _, id := range []string{"SYS-08", "SYS-09", "SYS-11", "RBT-01", "PWR-02"} {

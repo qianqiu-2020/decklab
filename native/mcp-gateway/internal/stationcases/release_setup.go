@@ -43,6 +43,7 @@ func CatalogueIndex(doc object, profiles []object, root string) (*ReleaseIndex, 
 	if e == nil && reflect.DeepEqual(bundle, doc) {
 		idx.setup = approvedSetup(doc, setupApproval)
 		idx.login = approvedLogin(doc, loginGroups)
+		idx.desktop = approvedDesktop(doc, desktopApproval)
 		idx.debianGroups = debianVisualGroups(doc)
 	}
 	return idx, nil

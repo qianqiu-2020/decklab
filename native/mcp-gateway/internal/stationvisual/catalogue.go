@@ -21,6 +21,9 @@ import (
 
 var loginActions = []string{"reject-password", "sign-in", "lock-unlock", "logout-login"}
 var samples = []string{"release-image.png", "release-document.pdf", "release-video.mp4", "release-tone.ogg"}
+
+func knownSample(name string) bool { return name == "release-av.mp4" || slices.Contains(samples, name) }
+
 var inputTools = []string{"click_desktop", "press_desktop_key", "drag_desktop", "scroll_desktop", "type_desktop_text"}
 var fields = []string{"title", "steps", "assertion"}
 
@@ -148,7 +151,7 @@ func (s *Service) loadCatalogue() (Object, error) {
 		}
 		fixture := str(row, "fixture")
 		camera, _ := row["camera_test_card"].(bool)
-		if has(row, "fixture") && row["fixture"] != fixture || fixture != "" && (!slices.Contains(samples, fixture) || !strings.Contains(str(row, "steps"), "{sample}")) || has(row, "camera_test_card") && row["camera_test_card"] != camera {
+		if has(row, "fixture") && row["fixture"] != fixture || fixture != "" && (!knownSample(fixture) || !strings.Contains(str(row, "steps"), "{sample}")) || has(row, "camera_test_card") && row["camera_test_card"] != camera {
 			return nil, invalid
 		}
 		requirement := ""
@@ -174,6 +177,12 @@ func (s *Service) loadCatalogue() (Object, error) {
 				if strings.HasPrefix(row.ID, "GUI-") {
 					if c := find(cases, row.ID); c != nil {
 						c["required_system"] = "debian"
+						if row.DesktopSuite() != "" {
+							c["team_only"] = true
+						}
+						if row.DesktopProbe != "" {
+							c["desktop_probe"] = row.DesktopProbe
+						}
 						if row.InputProof != "" {
 							c["input_proof"] = row.InputProof
 						}
@@ -181,6 +190,11 @@ func (s *Service) loadCatalogue() (Object, error) {
 				}
 			}
 			result["revision"] = digest(stationconfig.Canonical([]any{user, cases, index}))
+			if site := s.videoURL(); index.SupportsDesktopChecks() && site != "" {
+				result["video_site_available"] = true
+				result["video_url_sha256"] = digest([]byte(site))
+				result["revision"] = digest(stationconfig.Canonical([]any{result["revision"], site}))
+			}
 		} else {
 			// An installation with a malformed index must not be treated as
 			// an old unrestricted suite. Never run it without its guards.
@@ -267,6 +281,16 @@ func (s *Service) PlanCatalogue(withRelease bool) (Object, error) {
 	}
 	c["debian_release_template"] = index != nil
 	c["pinyin_input_supported"] = true
+	c["desktop_checks_supported"] = index.SupportsDesktopChecks()
+	if index.SupportsDesktopChecks() {
+		workflows := Object{}
+		for _, suite := range []string{"desktop-basics", "applications", "appearance", "sound", "video-site", "upgrade-desktop"} {
+			if ids := index.DesktopSelection(suite); len(ids) > 0 {
+				workflows[suite] = ids
+			}
+		}
+		c["desktop_workflows"] = workflows
+	}
 	for _, suite := range []string{"setup", "login", "desktop", "pinyin"} {
 		c["debian_release_k1_"+suite] = index.SupportsK1Visual(suite)
 	}
@@ -274,6 +298,9 @@ func (s *Service) PlanCatalogue(withRelease bool) (Object, error) {
 		checks := make([]Object, 0, len(index.Checks))
 		for _, row := range index.Checks {
 			mode := row.Mode
+			if suite := row.DesktopSuite(); suite != "" {
+				mode = suite
+			}
 			if mode == "desktop" && row.Both == nil && row.K1 == nil && row.K3 == nil {
 				mode = "local-desktop"
 			}
@@ -289,6 +316,10 @@ func (s *Service) PlanCatalogue(withRelease bool) (Object, error) {
 	}
 	for _, item := range rows(c["cases"]) {
 		if name := str(item, "fixture"); name != "" && item["custom"] != true {
+			if item["desktop_probe"] != nil {
+				item["fixture_available"] = s.desktopSample(name)
+				continue
+			}
 			st, err := os.Stat(filepath.Join(s.mediaRoot(), name))
 			item["fixture_available"] = err == nil && st.Mode().IsRegular() && st.Size() > 0 && st.Size() <= mediaByteLimit
 		}

@@ -30,7 +30,7 @@ func verifiedInteraction(proof string, events []Object, final Object) bool {
 		sid, id, request := str(event, "session_id"), str(event, "id"), str(event, "request_id")
 		if event["ok"] != true || event["state"] != "completed" || event["outcome"] != "acknowledged" ||
 			sid == "" || session != "" && sid != session || frame == "" || frame != event["frame_id"] ||
-			id == "" || request == "" || seen[id] || seen[request] {
+			id == "" || request == "" || id == request || seen[id] || seen[request] {
 			return false
 		}
 		session, frame = sid, ""
@@ -45,10 +45,15 @@ func verifiedInteraction(proof string, events []Object, final Object) bool {
 		}
 		actions = append(actions, action)
 	}
+	if proof == "observe" {
+		return frame != "" && final["id"] == frame && len(actions) == 0
+	}
 	if frame == "" || final["id"] != frame || len(actions) == 0 {
 		return false
 	}
 	switch proof {
+	case "desktop-action":
+		return true
 	case "open-window":
 		return slices.Contains(actions, "click") || slices.Contains(actions, "Return")
 	case "edit-document":

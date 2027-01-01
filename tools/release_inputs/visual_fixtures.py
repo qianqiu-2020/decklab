@@ -1,8 +1,9 @@
-"""Package the four bounded media samples used by graphical checks."""
+"""Package bounded media samples used by graphical checks."""
 from pathlib import Path, PurePosixPath
 import re
 
 NAMES = frozenset(('release-image.png', 'release-document.pdf', 'release-video.mp4', 'release-tone.ogg'))
+AV = 'release-av.mp4'
 LIMIT = 1024 * 1024
 ACCOUNT = re.compile(r'[a-z_][a-z0-9_-]{0,31}')
 
@@ -10,10 +11,13 @@ ACCOUNT = re.compile(r'[a-z_][a-z0-9_-]{0,31}')
 def read_samples(root, names):
     samples, size = {}, 0
     for name in sorted(names):
-        if name not in NAMES:
+        if name not in NAMES and name != AV:
             raise ValueError('invalid fixture name')
+        path = root / name
+        if path.is_symlink() or path.exists() and not path.is_file():
+            raise ValueError('invalid fixture file')
         try:
-            with (root / name).open('rb') as stream:
+            with path.open('rb') as stream:
                 payload = stream.read(LIMIT + 1)
         except FileNotFoundError:
             continue
@@ -28,7 +32,11 @@ def stage_samples(source, destination):
     samples = read_samples(Path(source), NAMES)
     if samples.keys() != NAMES:
         raise ValueError('visual fixtures must contain all four release samples')
+    # The optional A/V probe runs in its own single-case request. Keep
+    # the existing aggregate limit for ordinary desktop runs.
+    samples.update(read_samples(Path(source), (AV,)))
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     for name, data in samples.items():
         (destination / name).write_bytes(data)
+    return samples.keys()

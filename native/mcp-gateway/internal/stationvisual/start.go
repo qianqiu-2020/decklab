@@ -185,6 +185,10 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	stages := map[string]bool{}
 	canSignIn, needsMedia := false, false
 	for _, c := range rows(catalogue["cases"]) {
+		// Supplemental probes run only via their reviewed team definition.
+		if c["team_only"] == true || stationcases.DesktopProbe(str(c, "id")) != "" {
+			continue
+		}
 		session := str(c, "session")
 		if team && (!single || session != "login") {
 			continue
@@ -279,6 +283,21 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 			return nil, nil, problem(409, "专用登录账号须与工位媒体用例账号一致")
 		}
 	}
+	var videoURL string
+	if team && business[0]["team_only"] == true {
+		if account["source"] != "titanx" || app != "" || camera || len(business) != 1 || stage != "team-login-desktop" {
+			return nil, nil, problem(409, "请使用专用用户、原应用和已评审的单步桌面用例")
+		}
+		if name := str(business[0], "fixture"); name != "" && !s.desktopSample(name) {
+			return nil, nil, problem(409, "桌面测试素材缺失或摘要不符，请核对安装")
+		}
+		if business[0]["desktop_probe"] == "firefox" {
+			videoURL = s.videoURL()
+			if videoURL == "" || catalogue["video_site_available"] != true || catalogue["video_url_sha256"] != digest([]byte(videoURL)) {
+				return nil, nil, problem(409, "请先核对工位获准的 HTTPS 测试视频并重新预检")
+			}
+		}
+	}
 	var origin *loginOrigin
 	if caller.Sequence != nil {
 		if len(cases) == 0 || cases[0]["session"] != "login" {
@@ -322,7 +341,10 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 		}
 		return nil, nil, e
 	}
-	record := Object{"run_id": id, "principal": principal, "board": target, "stage": stage, "case_id": selection, "title": titles[stage], "revision": catalogue["revision"], "cases": cases, "results": []Object{}, "state": "running", "created": float64(time.Now().UnixNano()) / 1e9, "lease_released": nil, "camera_test_card": camera, "media_test_user": catalogue["media_test_user"]}
+	record := Object{"run_id": id, "principal": principal, "board": target, "stage": stage, "case_id": selection, "title": titles[stage], "revision": catalogue["revision"], "cases": cases, "results": []Object{}, "state": "running", "created": float64(time.Now().UnixNano()) / 1e9, "lease_released": nil, "camera_test_card": camera}
+	if needsMedia {
+		record["media_test_user"] = catalogue["media_test_user"]
+	}
 	if has(payload, "desktop_transport") {
 		record["desktop_transport"] = payload["desktop_transport"]
 	}
@@ -383,6 +405,9 @@ func (s *Service) beginWithTeam(payload Object, caller Caller, board Object, loa
 	}
 	if external != nil {
 		record["external_lease"] = publicProof(external)
+	}
+	if videoURL != "" {
+		record["video_url_sha256"] = digest([]byte(videoURL))
 	}
 	if e = saveJSON(filepath.Join(dir, "run.json"), record); e != nil {
 		_ = os.Remove(dir)

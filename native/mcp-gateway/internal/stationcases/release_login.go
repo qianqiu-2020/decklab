@@ -53,7 +53,7 @@ func approvedLogin(doc object, groups []loginGroup) map[string]visualPin {
 		rows, local := []object{}, []object{}
 		lookup := map[string]object{}
 		for _, r := range checks {
-			if r["mode"] == group.suite && r["both"] != nil {
+			if r["mode"] == group.suite && r["both"] != nil && !desktopExtension(str(r["id"])) {
 				rows = append(rows, r)
 			}
 		}

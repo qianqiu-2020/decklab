@@ -318,6 +318,13 @@ func taskView(result Object, compact bool) Object {
 					continue
 				}
 				entry := fields(step, []string{"step", "kind", "case_id", "case_code", "state", "platform_created", "platform_task_id", "completed_rounds", "total_rounds", "stage", "desktop_transport", "desktop_connection", "session_handoff", "session_handoff_confirmed", "pinyin_input_confirmed", "desktop_cleanup_confirmed", "lease_released", "login_boot_id", "login_session", "dispatch_check", "directory_retries", "temporary_role", "temporary_stopped", "upload_task_id", "release_pending"})
+				if step["kind"] == "visual" && step["project"] == "Debian" {
+					for _, k := range []string{"project", "chip", "device_code", "required_system", "required_desktop", "desktop_profile", "desktop_probe", "visual_sha256"} {
+						if has(step, k) {
+							entry[k] = step[k]
+						}
+					}
+				}
 				if has(step, "release_check") {
 					for _, k := range []string{"project", "chip", "release_check", "required_system", "required_medium"} {
 						if has(step, k) {

@@ -38,7 +38,7 @@ export interface ReplayAgent {
 const {h, render:mount, Fragment, createRef} = window.preact;
 
 type VisualCase = visualRuns.VisualCase;
-interface VisualCatalog {test_user?:string; initial_user_supported?:boolean; desktop_available?: boolean; desktop_usb_supported?: boolean; pinyin_input_supported?: boolean; cases: VisualCase[]; revision: string; can_edit?: boolean}
+interface VisualCatalog {desktop_checks_supported?:boolean; video_site_available?:boolean; test_user?:string; initial_user_supported?:boolean; desktop_available?: boolean; desktop_usb_supported?: boolean; pinyin_input_supported?: boolean; cases: VisualCase[]; revision: string; can_edit?: boolean}
 const maxVisualPairs = 16;
 interface EditorPair {key: number; command: string; expected: string}
 type VisualEditorAction = 'draft' | 'save';
@@ -130,15 +130,25 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     const id = profileId();
     return id && visualCatalog?.cases.find(c => !c.custom && c.id === id) || undefined;
   }
+  function desktopProblem() {
+    const profile = teamProfile();
+    if (!profile?.team_only) return '';
+    if (!visualCatalog?.desktop_checks_supported || !visualCatalog.test_user || !visualCatalog.desktop_usb_supported)
+      return '此专项需要支持专用测试用户和 USB 桌面的工位。';
+    if (profile.fixture && !profile.fixture_available) return '测试素材缺失或版本不符，请核对安装。';
+    if (profile.desktop_probe === 'firefox' && !visualCatalog.video_site_available)
+      return '请先由工位维护者配置测试视频地址。';
+    return '';
+  }
   function teamStage() {
     const session = teamProfile()?.session;
     if (session === 'login') return 'team-login';
     if (session === 'setup') return 'team-setup';
-    return loginFirst ? 'team-login-desktop' : 'team-desktop';
+    return loginFirst || teamProfile()?.team_only ? 'team-login-desktop' : 'team-desktop';
   }
   const testLogin = () => !!visualCatalog?.test_user && (!!loginFirst || usesLogin());
   const usbOption = () => !!teamChoice() && !scopedVisual() && visualCatalog?.desktop_usb_supported && usbDesktopStage(teamStage());
-  const desktopChoice = () => usbOption() && (usbDesktop || testLogin()) ? {desktop_transport:'usb' as const} : {};
+  const desktopChoice = () => usbOption() && (usbDesktop || testLogin() || teamProfile()?.team_only) ? {desktop_transport:'usb' as const} : {};
   const usesLogin = () => visualStage === 'login' || combinedVisual() || teamProfile()?.session === 'login';
   function offersLogin(item?: VisualCase) {
     return (item?.session === 'desktop' || !!teamChoice() && teamStage().endsWith('desktop')) && !scopedVisual() &&
@@ -175,7 +185,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     if (managementAction) visualCatalog = null;
   }
   function visualSelection() {
-    const cases = visualCatalog?.cases || [];
+    const cases = visualCatalog?.cases.filter(item => !item.team_only) || [];
     if (!combinedVisual()) return cases.filter(item => item.session === visualStage);
     const login = cases.filter(item => item.session === 'login');
     const desktop = cases.filter(item => item.session === 'desktop' && !item.custom);
@@ -247,7 +257,7 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
     if (!dialog.open || board?.serial !== selected.serial || board.key !== selected.key || board.connectionId !== selected.connectionId) return false;
     if (loginFirst && (!offersLogin(item) || !loginFirst.revision || item?.camera_test_card && !visualCamera)) return false;
     const team = teamChoice();
-    if (team && (missingPinyin() || profileId() && !teamProfile() || teamProfile()?.camera_test_card && !visualCamera ||
+    if (team && (missingPinyin() || desktopProblem() || teamProfile()?.team_only && !loginFirst || profileId() && !teamProfile() || teamProfile()?.camera_test_card && !visualCamera ||
         teamStage() === 'team-login' && !login.revision())) return false;
     return !!(shown && !visualRunBusy() && selected?.connectionId && visualCatalog && visualCatalog.desktop_available !== false &&
       (team ? !scopedVisual() && visualCaseId === 'TX-' + team.id : visualCaseId ? item : cases.some(entry => !entry.custom)) &&
@@ -349,17 +359,17 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
       missingDesktop ? h('p',{role:'status'},'此工位尚未安装桌面组件') :
         unassigned && h('p',{class:'log-note'},usesCamera ? '相机用例需要从单板入口确认测试卡。' : '选择一条用例后，可在本机预检并选择执行板卡。'),
       add && visualCatalog && (team || item && visualCaseId) && canEdit() && !scopedVisual() &&
-        h('button',{type:'button',id:'case-visual-add-step',disabled:visualBusy || visualCamera || !!preferredApp.trim() || missingPinyin(),
+        h('button',{type:'button',id:'case-visual-add-step',disabled:visualBusy || visualCamera || !!preferredApp.trim() || missingPinyin() || !!desktopProblem(),
           title:visualCamera || preferredApp.trim() ? '计划使用已保存的用例参数，请取消临时覆盖' : '按当前桌面阶段加入计划',
           onClick:()=>{
-            if (!visualCatalog || !canEdit() || scopedVisual() || missingPinyin()) return;
+            if (!visualCatalog || !canEdit() || scopedVisual() || missingPinyin() || desktopProblem()) return;
             const step=team ? {case_id:'TX-'+team.id,...(team.code && {case_code:team.code}),visual_sha256:team.visual_sha256,stage:teamStage(),...desktopChoice()} :
               {case_id:visualCaseId,stage:loginFirst ? 'login-desktop' : visualStage};
             add({kind:'visual',catalogue_revision:visualCatalog.revision,...step},launchTitle);
           }},'加入计划'),
       item && !team && !scopedVisual() && canPromote() &&
         h('button',{type:'button',class:'case-visual-promote',disabled:visualBusy,onClick:()=>promote(item)},'带入 TitanX 新建用例'),
-      !unassigned && (team && teamStage().endsWith('desktop') || item?.session === 'desktop') && !scopedVisual() &&
+      !unassigned && !teamProfile()?.team_only && (team && teamStage().endsWith('desktop') || item?.session === 'desktop') && !scopedVisual() &&
         h('div', {class:'visual-login-first case-app-option'},
           h('label', {for:'board-tests-visual-app'}, '目标应用（可选）'),
           h('input', {id:'board-tests-visual-app', value:preferredApp, disabled:visualBusy, maxLength:80,
@@ -370,15 +380,17 @@ export function createVisualPanel({byId: $, dialog, getView, requestJSON, copyTe
         ? '需要主访问身份或板卡维护权限才能在本地运行团队图形用例。'
         : missingPinyin() && visualCatalog ? pinyinUnavailable
         : profileId() && visualCatalog && !teamProfile() ? '本机缺少用例所需的内置执行环境，请核对前置条件和工位版本。'
+        : desktopProblem() || (teamProfile()?.team_only ? '本项固定使用专用账号和 USB 桌面。' +
+          (teamProfile()?.desktop_probe ? '还将核对系统读回和清理结果。' : '')
         : teamStage() === 'team-login' ? '按本机登录步骤执行，结果保存在本机。'
-        : 'DeckLab 将按下方定义执行 1 轮，共 ' + team.steps.length + ' 步。结果保存在本机，不创建 TitanX 计划。'),
+        : 'DeckLab 将按下方定义执行 1 轮，共 ' + team.steps.length + ' 步。结果保存在本机，不创建 TitanX 计划。')),
       !testLogin() && usbOption() && h('div', {class:'visual-login-first'},
         h('label', {class:'ft-check'}, h('input', {id:'board-tests-visual-usb', type:'checkbox', checked:usbDesktop,
           disabled:visualBusy, onChange:event => {usbDesktop=event.currentTarget.checked;}}), '仅使用已核实的 USB 桌面'),
         h('p', {class:'log-note'}, '仅用于本次运行或加入计划的这一步。USB 不可用时停止，保留原连接设置。')),
       !unassigned && offersLogin(item) && h('div', {class:'visual-login-first'},
         h('label', {class:'ft-check'}, h('input', {id:'board-tests-visual-login-first', type:'checkbox', checked:!!loginFirst || !!runningLogin,
-          disabled:visualBusy || !connected, onChange:event => { void chooseLoginFirst(event.currentTarget.checked); }}),
+          disabled:visualBusy || !connected || !!teamProfile()?.team_only, onChange:event => { void chooseLoginFirst(event.currentTarget.checked); }}),
           visualCatalog?.test_user ? '自动准备并登录测试用户' : '先用本板专用账号登录'),
         !runningLogin && h('p', {role:'status'}, loginFirst?.status || '未勾选时，请先登录桌面。'))), launchHost);
     mount(h('div', {class:'case-side-actions', role:'group', 'aria-label':'管理图形用例'},

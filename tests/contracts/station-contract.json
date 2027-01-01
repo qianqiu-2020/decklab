@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "a09a0e2fcd1e223eb0fecdd1685901c10dd4f9f4919dd085c9df16a2f55ee87c",
+ "catalog_sha256": "96ddaaf4f04984cb26d3d30a22f8362aa2468f84bd285106bc4e4b8d21bbc22a",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -8770,7 +8770,13 @@
           "setup",
           "login",
           "desktop",
-          "local-desktop"
+          "local-desktop",
+          "desktop-basics",
+          "applications",
+          "appearance",
+          "sound",
+          "video-site",
+          "upgrade-desktop"
          ]
         },
         "verify_case": {
@@ -8807,14 +8813,14 @@
          "minItems": 1,
          "maxItems": 28,
          "uniqueItems": true,
-         "description": "Ordered subset within one smoke or graphical phase, e.g. SYS-09 or GUI-08."
+         "description": "Ordered subset within one smoke or graphical phase, e.g. SYS-09 or GUI-08. For upgrade-desktop omit checks or retain all four in order."
         },
         "desktop_transport": {
          "type": "string",
          "enum": [
           "usb"
          ],
-         "description": "Only for setup, login, desktop or local-desktop."
+         "description": "Only for graphical suites. Desktop workflows in list_visual_cases.desktop_workflows always use USB."
         }
        },
        "required": [

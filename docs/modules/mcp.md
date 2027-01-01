@@ -133,6 +133,12 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 响应中的 `plan` 是普通计划草稿，先查 `coverage.selected` 和 `coverage.excluded` 再预检。生成草稿没有执行许可。核对专用项目时，只有 `get_team_test_case` 返回 `projects_explicit=true` 才能按显式标签选择。详情、预检和步骤报告中的 `required_system`、`required_desktop` 表示执行要求，实测环境及是否执行需另查原任务回执。中断后查最初的请求，不能拿新模板代替原计划。
 
+**桌面专项的预检**。先在个人设备视图和 `list_visual_cases` 确认 `debian_release_template`、`desktop_checks_supported` 都为真。图形目录的 `desktop_workflows` 列出可选阶段和顺序。再核对 `revision`、`desktop_usb_supported`、`session_handoff_supported`、`test_user` 和桌面可用状态。`team_only` 用例只按已评审的团队编号运行。涉及素材时要求 `fixture_available=true`，网页视频还需 `video_site_available=true`。缺少能力时不得以普通截图用例替代。
+
+对当前设备和连接调用 `get_team_test_case`，核对唯一显式的 `Debian` 项目、支持的板型、空闲个人设备编号、评审状态、步骤、`visual_sha256` 和 USB 桌面权限。将示例中的 `suite` 改为 `desktop-basics`，删掉 `rounds`，保留候选核版引用。模板将三项列为 `team-login-desktop`、`desktop_transport=usb` 和各自的 `TX-<id>`。配套目录接收旧键 `local-desktop`，响应中的 `suite` 为 `desktop-basics`。升级后复查只接受完整的四项原顺序。
+
+从预检的 `desktop_profile` 和 `desktop_probe` 定位专项。按原 `run_id` 查询 `get_visual_case_run`，区分登录和 `TX-<id>-1` 的业务结果。查看 `visual_verdict`、`input_confirmed`、最终 `verdict` 和清理回执。画面观察另有 `nonblack_ratio`。有读回要求时，核实 `desktop_check` 的 `probe`、`boot_id`、`session`、`task_receipts`、`confirmed` 和 `cleanup_confirmed`。用 `get_visual_case_replay` 指定业务步骤或 `desktop_steps` 中的播放复核步骤，传 `recorded=true` 查看原帧。读回缺失、输入未确认、恢复失败均不得算通过。
+
 K1 和 K3 使用同一套 `Debian` 板端冒烟用例。三项模板检查和可选的八项批次都要求唯一、显式的 `Debian` 项目，并核对实板型号。软件重启按 K1 的 eMMC 或 K3 的 UFS 选取各自的脚本。定时挂起唤醒继续使用 K3 项目的原脚本。
 
 首次设置、登录、桌面和拼音均按当前板型核对。预检、父任务和原图形子运行中的 `project=Debian`、实际 `chip`、个人设备 `device_code` 和定义摘要须一致。旧版 K1 借用 K3 项目的图形用例保留 `project=K3` 并额外核对原 `release_check`。已归入 `Debian` 的图形用例不带这个字段。

@@ -176,7 +176,7 @@ func bindTeamEnvironment(stage string, definition Object, steps, catalogue []Obj
 		}
 	}
 	for _, step := range steps {
-		for _, key := range []string{"session", "desktop", "fixture", "camera_test_card", "login_action", "input_limits", "required_inputs", "pixel_check", "requirement"} {
+		for _, key := range []string{"session", "desktop", "fixture", "camera_test_card", "login_action", "input_limits", "required_inputs", "pixel_check", "requirement", "input_proof", "desktop_probe", "team_only"} {
 			if value, ok := profile[key]; ok {
 				step[key] = value
 			}

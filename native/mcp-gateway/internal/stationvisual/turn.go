@@ -292,6 +292,19 @@ func playbackKind(c Object) string {
 }
 
 func (r *registration) judge(c, result Object, d *stationagent.DesktopTurn, ready bool) error {
+	if c["team_only"] == true {
+		result["visual_verdict"] = result["verdict"]
+		proof := str(c, "input_proof")
+		if c["desktop"] == "observe" {
+			proof = "observe"
+		} else if proof == "" {
+			proof = "desktop-action"
+		}
+		result["input_confirmed"] = ready && acknowledged(c, d.Events) && verifiedInteraction(proof, d.Events, obj(d.Screenshot, "frame")) && d.DocumentInputConfirmed(str(c, "desktop_probe"))
+		if result["input_confirmed"] != true && result["verdict"] == "PASS" {
+			result["verdict"], result["answer"] = "INCONCLUSIVE", "缺少同一会话的操作、输入回执或最终画面"
+		}
+	}
 	playback := playbackKind(c)
 	if !ready && playback != "" {
 		if result["verdict"] != "INCONCLUSIVE" {
@@ -387,6 +400,9 @@ func (r *execution) runCase(ctx context.Context, b *Backend, store *stationagent
 	}
 	d := b.newDesktop(str(r.board, "serial"), str(c, "desktop"), session, true, obj(c, "input_limits"))
 	d.CompareFirstInput = obj(r.record, "team_case") != nil && c["session"] == "desktop"
+	if c["team_only"] == true {
+		d.CheckDocumentInput(str(c, "desktop_probe"), str(obj(r.record, "desktop_check"), "test_file"))
+	}
 	message := str(c, "steps")
 	if c["pinyin_step"] != nil {
 		parent := r.teamDesktop
@@ -421,7 +437,7 @@ func (r *execution) runCase(ctx context.Context, b *Backend, store *stationagent
 		e = d.BindSetupComparison(r.teamDesktop, kind)
 	} else if session == "" {
 		e = d.OpenReserved(ctx, c["session"] == "setup", false)
-	} else if r.account["source"] == "titanx" && r.login != nil && c["session"] == "desktop" && d.Mode == "interact" {
+	} else if c["team_only"] != true && r.account["source"] == "titanx" && r.login != nil && c["session"] == "desktop" && d.Mode == "interact" {
 		d.ConfirmSystemPrompt = func(ctx context.Context) error {
 			err := r.login.confirmPrompt(ctx, turn, session)
 			if r.login.desktop.InputUnconfirmed || r.login.backend.unknown {
@@ -453,7 +469,7 @@ func (r *execution) runCase(ctx context.Context, b *Backend, store *stationagent
 		result["desktop_connection"] = d.Connection
 	}
 	ready := (session != "" || result["desktop_cleanup_confirmed"] == true) && !d.InputUnconfirmed
-	if c["pinyin_step"] != nil || c["volume_comparison"] == true || playbackKind(c) != "" {
+	if c["team_only"] == true || c["pinyin_step"] != nil || c["volume_comparison"] == true || playbackKind(c) != "" {
 		ready = ready && e == nil
 		if ready && r.login != nil {
 			if check := r.login.current("no"); check != nil {

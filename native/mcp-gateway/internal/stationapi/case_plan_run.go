@@ -735,7 +735,7 @@ func (r *planRun) visual(step CaseStep) error {
 		}
 	}
 	pinyin := stationcases.IsPinyin(step.CaseID, str(args, "case_code"), step.VisualSHA)
-	if (link.Release != nil || pinyin) && data["lease_released"] == true && !stationcases.MatchingVisualRelease(r.board.Serial, obj(data, "lease"), obj(data, "released_lease")) {
+	if (link.Release != nil || pinyin || has(r.row, "desktop_profile")) && data["lease_released"] == true && !stationcases.MatchingVisualRelease(r.board.Serial, obj(data, "lease"), obj(data, "released_lease")) {
 		r.row["lease_released"] = false
 		return r.unknown(a)
 	}
@@ -751,6 +751,14 @@ func (r *planRun) visual(step CaseStep) error {
 			return r.unknown(a)
 		}
 		r.row["pinyin_input_confirmed"] = true
+	}
+	if id := str(r.row, "desktop_profile"); id != "" {
+		probe := stationcases.DesktopProbe(id)
+		if step.VisualSHA != data["visual_sha256"] || r.row["device_code"] != data["device_code"] ||
+			r.row["chip"] != data["chip"] || id != stationcases.VisualProfile(str(obj(data, "team_case"), "prerequisite")) ||
+			!stationcases.VerifiedDesktopResults(data, step.CaseID, probe) {
+			return r.unknown(a)
+		}
 	}
 	if link.Release != nil && !stationcases.VerifiedLoginResults(data, step.CaseID, profile, str(obj(data, "desktop_connection"), "boot_id")) {
 		return r.unknown(a)
@@ -879,7 +887,7 @@ func (r *planRun) appendStep(i int, step CaseStep) {
 	if device := str(r.review.Items[i], "device_code"); device != "" {
 		r.row["device_code"] = device
 	}
-	for _, key := range []string{"team_batch", "batch_index", "total_rounds", "temporary_role", "temporary_upload", "temporary_command_sha256", "mixed_id", "mixed_revision", "mixed_name", "mixed_step", "project", "release_check", "chip", "required_medium", "required_system", "required_desktop", "script_channels", "script_sha256", "visual_sha256", "execution_mode", "stage", "setup_profile", "desktop_transport", "initial_user_run_id", "session_handoff", "fixture", "image", "firmware", "verify", "skip_ec", "target_storage", "revision", "wiring_revision"} {
+	for _, key := range []string{"team_batch", "batch_index", "total_rounds", "temporary_role", "temporary_upload", "temporary_command_sha256", "mixed_id", "mixed_revision", "mixed_name", "mixed_step", "project", "release_check", "chip", "required_medium", "required_system", "required_desktop", "script_channels", "script_sha256", "visual_sha256", "execution_mode", "stage", "setup_profile", "desktop_profile", "desktop_probe", "desktop_transport", "initial_user_run_id", "session_handoff", "fixture", "image", "firmware", "verify", "skip_ec", "target_storage", "revision", "wiring_revision"} {
 		if v := r.review.Items[i][key]; v != nil {
 			r.row[key] = v
 		}
