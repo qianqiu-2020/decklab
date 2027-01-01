@@ -79,7 +79,7 @@ workstation:
   rules:
     - if: '$CI_COMMIT_TAG'
       when: never
-    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "web" || $DECKLAB_BUILD_INTERNAL == "1"'
     - changes:
         - .gitlab-ci.yml
         - native/**/*
@@ -102,37 +102,15 @@ internal-ubuntu:
       allow_failure: true
   script:
     - bash tools/ci/linux-package.sh
+    - (cd dist && sha256sum --check SHA256SUMS)
+    - bash packaging/arch/build.sh dist/decklab_*+local.g*_amd64.deb dist
+    - (cd dist && sha256sum decklab-internal-*+local.g*.pkg.tar.zst >> SHA256SUMS && sha256sum --check SHA256SUMS)
   artifacts:
-    name: "internal-ubuntu-$CI_COMMIT_SHORT_SHA"
+    name: "internal-linux-$CI_COMMIT_SHORT_SHA"
     expire_in: 7 days
     public: false
     paths:
       - dist/decklab_*+local.g*_amd64.deb
-      - dist/SHA256SUMS
-      - tools/ci/network.sh
-      - tools/ci/ubuntu.sh
-      - packaging/arch/build.sh
-
-internal-arch:
-  variables:
-    GIT_STRATEGY: empty
-  stage: package
-  image: ${DECKLAB_CI_IMAGE_PREFIX}ubuntu:22.04
-  needs: [internal-ubuntu]
-  rules:
-    - if: '$CI_COMMIT_TAG || ($DECKLAB_INTERNAL_BASE == null && $DECKLAB_CI_NETWORK == null)'
-      when: never
-    - when: on_success
-  script:
-    - bash tools/ci/ubuntu.sh libarchive-tools zstd jq openssl
-    - (cd dist && sha256sum --check SHA256SUMS)
-    - bash packaging/arch/build.sh dist/decklab_*+local.g*_amd64.deb dist
-    - (cd dist && sha256sum decklab-internal-*+local.g*.pkg.tar.zst > SHA256SUMS)
-  artifacts:
-    name: "internal-arch-$CI_COMMIT_SHORT_SHA"
-    expire_in: 7 days
-    public: false
-    paths:
       - dist/decklab-internal-*+local.g*.pkg.tar.zst
       - dist/SHA256SUMS
 
@@ -209,3 +187,10 @@ prepare-go-ubuntu:
   parallel:
     matrix:
       - ROLE: [ubuntu, runtime]
+
+prepare-go-sdk:
+  extends: .go-seed
+  variables:
+    ROLE: sdk
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $DECKLAB_PREPARE_GO =~ /^(1|sdk)$/ && $CI_PIPELINE_SOURCE =~ /^(push|web)$/'

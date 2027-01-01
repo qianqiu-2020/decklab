@@ -5,7 +5,19 @@ require('./board-control.test.js');
 require('./station-plan.test.js');
 require('./station-status.test.js');
 require('./board-links.test.js');
-require('./flashing.test.js');
+// Use an extra core in CI. Both entry points always run the complete suite.
+if (process.argv.includes('--parallel-flashing')) {
+  const flash = require('node:child_process').spawn(process.execPath, [require.resolve('./flashing.test.js')],
+    {stdio:'inherit'});
+  flash.on('exit', (code, signal) => {
+    if (code !== 0) {
+      console.error('Flashing suite failed:', signal || code);
+      process.exitCode = 1;
+    }
+  });
+} else {
+  require('./flashing.test.js');
+}
 require('./device-order.test.js');
 'use strict';
 

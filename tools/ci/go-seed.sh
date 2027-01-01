@@ -9,7 +9,10 @@ root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 export GOCACHE="$root/objects" GOMODCACHE="$root/modules"
 role=$1
-if [[ $role == ubuntu || $role == runtime ]]; then
+if [[ $role == sdk ]]; then
+  . tools/ci/go-sdk.sh
+  trap 'rm -rf -- "$root" "$sdk"' EXIT
+elif [[ $role == ubuntu || $role == runtime ]]; then
   bash tools/ci/ubuntu.sh ca-certificates curl git python3 gcc-11 libc6-dev musl-tools libdeflate-dev
   . tools/ci/go-sdk.sh
   trap 'rm -rf -- "$root" "$sdk"' EXIT
@@ -19,6 +22,7 @@ version=$(go env GOVERSION)
 echo "Compiling $role with $version for $CI_COMMIT_SHA"
 mkdir "$root/compile-only"
 case $role in
+  sdk) ;;
   checks)
     for project in mcp-gateway desktop-worker fleet-center macusb; do
       go -C "native/$project" test -trimpath -c -o "$root/compile-only/" -p=3 ./...
@@ -52,10 +56,17 @@ store() {
   local -a options=(--proto '=https' --silent --show-error --fail --connect-timeout 10 --max-time 180)
   if [[ -n ${CI_SERVER_TLS_CA_FILE:-} ]]; then options+=(--cacert "$CI_SERVER_TLS_CA_FILE"); fi
   auth() { printf 'JOB-TOKEN: %s\n' "$CI_JOB_TOKEN"; }
-  auth | curl -H @- "${options[@]}" -o /dev/null -T "$file" "$url" || echo "Checking upload outcome for $kind"
+  if ! auth | curl -H @- "${options[@]}" --head -o /dev/null "$url"; then
+    auth | curl -H @- "${options[@]}" -o /dev/null -T "$file" "$url" || echo "Checking upload outcome for $kind"
+  fi
   auth | curl -H @- "${options[@]}" "$url" | sha256sum -c <(printf '%s  -\n' "$hash")
   printf 'GO_SEED %s %s %s %s\n' "$kind" "$hash" "$(stat -c %s "$file")" "$CI_COMMIT_SHA"
 }
+if [[ $role == sdk ]]; then
+  [[ $version == "$go_sdk_version" ]]
+  store sdk "$sdk/$version.linux-amd64.tar.gz"
+  exit
+fi
 if [[ $role == checks ]]; then
   # Only downloaded, versioned public modules. No extracted source, credentials or VCS checkouts.
   tar -C "$root" --exclude='*.lock' --exclude='*/sumdb/*' -cf - modules/cache/download | gzip -1 > "$root/modules.tgz"

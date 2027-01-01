@@ -3,7 +3,7 @@
 set -euo pipefail
 SECONDS=0
 bash tools/ci/ubuntu.sh ca-certificates curl git python3 gcc-11 libc6-dev musl-tools \
-  libdeflate-dev libusb-1.0-0 openssl xz-utils zstd
+  libdeflate-dev libusb-1.0-0 openssl xz-utils zstd libarchive-tools jq
 
 echo "CI_TIME ubuntu-tools $SECONDS s"
 SECONDS=0

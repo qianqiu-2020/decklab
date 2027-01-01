@@ -20,7 +20,7 @@ npm --prefix frontend ci --include=dev --ignore-scripts --no-audit --no-fund --p
 ) & types=$!
 status=0
 SECONDS=0
-node tests/frontend.test.js || status=1
+node tests/frontend.test.js --parallel-flashing || status=1
 echo "CI_TIME frontend-tests $SECONDS s"
 node tests/share.test.js || status=1
 wait "$types" || status=1

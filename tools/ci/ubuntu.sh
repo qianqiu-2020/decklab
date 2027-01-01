@@ -26,6 +26,11 @@ if [[ -n ${CI_SERVER_TLS_CA_FILE:-} ]]; then
   install -m 0644 "$CI_SERVER_TLS_CA_FILE" "$dir/ca.crt"
   opts+=(-o "Acquire::https::$host::CAInfo=$dir/ca.crt")
 fi
+# Disposable build pods discard the root filesystem after every job. Keep
+# normal package-manager durability on persistent machines and outside CI.
+if [[ ${GITLAB_CI:-} == true && -n ${KUBERNETES_SERVICE_HOST:-} ]]; then
+  opts+=(-o Dpkg::Options::=--force-unsafe-io)
+fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get "${opts[@]}" update -qq
 apt-get "${opts[@]}" install -qy --no-install-recommends "$@"

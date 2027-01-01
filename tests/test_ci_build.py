@@ -59,6 +59,35 @@ cp "$INPUT/$stream" "$2"
         self.assertNotIn('example-job', run.stdout + run.stderr)
         return sorted(p.parent.name for p in dest.rglob('marker'))
 
+    def test_go_sdk_download_checks_cached_bytes_and_keeps_the_token_off_the_mirror(self):
+        sdk = (ROOT / 'tools/ci/go-sdk.sh').read_text()
+        script = sdk.split('get_sdk https://')[0] + """
+get_sdk "https://mirror.example.test/$go_sdk_version.linux-amd64.tar.gz" "$PIN"
+"""
+        (self.root / 'tar').symlink_to('/bin/true')
+        (self.root / 'curl').write_text("""#!/bin/bash
+set -eu
+[[ $* != *example-job* ]]
+case "$*" in
+  *api/v4/projects/7/packages/generic/decklab-go-sdk/go1.26.12/*)
+    read -r header
+    [[ $header == 'JOB-TOKEN: example-job' && $* != *-L* ]]
+    payload="$MODE" ;;
+  *mirror.example.test*)
+    [[ $* != *-H* ]]
+    payload=valid ;;
+  *) exit 8 ;;
+esac
+while [[ $1 != -o ]]; do shift; done
+printf "%s" "$payload" > "$2"
+""")
+        for mode in ('valid', 'corrupt'):
+            env = dict(self.env, CI_PROJECT_ID='7', MODE=mode, PIN=sha256(b'valid').hexdigest())
+            result = subprocess.run(['bash', '-ec', script], env=env, cwd=self.root, check=True,
+                                    text=True, capture_output=True)
+            self.assertEqual('SDK restored' in result.stdout, mode == 'valid')
+            self.assertNotIn('example-job', result.stdout + result.stderr)
+
     def test_restores_only_matching_build_and_module_archives(self):
         self.assertEqual(self.restore(), ['modules', 'objects'])
 

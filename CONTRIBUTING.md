@@ -28,11 +28,12 @@ To refresh the cache after a Go or dependency update, a maintainer can run
 a protected default-branch pipeline with `DECKLAB_PREPARE_GO=1`. Check the
 successful `prepare-go` jobs' revision and `GO_SEED` lines, then update the
 corresponding digest pins in `tools/ci/go.sha256` in a separate review.
+Use `DECKLAB_PREPARE_GO=sdk` to refresh just the source-pinned Go archive.
 Never use a digest supplied by an untrusted branch or a mutable download URL.
 
 * **Try a branch.** Select **Play** on `internal-ubuntu` in the pipeline.
-  Download the Debian package from that job or wait for `internal-arch`
-  to convert it for Arch Linux. **Run pipeline** on a branch starts both
+  This job produces both the Ubuntu and Arch Linux packages along with
+  their SHA-256 checksums. **Run pipeline** on a branch starts the build
   automatically and runs all checks. The test version ends in
   `+local.g<commit>`. Artifacts expire after seven days.
 * **Get a release.** For a protected `vX.Y.Z` tag, follow `internal-build`
