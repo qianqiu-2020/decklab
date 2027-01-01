@@ -39,6 +39,16 @@ class VisualFixtureTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             stage_samples(self.source, self.target)
 
+    def test_windows_stages_only_new_media_in_rollback_managed_directory(self):
+        extra = self.target.parent / 'desktop-runtime' / 'visual-fixtures'
+        stage_samples(self.source, self.target, windows=True)
+        self.assertFalse(extra.exists())
+        video = self.source / 'release-av.mp4'
+        video.write_bytes(b'video and audio')
+        stage_samples(self.source, self.target, windows=True)
+        self.assertEqual({p.name: p.read_bytes() for p in self.target.iterdir()}, self.samples)
+        self.assertEqual({p.name: p.read_bytes() for p in extra.iterdir()}, {video.name: video.read_bytes()})
+
     def test_missing_and_empty_samples_are_rejected_before_staging(self):
         image = self.source / 'release-image.png'
         image.unlink()

@@ -258,6 +258,11 @@ try {
     [IO.File]::WriteAllText($workerPath, $worker)
     $complete = $hostFiles.Clone()
     $complete[$worker] = @{sha256=(Digest $workerPath)}
+    $movie = '_internal/desktop-runtime/visual-fixtures/release-av.mp4'
+    $moviePath = Join-Path $app $movie
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $moviePath))
+    [IO.File]::WriteAllText($moviePath, $movie)
+    $complete[$movie] = @{sha256=(Digest $moviePath)}
     Write-Json $incoming @{schema=1; scope='complete-distribution-files'; files=$complete}
     $incomingHash = Digest $incoming
     Run-Phase Prepare $false -NativeStation
@@ -279,11 +284,13 @@ try {
     Run-Phase Prepare -NativeStation
     Run-Phase Rollback -NativeStation
     Assert-File $worker $worker
+    Assert-File $movie $movie
     Run-Phase Prepare -NativeStation
     Copy-Item -LiteralPath $incoming -Destination $installed -Force
     Run-Phase Accept -NativeStation
     Run-Phase Clean -NativeStation
     if (Test-Path -LiteralPath $workerPath) { throw 'Bundled desktop worker survived thin installation.' }
+    if (Test-Path -LiteralPath $moviePath) { throw 'Bundled video survived downgrade.' }
     Assert-File $data $data
     Assert-File $extra $extra
 } finally {

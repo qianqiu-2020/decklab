@@ -60,11 +60,20 @@ var desktopFixtures = map[string]string{
 // reviewed installer copy. Legacy cases select one whole directory.
 func (s *Service) desktopFile(name string) string {
 	path := filepath.Join(s.mediaRoot(), name)
-	if _, e := os.Lstat(path); os.IsNotExist(e) {
-		return filepath.Join(s.root, "visual-fixtures", name)
+	if _, e := os.Lstat(path); !os.IsNotExist(e) {
+		return path
 	}
-	return path
+	// Windows keeps new samples in the rollback-managed desktop runtime.
+	// An existing local override must still pass the original hash check.
+	if name == "release-av.mp4" {
+		bundled := filepath.Join(s.root, "desktop-runtime", "visual-fixtures", name)
+		if _, e := os.Lstat(bundled); !os.IsNotExist(e) {
+			return bundled
+		}
+	}
+	return filepath.Join(s.root, "visual-fixtures", name)
 }
+
 func (s *Service) desktopSample(name string) bool {
 	expected, ok := desktopFixtures[name]
 	if !ok {

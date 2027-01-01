@@ -1,5 +1,5 @@
 """Package bounded media samples used by graphical checks."""
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 
 NAMES = frozenset(('release-image.png', 'release-document.pdf', 'release-video.mp4', 'release-tone.ogg'))
@@ -28,7 +28,7 @@ def read_samples(root, names):
     return samples
 
 
-def stage_samples(source, destination):
+def stage_samples(source, destination, *, windows=False):
     samples = read_samples(Path(source), NAMES)
     if samples.keys() != NAMES:
         raise ValueError('visual fixtures must contain all four release samples')
@@ -36,7 +36,12 @@ def stage_samples(source, destination):
     # the existing aggregate limit for ordinary desktop runs.
     samples.update(read_samples(Path(source), (AV,)))
     destination = Path(destination)
-    destination.mkdir(parents=True, exist_ok=True)
     for name, data in samples.items():
-        (destination / name).write_bytes(data)
+        # Previous Windows installers retire manifest-owned desktop resources
+        # on downgrade. Keep all four legacy samples at their original paths.
+        folder = destination
+        if windows and name == AV:
+            folder = destination.parent / 'desktop-runtime' / 'visual-fixtures'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(data)
     return samples.keys()

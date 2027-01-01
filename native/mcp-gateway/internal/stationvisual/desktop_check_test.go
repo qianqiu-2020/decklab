@@ -68,6 +68,16 @@ func TestDesktopMediaAndSite(t *testing.T) {
 	if s.desktopFile(movie) != filepath.Join(s.root, "visual-fixtures", movie) {
 		t.Fatal("missing bundled fallback")
 	}
+	bundled := filepath.Join(s.root, "desktop-runtime", "visual-fixtures", movie)
+	if e := os.MkdirAll(filepath.Dir(bundled), 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(bundled, []byte("fixture"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if s.desktopFile(movie) != bundled || s.desktopSample(movie) {
+		t.Fatal("desktop runtime sample must be found and verified")
+	}
 	if e := os.WriteFile(filepath.Join(root, movie), []byte("different"), 0600); e != nil {
 		t.Fatal(e)
 	}

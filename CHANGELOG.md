@@ -6,6 +6,12 @@
 
 ## [Unreleased]
 
+## [1.19.232] - 2027-01-01
+
+### Fixed
+
+- Windows 安装包如包含桌面测试用的音视频样例，回退到旧版时会一并移除新增样例。取消回退会恢复原文件。
+
 ## [1.19.231] - 2027-01-01
 
 ### Added
@@ -1688,7 +1694,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.231...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.232...HEAD
+[1.19.232]: https://github.com/qianqiu-2020/decklab/compare/v1.19.231...v1.19.232
 [1.19.231]: https://github.com/qianqiu-2020/decklab/compare/v1.19.230...v1.19.231
 [1.19.230]: https://github.com/qianqiu-2020/decklab/compare/v1.19.229...v1.19.230
 [1.19.229]: https://github.com/qianqiu-2020/decklab/compare/v1.19.228...v1.19.229

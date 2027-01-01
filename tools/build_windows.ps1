@@ -197,7 +197,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Invalid bundled release batch.' }
     if ($VisualFixtures) {
         $fixtures = Join-Path $bundle '_internal\visual-fixtures'
-        & $python -c 'import sys; from tools.release_inputs.visual_fixtures import stage_samples; stage_samples(*sys.argv[1:])' $VisualFixtures $fixtures
+        & $python -c 'import sys; from tools.release_inputs.visual_fixtures import stage_samples; stage_samples(*sys.argv[1:], windows=True)' $VisualFixtures $fixtures
         if ($LASTEXITCODE -ne 0) { throw 'The graphical case samples are invalid.' }
     }
 
