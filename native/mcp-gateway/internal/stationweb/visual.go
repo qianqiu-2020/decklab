@@ -122,6 +122,8 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 			delete(data, "debian_release_layers")
 			delete(data, "debian_release_full")
 		} else if e == nil {
+			data["debian_release_image"] = data["debian_release_template"] == true
+			data["debian_release_after_flash"] = data["debian_release_template"] == true
 			data["desktop_usb_supported"] = true
 			data["session_handoff_supported"] = true
 			data["local_login_sequence_supported"] = true

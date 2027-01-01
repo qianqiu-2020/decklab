@@ -15,6 +15,7 @@ export interface FastbootDirectory {
 export interface StoreImage {
   name: string;
   id?: string;
+  sha256?: string;
   kind?: string;
   path?: string;
   url?: string;
@@ -36,6 +37,7 @@ export interface ImageTask extends TaskSummary {
   result?: DownloadResult;
 }
 export interface Picker {
+  debianChannel?: 'daily' | 'version';
   source?: Source;
   chip?: Chip;
   partition?: string;
@@ -73,7 +75,9 @@ export function osId(value: string) {
   var match = String(value).toLowerCase().match(/(?:^|[\/_-])(bianbu|debian|ubuntu|buildroot|openharmony|openeuler)/);
   return match ? match[1] : 'other';
 }
-export function details(item: StoreImage) {
+export const unknownChip = '未知芯片';
+export const unknownVariant = '其他变体';
+export function details(item: Pick<StoreImage,'name'|'path'>) {
   var name = item.name || '', date = name.match(/(?:^|[-_])(20\d{6})(?:\d{4,6})?(?=[-_.]|$)/);
   var release = name.match(/(?:^|[-_])(v\d+(?:\.\d+)*(?:(?:alpha|beta|rc)\d*)?)/i);
   var desktop = name.match(/(?:^|[-_])(lxqt|gnome|xfce|xfce4|minimal|desktop|server|firmware|agentic|cloud)(?=[-_.]|$)/i);
@@ -81,12 +85,12 @@ export function details(item: StoreImage) {
     server:'Server',firmware:'Firmware',agentic:'Agentic',cloud:'Cloud'};
   var identity = name + '/' + (item.path || '');
   var chip = identity.match(/(?:^|[\/_-])(k[13])(?=[\/_\-.]|$)/i);
-  return {chip:chip ? chip[1].toUpperCase() : '未知芯片',
+  return {chip:chip ? chip[1].toUpperCase() : unknownChip,
     os:osId(identity), date:date ? date[1] : '',
-    release:release ? release[1] : '', variant:desktop ? variants[desktop[1].toLowerCase()] : '其他变体'};
+    release:release ? release[1] : '', variant:desktop ? variants[desktop[1].toLowerCase()] : unknownVariant};
 }
 export function supported(item: StoreImage) { return !/\.(?:img|raw)(?:\.|$)/i.test(item.name || '') && item.kind !== 'disk-image'; }
-export function firmwareItem(item: StoreImage) {
+export function firmwareItem(item: Pick<StoreImage,'name'|'kind'>) {
   return item.kind === 'package' && /(?:^|[-_])firmware(?:[-_.]|$)/i.test(item.name || '');
 }
 // Both release directories and direct packages ("v4.0rc2 · 20261201")
@@ -107,6 +111,13 @@ export function newest(a: {name: string}, b: {name: string}) {
     || right.length - left.length;
 }
 export function packageFile(item: StoreImage) { return /\.(tar(?:\.(?:gz|xz|bz2|zst))?|tgz|zip|7z|directory)$/i.test(item.name || ''); }
+// A test-plan picker must never fall back to a different system, chip,
+// standalone firmware or raw partition when the requested feed is empty.
+export function debianSystem(item: StoreImage, chip: Chip) {
+  const info = details(item);
+  return info.os === 'debian' && info.chip === chip.toUpperCase() && item.kind === 'package' &&
+    !!item.url && packageFile(item) && supported(item) && !firmwareItem(item);
+}
 export function isSource(value: unknown): value is Source {
   return value === 'local' || value === 'public' || value === 'internal';
 }

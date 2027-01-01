@@ -1,12 +1,13 @@
 import {selection,layerChoices,layerHint,confirmedSelection,fullGroups,fullSuite} from './release-layers';
 import {recentUser,confirmedOrigin} from './initial-user';
 import {testUserNotice} from './visual-login';
-import {icon} from './case-components';
+import {icon,imageReceipt} from './case-components';
 import {requestID,type Target} from './station-runs';
 import {taskError,type createClient} from '../tasks/client';
-import {confirmedGroups,joinPrevious,channelName,conditionText,handoffText,matchesUpload,temporaryLabel,validHandoff,localStep,readPlan,maxPlanSteps,routeText,routes,sameBoard,sameStep,stageName,stepChannels,stepName,usbDesktopStage,
+import {confirmedGroups,isPlanImage,imageChecks,joinPrevious,channelName,conditionText,handoffText,matchesUpload,temporaryLabel,validHandoff,localStep,readPlan,maxPlanSteps,routeText,routes,sameBoard,sameStep,stageName,stepChannels,stepName,usbDesktopStage,
   type Channel,type Image,type Plan,type Preview,type Run,type Step,type Summary} from './case-plan-model';
-import {aging,graphical,desktopSuite,releaseSuites,exclusions,k1Group,hasPinyin,withPinyin,releaseRequest,checkedTemplate,confirmedVisual,
+import {checkedDownloads,compatibleImage,diskChoices,flashDefaults,needsFlash,preparedImages,verifiedFlash,type SystemSource,type ImagePicker} from './release-image';
+import {attachRelease,aging,graphical,desktopSuite,releaseSuites,exclusions,k1Group,hasPinyin,withPinyin,releaseRequest,checkedTemplate,confirmedVisual,
   type ReleaseCatalogue,type ReleaseCheck,type TemplateDraft,type TemplateForm,type TemplateResponse} from './release-template';
 import {pinyin,pinyinStep,pinyinUnavailable} from './pinyin';
 import type {Details} from './team-catalogue';
@@ -19,6 +20,7 @@ const {h,Fragment,render}=window.preact;
 type Request=ReturnType<typeof createClient>['request'];
 interface Options {
   byId(id:string):HTMLElement;
+  openImageStore?:ImagePicker;
   request:Request;
   catalog:Request;
   savedMixed(item:Case):void;
@@ -43,8 +45,8 @@ function routeChoices() {
   const ordered=pairs.map(pair=>pair.concat(routes.filter(x=>!pair.includes(x))));
   return [...ordered,...pairs,...routes.map(channel=>[channel])];
 }
-function editable(s:Step) { return s.kind==='shell' || s.kind==='check' || !!s.systems?.length; }
-function label(s:Step) { return [s.case_id,s.case_code,s.case_revision && 'v'+s.case_revision,s.project,s.stage && stageName(s.stage),
+function editable(s:Step) { return !s.image_task_id && !s.after_flash && (s.kind==='shell' || s.kind==='check' || !!s.systems?.length); }
+function label(s:Step) { return s.after_flash ? '仅核对上一步刷机结果' : s.image_task_id ? '关联本板刷机记录' : [s.case_id,s.case_code,s.case_revision && 'v'+s.case_revision,s.project,s.stage && stageName(s.stage),
   s.artifact_id && s.artifact_id.slice(0,10),s.firmware_artifact_id && '含配套固件'].filter(Boolean).join(' · '); }
 
 function verifiedExpansion(plan:Plan,data:Preview,library:Case[]) {
@@ -87,25 +89,27 @@ export function createPlans(o:Options) {
   let reviews:Check[]=[], latest:Run[]=[];
   let editing=-1, panel:Panel='', message='', json='', pending=false, confirmed=false, dirty=false;
   let generation=0, editorKey=0;
-  const form:TemplateForm={chip:'',suite:'release',rounds:500,verify:'',check:'',usb:true};
+  const form:TemplateForm={chip:'',suite:'release',rounds:500,check:'',usb:true};
   let template:TemplateDraft|undefined,checks:ReleaseCheck[]=[];
   let cases:Case[]=[], visual:Catalog|undefined, images:Image[]=[];
+  let system:SystemSource='current', writing=flashDefaults(), loadingImages=false;
+  const knownImages=new Map<string,Image>();
   let origin:{board:Target;id?:string;use:boolean}|undefined;
   const testSuite=()=>!!visual?.test_user && (['login','desktop','local-desktop'].includes(form.suite) || desktopSuite(form.suite));
   const templateForm=()=>testSuite() ? {...form,usb:true} : form;
   function eligibleOrigin() {
-    return origin && selected.length===1 && sameBoard(origin.board,selected[0]) &&
+    return !needsFlash(system) && origin && selected.length===1 && sameBoard(origin.board,selected[0]) &&
       (form.check===pinyin.id || templateForm().usb && (form.suite==='login'||form.suite==='desktop'||desktopSuite(form.suite))) ? origin : undefined;
   }
   const titles=new Map<string,string>();
-  const title=(s:Step)=>titles.get(s.case_id || s.artifact_id || '') || stepName(s);
+  const title=(s:Step)=>s.image_task_id ? stepName(s) : titles.get(s.case_id || s.artifact_id || '') || stepName(s);
   function storeKey() {return 'decklab.case-plans.v1.'+scope;}
   function init() {
     const next=o.scope();
     if (scope===next) return;
-    scope=next;composition=undefined;checks=[];form.verify=form.check=form.chip='';template=undefined;
+    scope=next;composition=undefined;checks=[];form.check=form.chip='';template=undefined;
     plan=blank();dirty=false;latest=[];reviews=[];saved=[];selected=[];titles.clear();editorKey++;
-    cases=[];visual=undefined;images=[];message='';panel='';editing=-1;
+    knownImages.clear();cases=[];visual=undefined;images=[];message='';panel='';editing=-1;
     try {
       const entries:unknown[]=JSON.parse(localStorage.getItem(storeKey()) || '[]');
       saved=entries.map(readPlan);
@@ -243,6 +247,9 @@ export function createPlans(o:Options) {
         composition && (step.stage?.startsWith('team-') || step.kind==='local' && !step.case_revision)) {
       message='混合用例仅可选择本机脚本和 AI 步骤。其他操作请加入测试计划。';show();return;
     }
+    if (plan.steps[0]?.image_task_id && (step.kind==='flash' || step.kind==='mixed')) {
+      message='这份计划已关联刷机记录，请另建计划添加刷写或混合用例。';show();return;
+    }
     if (plan.team_batches && step.kind==='mixed') {message='请先拆分批次，再添加混合用例。';show();return;}
     if (plan.steps.length>=(step.kind==='mixed'?32:limit())) {message='最多添加 '+(step.kind==='mixed'?32:limit())+' 步。';show();return;}
     if (name) titles.set(step.case_id || step.artifact_id || '',name);
@@ -267,6 +274,7 @@ export function createPlans(o:Options) {
     report.stop();
     generation++;
     pending=false;
+    if (panel==='template') {panel='';resetSource();}
     if (panel==='review'){panel='';invalidate();}
   }
   function togglePanel(value:Panel) {
@@ -279,11 +287,12 @@ export function createPlans(o:Options) {
     const gen=++generation, target=panel, release=target==='template';
     const valid=()=>gen===generation && o.visible('plan') && panel===target;
     const board=selected[0] || o.boards()[0];
+    if (release) resetSource();
     origin=undefined;cases=[];images=[];visual=undefined;message=release?'正在读取发版清单…':'正在读取工位用例与已准备的镜像…';
     const [local,desktop,files]=await Promise.allSettled([
-      request<{cases:Case[]}>('/api/board-test-cases'),
+      release ? Promise.resolve({cases:[] as Case[]}) : request<{cases:Case[]}>('/api/board-test-cases'),
       request<Catalog>('/api/visual-case-catalog'+(release?'?template=debian-release':'')),
-      composition || release ? Promise.resolve({artifacts:[] as Image[]}) : request<{artifacts:Image[]}>('/api/image-library'+(board ? '?serial='+encodeURIComponent(board.serial) : '')),
+      composition || release || plan.steps[0]?.image_task_id ? Promise.resolve({artifacts:[] as Image[]}) : request<{artifacts:Image[]}>('/api/image-library'+(board ? '?serial='+encodeURIComponent(board.serial) : '')),
     ]);
     if (!valid()) return;
     if (local.status==='fulfilled') cases=local.value.cases || [];
@@ -304,16 +313,21 @@ export function createPlans(o:Options) {
         if (!releaseSuites(visual).some(([key])=>key===form.suite)) form.suite='check';
       }
       form.check='';
-      if (!cases.some(c=>c.id===form.verify)) form.verify='';
     }
     for (const c of cases) titles.set(c.id,c.name);
     for (const c of visual?.cases||[]) titles.set(c.id,c.title);
-    if (files.status==='fulfilled') images=(files.value.artifacts || []).filter(f=>f.state==='ready'&&f.preparation_task?.state==='completed');
+    if (files.status==='fulfilled') images=preparedImages(files.value.artifacts || []);
     message=[local,desktop,files].map((r,i)=>r.status==='rejected' ? ['本地调试','AI 用例','镜像库'][i]+' · '+taskError(r.reason).message : '').filter(Boolean).join('　');
     paint();
   }
   async function review() {
     if (!selected.length || !plan.steps.length || pending) return;
+    if (template && plan.steps.some(s=>s.after_flash) && (selected.length!==1 || !sameBoard(template,selected[0]))) {
+      message='选测板卡或连接已变化，请为当前板卡重新核对镜像和目标盘。';paint();return;
+    }
+    if (plan.steps[0]?.image_task_id && (selected.length!==1 || template && !sameBoard(template,selected[0]))) {
+      message='镜像记录仅适用于原板，请为当前板卡重新生成计划。';paint();return;
+    }
     const bound=plan.steps.some(step=>step.initial_user_run_id);
     if (bound && selected.length!==1) {message='首用户仅可在建号的原板上复用。';paint();return;}
     if (selected.length!==1 && plan.steps.some(step=>step.temporary_upload)) {
@@ -351,6 +365,16 @@ export function createPlans(o:Options) {
         if (!confirmedVisual(template,plan,data,cat)) throw new Error('图形检查的板卡、项目、步骤或会话交接与草稿不一致，请重新生成。');
         flat.forEach((step,i)=>{
           const info=data.steps[i];
+          if (info.after_flash!==step.after_flash || step.after_flash && (info.kind!=='check' ||
+              !['K1','K3'].includes(info.chip || '') || template && info.chip!==template.chip))
+            throw new Error('预检未确认本次刷机后的 Debian 核对步骤，请核对板型和工位版本。');
+          if (step.kind==='check' && (step.image_task_id || info.image)) {
+            const image=info.image, expected=template?.coverage.image;
+            if (i!==0 || !isPlanImage(image) || image.task_id!==step.image_task_id ||
+                expected && Object.keys({...image,...expected}).some(k=>image[k as keyof typeof image]!==expected[k as keyof typeof expected]) ||
+                flat.some(s=>s.kind==='shell' && s.image_task_id && (s.case_id!==image.case_id || s.case_revision!==image.case_revision)))
+              throw new Error('关联镜像或检查内容已变化，请重新生成计划。');
+          }
           if (!matchesUpload(flat,i,info)) throw new Error('第 '+(i+1)+' 步的临时文件、脚本或清理范围与计划不一致。');
           if (step.kind==='pc' && (info.target!=='pc' || info.revision!==step.case_revision || !/^[a-f0-9]{64}$/.test(info.script_sha256 || '')))
             throw new Error('请重新核对预检中的上位机脚本和版本。');
@@ -362,8 +386,10 @@ export function createPlans(o:Options) {
           if (!validHandoff(step,flat[i+1],info.session_handoff)) throw new Error('第 '+(i+1)+' 步的桌面交接与计划不一致，请核对工位版本。');
           if (step.desktop_transport!==info.desktop_transport) throw new Error('第 '+(i+1)+' 步的桌面通路与计划不一致，请重新预检。');
           if (step.case_code && info.code!==step.case_code || step.kind==='flash' && (
+              info.kind!=='flash' || [info.image,info.firmware].some(file=>file && 'id' in file &&
+                knownImages.has(file.id) && knownImages.get(file.id)?.sha256!==file.sha256) ||
               info.skip_ec!==!!step.skip_ec || info.target_storage!==step.target_storage || info.verify!==step.verify ||
-              info.image?.id!==step.artifact_id || (info.firmware?.id || '')!==(step.firmware_artifact_id || ''))) {
+              (!info.image || !('id' in info.image) || info.image.id!==step.artifact_id) || (info.firmware?.id || '')!==(step.firmware_artifact_id || ''))) {
             throw new Error('第 '+(i+1)+' 步的用例或写入范围与计划不一致，请重新核对。');
           }
         });
@@ -375,7 +401,7 @@ export function createPlans(o:Options) {
     for (const [i,item] of preview?.steps.entries() || []) {
       const step=(preview?.expanded_steps || plan.steps)[i];
       const key=step.case_id || step.artifact_id;
-      if (key && (item.title || item.name)) titles.set(key,item.title || item.name!);
+      if (key && (item.title || item.name)) titles.set(key,item.image?.name || item.title || item.name!);
     }
     pending=false;paint();
   }
@@ -415,25 +441,106 @@ export function createPlans(o:Options) {
       onChange:(e:import('preact').TargetedEvent<HTMLSelectElement>)=>{choose(e.currentTarget.value);paint();}},
       empty && h('option',{value:''},empty),items.map(([k,v])=>h('option',{key:k,value:k},v))));
   }
-  async function generateTemplate() {
+  function resetSource(next:SystemSource='current') {
+    system=next;writing=flashDefaults();images=[];loadingImages=false;message='';
+  }
+  function pickSystem(source:SystemSource) {
+    const board=selected[0],chip=form.chip,gen=++generation;
+    if (system!==source) resetSource(source);
+    else {message='';loadingImages=false;}
+    if (!board || !needsFlash(source)) return;
+    const valid=()=>gen===generation && panel==='template' && o.visible('plan') && !pending && !composition &&
+      source===system && chip===form.chip && selected.length===1 && sameBoard(board,selected[0]);
+    async function loadImages(item?:import('../image-store/model').StoreImage) {
+      if (!valid()) return;
+      loadingImages=true;paint();
+      try {
+        const data=await request<{artifacts:Image[]}>('/api/image-library?serial='+encodeURIComponent(board.serial));
+        if (!valid()) return;
+        if (!o.boards().some(b=>sameBoard(b,board))) throw new Error('板卡连接已变化，请重新选择。');
+        const ready=preparedImages(data.artifacts);
+        if (item) {
+          const {os,fw}=checkedDownloads(item,ready);
+          writing={...flashDefaults(),artifact_id:os.id};
+          if (fw) writing.firmware_artifact_id=fw.id;
+        } else if (writing.artifact_id) {
+          const same=(id:string)=>ready.some(f=>f.id===id && f.sha256===images.find(i=>i.id===id)?.sha256);
+          if (!same(writing.artifact_id) || writing.firmware_artifact_id && !same(writing.firmware_artifact_id)) {
+            writing=flashDefaults();
+            message='已准备的系统或固件有变，请重新选择。';
+          }
+        }
+        images=ready;
+      } catch (e) {
+        if (valid()) message=taskError(e).message;
+      } finally {
+        if (valid()) {loadingImages=false;paint();}
+      }
+    }
+    if (source==='prepared') void loadImages();
+    else if (source==='daily' || source==='version') o.openImageStore?.(item=>void loadImages(item),{
+      chip:chip==='K1'?'k1':'k3',debianChannel:source,serial:board.serial});
+  }
+  function flashFields(s:Step,changed:()=>void,chip?:string) {
+    const fw=images.filter(f=>f.id!==s.artifact_id && (!chip || compatibleImage(f,chip,true))).map(f=>[f.id,f.name]);
+    if (s.firmware_artifact_id && !fw.some(([key])=>key===s.firmware_artifact_id)) fw.push([s.firmware_artifact_id,titles.get(s.firmware_artifact_id)||s.firmware_artifact_id]);
+    return h(Fragment,null,
+      chooser('目标物理盘',diskChoices(chip),s.target_storage||'',v=>{s.target_storage=v;changed();},'请核对磁盘列表后选择'),
+      chooser('配套固件',fw,s.firmware_artifact_id || '',v=>{
+        if (v) s.firmware_artifact_id=v;else delete s.firmware_artifact_id;
+        changed();
+      },'仅使用系统包'),
+      chooser('嵌入式控制器（EC）',[['auto','按镜像和板型判断是否更新'],['skip','保留 EC，跳过更新']],
+        s.skip_ec?'skip':'auto',v=>{s.skip_ec=v==='skip';changed();},''),
+      chooser('回读校验',[['required','必须通过'],['if-supported','支持时校验'],['none','关闭']],s.verify||'required',v=>{s.verify=v;changed();},''));
+  }
+  function systemPanel() {
+    const enabled=!!form.chip && selected.length===1;
+    const options=[['current','当前系统 · 不刷机']];
+    if (enabled && visual?.debian_release_after_flash===true) {
+      if (o.openImageStore) options.push(['daily','先刷 Daily 镜像'],['version','先刷 Version 镜像']);
+      options.push(['prepared','先刷已准备的镜像']);
+    }
+    if (visual?.debian_release_image===true) options.push(['previous','当前系统 · 核对上次刷机记录']);
+    const systems=images.filter(f=>compatibleImage(f,form.chip));
+    const os=systems.find(f=>f.id===writing.artifact_id);
+    return h('div',{class:'plan-source'},
+      h('div',{class:'plan-source-line'},
+        chooser('系统来源',options,system,v=>pickSystem(v as SystemSource),''),
+        system==='prepared' ? chooser('系统镜像',systems.map(f=>[f.id,f.name]),writing.artifact_id||'',v=>{
+          writing={...flashDefaults(),artifact_id:v};
+        },loadingImages?'正在读取镜像…':systems.length?'选择系统包':'暂无匹配的已准备镜像') :
+        needsFlash(system) ? entry(loadingImages?'正在核对镜像…':os?'更换镜像':'选择镜像 · 默认最新',()=>pickSystem(system),loadingImages) :
+        h('small',null,system==='previous'?'按本板最近一次刷写记录核对启动盘和可读版本。':'只检查当前运行的 Debian。切换测试范围不会刷机。')),
+      system==='current' && plan.steps.some(s=>s.kind==='flash') && h('p',{class:'plan-warn'},'追加时会保留计划中已有的刷机步骤，本次选测不再刷机。'),
+      needsFlash(system) && h(Fragment,null,
+        system==='prepared' && entry('刷新镜像列表',()=>pickSystem(system),loadingImages),
+        os && h('div',{class:'plan-image'},h('strong',{'data-i18n-ignore':''},os.name),
+          h('details',{class:'plan-image-receipt'},h('summary',null,'查看镜像摘要'),h('small',null,'SHA-256 ',os.sha256))),
+        os && h('div',{class:'plan-fields'},flashFields(writing,invalidate,form.chip)),
+        h('p',{class:'plan-warn'},'计划将先覆盖所选磁盘，再复位并核对启动结果。',writing.firmware_artifact_id && '同时写入 NOR 固件。')));
+  }
+  async function generateTemplate(append=false) {
     if (pending || composition || selected.length!==1 || !form.chip || panel!=='template' || !visual) return;
-    if (dirty && !window.confirm('用生成的发版步骤替换当前未保存的计划？')) return;
+    if (loadingImages || append && (system!=='current' || !plan.steps.length)) return;
+    if (!append && dirty && !window.confirm('用生成的选测步骤替换当前未保存的计划？')) return;
     const gen=++generation,board=selected[0];
     pending=true;message='正在逐项核对编号、项目和内容版本…';paint();
     try {
-      const cat=visual,options=releaseRequest(templateForm(),cases,cat),extra=form.check===pinyin.id;
+      const cat=visual,options=releaseRequest({...templateForm(),matchPrevious:system==='previous'},cat),extra=form.check===pinyin.id;
+      const flash=needsFlash(system) ? verifiedFlash(writing,images,form.chip) : undefined;
       const result=await request<TemplateResponse>('/api/case-plans',{...identity(board),action:'template',template:options});
       if (gen!==generation || !o.visible('plan')) return;
       const current=()=>selected.length===1 && sameBoard(selected[0],board) && o.boards().some(b=>sameBoard(b,board));
       if (!current()) throw new Error('板卡连接已变化，请重新选择。');
       const draft=checkedTemplate(result,board,options,checks,cat);
-      let chosen:TemplateDraft=result;
+      let chosen:TemplateDraft={...result,prefix:0};
       if (extra) {
         const query=new URLSearchParams({...identity(board),view:'detail',id:pinyin.id.slice(3),case_code:pinyin.code});
         const data=await request<Details>('/api/team-test-cases?'+query);
         if (gen!==generation || !o.visible('plan')) return;
         if (!current()) throw new Error('板卡连接已变化，请重新选择。');
-        chosen={...result,...withPinyin(draft,cat.revision,data)};
+        chosen={...chosen,...withPinyin(draft,cat.revision,data)};
         titles.set(pinyin.id,data.case.name);
       }
       const binding=eligibleOrigin();
@@ -443,9 +550,17 @@ export function createPlans(o:Options) {
         const steps=chosen.plan.steps.map(s=>s.kind==='visual' ? {...s,initial_user_run_id:binding.id} : s);
         chosen={...chosen,plan:readPlan({...chosen.plan,steps})};
       }
+      if (flash || append) {
+        chosen=attachRelease(chosen,flash ? {name:chosen.plan.name,steps:[flash]} : plan,cat);
+        if (flash) for (const file of images) {
+          if (file.id===flash.artifact_id || file.id===flash.firmware_artifact_id) {
+            titles.set(file.id,file.name); knownImages.set(file.id,file);
+          }
+        }
+      }
       plan=chosen.plan;
       change();editorKey++;editing=-1;panel='';template=chosen;
-      for (const item of result.coverage.selected) titles.set(plan.steps[item.step-1].case_id!,item.title);
+      for (const item of chosen.coverage.selected) titles.set(plan.steps[item.step-1].case_id!,item.title);
     } catch(e) {
       if (gen!==generation || !o.visible('plan')) return;
       message=taskError(e).message;
@@ -453,7 +568,6 @@ export function createPlans(o:Options) {
     pending=false;paint();
   }
   function templatePanel() {
-    const scripts=cases.filter(c=>c.kind==='shell' && c.target!=='pc' && c.revision);
     const ready=visual?.debian_release_template===true && checks.length;
     const view=selection(visual),layer=view?.layers.find(l=>l.key===form.layer);
     const complete=!!fullGroups(visual,'daily',form.chip);
@@ -473,13 +587,15 @@ export function createPlans(o:Options) {
     if (setup) options.unshift(['setup-all','完整首次设置检查 · 4 项，含交互']);
     if (interactive) options.unshift([form.suite+'-all',form.suite==='login'?'完整登录检查 · 4 项':'完整桌面检查 · 14 项']);
     if (extra && !view) options.push([pinyin.id,'拼音输入 · 仅 USB']);
+    const unavailable=selected.length!==1 || !form.chip || fullSuite(form.suite) && !groups || !!view && form.check===pinyin.id && !extra ||
+      form.suite==='video-site' && !visual?.video_site_available || !!interactive && !form.check || !!binding?.use && !binding.id;
     return h('div',{class:'plan-step-config'},
       h('div',{class:'case-title'},h('strong',null,complete?'Debian 完整测试与分层选测':view?'Debian 分层选测':'Debian 发版自测'),entry('关闭',()=>togglePanel('template'))),
       !ready ? h('p',{class:'log-note'},visual ? '当前工位未提供有效的 Debian 发版清单，请核对安装版本。' : '需要读取工位的发版清单。') :
       h(Fragment,null,
-        h('p',null,'每次按一块板的芯片和已评审的用例生成草稿。生成时不刷机、不执行，也不更改共享库。'),
+        h('p',{class:'log-note'},'先生成草稿，预检并确认后才会执行。'),
         h('div',{class:'plan-fields plan-template-fields'},
-          chooser('芯片与板载存储',[['K1','K1 · eMMC'],['K3','K3 · UFS']],form.chip,v=>{form.chip=v;if (view) resetSuite();else form.check='';}),
+          chooser('芯片与板载存储',[['K1','K1 · eMMC'],['K3','K3 · UFS']],form.chip,v=>{form.chip=v;generation++;resetSource();if (view) resetSuite();else form.check='';}),
           view && chooser('测试范围',complete ? [['daily','daily · 每日测试'],['version','version · 发版验收（含每日）']] :
             [['daily','每日功能与短测'],['release','发版验收（含每日）']],complete && form.phase==='release'?'version':form.phase||'daily',v=>{
             form.phase=v==='daily'?'daily':'release';if (complete) form.layer='all';resetSuite();
@@ -493,8 +609,8 @@ export function createPlans(o:Options) {
               form.rounds=Math.min(500,Math.max(1,Math.floor(e.currentTarget.valueAsNumber || 1)));
               e.currentTarget.value=String(form.rounds);
             }})),
-          graphical(form.suite) && !testSuite() && form.suite!=='local-desktop' && chooser('桌面通路',[['usb','仅 USB'],['default','沿用桌面设置']],form.usb?'usb':'default',v=>{form.usb=v==='usb';form.check='';},''),
-          !!form.suite && chooser('候选核版 · 板端 ADB',scripts.map(c=>[c.id,c.name+' · v'+c.revision]),form.verify,v=>form.verify=v,'仅核对 Debian 系统标识')),
+          graphical(form.suite) && !testSuite() && form.suite!=='local-desktop' && chooser('桌面通路',[['usb','仅 USB'],['default','沿用桌面设置']],form.usb?'usb':'default',v=>{form.usb=v==='usb';form.check='';},'')),
+        systemPanel(),
         groups && h('p',{class:'log-note'},'一份计划 · ',form.chip && groups.reduce((n,g)=>n+g.checks.length,0),form.chip && ' 项 · ',
           '冒烟和五组板端用例各运行一次。需 ADB、memtester 和 GNOME。机房短测由每日作业执行。'),
         form.suite==='version' && (groups ? h(Fragment,null,
@@ -509,7 +625,7 @@ export function createPlans(o:Options) {
             '核对同一启动和专用账号，组末正常注销并确认退出。' :
             '上次选择的用户暂时无法核实。请从图形执行记录重新选择，或取消勾选后按普通流程执行。'))),
         !binding?.use && visual?.test_user && (testSuite() || form.check===pinyin.id) && h('p',{class:'log-note'},testUserNotice(visual.test_user)),
-        !binding && !visual?.test_user && selected.length===1 && visual?.initial_user_supported && (form.check===pinyin.id ||
+        !needsFlash(system) && !binding && !visual?.test_user && selected.length===1 && visual?.initial_user_supported && (form.check===pinyin.id ||
           form.usb && ['login','desktop'].includes(form.suite)) && h('p',{class:'log-note'},
           '要沿用首用户，请在本板的图形执行记录中打开建号记录，选择“沿用此用户”。'),
         desktopSuite(form.suite) && h('p',{class:'log-note'},'仅 USB 桌面 · 使用专用测试用户。',
@@ -520,16 +636,26 @@ export function createPlans(o:Options) {
         setup && h('p',null,'K1 通过 USB 可只观察首屏，也可检查完整四项。完整检查会操作辅助功能菜单和语言搜索框。'),
         interactive && h('p',null,'选择完整检查前，请连接 USB 并退出已有图形会话。'),
         extra && form.check===pinyin.id && h('p',null,'系统检查后用专用账号登录，再按原顺序执行 10 步拼音检查。'),
-        !!form.suite && !form.verify && h('p',{class:'plan-warn'},'未选核版脚本，无法核对具体候选镜像、固件和包清单。'),
         selected.length!==1 && h('small',null,'请先选择一块已识别板卡。'),
-        !!form.suite && entry('生成计划草稿',()=>void generateTemplate(),selected.length!==1 || !form.chip || fullSuite(form.suite) && !groups || view && form.check===pinyin.id && !extra || form.suite==='video-site' && !visual?.video_site_available || !!interactive && !form.check || !!binding?.use && !binding.id,'pri')));
+        !!form.suite && h('div',{class:'case-meta'},
+          entry('生成计划草稿',()=>void generateTemplate(),unavailable || needsFlash(system) &&
+            (loadingImages || !writing.artifact_id || !writing.target_storage),'pri'),
+          !!plan.steps.length && system==='current' && entry('追加到当前计划',()=>void generateTemplate(true),unavailable)),
+        !!plan.steps.length && system==='current' && h('small',null,'追加会保留已有步骤',plan.steps.some(s=>s.kind==='flash')?'（含已有刷写）':'','，可用于 OTA 升级后复查。')));
   }
-  function coveragePanel({coverage:c,pinyinDevice,chip,suite}:TemplateDraft) {
+  function coveragePanel({coverage:c,pinyinDevice,chip,suite,prefix=0}:TemplateDraft) {
     const names=new Map(checks.map(x=>[x.id,x.title]));
-    return h('details',{class:'plan-step-config'},
+    return h(Fragment,null,
+      h('div',{class:'plan-image'},c.image ? [
+        h('strong',{'data-i18n-ignore':''},'关联镜像 · ',c.image.name),
+        h('small',null,imageChecks(c.image)),
+      ] : c.image===null ? '没有可关联的刷机记录，本次仅核对 Debian 系统标识。' :
+        plan.steps[prefix]?.after_flash ? '先刷指定镜像，再核对刷机回执、启动盘类型和可读版本。' :
+        prefix ? '保留前 '+prefix+' 步，再检查当时运行的 Debian 系统。' : '当前系统 · 不刷机，核对 Debian 系统标识。'),
+      h('details',{class:'plan-step-config'},
       h('summary',null,c.groups ? suite+' · '+c.selected.length+' 项'+(suite==='version'?' · 两项老化各 500 轮':'') :
         pinyinDevice?'系统检查和清单外拼音专项':['发版清单 · 已选 ',c.selected.length,' 项 / ',c.catalogue_count,' 项'],
-        c.group_id && ' · 组 '+c.group_id,' · ',c.verify_case?'含候选核版脚本':'未选候选核版脚本'),
+        c.group_id && ' · 组 '+c.group_id),
       pinyinDevice && h('div',null,chip,' · ',pinyinDevice,' · ',pinyin.project,' · ',pinyin.id),
       h('p',null,'以下为生成时的选项，执行结果以任务回执为准。'),
       c.groups && h('p',null,c.groups.map(g=>(g.group_id?'组 '+g.group_id:'网页视频')+'（'+g.checks.length+' 项）').join(' → ')),
@@ -538,11 +664,12 @@ export function createPlans(o:Options) {
         row.requires && h('span',{class:'plan-warn'},' · 需提前准备 ',row.requires))),
       Object.entries(c.excluded).map(([key,ids])=>h('details',{key},
         h('summary',null,exclusions[key] || key,' · ',ids.length,' 项'),
-        h('ul',null,ids.map(id=>h('li',{key:id},names.get(id),' · ',id))))));
+        h('ul',null,ids.map(id=>h('li',{key:id},names.get(id),' · ',id)))))));
   }
 
   function adder(){
-    const available=cases.filter(c=>!composition || c.kind==='shell');
+    const linked=!!plan.steps[0]?.image_task_id;
+    const available=cases.filter(c=>(!composition || c.kind==='shell') && (!linked || c.kind!=='mixed'));
     return h('div',{class:'plan-step-config'},
       h('div',{class:'case-title'},h('strong',null,'添加步骤'),entry('关闭',()=>togglePanel('add'))),
       !composition && h('div',{class:'case-meta'},entry('从用例库选择',()=>o.page('cases')),entry('核对操作系统',()=>add({kind:'check',systems:[],retries:3,wait_seconds:90}))),
@@ -558,7 +685,7 @@ export function createPlans(o:Options) {
           add({kind:'visual',case_id:id,catalogue_revision:visual.revision,stage:prepare?'login-desktop':item.session,
             ...(prepare && {desktop_transport:'usb' as const})},item.title);
         },visual?.cases?.length ? '选择定义和桌面阶段' : '暂无定义'),
-        !composition && chooser('USB 刷写 · 已准备的镜像',images.map(f=>[f.id,f.name]),'',id=>{
+        !composition && !linked && chooser('USB 刷写 · 已准备的镜像',images.map(f=>[f.id,f.name]),'',id=>{
           if (id) add({kind:'flash',artifact_id:id,verify:'required'},images.find(f=>f.id===id)?.name);
         },images.length ? '选择系统包' : '请先在镜像库准备镜像')),
       h('small',null,composition ? '可先用脚本准备环境，再由 AI 观察桌面，最后用脚本核对结果。各步骤按版本引用。' : 'OTA、初始化和版本检查可以直接引用已有用例。按执行顺序添加命令与 AI 步骤。'));
@@ -594,6 +721,12 @@ export function createPlans(o:Options) {
     const testLogin=!s.initial_user_run_id && (s.stage==='team-login' || s.stage?.endsWith('login-desktop')) && visual?.test_user;
     const group=plan.team_batches?.find(g=>g.includes(i+1));
     const joined=joinPrevious(plan,i+1);
+    if (s.after_flash) return h('section',{class:'plan-step-config'},
+      h('p',null,'通过 ADB 核对上一步的刷机回执、启动盘类型及镜像中可读的版本。结果不符时停止。'),
+      entry('完成',()=>{editing=-1;paint();}));
+    if (s.image_task_id) return h('section',{class:'plan-step-config'},
+      h('p',null,'此步骤使用本板刷机记录，通过 ADB 核对。换板或重新刷写后，请重新生成计划。'),
+      h('small',null,'刷机任务 ',s.image_task_id),entry('完成',()=>{editing=-1;paint();}));
     if (group) return h('section',{class:'plan-step-config'},
       h('div',{class:'case-title'},h('strong',null,'第 '+group[0]+'–'+group[group.length-1]+' 步共用一个 TitanX 计划'),
         entry('拆分批次',()=>{
@@ -602,26 +735,26 @@ export function createPlans(o:Options) {
           change();paint();
         })),h('small',null,'先拆分再调整成员或顺序。拆分后会按步骤分别提交。'));
     const shell=(s.kind==='shell'||s.kind==='local') && !!s.case_revision;
-    const discs=['mmc','nvme','scsi','usb'].flatMap(t=>[0,1,2,3].map(n=>[t+':'+n,t+':'+n]));
-    const fw=images.filter(f=>f.id!==s.artifact_id).map(f=>[f.id,f.name]);
-    if (s.firmware_artifact_id && !fw.some(([key])=>key===s.firmware_artifact_id)) fw.push([s.firmware_artifact_id,s.firmware_artifact_id]);
+    const paired=plan.steps[i+1]?.after_flash===true;
     return h('section',{class:'plan-step-config',key:editorKey+'-'+i},
       h('div',{class:'case-title'},h('strong',null,'第 ',i+1,' 步 · ',title(s)),
         h('div',{class:'case-meta'},entry('复制步骤',()=>{
           plan.steps.splice(i+1,0,structuredClone(s));editing=i+1;change();paint();
-        },plan.steps.length>=limit() || !!plan.team_batches),entry('移除',()=>move(i,0),!!plan.team_batches),
+        },plan.steps.length>=limit() || !!plan.team_batches || paired),entry(paired?'改用当前系统':'移除',()=>{
+          if (paired) {
+            delete plan.steps[i+1].after_flash;
+            plan.team_batches=plan.team_batches?.map(group=>group.map(n=>n>i+1?n-1:n));
+            if (!plan.team_batches) delete plan.team_batches;
+          }
+          move(i,0);
+        },!!plan.team_batches && !paired),
         joined && entry('与上一步合批',()=>{plan.team_batches=joined;change();paint();}),entry('完成',()=>{editing=-1;paint();}))),
       h('div',{class:'plan-fields'},
         shell && chooser('执行方式',[['shell','按命令选路'],['local','板卡任务 · 支持多轮']],s.kind,v=>{
           s.kind=v as Step['kind'];s.rounds=1;
           if (!s.systems?.length){delete s.channels;delete s.retries;delete s.wait_seconds;}change();
         },''),
-        s.kind==='flash' ? h(Fragment,null,
-          chooser('目标物理盘',discs,s.target_storage||'',v=>{s.target_storage=v;change();},'请核对磁盘列表后选择'),
-          chooser('配套固件',fw,s.firmware_artifact_id || '',v=>{s.firmware_artifact_id=v;change();},'仅使用系统包'),
-          chooser('嵌入式控制器（EC）',[['auto','按镜像和板型判断是否更新'],['skip','保留 EC，跳过更新']],
-            s.skip_ec?'skip':'auto',v=>{s.skip_ec=v==='skip';change();},''),
-          chooser('回读校验',[['required','必须通过'],['if-supported','支持时校验'],['none','关闭']],s.verify||'required',v=>{s.verify=v;change();},'')) :
+        s.kind==='flash' ? flashFields(s,change) :
         s.kind!=='mixed' && field(s.kind==='check' ? '允许的系统 ID（必填）' : '执行前检查系统 ID（可选）',h('input',{
           placeholder:'多个 ID 用空格分隔',value:s.systems?.join(' ')||'',disabled:pending,
           onChange:(e:import('preact').TargetedEvent<HTMLInputElement>)=>{
@@ -656,7 +789,8 @@ export function createPlans(o:Options) {
   function action(s:Step,i:number){
     const group=plan.team_batches?.findIndex(g=>g.includes(i+1)) ?? -1;
     const order=(label:string,by:number,disabled:boolean)=>h('button',{type:'button',title:label,'aria-label':label+'第 '+(i+1)+' 步',
-      disabled:disabled || pending || !!plan.team_batches,onClick:()=>move(i,by)},by<0 ? '↑' : '↓');
+      disabled:disabled || pending || !!plan.team_batches || !!s.image_task_id || !!plan.steps[i+by]?.image_task_id ||
+        !!s.after_flash || !!plan.steps[i+1]?.after_flash || !!plan.steps[i+by]?.after_flash || !!plan.steps[i+by+1]?.after_flash,onClick:()=>move(i,by)},by<0 ? '↑' : '↓');
     return h(Fragment,{key:i},
       h('div',{class:'plan-row'+(editing===i?' selected':'')},
         h('span',{class:'plan-num','data-write':s.kind==='flash'},i+1),
@@ -665,7 +799,7 @@ export function createPlans(o:Options) {
           !!s.retries && ' · 重试 '+s.retries+' 次', !!s.wait_seconds && ' · 等待 '+s.wait_seconds+' 秒')),
         h('div',null,conditionText(s)),
         h('div',{class:'plan-actions'},order('上移',-1,i===0),order('下移',1,i===plan.steps.length-1),
-          entry(editing===i?'收起':'配置',()=>{editing=editing===i?-1:i;panel='';invalidate();paint();}))),
+          entry(editing===i?'收起':s.image_task_id||s.after_flash?'详情':'配置',()=>{editing=editing===i?-1:i;panel='';invalidate();paint();}))),
       editing===i && config(i,s));
   }
   function jsonPanel(){
@@ -707,7 +841,11 @@ export function createPlans(o:Options) {
             s.kind==='visual' && info.chip && h('small',null,[info.chip,info.device_code,info.release_check].filter(Boolean).join(' · ')),
             s.kind==='titanx' && s.script_sha256 && h('small',{class:'plan-warn'},'脚本将在上位机运行，可以访问执行器账号的文件。'),
             (s.script_sha256||info.script_sha256||s.visual_sha256||s.catalogue_revision) && h('small',null,'SHA-256 ',s.script_sha256 || info.script_sha256 || s.visual_sha256 || s.catalogue_revision),
-            [info.image,info.firmware].map((file,k)=>file && h('small',{key:k},k?'固件 ':'系统 ',file.name,' · SHA-256 ',file.sha256)),
+            isPlanImage(info.image) ? h(Fragment,null,
+              h('small',{'data-i18n-ignore':''},'关联镜像 · ',info.image.name),
+              h('small',null,imageChecks(info.image)),
+              imageReceipt(info.image)) :
+              [info.image,info.firmware].map((file,k)=>file && h('small',{key:k},k?'固件 ':'系统 ',file.name,' · SHA-256 ',file.sha256)),
             info.wiring_revision && h('small',null,'接线 ',info.wiring_revision));
         }))));
   }
@@ -747,8 +885,8 @@ export function createPlans(o:Options) {
             h('div',{class:'case-title'},
               h('input',{'aria-label':composition?'混合用例名称':'计划名称',class:'plan-name',key:editorKey,disabled:pending,value:plan.name,maxLength:80,placeholder:'计划名称',
                 onInput:(e:import('preact').TargetedEvent<HTMLInputElement>)=>{plan.name=e.currentTarget.value;change();}}),
-              h('div',{class:'case-meta'},entry('通路策略',()=>togglePanel('policy')),entry('＋ 添加步骤',()=>togglePanel('add'),plan.steps.length>=limit(),'pri'))),
-            h('div',{class:'plan-policy'},icon('terminal'),h('div',null,
+              h('div',{class:'case-meta'},(!plan.steps[0]?.image_task_id || !!steps.length) && entry('通路策略',()=>togglePanel('policy')),entry('＋ 添加步骤',()=>togglePanel('add'),plan.steps.length>=limit(),'pri'))),
+            !template && panel!=='template' && !plan.steps[0]?.image_task_id && h('div',{class:'plan-policy'},icon('terminal'),h('div',null,
               h('strong',null,'通路按步骤选择'),
               h('small',null,'独立命令默认 ADB → SSH → 串口。可固定通路，也可在确认未下发时自动换路。'))),
             panel==='template' && templatePanel(),

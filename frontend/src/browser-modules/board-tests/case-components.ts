@@ -1,4 +1,14 @@
+import type {PlanImage} from './case-plan-model';
+
 const {h, Fragment} = window.preact;
+
+export function imageReceipt(image:PlanImage) {
+  return h('details',{class:'plan-image-receipt'},h('summary',null,'刷机记录'),
+    h('small',null,'刷机任务 ',image.task_id),
+    image.system_disk && h('small',null,'写入目标 ',image.system_disk),
+    h('small',null,'系统 SHA-256 ',image.sha256),
+    image.firmware_sha256 && h('small',null,'固件 SHA-256 ',image.firmware_sha256));
+}
 
 export function icon(name: string) {
   return h('svg', {class:'icon', 'aria-hidden':'true'}, h('use', {href:'/static/icons.svg#i-' + name}));

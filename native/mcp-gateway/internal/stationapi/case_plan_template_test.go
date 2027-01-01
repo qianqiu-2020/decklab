@@ -1,6 +1,7 @@
 package stationapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -110,6 +111,9 @@ func TestMCPReleaseTemplate(t *testing.T) {
 				render := func(suite string, extra Object) (CasePlan, Object) {
 					t.Helper()
 					opts := Object{"id": idx.ID, "chip": chip, "suite": suite, "verify_case": Object{"case_id": recipeShell, "case_revision": json.Number("2")}}
+					if has(extra, "auto_image") {
+						delete(opts, "verify_case")
+					}
 					for k, v := range extra {
 						opts[k] = v
 					}
@@ -160,6 +164,45 @@ func TestMCPReleaseTemplate(t *testing.T) {
 				if len(local.Steps) != 4 || local.Steps[2].CaseID != "GUI-07" || local.Steps[2].Stage != "login-desktop" || local.Steps[2].Catalog != revision || calls != 4 {
 					t.Fatal(local, calls)
 				}
+				image := &stationcases.PlanImage{TaskID: strings.Repeat("1", 24), Name: "demo.tar.gz", SHA256: strings.Repeat("a", 64),
+					FirmwareSHA256: strings.Repeat("b", 64), CaseID: recipeShell, Revision: 2, Kernel: "6.12.1"}
+				s.PlanImage = func(_ context.Context, a Attachment) (*stationcases.PlanImage, error) {
+					if a.Serial != recipeBoard.Serial || a.Connection != recipeBoard.Connection {
+						t.Fatal("different attachment")
+					}
+					return image, nil
+				}
+				if plain, cov := render("check", Object{"auto_image": false}); has(cov, "image") || len(plain.Steps) != 1 || plain.Steps[0].ImageTaskID != "" {
+					t.Fatal("unexpected association on legacy template")
+				}
+				auto := Object{"auto_image": true}
+				linked, cov := render("release", auto)
+				if !image.Matches(linked.Steps) || len(linked.Steps) != len(plan.Steps) || obj(cov, "image")["task_id"] != image.TaskID || cov["verify_case"] != true {
+					t.Fatal("release lost a pinned verification", linked, cov)
+				}
+				for i, s := range linked.Steps {
+					if (s.Kind == "check" || s.Kind == "shell") != (s.ImageTaskID == image.TaskID) {
+						t.Fatal("wrong image pin", i, s)
+					}
+				}
+				check, _ := render("check", auto)
+				review, e := s.ReviewPlanWithIndex(t.Context(), recipeBoard, check, idx)
+				if e != nil || review.image == nil || *review.image != *image {
+					t.Fatalf("review: %v %#v", e, review.image)
+				}
+				image = &stationcases.PlanImage{TaskID: strings.Repeat("2", 24), Name: "other.img", SHA256: strings.Repeat("c", 64)}
+				if _, e = s.ReviewPlanWithIndex(t.Context(), recipeBoard, check, idx); e != errPlanImageChanged {
+					t.Fatal("accepted replaced image", e)
+				}
+				check, cov = render("check", auto)
+				if len(check.Steps) != 1 || !image.Matches(check.Steps) || cov["verify_case"] != false {
+					t.Fatal("unproven script", check, cov)
+				}
+				image = nil
+				check, cov = render("check", auto)
+				if len(check.Steps) != 1 || check.Steps[0].ImageTaskID != "" || !has(cov, "image") || cov["image"] != nil || cov["verify_case"] != false {
+					t.Fatal("expected a Debian ID check only", check, cov)
+				}
 			})
 		}
 	}
@@ -169,6 +212,8 @@ func TestReleaseTemplateRejectsUnsafeInputs(t *testing.T) {
 	s := PlanSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Fatal("invalid options made a request") }), true, "test")
 	idx := releaseFixture()
 	for _, extra := range []Object{
+		{"auto_image": nil}, {"auto_image": "true"},
+		{"auto_image": true, "verify_case": Object{"case_id": recipeShell, "case_revision": json.Number("2")}},
 		// An older catalogue must reject layered templates before any team query.
 		{"suite": "board"}, {"suite": "board", "layer": "kernel"},
 		{"suite": "board", "layer": "power"}, {"suite": "smoke", "layer": "kernel"},

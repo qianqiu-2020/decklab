@@ -1,7 +1,7 @@
 import {requireFlashImageArtifact} from './image-inputs';
 import type {FlashImageArtifact, FlashImageStoreOpen} from './image-inputs';
 import {DeckLabFlashStorageLayout} from './storage-layout';
-import {activeGPT, eepromMedia, k1Readout, k1VerifiedDisk, k1Writable, k3PriorityDisk} from './storage-inventory';
+import {activeGPT, diskMedia, eepromMedia, k1Readout, k1VerifiedDisk, k1Writable, k3PriorityDisk} from './storage-inventory';
 
 /* Present observed storage and collect disk and partition selections. */
 export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorkspace} = (function (global: Window) {
@@ -83,8 +83,6 @@ export const {mountReadout, mountSelectors, mountPartitions, mountPartitionWorks
         h('details', null, h('summary', null, '整片 SHA-256'), h('small', {class:'fl-hash'}, artifact.sha256 || '未知')));
     });
   }
-
-  const diskMedia: Record<string, string> = {nvme:'SSD / NVMe', scsi:'UFS / SCSI', mmc:'eMMC / SD', usb:'USB'};
 
   function diskReadout(disk: Storage, preferred: string, boot: boolean, fastSelection: string | undefined, format: Bytes, layoutOnly: boolean) {
     const id = disk.id || '', medium = id.split(':')[0], partitions = disk.partitions || [];

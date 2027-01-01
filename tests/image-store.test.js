@@ -338,6 +338,90 @@ function setup(request, storage=new Map()){
   assert.equal(initial[2],'/api/image-library');
   const dir=(name,path)=>({name,path,kind:'directory'});
   const pkg=(name)=>({name,kind:'package',url:'https://images.example.test/'+name});
+  // A Debian test plan has its own chip and feed, even after browsing a
+  // different release. A late result must not overwrite a changed selection.
+  {
+    const release = {...pairedOS,path:pairedOS.name};
+    const earlier = pkg('Debian-13-Desktop-K3-v0.9.tar.gz');
+    const sources = {
+      '':[dir('k3','k3/')],
+      'k3/':[dir('version','k3/version/'),dir('daily','k3/daily/')],
+      'k3/version/':[dir('debian','k3/version/debian/')],
+      'k3/version/debian/':[pkg('Debian-13-Desktop-K3-202612310101.tar.gz'),release,pairedFW,earlier,
+        pkg('Debian-13-Firmware-K3-v1.1.tar.gz'),pkg('Debian-13-GNOME-K1-v3.0.tar.gz'),pkg('Ubuntu-K3-v4.0.tar.gz')],
+      'k3/daily/':[dir('20261119','k3/daily/20261119/'),dir('20261120','k3/daily/20261120/')],
+      'k3/daily/20261120/':[pkg('Ubuntu-K3-20261120.zip'),pkg('Debian-13-Firmware-K3-20261120.zip')],
+      'k3/daily/20261119/':[pkg('Debian-13-Minimal-K3-20261119.zip')]
+    };
+    const requests = [];
+    let selected,mode='pending',preparation;
+    const scoped=setup(async (url,body)=>{
+      const {pathname,searchParams}=new URL(url,'http://fixture');
+      if (pathname==='/api/image-catalog') {
+        const path=searchParams.get('path') || '';
+        requests.push(path);
+        assert.ok(Object.hasOwn(sources,path),path);
+        return {entries:sources[path]};
+      }
+      if (pathname==='/api/image-library') return {artifacts:preparation?[preparation]:[],tasks:[]};
+      if (pathname==='/api/image-prepare') {
+        requests.push('prepare');
+        const artifact={id:body.id,sha256:'a'.repeat(64)};
+        preparation={...artifact,preparation_task:{id:'p',kind:'image-prepare',state:'completed',result:{artifact}}};
+        throw new Error('lost first reply');
+      }
+      assert.equal(pathname,'/api/image-download');
+      requests.push(body.name);
+      const id=body.name===pairedFW.name?'b':'a';
+      const artifact={id:id.repeat(24),name:body.name,sha256:id.repeat(64),state:'ready'};
+      const result={artifact:mode==='wrong'?{...artifact,sha256:'0'.repeat(64)}:artifact};
+      const preparation_task=mode==='lost'?undefined:{id:'prep-'+id,kind:'image-prepare',state:mode==='pending'?'running':'completed',result};
+      return {task:{id:'download-'+id,state:'completed',result:{artifact,preparation_task}}};
+    });
+    const open=async channel=>{
+      scoped.store.open(v=>{selected=v;},{chip:'k3',debianChannel:channel});await flush();await flush();
+    };
+    const pick=()=>scoped.buttons().find(n=>n.textContent==='下载并使用'||n.textContent==='使用缓存').fire();
+    const checkbox=el=>el.type==='checkbox'?el:el.children?.map(checkbox).find(Boolean);
+    await open('version');
+    const shown=scoped.ids['is-list'];
+    assert.ok(shown.textContent.includes(pairedOS.name)&&shown.textContent.includes(pairedFW.name),shown.textContent);
+    assert.equal(scoped.ids['is-version'].options.length,3);
+    assert.equal(requests.some(v=>v.includes('daily')),false);
+    assert.equal(!!checkbox(shown).checked,false);
+    pick();await flush();await flush();
+    assert.deepEqual(requests.filter(v=>v.includes('.gz')),[pairedOS.name]);
+    assert.ok(scoped.buttons().some(n=>n.disabled&&n.textContent==='正在准备镜像…'));
+    const version=scoped.ids['is-version'];
+    version.value=version.options.find(n=>n.textContent.includes('v0.9')).value;
+    version.fire('change');await flush();
+    const original={id:'a'.repeat(24),name:pairedOS.name,sha256:'a'.repeat(64)};
+    scoped.watches[0].resolve({artifact:original});await flush();await flush();
+    assert.equal(selected,undefined);
+    assert.ok(shown.textContent.includes(earlier.name));
+    mode='wrong';pick();await flush();await flush();
+    assert.equal(selected,undefined);
+    assert.match(scoped.ids['is-status'].textContent,/准备好|核对/);
+    mode='lost';pick();await flush();await flush();
+    assert.equal(selected.name,earlier.name);
+    assert.equal(selected.preparation_task.state,'completed');
+    assert.equal(requests.filter(v=>v==='prepare').length,1);
+    mode='complete';selected=undefined;
+    await open('version');
+    const fw=checkbox(shown);fw.checked=true;fw.fire('change');await flush();
+    pick();await flush();await flush();
+    assert.equal(selected.name,pairedOS.name);
+    assert.equal(selected.firmware.name,pairedFW.name);
+    await open('daily');
+    assert.equal(scoped.ids['is-version'].value,'day:20261119');
+    assert.match(shown.textContent,/Minimal-K3-20261119/);
+    // A newer daily may be a versioned archive alongside date folders.
+    sources['k3/daily/'].push(pkg('Debian-13-Desktop-K3-v1.0.2-202611210520.tar.gz'),
+      pkg('Debian-13-GNOME-K3-v1.0.3-202611180545.tar.gz'));
+    await open('daily');
+    assert.match(shown.textContent,/Desktop-K3-v1\.0\.2-20261121/);
+    assert.equal(scoped.ids['is-version'].value,'files:v1.0.2 · 20261121');
+  }
   const tree={
     '':[dir('k3','k3/'),dir('k1','k1/')],
     'k3/':[dir('version','k3/version/'),dir('daily','k3/daily/')],

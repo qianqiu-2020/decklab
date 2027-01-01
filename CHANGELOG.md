@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+## [1.19.234] - 2027-01-02
+
+### Added
+
+- Debian 选测可以先刷指定镜像。镜像商店按芯片打开 Daily 或 Version 的最新批次，也可改选历史版本或使用工位已准备的镜像。选择目标盘并确认写入后，计划会先刷机，再核对本次刷机回执、启动盘类型和可读版本。
+- 测试计划可以追加 Debian 回归用例。测试 OTA 时，可在旧版系统上运行自己的升级和数据保留检查，再对升级后的系统执行选测。
+
+### Changed
+
+- 测试范围和系统来源可分别选择。默认使用当前系统，切换每日测试或发版验收不会触发刷机。需要核对上次刷机记录时，工位自动匹配可复用的检查，无需手选核版脚本。
+
 ## [1.19.233] - 2027-01-01
 
 ### Added
@@ -1705,7 +1716,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.233...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.234...HEAD
+[1.19.234]: https://github.com/qianqiu-2020/decklab/compare/v1.19.233...v1.19.234
 [1.19.233]: https://github.com/qianqiu-2020/decklab/compare/v1.19.232...v1.19.233
 [1.19.232]: https://github.com/qianqiu-2020/decklab/compare/v1.19.231...v1.19.232
 [1.19.231]: https://github.com/qianqiu-2020/decklab/compare/v1.19.230...v1.19.231

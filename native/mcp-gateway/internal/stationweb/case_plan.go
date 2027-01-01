@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"slices"
@@ -87,6 +88,18 @@ func (s *Server) casePlan(w http.ResponseWriter, r *http.Request, c *invocation)
 		return
 	}
 	client := s.planSession(r, c.principal)
+	headers := c.headers
+	client.PlanImage = func(ctx context.Context, a stationapi.Attachment) (*stationcases.PlanImage, error) {
+		out, status := s.planJournal(ctx, headers, object{"action": "image", "key": a.Key, "serial": a.Serial, "connection_id": a.Connection})
+		v, present := out["image"]
+		if status != 200 || !present {
+			return nil, errors.New("无法核对当前板卡的刷机记录，请刷新后重新生成计划")
+		}
+		if v == nil {
+			return nil, nil
+		}
+		return stationapi.DecodePlanImage(v)
+	}
 	a, err := client.Select(r.Context(), str(m, "key"))
 	if err != nil || a.Key == "" || a.Key != m["key"] || a.Serial == "" || a.Serial != m["serial"] ||
 		a.Connection == "" || a.Connection != m["connection_id"] || a.Row["alive"] != true || a.Row["management_mode"] == "port" {

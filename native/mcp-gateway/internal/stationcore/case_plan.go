@@ -23,12 +23,20 @@ func (s *Station) casePlanJournal(r request) (int, object, error) {
 	}
 	definition, _ := m["plan"].(object)
 	steps, _ := definition["steps"].([]any)
-	if m["action"] != "start" || !requestPattern.MatchString(text(m, "request_id")) || text(m, "key") == "" || text(m, "connection_id") == "" || text(m, "serial") == "" || len(steps) == 0 {
+	if text(m, "key") == "" || text(m, "connection_id") == "" || text(m, "serial") == "" ||
+		m["action"] != "image" && (m["action"] != "start" || !requestPattern.MatchString(text(m, "request_id")) || len(steps) == 0) {
 		return 400, nil, problem(400, "invalid test plan request")
 	}
 	v, e := r.target(s)
 	if e != nil || v.byPort() || !v.live() || !s.current(v) || v.serial() != text(m, "serial") || v.connection() != text(m, "connection_id") {
 		return 409, nil, problem(409, "请选择当前已识别的板卡连接")
+	}
+	if m["action"] == "image" {
+		image, err := s.registry.PlanImage(r.ctx, v.serial())
+		if err != nil {
+			return 503, nil, err
+		}
+		return 200, object{"image": image}, nil
 	}
 	digest, e := s.registry.Digest(r.ctx, object{"kind": "case-plan", "serial": v.serial(), "connection_id": v.connection(), "key": m["key"], "plan": definition})
 	if e != nil {

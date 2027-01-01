@@ -21,16 +21,19 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   const waitText = (s,t) => until(()=>run((s,t)=>document.querySelector(s)?.innerText.includes(t),s,t),t);
   const size = width=>rpc('Emulation.setDeviceMetricsOverride',{width,height:width<600?844:920,deviceScaleFactor:1,mobile:false});
   const snapshot = async name=>{
-    const over=await run(()=>[...document.querySelectorAll('#board-tests-dialog,.case-split,.case-work,.plan-scroller,.plan-row,.plan-footer,.plan-step-config,.plan-attempts')]
+    const over=await run(()=>[...document.querySelectorAll('#board-tests-dialog,.case-split,.case-work,.plan-scroller,.plan-row,.plan-footer,.plan-step-config,.plan-attempts,.plan-image,.plan-image-receipt')]
       .filter(e=>e.checkVisibility() && e.scrollWidth>e.clientWidth+2).map(e=>e.className||e.id));
-    if (saveScreenshot) await saveScreenshot('case-plan-'+name+'.png');
+    if (saveScreenshot) {
+      await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))');
+      await saveScreenshot('case-plan-'+name+'.png');
+    }
     assert.deepEqual(over,[],name+' layout');
   };
   const fixture = (archive=[])=>{
     const original=window.fetch.bind(window);
     const f=window.planFixture={start:[],queries:[],unexpected:[],previews:[],tasks:archive};
     const image={id:'a'.repeat(24),sha256:'b'.repeat(64),name:'桌面候选版.img',state:'ready',preparation_task:{state:'completed'}};
-    const item={id:'shell-'+'b'.repeat(24),kind:'shell',revision:3,name:'启动应用并核对进程',timeout:20,commands:[{command:'true'}]};
+    const item={id:'shell-'+'b'.repeat(24),kind:'shell',revision:3,get name(){return f.ota?'应用 OTA 更新并核对版本与用户数据':'启动应用并核对进程';},timeout:20,commands:[{command:'true'}]};
     const releaseChecks=[
       {id:'SYS-09',mode:'titanx',title:'内存测试'},
       {id:'GUI-07',mode:'local-desktop',title:'文本编辑器图形界面'},
@@ -42,7 +45,10 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
       'GUI-13','GUI-15','GUI-18','GUI-19','GUI-20','GUI-21','GUI-12'].map((id,i)=>({id,mode:'desktop',title:'桌面 '+(i+1)}));
     releaseChecks.push(...setup,...login,...desktop);
     const verifyItem={...item,id:'shell-'+'a'.repeat(24),name:'核对候选镜像、内核与包清单'};
-    f.templates=[];f.saves=[];
+    const flashed={task_id:'3'.repeat(24),name:'Debian-test.img.xz',sha256:'d'.repeat(64),kernel:'6.12.1-test',system_disk:'scsi:0',
+      version_id:'13',firmware_sha256:'f'.repeat(64),case_id:verifyItem.id,case_revision:verifyItem.revision};
+    f.templates=[];f.saves=[];f.caseQueries=0;
+    f.readCatalog=[];f.downloads=[];f.prepared=[];
     const names={flash:'刷写系统镜像',shell:item.name,check:'核对操作系统',titanx:'软件重启与唤醒',visual:'检查应用窗口与标题'};
     const response=(data,status=200)=>Promise.resolve(Response.json(data,{status}));
     window.fetch=(input,init)=>{
@@ -51,11 +57,17 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
       if (path==='/api/case-plans') {
         const {action,template,plan,request_id,key,serial,connection_id,review,confirm_flash}=JSON.parse(init.body);
         const target={key,serial,connection_id};
+        const written=serial==='DEMO-001' ? {...flashed,task_id:'4'.repeat(24),name:'Debian-K1.img.xz',
+          system_disk:'mmc:0',sha256:'e'.repeat(64)} : flashed;
         if (action==='template') {
           if (request_id || review || plan || confirm_flash) f.unexpected.push('template writes');
           f.templates.push(template);
-          const steps=[{kind:'check',systems:['debian'],channels:['adb'],retries:3,wait_seconds:180}];
-          const verify=()=>template.verify_case && steps.push({kind:'shell',...template.verify_case,channels:['adb']});
+          if (template.verify_case) f.unexpected.push('manual check');
+          const image=template.auto_image ? f.noImage ? null : written : undefined;
+          const steps=[{kind:'check',systems:['debian'],channels:['adb'],retries:3,wait_seconds:180,
+            ...(image && {image_task_id:image.task_id})}];
+          const verify=()=>image && steps.push({kind:'shell',case_id:image.case_id,case_revision:image.case_revision,
+            image_task_id:image.task_id,channels:['adb']});
           const local=template.suite==='local-desktop';
           verify();
           if(['setup','login','desktop','check'].includes(template.suite)){
@@ -74,7 +86,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
             if (f.staleRevision) steps.find(s=>s.kind==='visual').catalogue_revision='f'.repeat(64);
             return response({...target,template_id:template.id,chip:template.chip,suite:template.suite,
               plan:{name:'Debian '+template.chip+' · '+template.suite,steps},
-              coverage:{catalogue_count:releaseChecks.length,verify_case:!!template.verify_case,selected,
+              coverage:{catalogue_count:releaseChecks.length,image,verify_case:!!image,selected,
                 excluded:{other_phases:releaseChecks.filter(c=>!chosen.includes(c.id)).map(c=>c.id)}}});
           }
           const row={...releaseChecks[local?1:0],step:steps.length+1};
@@ -88,12 +100,16 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
           if (f.corruptVerify) steps.at(-1).channels=['ssh'];
           return response({...target,template_id:template.id,chip:template.chip,suite:template.suite,
             plan:{name:'Debian '+template.chip+' · '+row.title,steps},
-            coverage:{catalogue_count:releaseChecks.length,verify_case:!!template.verify_case,selected:[row],excluded:{
+            coverage:{catalogue_count:releaseChecks.length,image,verify_case:!!image,selected:[row],excluded:{
               manual_sampling:['MAN-01'],other_phases:[local?'SYS-09':'GUI-07',...releaseChecks.slice(3).map(c=>c.id)]}}});
         }
         if(action==='preview' && /^Debian K[13] · /.test(plan.name)){
           f.visualPlan=plan;
           const steps=plan.steps.map((s,i)=>{
+            if (s.kind==='flash') return {...s,skip_ec:!!s.skip_ec,image:f.prepared.find(row=>row.id===s.artifact_id) || image,
+              firmware:f.prepared.find(row=>row.id===s.firmware_artifact_id)};
+            if (s.after_flash) return {...s,chip:serial==='DEMO-001'?'K1':'K3',after_flash:f.omitAfter?undefined:true};
+            if (s.kind==='check' && s.image_task_id) return {...s,image:{...written,...f.changedImage}};
             if (s.kind!=='visual') return s;
             const release_check=s.case_id==='TX-4990'?s.case_id:s.case_code.slice(5);
             const project=s.case_id==='TX-4990' ? 'Debian' : f.groupProject || 'K3';
@@ -109,7 +125,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
           const first=steps.find(s=>s.kind==='visual');
           if (f.movedSetup) first.device_code='example:4';
           if (f.changedPreview) Object.assign(first,f.changedPreview);
-          return response({...target,steps,review:'visual-preview',writes_disk:false});
+          return response({...target,steps,review:'visual-preview',writes_disk:steps.some(s=>s.kind==='flash')});
         }
         if (action==='preview' && plan.steps[0]?.kind==='mixed') {
           const m=f.mixed;
@@ -179,6 +195,31 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
         f.queries.push(query);
         const t=f.tasks.find(t=>query.id ? query.id===t.id : query.request_id===t.request_id);
         if (!t) return response({error:'原任务不可读'},404);
+        if (f.afterParent && t===f.tasks[1]) {
+          const write={kind:'flash',artifact_id:'a'.repeat(24),firmware_artifact_id:'b'.repeat(24),target_storage:'scsi:0',skip_ec:true,verify:'required'};
+          const gate={kind:'check',after_flash:true,channels:['adb'],systems:['debian']};
+          const steps=[write,gate,{kind:'shell',case_id:item.id,case_revision:3}];
+          const system={...flashed};
+          delete system.case_id;delete system.case_revision;
+          const attempts=[{channel:'flash',task_id:flashed.task_id,status:'completed',started:1,finished:2,request_id:'write'}];
+          if (f.afterParent==='stale') attempts.push({...attempts[0],task_id:'4'.repeat(24),request_id:'next'});
+          const report=[
+            {...write,step:1,state:'completed',write_result:'completed',attempts,
+              image:{id:write.artifact_id,name:system.name,sha256:system.sha256},
+              firmware:{id:write.firmware_artifact_id,name:'Debian-Firmware.zip',sha256:f.afterParent==='wrong-fw'?'0'.repeat(64):system.firmware_sha256}},
+            {...gate,step:2,state:'completed',image:system,os_id:'debian',image_version_matched:true,image_disk_matched:true}];
+          return response({task:{...t,state:'cancelled',outcome:'observed',progress:{done:2,total:3},
+            result:{case_plan:{name:f.afterParent==='wrong-fw'?'固件变更后取消':'刷机后取消',steps},report}}});
+        }
+        if (f.imageParent && t===f.tasks[1]) {
+          const gate={kind:'check',image_task_id:flashed.task_id,channels:['adb'],systems:['debian']};
+          const steps=[gate,{kind:'titanx',case_id:'21',case_code:'MEMORY',project:'Debian',rounds:1,board_script_sha256:'b'.repeat(64)}];
+          const image={...flashed,task_id:f.imageParent==='old'?'1'.repeat(24):flashed.task_id};
+          delete image.case_id; delete image.case_revision;
+          return response({task:{...t,state:'cancelled',outcome:'observed',progress:{done:1,total:2},
+            result:{case_plan:{name:'中断后核对镜像',steps},report:[{...gate,state:'completed',step:1,os_id:'debian',
+              image,image_version_matched:true,image_disk_matched:true}]}}});
+        }
         if (f.pinyinParent && t===f.tasks[1]) {
           const {step,marker,override}=f.pinyinParent;
           const report=[{...step,step:1,case_code:'DEBIAN_OS_DEBIAN_FCITX_0001',state:'completed',name:marker,
@@ -197,6 +238,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
         return response({ok:true});
       }
       if (path==='/api/board-test-cases') {
+        if (init?.method!=='POST') ++f.caseQueries;
         if (init?.method!=='POST') return response({cases:[item,verifyItem,...(f.mixed?[f.mixed]:[])]});
         const body=JSON.parse(init.body);
         if (body.target!=='mixed' || body.client_id || body.id!==f.mixed?.id || body.revision!==f.mixed?.revision) {
@@ -208,9 +250,33 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
         if (f.saves.length===1) return Promise.reject(new TypeError('lost save response'));
         return response({case:f.mixed});
       }
-      if (path==='/api/image-library') return response({artifacts:[image]});
+      if (path==='/api/image-library') return response({artifacts:[image,...f.prepared]});
+      if (path==='/api/image-catalog') {
+        const dir=(name,base=query.path)=>({name,path:base+name+'/',kind:'directory'});
+        f.readCatalog.push(query.path);
+        const entries={'':[dir('k3'),dir('k1')],'k3/':[dir('daily'),dir('version')],'k1/':[dir('daily'),dir('version')],
+          'k3/daily/':[dir('20240101'),dir('20240102')],'k1/version/':[dir('debian')],
+          'k1/version/debian/':[dir('v1.0.2'),dir('v1.0.10')]}[query.path];
+        if (entries) return response({entries});
+        const pkg=name=>({name,kind:'package',path:query.path+name,url:'https://images.example.test/'+query.path+name});
+        if (/^k3\/daily\/2024010[12]\/$/.test(query.path)) return response({entries:[
+          pkg('Debian-13-GNOME-K3-'+query.path.split('/')[2]+'0600.tar.gz'),pkg('Debian-13-Firmware-K3-202401010555.tar.gz'),
+          pkg('Debian-13-GNOME-K1.tar.gz'),pkg('Bianbu-Desktop-K3.tar.gz')]});
+        if (/^k1\/version\/debian\/v/.test(query.path)) return response({entries:[pkg('Debian-13-GNOME-K1-'+query.path.split('/')[3]+'.tar.gz')]});
+        return response({entries:[]});
+      }
+      if (path==='/api/image-download') {
+        const {name,request_id}=JSON.parse(init.body);
+        f.downloads.push(name);
+        const id=String(f.downloads.length).repeat(24);
+        const artifact={id,name,sha256:String(f.downloads.length).repeat(64),state:'ready'};
+        const preparation_task={id:'e'.repeat(24),kind:'image-prepare',state:'completed',result:{artifact}};
+        f.prepared.push({...artifact,preparation_task});
+        return response({request_id,task:{id:'f'.repeat(24),kind:'image-download',state:'completed',
+          targets:[{serial:'',connection_id:'image-downloads'}],result:{artifact,preparation_task}}});
+      }
       if (path==='/api/visual-case-catalog') return response({revision:'c'.repeat(64),
-        ...(query.template==='debian-release' && {debian_release_template:true,
+        ...(query.template==='debian-release' && {debian_release_template:true,debian_release_image:!f.oldTemplate,debian_release_after_flash:!f.oldTemplate,
           release_checks:f.layers ? [...releaseChecks,{id:'FW-01',mode:'board',title:'固件检查'}] : releaseChecks}),
         ...(f.layers && {debian_release_layers:true,debian_release_full:!!f.layers.full,release_selection:f.layers}),
         debian_release_k1_setup:f.setup,debian_release_k1_login:f.login,debian_release_k1_desktop:f.desktop,
@@ -361,16 +427,23 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   assert.deepEqual(await evaluate('planFixture.templates'),[]);
   assert.deepEqual(await evaluate('planFixture.start'),[]);
   await press('Debian 选测');
+  const queries=await evaluate('planFixture.caseQueries');
   await evaluate('planFixture.layers=null');
   await press('Debian 选测');
   await waitText(root,'芯片与板载存储');
   await fieldValue('芯片与板载存储','K3');
   await fieldValue('测试阶段','smoke');
   await fieldValue('检查范围','SYS-09');
-  await fieldValue('候选核版','shell-'+'a'.repeat(24));
+  await waitText(root,'切换测试范围不会刷机');
+  await fieldValue('系统来源','previous');
+  assert.equal(await evaluate('planFixture.caseQueries'),queries);
+  assert.equal(await run(()=>document.querySelector('#case-plan-editor').innerText.includes('候选核版')),false);
   await snapshot('release-template');
   await press('生成计划草稿');
   await waitText(root,'发版清单 · 已选 1 项');
+  await waitText(root,'关联镜像 · Debian-test.img.xz');
+  await waitText(root,'内核 6.12.1-test');
+  await waitText(root,'启动盘类型 UFS / SCSI');
   await click(root+' .plan-step-config > summary');
   await waitText(root,'需提前准备 memtester');
   await waitText(root,'现场抽测');
@@ -386,12 +459,13 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   const templates=await evaluate('planFixture.templates');
   assert.equal(templates.length,2);
   assert.deepEqual(templates[0],{id:'debian-release',chip:'K3',suite:'smoke',checks:['SYS-09'],
-    verify_case:{case_id:'shell-'+'a'.repeat(24),case_revision:3}});
+    auto_image:true});
   assert.equal(templates[1].desktop_transport,'usb');
   assert.deepEqual(templates[1].checks,['GUI-07']);
   assert.deepEqual(await evaluate('planFixture.start'),[]);
   await press('Debian 选测');
   await waitText(root,'芯片与板载存储');
+  await fieldValue('系统来源','previous');
   await evaluate('planFixture.corruptVerify=true');
   await press('生成计划草稿');
   await waitText(root,'生成的步骤与所选条件不一致');
@@ -407,6 +481,115 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
     },serial);
     assert.deepEqual(await evaluate("[...document.querySelectorAll('.plan-board input:checked')].map(x=>x.closest('label').querySelector('small').textContent)"),[serial]);
   };
+  const sourceValue=()=>evaluate("document.querySelector('#case-plan-editor .plan-source select')?.value");
+  const openCheck=async chip=>{
+    await press('Debian 选测');
+    await waitText(root,'芯片与板载存储');
+    await fieldValue('芯片与板载存储',chip);
+    await fieldValue('测试阶段','check');
+    assert.equal(await sourceValue(),'current');
+  };
+  await selectDemo('DEMO-002');
+  await openCheck('K3');
+  assert.deepEqual(await evaluate('planFixture.readCatalog'),[]);
+  await press('生成计划草稿');
+  await waitText(root,'当前系统 · 不刷机，核对 Debian 系统标识');
+  assert.equal(await evaluate('planFixture.templates.at(-1).auto_image'),undefined);
+  await openCheck('K3');
+  await fieldValue('系统来源','daily');
+  const store='#image-store-dialog';
+  await waitText(store,'Debian-13-GNOME-K3-202401020600.tar.gz');
+  assert.equal(await evaluate("document.querySelector('#is-list').innerText.includes('GNOME-K1')"),false);
+  assert.deepEqual(await evaluate('planFixture.downloads'),[]);
+  await click('#is-close');
+  await fieldValue('系统来源','current');
+  assert.equal(await sourceValue(),'current');
+  await fieldValue('系统来源','daily');
+  await waitText(store,'Debian-13-GNOME-K3-202401020600.tar.gz');
+  await change('#is-version','day:20240101');
+  await waitText(store,'Debian-13-GNOME-K3-202401010600.tar.gz');
+  await snapshot('daily-manual');
+  await press('下载并使用',store);
+  await waitText(root,'目标物理盘');
+  assert.deepEqual(await evaluate('planFixture.downloads'),['Debian-13-GNOME-K3-202401010600.tar.gz']);
+  assert(!await evaluate("planFixture.readCatalog.some(path=>path.includes('version'))"));
+  assert.equal(await evaluate("[...document.querySelectorAll('.plan-step-config button')].find(e=>e.innerText==='生成计划草稿').disabled"),true);
+  await fieldValue('目标物理盘','scsi:0');
+  await press('更换镜像');
+  await waitText(store,'Debian-13-GNOME-K3-202401020600.tar.gz');
+  await click('#is-close');
+  await waitText(root,'Debian-13-GNOME-K3-202401010600.tar.gz');
+  assert.equal(await evaluate("[...document.querySelectorAll('.plan-source label')].find(e=>e.textContent.startsWith('目标物理盘')).querySelector('select').value"),'scsi:0');
+  await snapshot('test-image');
+  await size(390);
+  await run(()=>document.querySelector('.plan-source').scrollIntoView({block:'start'}));
+  await snapshot('mobile-test-image');await size(1480);
+  await press('生成计划草稿');
+  await waitText(root,'先刷指定镜像');
+  await evaluate('planFixture.omitAfter=true');
+  await press('核对计划');
+  await waitText(root,'预检未确认本次刷机');
+  await press('返回编辑');
+  await evaluate('planFixture.omitAfter=false');
+  await press('核对计划');
+  await waitText(root,'同意写盘');
+  const flashed=await evaluate('planFixture.visualPlan.steps');
+  assert.equal(flashed.length,2);
+  assert.equal(flashed[0].target_storage,'scsi:0');
+  assert.equal(flashed[0].skip_ec,true);
+  assert.equal(flashed[0].firmware_artifact_id,undefined);
+  assert.equal(flashed[1].after_flash,true);
+  await press('返回编辑');
+  await evaluate('planFixture.ota=true');
+  await press('＋ 添加步骤');
+  await waitText(root,'应用 OTA 更新并核对版本与用户数据');
+  await fieldValue('工位脚本与内置用例','shell-'+'b'.repeat(24));
+  await openCheck('K3');
+  await press('追加到当前计划');
+  await waitText(root,'保留前 3 步');
+  await press('核对计划');
+  await waitText(root,'同意写盘');
+  const upgrade=await evaluate('planFixture.visualPlan.steps');
+  assert.deepEqual(upgrade.map(s=>s.kind),['flash','check','shell','check']);
+  assert.deepEqual(upgrade.slice(0,2),flashed);
+  assert.equal(upgrade[3].after_flash,undefined);
+  assert.equal(upgrade[3].image_task_id,undefined);
+  await snapshot('ota-preview');
+  await evaluate('planFixture.ota=false');
+  await press('返回编辑');
+  await press('＋ 新建计划');
+  await selectDemo('DEMO-001');
+  await openCheck('K1');
+  await fieldValue('系统来源','version');
+  await waitText(store,'Debian-13-GNOME-K1-v1.0.10.tar.gz');
+  await press('下载并使用',store);
+  await waitText(root,'目标物理盘');
+  assert.equal(await evaluate('planFixture.downloads.at(-1)'),'Debian-13-GNOME-K1-v1.0.10.tar.gz');
+  await fieldValue('芯片与板载存储','K3');
+  assert.equal(await sourceValue(),'current');
+  await fieldValue('芯片与板载存储','K1');
+  await fieldValue('系统来源','prepared');
+  await waitText(root,'系统镜像');
+  await fieldValue('系统镜像','2'.repeat(24));
+  await fieldValue('目标物理盘','mmc:2');
+  await press('生成计划草稿');
+  await waitText(root,'先刷指定镜像');
+  await press('核对计划');
+  await waitText(root,'同意写盘');
+  assert.equal(await evaluate('planFixture.visualPlan.steps[0].target_storage'),'mmc:2');
+  assert.deepEqual(await evaluate('planFixture.start'),[]);
+  await press('返回编辑');
+  await press('配置');
+  await press('改用当前系统');
+  await press('核对计划');
+  await waitText(root,'开始执行');
+  const current=await evaluate('planFixture.visualPlan.steps');
+  assert.deepEqual(current.map(s=>s.kind),['check']);
+  assert.equal(current[0].after_flash,undefined);
+  assert.equal(current[0].image_task_id,undefined);
+  assert.equal(await evaluate("document.querySelector('#case-plan-editor').innerText.includes('同意写盘')"),false);
+  await press('返回编辑');
+  await press('＋ 新建计划');
   await selectDemo('DEMO-001');
   await press('Debian 选测');
   await waitText(root,'芯片与板载存储');
@@ -425,6 +608,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   await press('Debian 选测');
   await waitText(root,'芯片与板载存储');
   await fieldValue('检查范围','setup-all');
+  await fieldValue('系统来源','previous');
   await evaluate('planFixture.swapSetup=true');
   await press('生成计划草稿');
   await waitText(root,'生成的步骤与所选条件不一致');
@@ -433,11 +617,26 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   await waitText(root,'发版清单 · 已选 4 项');
   assert.deepEqual(await evaluate('planFixture.templates.at(-1).checks'),['GUI-01','GUI-02','GUI-03','GUI-17']);
   assert.equal(await evaluate('planFixture.templates.at(-1).desktop_transport'),'usb');
+  await evaluate("planFixture.changedImage={sha256:'a'.repeat(64)}");
+  await press('核对计划');
+  await waitText(root,'关联镜像或检查内容已变化');
+  await press('返回编辑');
+  await evaluate("planFixture.changedImage=null");
   for(const moved of [true,false]){
     await evaluate('planFixture.movedSetup='+moved);
     await press('核对计划');
     await waitText(root,moved?'图形检查的板卡、项目、步骤或会话交接与草稿不一致':'K1 · example:3 · GUI-17');
-    if(!moved) await snapshot('k1-setup-preview');
+    if(!moved) {
+      await snapshot('k1-setup-preview');
+      await size(390);
+      await click(root+' .plan-image-receipt summary');
+      await waitText(root,'启动盘类型 eMMC / SD');
+      await waitText(root,'刷机任务 '+'4'.repeat(24));
+      await waitText(root,'系统 SHA-256 '+'e'.repeat(64));
+      await waitText(root,'固件 SHA-256 '+'f'.repeat(64));
+      await snapshot('mobile-image-preview');
+      await size(1480);
+    }
     await press('返回编辑');
   }
   assert.deepEqual(await evaluate('planFixture.start'),[]);
@@ -537,6 +736,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
     await waitText(root,'请核对拼音专项的原用例');
   }
   await evaluate('planFixture.changedPinyin=null');
+  await fieldValue('系统来源','previous');
   await press('生成计划草稿');
   await waitText(root,'系统检查和清单外拼音专项');
   const check=await evaluate('planFixture.templates.at(-1)');
@@ -562,13 +762,15 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   assert.equal(pinyinSteps[2].case_id,'TX-4990');
   assert.equal(pinyinSteps[2].desktop_transport,'usb');
   await size(390);await snapshot('k1-pinyin-mobile');await size(1480);
-  // No additional verifier requested. Reopening a draft without template
+  await evaluate('planFixture.noImage=true');
+  // No matching receipt. Reopening a draft without template
   // metadata must still reject a mismatched visual handoff.
   await openRelease('check');
+  await fieldValue('系统来源','previous');
   await fieldValue('检查范围','TX-4990');
-  await fieldValue('候选核版','');
   await press('生成计划草稿');
   await waitText(root,'系统检查和清单外拼音专项');
+  await waitText(root,'没有可关联的刷机记录');
   await press('保存草稿');
   await press('＋ 新建计划');
   await click(root+' .plan-item');
@@ -586,7 +788,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   await expectPreview({device_code:'example:4'});
   await expectPreview({chip:'K3'});
   await expectPreview(null,'K1 · example:3');
-  await evaluate('planFixture.groupProject=null');
+  await evaluate('Object.assign(planFixture,{groupProject:null,oldTemplate:true})');
   // Legacy login references still work in their original project.
   await press('＋ 新建计划');
   await selectDemo('DEMO-002');
@@ -596,6 +798,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   await press('生成计划草稿');
   await waitText(root,'发版清单 · 已选 1 项');
   assert.deepEqual(await evaluate('planFixture.templates.at(-1).checks'),['GUI-25']);
+  assert.equal(await evaluate('planFixture.templates.at(-1).auto_image'),undefined);
   await expectPreview(null,'所属项目 K3');
   await evaluate("planFixture.groupProject='Debian'");
   await openRelease('login');
@@ -819,6 +1022,40 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   await press('刷新',report);
   await waitText(report,'停止后续步骤');
   await size(390);await snapshot('mobile-report');
+  await evaluate("planFixture.imageParent='confirmed'");
+  await press('刷新',report);
+  await waitText(report,'保留镜像核对，复制未执行步骤');
+  await waitText(report,'启动盘类型一致');
+  await click(report+' .plan-image-receipt summary');
+  await waitText(report,'刷机任务 '+'3'.repeat(24));
+  await snapshot('mobile-image-receipt');
+  await evaluate("planFixture.imageParent='old'");
+  await press('刷新',report);
+  await waitText(report,'未能确认原步骤关联的镜像记录');
+  assert.equal(await evaluate("!!document.querySelector('#case-plan-report .plan-image-receipt')"),false);
+  await evaluate('delete planFixture.imageParent');
+  await evaluate("planFixture.afterParent='confirmed'");
+  await press('刷新',report);
+  await waitText(report,'复制整份计划会保留刷机步骤');
+  await run(r=>{document.querySelectorAll(r+' .plan-evidence')[1].open=true;},report);
+  await waitText(report,'启动盘类型一致');
+  assert(!await evaluate("document.querySelector('#case-plan-report').innerText.includes('复制未执行步骤')"));
+  await click(report+' .plan-image-receipt summary');
+  await waitText(report,'刷机任务 '+'3'.repeat(24));
+  await snapshot('mobile-after-flash-receipt');
+  await evaluate("planFixture.afterParent='stale'");
+  await press('刷新',report);
+  await until(()=>evaluate("!document.querySelector('#case-plan-report .plan-image-receipt')"),'stale write receipt');
+  await run(r=>{document.querySelectorAll(r+' .plan-evidence')[1].open=true;},report);
+  await waitText(report,'未能确认原步骤关联的镜像记录');
+  assert.equal(await evaluate("!!document.querySelector('#case-plan-report .plan-image-receipt')"),false);
+  await evaluate("planFixture.afterParent='wrong-fw'");
+  await press('刷新',report);
+  await waitText(report,'固件变更后取消');
+  await run(r=>{document.querySelectorAll(r+' .plan-evidence')[1].open=true;},report);
+  await waitText(report,'未能确认原步骤关联的镜像记录');
+  assert.equal(await evaluate("!!document.querySelector('#case-plan-report .plan-image-receipt')"),false);
+  await evaluate('delete planFixture.afterParent');
   // Reopening the original task must not use current capabilities, infer a
   // missing code or label a different step's input as confirmed.
   const receipts=[{}, {case_code:null}, {case_code:'OTHER'}, {step:2}, {case_id:'TX-1'},
@@ -920,5 +1157,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   await snapshot('temporary');
   assert.deepEqual(await evaluate('planFixture.start'),[]);
   assert.deepEqual(await evaluate('planFixture.unexpected'),[]);
-  return {optionalPinyinCode:true, pinyinReport:true, mixedSaveRecovery:true, releaseTemplate:true, unstartedStepsOnly:true,planEditor:true,independentBoards:2,explicitFlash:true,lookupAfterDisconnect:true,reload:true};
+  return {imageLink:true,imageReview:true,imageHistory:true,afterFlash:true,otaDraft:true,afterFlashHistory:true,
+    optionalPinyinCode:true,pinyinReport:true,mixedSaveRecovery:true,releaseTemplate:true,unstartedStepsOnly:true,
+    planEditor:true,independentBoards:2,explicitFlash:true,lookupAfterDisconnect:true,reload:true};
 };

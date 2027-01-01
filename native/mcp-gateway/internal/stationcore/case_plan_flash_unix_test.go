@@ -5,6 +5,9 @@ package stationcore
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,11 +22,17 @@ import (
 // simulated executor. No process starts an ADB server or enumerates host USB.
 func TestCasePlanFlash(t *testing.T) {
 	for _, family := range []string{"k3", "k1"} {
-		for _, mode := range []string{"system", "paired", "bootrom", "bootrom-paired", "system-error", "no-reset", "changed", "uncertain", "old", "cancel-during-write",
+		for _, mode := range []string{"system", "paired", "linked", "after-system", "after-paired", "after-wrong-disk", "bootrom", "bootrom-paired", "system-error", "no-reset", "changed", "uncertain", "old", "cancel-during-write",
 			"skip-system", "skip-paired", "skip-bootrom-paired", "skip-selected", "skip-receipt", "ec-selected", "ec-not-applicable"} {
 			t.Run(family+"/"+mode, func(t *testing.T) {
 				f := apiStation(t, false)
 				f.mockADBTools(t)
+				linked := mode == "linked"
+				after := strings.HasPrefix(mode, "after-")
+				model := map[string]string{"k1": "spacemit k1-x MUSE-Pi-Pro board", "k3": "SpacemiT K3 Pico-ITX"}[family]
+				if linked || after {
+					installReleaseFixture(t, f, model, "", "")
+				}
 				control, _ := f.resetFixture(t, "serial")
 				_, web, secret, _ := taskWeb(t, f)
 				client, err := stationapi.Local(web.URL)
@@ -46,12 +55,17 @@ func TestCasePlanFlash(t *testing.T) {
 					}
 					return listing(ctx)
 				}
-				adb.Prepare = func(context.Context, stationadb.Device) (stationadb.Channel, error) { return command, nil }
+				adb.Prepare = func(context.Context, stationadb.Device) (stationadb.Channel, error) {
+					if linked || after {
+						return &imageTestChannel{command, family, mode == "after-wrong-disk"}, nil
+					}
+					return command, nil
+				}
 				f.s.config.ADB = adb
 				var armed, loaded atomic.Bool
 				skip := strings.HasPrefix(mode, "skip-")
 				fromROM := strings.Contains(mode, "bootrom")
-				paired := mode == "paired" || mode == "bootrom-paired" || mode == "system-error" ||
+				paired := linked || mode == "after-paired" || mode == "paired" || mode == "bootrom-paired" || mode == "system-error" ||
 					skip && mode != "skip-system" || strings.HasPrefix(mode, "ec-")
 				f.s.config.Loaders = loaderFixture(t)
 				var writes atomic.Int32
@@ -60,7 +74,7 @@ func TestCasePlanFlash(t *testing.T) {
 					return map[string]bool{"k1_disk_inventory": true, "k1_disk_write": mode != "old", "custom_fastboot_sequence": true, "eeprom_identity": true}
 				}
 				storage, media := "mmc:2", "emmc"
-				if family == "k3" && skip {
+				if family == "k3" && (skip || linked || after) {
 					storage, media = "scsi:0", "ufs"
 				}
 				f.s.config.Flash = func(ctx context.Context, op string, q object, sink stationflash.EventSink) (object, error) {
@@ -217,6 +231,23 @@ func TestCasePlanFlash(t *testing.T) {
 					step.Firmware = prepare("firmware.img")
 				}
 				steps := []stationapi.CaseStep{step, {Kind: "check", Systems: []string{"sample"}, Channels: []string{"adb"}, Retries: 1}}
+				if after {
+					steps[1].Systems, steps[1].AfterFlash = []string{"debian"}, true
+					// Stand in for an approved update, then probe the current
+					// system again without binding it to the pre-update image.
+					item := child(f.call(t, "board-test-cases", object{"name": "OTA fixture", "timeout": 15, "commands": []object{{"command": "echo OTA_DONE", "expected": "OTA_DONE"}}}, 200), "case")
+					steps = append(steps, stationapi.CaseStep{Kind: "shell", CaseID: text(item, "id"), Revision: 1, Channels: []string{"adb"}}, stationapi.CaseStep{Kind: "check", Systems: []string{"debian"}, Channels: []string{"adb"}})
+				}
+				if linked {
+					steps[1].Systems = []string{"debian"}
+					commands := []object{
+						{"command": `set -eu; export LC_ALL=C; test "$(tr -d "\000" </proc/device-tree/serial-number)" = "BOARD-1"; test "$(tr -d "\000" </proc/device-tree/model)" = "` + model + `"; test "$(uname -r)" = "6.12"; root=$(findmnt -n -o SOURCE /); echo DEBIAN_BOOT`, "expected": "DEBIAN_BOOT"},
+						{"command": "set -eu; export LC_ALL=C; rows=$(dpkg-query -W | sha256sum); echo DEBIAN_PACKAGES", "expected": "DEBIAN_PACKAGES"},
+						{"command": `python3 -B -c 'print("fwupdmgr DEBIAN_FIRMWARE")'`, "expected": "DEBIAN_FIRMWARE"},
+					}
+					item := child(f.call(t, "board-test-cases", object{"name": "version checks", "timeout": 180, "commands": commands}, 200), "case")
+					steps = append(steps, stationapi.CaseStep{Kind: "shell", CaseID: text(item, "id"), Revision: 1, Channels: []string{"adb"}})
+				}
 				args := object{"connection_id": board.Connection, "plan": stationapi.CasePlan{Name: "install", Steps: steps}}
 				preview, e := s.Case(t.Context(), board, "run_test_plan", args)
 				if e != nil || preview["writes_disk"] != true {
@@ -225,6 +256,9 @@ func TestCasePlanFlash(t *testing.T) {
 				info := preview["steps"].([]any)[0].(object)
 				if info["skip_ec"] != skip || info["target_storage"] != storage || info["verify"] != "required" {
 					t.Fatal("incorrect preflight", info)
+				}
+				if after && preview["steps"].([]any)[1].(object)["after_flash"] != true {
+					t.Fatal("post-flash readback not reviewed")
 				}
 				args["review"], args["action"], args["request_id"] = preview["review"], "start", randomID()
 				if _, e = s.Post(t.Context(), board, "/api/case-plans", args); e == nil {
@@ -273,7 +307,7 @@ func TestCasePlanFlash(t *testing.T) {
 				parent := child(reply, "task")
 				success, count := true, int32(1)
 				switch mode {
-				case "paired", "bootrom-paired", "skip-paired", "skip-bootrom-paired", "ec-selected", "ec-not-applicable":
+				case "paired", "linked", "after-paired", "bootrom-paired", "skip-paired", "skip-bootrom-paired", "ec-selected", "ec-not-applicable":
 					count = 2
 				case "changed", "old", "skip-selected":
 					success, count = false, 0
@@ -290,13 +324,42 @@ func TestCasePlanFlash(t *testing.T) {
 					}
 					return
 				}
+				image, err := f.s.registry.PlanImage(t.Context(), board.Serial)
+				if err != nil {
+					t.Fatalf("reading system write: %v", err)
+				}
+				if mode == "after-wrong-disk" {
+					if parent["state"] != "failed" || writes.Load() != 1 || command.count.Load() != 1 || len(report) != 2 ||
+						report[1].(object)["image_disk_matched"] != nil || report[1].(object)["root_disk_bus"] == nil {
+						t.Fatal("wrong disk did not stop before OTA", parent)
+					}
+					return
+				}
 				if success {
-					if len(report) != 2 || command.count.Load() != 1 || child(parent, "progress")["degraded"] != true ||
-						report[1].(object)["os_id"] != "sample" {
+					if image == nil || image.Name != "disk.img" || image.SHA256 != fingerprint("sealed disk.img") ||
+						paired != (image.FirmwareSHA256 == fingerprint("sealed firmware.img")) || linked != (image.CaseID != "") {
+						t.Errorf("missing or incorrect image association: %+v", image)
+					}
+					wantCount := int32(1)
+					if after {
+						wantCount = 3
+						if len(report) != 4 || image == nil || child(report[1].(object), "image")["task_id"] != image.TaskID || report[1].(object)["image_disk_matched"] != true ||
+							report[3].(object)["image"] != nil || report[3].(object)["os_id"] != "debian" {
+							t.Fatal("post-flash or post-OTA gate", parent)
+						}
+					}
+					if linked {
+						wantCount = 4
+					}
+					if len(report) != len(steps) || command.count.Load() != wantCount || child(parent, "progress")["degraded"] != true ||
+						report[1].(object)["os_id"] != steps[1].Systems[0] {
 						t.Errorf("missing post-reset OS verification, commands=%d, report=%v", command.count.Load(), report)
 					}
 				} else if len(report) != 1 || command.count.Load() != 0 {
 					t.Error("continued after uncertain/failed flash")
+				}
+				if (mode == "system-error" || mode == "uncertain" || count == 0) && image != nil {
+					t.Errorf("linked incomplete system write: %+v", image)
 				}
 				if len(report) > 0 {
 					first, _ := report[0].(object)
@@ -315,6 +378,9 @@ func TestCasePlanFlash(t *testing.T) {
 						mode == "skip-receipt" && child(parts, "system")["write_result"] != "not-started" {
 						t.Errorf("unconfirmed medium or lost firmware receipt: %v", parts)
 					}
+				}
+				if linked && image != nil && image.CaseID != "" {
+					verifyLinkedImagePlan(t, f, s, board, family, image.TaskID, steps[2].CaseID)
 				}
 				if mode == "skip-paired" || mode == "skip-receipt" || mode == "skip-selected" {
 					readCompact := func(taskID string) object {
@@ -359,5 +425,81 @@ func TestCasePlanFlash(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Return only deterministic fixture output. Never execute the example commands.
+type imageTestChannel struct {
+	*recipeCommand
+	family    string
+	wrongDisk bool
+}
+
+func (c *imageTestChannel) Run(_ context.Context, script string, _ io.Reader, out, _ io.Writer) (int, error) {
+	c.count.Add(1)
+	marker := regexp.MustCompile(`DECKLAB-ADB-[0-9a-f]{24}`).FindString(script)
+	value := "debian"
+	if strings.Contains(script, "ROOT_DISK=") {
+		medium := emmcFixture
+		if (c.family == "k3") != c.wrongDisk {
+			medium = ufsFixture
+		}
+		_, path, _ := strings.Cut(medium, " ")
+		value = "ID=debian\nKERNEL=6.12\nROOT_DISK=" + path
+	}
+	for _, label := range []string{"DEBIAN_BOOT", "DEBIAN_PACKAGES", "DEBIAN_FIRMWARE", "OTA_DONE"} {
+		if strings.Contains(script, label) {
+			value = label
+		}
+	}
+	fmt.Fprintf(out, "%s\n\x1e%s:0\n", value, marker)
+	return 0, nil
+}
+
+func verifyLinkedImagePlan(t *testing.T, f *apiFixture, s *stationapi.Session, a stationapi.Attachment, family, task, ref string) {
+	t.Helper()
+	call := func(args object) object {
+		t.Helper()
+		args["connection_id"] = a.Connection
+		reply, err := s.Case(t.Context(), a, "run_test_plan", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	template := call(object{"action": "template", "template": object{"id": "debian-release", "suite": "check", "chip": strings.ToUpper(family), "auto_image": true}})
+	plan, err := stationapi.ParseCasePlan(template["plan"])
+	if err != nil || len(plan.Steps) != 2 || plan.Steps[0].ImageTaskID != task || plan.Steps[1].CaseID != ref || plan.Steps[1].ImageTaskID != task {
+		t.Fatalf("unbound template: %v, %v", err, template)
+	}
+	preview := call(object{"plan": plan})
+	if preview["writes_disk"] != false || child(preview["steps"].([]any)[0].(object), "image")["task_id"] != task {
+		t.Fatal("wrong link in preview", preview)
+	}
+	args := object{"plan": plan, "review": preview["review"], "action": "start", "request_id": randomID()}
+	ack := call(args)
+	reply, err := s.GetTask(t.Context(), a, object{"task_id": ack["task_id"], "until": "terminal", "wait_seconds": json.Number("10")})
+	parent := child(reply, "task")
+	report, _ := child(parent, "result")["report"].([]any)
+	if err != nil || parent["state"] != "completed" || len(report) != 2 || child(report[0].(object), "image")["task_id"] != task ||
+		report[0].(object)["image_disk_matched"] != true || report[1].(object)["case_id"] != ref {
+		t.Fatalf("missing image on execution: %v %v", err, parent)
+	}
+	if again := call(args); again["task_id"] != ack["task_id"] || again["replayed"] != true {
+		t.Fatal("duplicate submission", again)
+	}
+	f.call(t, "board-test-cases", object{"id": ref, "revision": 1, "name": "changed", "timeout": 15,
+		"commands": []object{{"command": "echo other"}}}, 200)
+	if _, e := s.Case(t.Context(), a, "run_test_plan", object{"plan": plan, "connection_id": a.Connection}); e == nil {
+		t.Fatal("admitted a stale verification script")
+	}
+	fresh := call(object{"action": "template", "template": object{"id": "debian-release", "suite": "check", "chip": strings.ToUpper(family), "auto_image": true}})
+	newPlan, e := stationapi.ParseCasePlan(fresh["plan"])
+	if e != nil || len(newPlan.Steps) != 1 || newPlan.Steps[0].ImageTaskID != task || child(fresh, "coverage")["verify_case"] != false {
+		t.Fatal("changed script was reused, or the image was lost")
+	}
+	original, err := s.Original(t.Context(), a, args["request_id"].(string))
+	if err != nil || child(original, "task")["id"] != ack["task_id"] {
+		t.Fatal("lost the original request after a verifier change", err)
 	}
 }

@@ -83,6 +83,16 @@ func (r *planRun) runShell(step CaseStep, check bool) (err error) {
 			}
 		}
 	}()
+	var probe *stationcases.PlanImage
+	if step.ImageTaskID != "" || step.AfterFlash {
+		image, e := r.confirmImage(step)
+		if e != nil {
+			return e
+		}
+		if command := imageProbe(image); check && command != "" {
+			commands[0]["command"], probe = command, image
+		}
+	}
 	deadline := time.Now().Add(time.Duration(timeout+int64(step.Wait)) * time.Second)
 	if pc != nil {
 		return r.runPC(pc, deadline)
@@ -145,6 +155,12 @@ func (r *planRun) runShell(step CaseStep, check bool) (err error) {
 			}
 			if check {
 				osID := strings.TrimSpace(output)
+				if probe != nil {
+					osID, err = r.checkImageVersion(probe, output)
+					if err != nil {
+						return err
+					}
+				}
 				if !stationcases.ValidSystemID(osID) {
 					return errors.New("未取得可核实的系统 ID")
 				}

@@ -1,3 +1,4 @@
+import {diskMedia} from '../flashing/evidence/storage-inventory';
 import type {Case} from './local-definition';
 import type {Details} from './team-catalogue';
 import type {Target} from './station-runs';
@@ -6,7 +7,14 @@ import type {BoardTask} from './run-model';
 export type Channel = 'serial'|'ssh'|'adb';
 export const routes:Channel[] = ['adb','ssh','serial'];
 interface TemporaryUpload {request_id:string; sha256:string; boot_id:string; size:number}
+export interface PlanImage {
+  task_id:string; name:string; sha256:string; firmware_sha256?:string;
+  system_disk?:string; kernel?:string; version_id?:string; build_id?:string; image_version?:string;
+  case_id?:string; case_revision?:number;
+}
 export interface Step {
+  after_flash?:true;
+  image_task_id?:string;
   temporary_upload?:TemporaryUpload;
   kind:'mixed'|'local'|'shell'|'pc'|'titanx'|'visual'|'check'|'flash';
   case_id?:string; case_code?:string; case_revision?:number; rounds?:number;
@@ -24,6 +32,7 @@ export function environmentText(info?:Environment) {
   return info.required_desktop==='gnome' ? '仅限 Debian GNOME' : '仅限 Debian';
 }
 export interface Summary extends Environment {
+  after_flash?:true;
   stage?:string; setup_profile?:string; desktop_profile?:string; desktop_probe?:string; initial_user_run_id?:string; chip?:string; release_check?:string; visual_sha256?:string;
   team_batch?:number; batch_index?:number; device_code?:string; personal?:boolean; effective?:boolean; total_rounds?:number;
   temporary_role?:'prepare'|'test'|'cleanup'; temporary_upload?:TemporaryUpload; temporary_command_sha256?:string;
@@ -34,7 +43,7 @@ export interface Summary extends Environment {
   fixture?:string;
   code?:string; skip_ec?:boolean; target_storage?:string; verify?:string;
   kind:Step['kind']; name?:string; title?:string; revision?:number; target?:string;
-  execution_mode?:string; script_channels?:string[]; project?:string; script_sha256?:string; image?:Image; firmware?:Image; wiring_revision?:string;
+  execution_mode?:string; script_channels?:string[]; project?:string; script_sha256?:string; image?:Image|PlanImage; firmware?:Image; wiring_revision?:string;
 }
 export interface Image {id:string; name:string; sha256:string; state?:string; preparation_task?:{state:string}}
 export interface Dispatch {
@@ -55,7 +64,8 @@ export interface Report extends Summary {
   desktop_connection?:DesktopConnection;
   case_code?:string; ec_state?:string; ec_result?:string;
   step:number; state:string; started:number; finished?:number; attempts?:Dispatch[];
-  os_id?:string; message?:string; release_pending?:boolean; completed_rounds?:number; total_rounds?:number;
+  os_id?:string; image_version_matched?:boolean; image_disk_matched?:boolean; root_disk_bus?:string;
+  message?:string; release_pending?:boolean; completed_rounds?:number; total_rounds?:number;
   plan_id?:string; original_generation?:string; target_generation?:string; target_id?:string; write_result?:string; verify_result?:string; boot_result?:string;
   component_results?:{nor?:FlashComponentReceipt;system?:FlashComponentReceipt};
 }
@@ -120,7 +130,40 @@ export function stageName(stage?:string) {
     default: return '已登录桌面';
   }
 }
+export function isPlanImage(image?:Image|PlanImage|null):image is PlanImage {
+  if (!image || typeof image!=='object' || !('task_id' in image)) return false;
+  const digest=(s:unknown)=>typeof s==='string' && /^[0-9a-f]{64}$/.test(s);
+  return typeof image.task_id==='string' && /^[a-f0-9]{24}$/.test(image.task_id) &&
+    typeof image.name==='string' && !!image.name.trim() && image.name.length<=512 && !/[\\/?#\x00-\x1f\x7f]/.test(image.name) &&
+    (image.system_disk===undefined || typeof image.system_disk==='string' && /^(mmc|scsi|nvme|usb):[0-3]$/.test(image.system_disk)) &&
+    digest(image.sha256) && (image.firmware_sha256===undefined || digest(image.firmware_sha256)) &&
+    [image.kernel,image.version_id,image.build_id,image.image_version].every(s=>s===undefined ||
+      typeof s==='string' && /^[a-zA-Z0-9][a-zA-Z0-9._:+~-]{0,100}$/.test(s)) &&
+    (image.case_id===undefined && image.case_revision===undefined || !!image.firmware_sha256 &&
+      typeof image.case_id==='string' && /^shell-[0-9a-f]{24}$/.test(image.case_id) &&
+      Number.isSafeInteger(image.case_revision) && image.case_revision!>0);
+}
+export function imageChecks(image:PlanImage) {
+  const labels=[image.version_id ? 'Debian '+image.version_id : 'Debian 系统标识',
+    image.build_id && '构建号 '+image.build_id,image.image_version && '镜像版本 '+image.image_version,
+    image.kernel && '内核 '+image.kernel].filter(Boolean);
+  if (image.system_disk) labels.push('启动盘类型 '+diskMedia[image.system_disk.split(':')[0]]);
+  if (image.case_id) labels.push('启动项、软件包和固件');
+  return labels.length===1 && !image.version_id ? '本次仅核对 Debian 系统标识' : '核对 '+labels.join(' · ');
+}
+// Copy only unfinished work, but always recheck the original image first.
+// A verifier immediately before the next item serves as the opening verifier.
+export function pendingSteps(steps:Step[],done:number) {
+  const pending=steps.slice(done);
+  if (steps.slice(0,done+1).some(s=>s.after_flash)) throw new Error('刷机已完成，请先核对原任务的启动盘和刷机记录。');
+  const [gate,verify]=steps;
+  if (!gate?.image_task_id || !done || !pending.length) return pending;
+  if (verify?.image_task_id && !pending[0].image_task_id) pending.unshift(verify);
+  return [gate,...pending];
+}
 export function stepName(s:Step) {
+  if (s.after_flash) return '核对刚刷入的 Debian 系统';
+  if (s.image_task_id) return s.kind==='check' ? '核对 Debian 系统' : '核对启动介质、内核、软件包和固件';
   if (s.kind==='flash') return '刷写系统镜像';
   if (s.kind==='check') return '核对操作系统';
   if (s.case_id==='reboot-aging') return '软件重启老化';
@@ -146,6 +189,7 @@ export function routeText(step:Step, meta?:Summary) {
   }
 }
 export function conditionText(step:Step, info?:Environment) {
+  if (step.after_flash) return '本次刷机回执、启动盘类型和可读版本一致';
   if (step.kind==='mixed') return '按保存的版本逐步通过';
   const os=step.systems?.join(' / ');
   const verify = step.verify==='required' ? '写入并回读校验' : step.verify==='if-supported' ? '支持时回读' : '不回读';
@@ -192,12 +236,21 @@ export function readPlan(input:unknown):Plan {
   const p = input as Plan;
   if (!p || typeof p.name!=='string' || !p.name.trim() || Array.from(p.name).length>80 || !Array.isArray(p.steps) ||
       p.steps.length>maxPlanSteps || p.steps.length>32 && p.steps.some(s=>s?.kind==='mixed') || Object.keys(p).some(k=>k!=='name' && k!=='steps' && k!=='team_batches')) throw invalid;
-  for (const step of p.steps) {
+  const image=p.steps[0]?.image_task_id;
+  for (const [i,step] of p.steps.entries()) {
     if (!step || !['mixed','check','local','shell','pc','titanx','visual','flash'].includes(step.kind)) throw invalid;
+    if (image && (step.kind==='flash' || step.kind==='mixed')) throw invalid;
     if (step.kind==='mixed' && (!/^mixed-[0-9a-f]{24}$/.test(step.case_id || '') ||
         !step.case_revision || step.case_revision<1 || Object.keys(step).length!==3)) throw invalid;
     for (const [k,v] of Object.entries(step)) {
-      if (k==='temporary_upload' && step.kind==='titanx' && uploadKey(step.temporary_upload)) continue;
+      if (k==='after_flash' && v===true && step.kind==='check' && !step.image_task_id &&
+          p.steps[i-1]?.kind==='flash' && step.systems?.length===1 && step.systems[0]==='debian' &&
+          step.channels?.length===1 && step.channels[0]==='adb') continue;
+      if (k==='image_task_id' && typeof v==='string' && /^[a-f0-9]{24}$/.test(v) && v===image &&
+          step.channels?.length===1 && step.channels[0]==='adb' && (i===0 ? step.kind==='check' &&
+          step.systems?.length===1 && step.systems[0]==='debian' : step.kind==='shell' &&
+          !step.systems?.length && !step.retries && !step.wait_seconds)) continue;
+      if (k==='temporary_upload'  && step.kind==='titanx' && uploadKey(step.temporary_upload)) continue;
       if (k==='initial_user_run_id' && step.kind==='visual' && step.desktop_transport==='usb' &&
           (step.stage==='team-login' || step.stage==='team-login-desktop') && typeof v==='string' && /^[a-f0-9]{32}$/.test(v)) continue;
       if (k==='desktop_transport' && step.kind==='visual' && usbDesktopStage(step.stage) && v==='usb') continue;

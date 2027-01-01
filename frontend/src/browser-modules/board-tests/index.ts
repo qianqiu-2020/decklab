@@ -38,6 +38,7 @@ export const boardTestsUI = (function (browser: Window) {
     copyText?(value: string, silent?: boolean, parent?: HTMLElement): unknown;
     openCommandReceipt?(task: BoardTask): void;
     openFlashReceipt?(task: import('../tasks/model').Task): void;
+    openImageStore?: import('./release-image').ImagePicker;
     openTitanX?(board?: BoardSelection, onChanged?: () => void): void;
   }
   type CaseCommand = localDefinition.Command;
@@ -81,7 +82,7 @@ export const boardTestsUI = (function (browser: Window) {
     (id: 'board-tests-dialog'): HTMLDialogElement;
     (id: string): HTMLElement;
   }
-  function create({byId,fetch,getView,getBoards,scopedMaintenance,canManageCases,canConfigureStation,copyText,openCommandReceipt,openFlashReceipt,openTitanX,replayAgent}: UIOptions) {
+  function create({byId,fetch,getView,getBoards,scopedMaintenance,canManageCases,canConfigureStation,copyText,openCommandReceipt,openFlashReceipt,openTitanX,openImageStore,replayAgent}: UIOptions) {
     const $ = byId as Elements;
     const client = createClient(fetch);
     // Catalogue writes don't carry a terminal client ID.
@@ -137,7 +138,7 @@ export const boardTestsUI = (function (browser: Window) {
     const recordBoards = ():Target[] => station ? targets(getBoards?.() || []) : editorBoardCurrent() ?
       [{...scope(),label:selected.label}] : [];
     const plans = createPlans({
-      byId:$,request:client.request,catalog:catalog.request,boards:recordBoards,
+      byId:$,request:client.request,catalog:catalog.request,boards:recordBoards,openImageStore,
       savedMixed:item=>{
         cases=cases.filter(c=>c.id!==item.id).concat(item);
         localCaseId=item.id;

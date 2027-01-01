@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"decklab/mcp-gateway/internal/stationcases"
 )
 
 // Server is the control listener supplied by the parent process, never an
@@ -34,6 +36,8 @@ type Session struct {
 	proof         Object
 	// Set only by the trusted MCP bridge. HTTP still enforces the binding.
 	CaseMaintainer bool
+	// Only set by the authenticated in-process plan coordinator.
+	PlanImage func(context.Context, Attachment) (*stationcases.PlanImage, error)
 }
 
 func (s *Session) managesCases() bool {

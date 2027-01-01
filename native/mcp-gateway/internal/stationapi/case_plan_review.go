@@ -17,6 +17,7 @@ import (
 // desktop login is bound to the review without being stored in a task.
 type PlanReview struct {
 	Items                      []Object
+	image                      *stationcases.PlanImage
 	groups                     map[int]MixedStep
 	wiring, login, initialBoot string
 	autoSetup                  bool
@@ -214,6 +215,16 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 		return r, err
 	}
 	model := str(obj(a.Row, "info"), "model")
+	if len(plan.Steps) > 0 && plan.Steps[0].ImageTaskID != "" {
+		image, err := s.currentPlanImage(ctx, a)
+		if err != nil {
+			return r, err
+		}
+		if !image.Matches(plan.Steps) {
+			return r, errPlanImageChanged
+		}
+		r.image = image
+	}
 	shared := sharedVisualReview{index: idx}
 	batchDevice := ""
 	calls := 0
@@ -224,6 +235,14 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 		switch step.Kind {
 		case "check":
 			row = Object{"name": "核对操作系统", "target": "board"}
+			if step.AfterFlash {
+				if i == 0 || plan.Steps[i-1].Kind != "flash" || s.PlanImage == nil || !s.managesCases() || !a.releaseBoard(stationcases.BoardChip(model)) {
+					return r, fmt.Errorf("第 %d 步，无法核对刷写后的系统，请检查工位支持和板卡型号", i+1)
+				}
+				row["name"] = "核对刚刷入的 Debian 系统"
+			} else if step.ImageTaskID != "" {
+				row["name"], row["image"] = "核对 Debian 系统", r.image
+			}
 		case "flash":
 			row, err = s.reviewFlash(ctx, a, step, &r)
 		case "visual":
@@ -351,6 +370,12 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 		}
 		summary := fields(row, []string{"name", "title", "personal", "target", "code", "project", "required_system", "required_desktop", "execution_mode", "script_sha256", "visual_sha256", "revision", "image", "firmware", "wiring_revision", "target_storage", "verify", "skip_ec", "channels", "script_channels"})
 		summary["kind"] = step.Kind
+		if step.AfterFlash {
+			summary["after_flash"], summary["chip"] = true, stationcases.BoardChip(model)
+		}
+		if step.Kind == "shell" && step.ImageTaskID != "" {
+			summary["name"] = "核对启动介质、内核、软件包和固件"
+		}
 		if step.Kind == "titanx" {
 			if row["target"] == "pc" && row["effective"] != nil {
 				summary["effective"] = row["effective"]

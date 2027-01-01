@@ -63,7 +63,8 @@ func (b *batchFixture) install(t *testing.T, f *apiFixture, model string) {
 	dir := f.s.config.BundleRoot
 	path := filepath.Join(f.s.config.Base, "visual-cases.json")
 	var doc struct {
-		Index stationcases.ReleaseIndex `json:"release_plan"`
+		Index    stationcases.ReleaseIndex `json:"release_plan"`
+		Profiles []object                  `json:"gui_checks"`
 	}
 	data, err := os.ReadFile(path)
 	if err != nil || json.Unmarshal(data, &doc) != nil {
@@ -72,7 +73,7 @@ func (b *batchFixture) install(t *testing.T, f *apiFixture, model string) {
 	for i := range 3 {
 		doc.Index.Checks[i].Both = &b.pins[i]
 	}
-	data, _ = json.Marshal(object{"release_plan": doc.Index, "gui_checks": []object{}})
+	data, _ = json.Marshal(doc)
 	pins, _ := json.Marshal(object{"version": 1, "pins": b.pins})
 	if os.WriteFile(path, data, 0600) != nil || os.WriteFile(filepath.Join(dir, "release-batch.json"), pins, 0600) != nil {
 		t.Fatal("index")

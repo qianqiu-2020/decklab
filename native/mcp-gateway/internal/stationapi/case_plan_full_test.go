@@ -16,6 +16,10 @@ func TestCompleteTemplateOptions(t *testing.T) {
 			if o, e := parseReleaseOptions(m); e != nil || !o.full() || o.rounds != 1 {
 				t.Fatal(o, e)
 			}
+			m["auto_image"] = true
+			if o, e := parseReleaseOptions(m); e != nil || !o.full() || !o.autoImage || o.rounds != 1 {
+				t.Fatal(o, e)
+			}
 			for k, v := range (Object{"checks": []any{"SYS-08"}, "layer": "kernel", "rounds": json.Number("3"), "desktop_transport": "usb"}) {
 				m[k] = v
 				if _, e := parseReleaseOptions(m); e == nil {
@@ -65,6 +69,22 @@ func TestCompleteDailyTemplateRequiresSixIntactBatches(t *testing.T) {
 		if _, err := ParseCasePlan(p); err != nil || !o.validFullPlan(p, cov, cat) {
 			t.Fatalf("valid daily %s: %v", chip, err)
 		}
+		image := stationcases.PlanImage{TaskID: strings.Repeat("9", 24), Name: "daily.img", SHA256: strings.Repeat("e", 64)}
+		linked, err := ParseCasePlan(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked.Steps[0].ImageTaskID = image.TaskID
+		linked, err = ParseCasePlan(linked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		auto := releaseOptions{chip: chip, suite: "daily", autoImage: true}
+		cov["image"] = image
+		if !auto.bindTemplateImage(&linked, cov) || !auto.validFullPlan(linked, cov, cat) {
+			t.Fatal("automatic binding changed complete daily", chip)
+		}
+		delete(cov, "image")
 		last := &p.Steps[len(p.Steps)-1]
 		last.Rounds = 500
 		if o.validFullPlan(p, cov, cat) {

@@ -16,30 +16,26 @@ import (
 )
 
 var (
-	norBoot  = regexp.MustCompile(`(?m)^nor m:0x[0-9a-f]+ d:0x[0-9a-f]+`)
-	ufsRoot  = regexp.MustCompile(`(?:\.ufshc|/ufs@[^/]*)(?:/|$)`)
-	emmcDisk = regexp.MustCompile(`/mmc_host/mmc[0-9]+/mmc[0-9]+:[0-9a-fA-F]+/block/mmcblk[0-9]+$`)
-	scsiDisk = regexp.MustCompile(`/block/sd[a-z]+$`)
+	norBoot = regexp.MustCompile(`(?m)^nor m:0x[0-9a-f]+ d:0x[0-9a-f]+`)
+	ufsRoot = regexp.MustCompile(`(?:\.ufshc|/ufs@[^/]*)(?:/|$)`)
 )
 
 // Derive the disk from the mounted root, not a configured boot order or
 // the presence of an unused drive. Ambiguous/virtual roots fail closed.
-const readRootMedium = `
-root_id=$(findmnt -nr -o MAJ:MIN --target /) || exit 125
-part=$(readlink -f "/sys/dev/block/$root_id") || exit 125
-test -f "$part/partition" || exit 125
-disk=$(dirname "$part") || exit 125
+const readRootMedium = stationcases.ReadRootDisk + `
 test "$(cat "$disk/removable")" = 0 || exit 125
 kind=$(cat "$disk/device/type") || exit 125
 printf '%s %s\n' "$kind" "$disk"`
 
 func rootMedium(line string) string {
 	kind, disk, _ := strings.Cut(line, " ")
-	if strings.HasPrefix(disk, "/sys/devices/") && !strings.ContainsAny(disk, " \t\r\n") {
-		switch {
-		case kind == "MMC" && emmcDisk.MatchString(disk):
+	switch stationcases.RootDiskBus(disk) {
+	case "mmc":
+		if kind == "MMC" {
 			return "emmc"
-		case kind == "0" && ufsRoot.MatchString(disk) && scsiDisk.MatchString(disk):
+		}
+	case "scsi":
+		if kind == "0" && ufsRoot.MatchString(disk) {
 			return "ufs"
 		}
 	}

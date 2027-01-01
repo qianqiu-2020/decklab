@@ -278,6 +278,8 @@ func (s *Session) teamAuthor(ctx context.Context, a Attachment, action string, a
 		if err == nil && q["action"] == "devices" && out != nil {
 			_, paired := out["debian_release_template"].(bool)
 			out["team_round_status_only"] = paired && s.managesCases()
+			out["debian_release_image"] = s.managesCases() && out["debian_release_template"] == true && out["debian_release_image"] == true
+			out["debian_release_after_flash"] = s.managesCases() && out["debian_release_template"] == true && out["debian_release_after_flash"] == true
 			out["desktop_checks_supported"] = s.managesCases() && out["debian_release_template"] == true && out["desktop_checks_supported"] == true
 			out["plan_team_batch"] = paired && s.managesCases() && out["plan_team_batch"] == true
 			out["debian_release_batch"] = out["plan_team_batch"] == true && out["debian_release_template"] == true && out["debian_release_batch"] == true

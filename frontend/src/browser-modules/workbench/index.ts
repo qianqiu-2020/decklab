@@ -466,6 +466,7 @@ function startWorkbench(browser: Window) {
     canConfigureStation: () => caseOwner,
     getBoards: () => stationCases ? deviceDirectory.degraded() ? [] : deviceDirectory.items : undefined,
     openTitanX: titanx?.open,
+    openImageStore: (choose, picker) => imageStore.open(choose, picker),
     replayAgent: deviceAgent,
     openCommandReceipt: taskUI.openCommandReceipt,
     openFlashReceipt: taskUI.openFlash,

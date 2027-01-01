@@ -1,7 +1,6 @@
 import {selection,layerChoices,validSelection,fullGroups,fullSuite,type ReleaseGroup,type StationSelection} from './release-layers';
-import {readPlan,sameBoard,sameStep,validHandoff,type Plan,type Preview} from './case-plan-model';
+import {readPlan,sameBoard,sameStep,validHandoff,isPlanImage,type PlanImage,type Plan,type Preview} from './case-plan-model';
 import {isPinyin,matchesPinyin,pinyin,pinyinStep} from './pinyin';
-import type {Case} from './local-definition';
 import {reviewedVisual,type Details} from './team-catalogue';
 import type {Target} from './station-runs';
 
@@ -33,6 +32,8 @@ export interface ReleaseCheck {id:string;title:string;mode:string}
 export interface ReleaseCatalogue {
   revision:string;
   debian_release_template?:boolean;
+  debian_release_image?:boolean;
+  debian_release_after_flash?:boolean;
   desktop_usb_supported?:boolean;
   desktop_checks_supported?:boolean;
   desktop_workflows?:Record<string,string[]>;
@@ -51,13 +52,32 @@ export interface ReleaseCatalogue {
   debian_release_full?:boolean;
   release_selection?:StationSelection;
 }
-export interface TemplateForm {phase?:'daily'|'release';layer?:string;chip:string;suite:string;rounds:number;verify:string;check:string;usb:boolean}
+export interface TemplateForm {matchPrevious?:boolean;phase?:'daily'|'release';layer?:string;chip:string;suite:string;rounds:number;check:string;usb:boolean}
 export interface TemplateResponse extends Target {
   template_id:string;chip:string;suite:string;plan:Plan;
-  coverage:{groups?:ReleaseGroup[];layer?:string;group_id?:number;catalogue_count:number;verify_case:boolean;excluded:Record<string,string[]>;
+  coverage:{image?:PlanImage|null;groups?:ReleaseGroup[];layer?:string;group_id?:number;catalogue_count:number;verify_case:boolean;excluded:Record<string,string[]>;
     selected:{id:string;title:string;step:number;project?:string;requires?:string;required_desktop?:string;desktop_probe?:string}[]};
 }
-export interface TemplateDraft extends TemplateResponse {pinyinDevice?:string}
+export interface TemplateDraft extends TemplateResponse {pinyinDevice?:string;prefix?:number}
+
+// Compose only after validating the original, unmodified template. Batch
+// positions and coverage use the same one-based coordinates as the editor.
+export function attachRelease(draft:TemplateDraft,prefix:Plan,cat:ReleaseCatalogue):TemplateDraft {
+  const offset=prefix.steps.length;
+  if (!offset) return draft;
+  if (prefix.steps.some(s=>s.image_task_id || s.temporary_upload || s.initial_user_run_id || s.kind==='mixed') ||
+      draft.coverage.image!==undefined || draft.plan.steps.some(s=>s.initial_user_run_id || s.image_task_id))
+    throw new Error('请将已绑定的检查、临时上传或混合用例单独运行。');
+  const after=prefix.steps[offset-1].kind==='flash';
+  if (after && cat.debian_release_after_flash!==true)
+    throw new Error('当前工位不支持核对本次刷机结果，请升级工位后再添加。');
+  const steps=draft.plan.steps.slice();
+  if (after) steps[0]={...steps[0],after_flash:true};
+  const groups=[...(prefix.team_batches || []),...(draft.plan.team_batches || []).map(g=>g.map(n=>n+offset))];
+  const plan=readPlan({name:prefix.name,steps:[...prefix.steps,...steps],...(groups.length && {team_batches:groups})});
+  return {...draft,plan,prefix:offset,coverage:{...draft.coverage,
+    selected:draft.coverage.selected.map(row=>({...row,step:row.step+offset}))}};
+}
 
 // Only explicit, ordered selections may cross projects. The server checks
 // these against the installed catalogue and the current team definitions.
@@ -97,10 +117,9 @@ export function withPinyin(plan:Plan,revision:string,data:Details) {
   return {plan:readPlan({name:plan.name+' · 拼音专项',steps}),pinyinDevice:c.device_code};
 }
 
-export function releaseRequest(f:TemplateForm,cases:Case[],cat?:ReleaseCatalogue) {
-  const verify=cases.find(c=>c.id===f.verify && c.kind==='shell' && c.target!=='pc' && c.revision);
-  if (f.verify && !verify) throw new Error('核版脚本已变化，请重新选择。');
+export function releaseRequest(f:TemplateForm,cat?:ReleaseCatalogue) {
   const group=k1Group(f,cat),invalid=new Error('请重新选择检查范围。');
+  if (f.matchPrevious && cat?.debian_release_image!==true) throw invalid;
   const view=selection(cat);
   const layer=view?.layers.find(l=>l.key===f.layer);
   if (fullSuite(f.suite)) {
@@ -138,7 +157,7 @@ export function releaseRequest(f:TemplateForm,cases:Case[],cat?:ReleaseCatalogue
     ...(aging(f.suite) && {rounds:f.rounds}),
     ...(checks && {checks}),
     ...(graphical(f.suite) && (desktop || f.usb || f.suite==='local-desktop') && {desktop_transport:'usb'}),
-    ...(verify && {verify_case:{case_id:verify.id,case_revision:verify.revision}}),
+    ...(f.matchPrevious && {auto_image:true}),
   };
 }
 
@@ -147,8 +166,13 @@ export function releaseRequest(f:TemplateForm,cases:Case[],cat?:ReleaseCatalogue
 export function checkedTemplate(result:TemplateResponse,board:Target,request:ReturnType<typeof releaseRequest>,checks:ReleaseCheck[],cat?:ReleaseCatalogue) {
   const invalid=new Error('发版清单、板卡或生成的步骤与所选条件不一致，请重新读取。');
   if (!result || !sameBoard(result,board) || result.template_id!==request.id || result.chip!==request.chip ||
-      result.suite!==request.suite || result.coverage?.verify_case!==!!request.verify_case) throw invalid;
-  const plan=readPlan(result.plan);
+      result.suite!==request.suite || !result.coverage) throw invalid;
+  const image=result.coverage.image;
+  if (!!request.auto_image!==(image!==undefined) || image!==undefined && image!==null && !isPlanImage(image) ||
+      result.coverage.verify_case!==!!image?.case_id) throw invalid;
+  const binding=image ? {image_task_id:image.task_id} : {};
+  let plan:Plan;
+  try {plan=readPlan(result.plan);} catch {throw invalid;}
   if (plan.steps.some(step=>step.temporary_upload)) throw invalid;
   const all=new Map(checks.map(c=>[c.id,c.title]));
   const {selected,excluded,catalogue_count}=result.coverage;
@@ -166,9 +190,9 @@ export function checkedTemplate(result:TemplateResponse,board:Target,request:Ret
   const group=k1Group({...request,usb:request.desktop_transport==='usb'},cat);
   const shared=group && request.checks && (request.suite==='setup' && selected.length===1 || selected.length===group.length) &&
     selected.every((r,i)=>r.id===group[i] && r.project==='K3');
-  if (!sameStep(plan.steps[0],{kind:'check',systems:['debian'],channels:['adb'],retries:3,wait_seconds:180}) ||
+  if (!sameStep(plan.steps[0],{kind:'check',systems:['debian'],channels:['adb'],retries:3,wait_seconds:180,...binding}) ||
       (request.suite==='check')!==(selected.length===0)) throw invalid;
-  const pinned = request.verify_case;
+  const pinned=image?.case_id && {case_id:image.case_id,case_revision:image.case_revision,...binding};
   let next=1;
   function verify() {
     if (!pinned || plan.steps[next-1]?.kind==='shell') return;
@@ -216,7 +240,8 @@ export function checkedTemplate(result:TemplateResponse,board:Target,request:Ret
 // signed preview to the original selection. Recheck the sequence even
 // after a saved draft is reopened without the template response.
 export function confirmedVisual(template:TemplateDraft|undefined,plan:Plan,preview:Preview,cat?:ReleaseCatalogue) {
-  const rows=(preview.expanded_steps||plan.steps).flatMap((step,i)=>step.kind==='visual' ? [{step,info:preview.steps[i]}] : []);
+  const all=(preview.expanded_steps||plan.steps).flatMap((step,i)=>step.kind==='visual' ? [{step,info:preview.steps[i],i}] : []);
+  const rows=all.filter(row=>row.i>=(template?.prefix||0));
   if (template && graphical(template.suite) && template.suite!=='local-desktop') {
     if (!sameBoard(template,preview) || rows.length!==template.coverage.selected.length ||
         rows.some(({step,info},i)=>info?.project!==template.coverage.selected[i].project ||
@@ -228,7 +253,7 @@ export function confirmedVisual(template:TemplateDraft|undefined,plan:Plan,previ
   // Debian owns cases for both chips. The station returns the physical
   // chip and personal slot even when no legacy cross-project check runs.
   let chip=template?.chip,deviceCode=template?.pinyinDevice;
-  for (const {step,info} of rows) {
+  for (const {step,info} of all) {
     if (info?.desktop_profile && (cat?.desktop_checks_supported!==true || step.catalogue_revision!==cat.revision ||
         step.stage!=='team-login-desktop' || step.desktop_transport!=='usb' || info.project!=='Debian' ||
         info.execution_mode!=='ai_visual' || info.target!=='desktop' || info.desktop_transport!=='usb' ||

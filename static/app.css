@@ -3394,6 +3394,17 @@ ul.wiring-pin-list { list-style: none; padding-inline-start: 0; }
 .plan-policy{display:flex;align-items:center;gap:14px}
 .plan-policy .icon{flex:none;color:var(--accent)}
 .plan-fields{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr));margin:12px 0}
+.plan-source{border-block:1px solid var(--line);padding:12px 0;margin:12px 0}
+.plan-source-line{display:grid;align-items:end;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr))}
+.plan-source-line .ft-field{display:grid;gap:6px;min-width:0;margin:0}
+.plan-source-line select{width:100%;min-width:0;text-overflow:ellipsis}
+.plan-source-line small{line-height:1.55;align-self:center;color:var(--muted)}
+.plan-source-line button{justify-self:start}
+.plan-source .plan-warn{font-size:13px;line-height:1.55;margin:8px 0 0}
+.plan-image{margin:14px 0;line-height:1.6;font-size:13px;overflow-wrap:anywhere}
+.plan-image-receipt{width:100%;overflow-wrap:anywhere;font-size:13px}
+.plan-image-receipt summary{cursor:pointer;color:var(--accent)}
+.plan-image small{display:block;color:var(--muted);font-size:inherit}
 .plan-template-fields{grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr))}
 .plan-fields .ft-field{display:grid;min-width:0;gap:6px;margin:0}
 .plan-fields :is(select,input),.plan-step-config textarea{width:100%;min-width:0;text-overflow:ellipsis}
@@ -3414,10 +3425,10 @@ ul.wiring-pin-list { list-style: none; padding-inline-start: 0; }
 .plan-review article,.plan-evidence{padding:14px 0;border-top:1px solid var(--line)}
 .plan-reviewed{display:flex;flex-wrap:wrap;gap:2px 16px;font-size:13px;padding:9px 0;border-bottom:1px solid var(--line)}
 .plan-reviewed small{width:100%}
-.plan-evidence summary{cursor:pointer;display:flex;align-items:center;gap:8px}
-.plan-evidence summary::before{content:"▸";color:var(--accent)}
-.plan-evidence[open] summary::before{content:"▾"}
-.plan-evidence summary strong{flex:1}
+.plan-evidence>summary{cursor:pointer;display:flex;align-items:center;gap:8px}
+.plan-evidence>summary::before{content:"▸";color:var(--accent)}
+.plan-evidence[open]>summary::before{content:"▾"}
+.plan-evidence>summary strong{flex:1}
 .plan-evidence p{font-size:13px;margin:6px 0}
 .plan-warn{color:var(--idle)}
 :is(.plan-evidence,.plan-review) [data-state=completed]{color:var(--live)}

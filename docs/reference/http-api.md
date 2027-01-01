@@ -340,8 +340,34 @@ If the installed catalogue has a release index, `action:"template"` and
 and its coverage for one board. Do not supply a plan, review, request ID or
 flash approval when generating a draft. The response contains `plan`,
 `coverage.selected`, `coverage.excluded` and the original attachment.
-The optional `verify_case` pins a saved board script by ID and revision.
+Both `daily` and `version` use the running system by default. Neither
+suite authorizes a write. For an explicit check against a previous flash,
+when the catalogue advertises `debian_release_image=true`, send
+`template.auto_image=true` to link the latest confirmed system write for
+the selected serial. `coverage.image` contains the receipt ID (`task_id`),
+archive name and SHA-256, plus any known version, kernel and target disk.
+A null image limits the gate to Debian ID. Preserve `image_task_id` on
+the returned check and any matching shell steps. Review and admission
+reject stale bindings. Execution checks the available versions and the
+mounted root's bus type, not the loader's disk index. `coverage.verify_case`
+indicates whether the original successful plan's saved verifier is included.
+For automation with an explicit image, `verify_case` pins a saved board
+script by ID and revision. Omit `auto_image` when using this option.
 The template never installs test tools, selects a disk or starts a task.
+
+To test a specific image on a station with `debian_release_after_flash=true`,
+prepend one full `flash` step to an unbound draft. Use the chosen prepared
+artifact, optional separate firmware, explicit physical disk and verification
+policy. Increment every one-based step in `team_batches` by one. Set
+`after_flash:true` on the original first `check` only. It must immediately
+follow the write, require `systems:["debian"]` and `channels:["adb"]`, and
+omit `image_task_id`. Verify the marker and chip in the preview. A write
+requires separate approval with `confirm_flash:true`. The check matches
+the actual flash child, artifact digests and selected disk, then checks
+the root bus and available version fields. A bus match cannot distinguish
+disks of the same type. After an OTA use an ordinary current-system check
+and explicit assertions for the upgraded version and retained data.
+
 `GET /api/visual-case-catalog?template=debian-release` lists the check IDs,
 titles and modes for the editor. For maintainers, `debian_release_layers=true`
 adds `release_selection.layers` with ordered `checks`, `group_id` and station

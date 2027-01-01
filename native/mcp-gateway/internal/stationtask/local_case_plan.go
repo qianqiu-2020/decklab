@@ -21,33 +21,33 @@ type PlanAdmission struct {
 	Steps                                                          int
 }
 
-// Bind a verified upload to one plan in the same transaction as admission.
+// Check the reviewed image and bind uploads in the admission transaction.
 // Replaying the original parent returns above this check. Keep the upload
 // receipt immutable and use existing plan rows as the record of its use.
-func checkPlanUploads(ctx context.Context, tx *sql.Tx, p PlanAdmission) error {
-	var refs struct {
-		Steps []struct {
-			Input *struct {
-				Request string `json:"request_id"`
-				Boot    string `json:"boot_id"`
-				SHA     string `json:"sha256"`
-				Size    int64  `json:"size"`
-			} `json:"temporary_upload"`
-		} `json:"steps"`
-	}
+func checkPlanInputs(ctx context.Context, tx *sql.Tx, p PlanAdmission) error {
+	var refs stationcases.StepPlan
 	if json.Unmarshal(p.Definition, &refs) != nil {
 		return &QueueFailure{400, "invalid test plan"}
 	}
+	if len(refs.Steps) > 0 && refs.Steps[0].ImageTaskID != "" {
+		image, err := latestPlanImage(ctx, tx, p.Serial)
+		if err != nil {
+			return err
+		}
+		if !image.Matches(refs.Steps) {
+			return &QueueFailure{409, "板卡镜像或核对记录已变化，请重新生成计划"}
+		}
+	}
 	seen := make(map[string]bool)
 	for _, step := range refs.Steps {
-		u := step.Input
+		u := step.Temporary
 		if u == nil {
 			continue
 		}
-		if seen[u.Request] || !boardLeaseID.MatchString(u.Request) {
+		if seen[u.RequestID] || !boardLeaseID.MatchString(u.RequestID) {
 			return &QueueFailure{400, "invalid temporary upload request"}
 		}
-		seen[u.Request] = true
+		seen[u.RequestID] = true
 		var ok bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS (
             SELECT 1 FROM flash_requests r JOIN tasks t ON t.id=r.task_id JOIN task_targets d ON t.id=d.task_id
@@ -60,7 +60,7 @@ func checkPlanUploads(ctx context.Context, tx *sql.Tx, p PlanAdmission) error {
         ) AND NOT EXISTS (
             SELECT 1 FROM tasks t, json_each(t.result,'$.case_plan.steps') s
             WHERE t.actor=? AND t.kind='case-plan' AND json_extract(s.value,'$.temporary_upload.request_id')=?
-        )`, p.Actor, u.Request, p.Serial, p.ConnectionID, "/run/decklab-"+u.Request, u.Boot, u.SHA, u.Size, p.Actor, u.Request).Scan(&ok)
+        )`, p.Actor, u.RequestID, p.Serial, p.ConnectionID, "/run/decklab-"+u.RequestID, u.BootID, u.SHA256, u.Size, p.Actor, u.RequestID).Scan(&ok)
 		if err != nil {
 			return err
 		}
@@ -101,7 +101,7 @@ func (r *LocalRegistry) AdmitPlan(ctx context.Context, p PlanAdmission) (Accepte
 			if busy {
 				return Accepted{}, &QueueFailure{423, "当前板卡已有测试计划在执行"}
 			}
-			if err = checkPlanUploads(ctx, tx, p); err != nil {
+			if err = checkPlanInputs(ctx, tx, p); err != nil {
 				return Accepted{}, err
 			}
 			if err = requireTeamBoardIdle(ctx, tx, p.Serial, ""); err != nil {

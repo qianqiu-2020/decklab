@@ -8,7 +8,7 @@ import {browseCatalog, type CatalogUpdate} from './catalog';
 import {deletionMessage, imageDeleted, type ImageDeleteReceipt} from './deletion';
 import {History, Progress, lookupDownload, submit, taskName, UnconfirmedDownload,
   type DownloadIntent, type ProgressRow as DownloadRow} from './downloads';
-import {debianCompanion, details, filterLibrary, firmwareItem, isSource, libraryChoices, packageFile, supported, type CatalogPage, type Channel, type Chip,
+import {debianCompanion, debianSystem, details, filterLibrary, firmwareItem, isSource, libraryChoices, packageFile, supported, type CatalogPage, type Channel, type Chip,
   type Choice, type DownloadResult, type FastbootDirectory, type FolderChoice, type ImageLibrary, type ImageTask, type LibraryField,
   type Picker, type SavedView, type ScrollPosition, type Source, type StoreImage} from './model';
 
@@ -36,6 +36,7 @@ function create(options: Options) {
   let sequences: FastbootDirectory[] = [];
   let choose: ((item: StoreImage) => void) | null = null;
   const jobs = new Map<string, Promise<DownloadResult | undefined>>();
+  let preparingSelection: number | undefined;
   const pendingDownloads = new Map<string, DownloadIntent>();
   const followed = new Map<string, Promise<DownloadResult | undefined>>();
   const downloads = new Map<string, DownloadRow>();
@@ -73,6 +74,7 @@ function create(options: Options) {
   }
   function catalogItem(item: StoreImage) {
     if (item.kind === 'directory') return true;
+    if (picker.debianChannel) return !!picker.chip && debianSystem(item, picker.chip);
     return supported(item) && (!picker.streamURL || item.kind === 'package' &&
       (firmwareItem(item) ? picker.streamFirmware === true && packageFile(item) && picker.streamURL(item.url || '') : picker.streamURL(item.url || '')));
   }
@@ -80,7 +82,7 @@ function create(options: Options) {
     close,
     openStorage:storage.open,
     setSource(chosen) {
-      if (!isSource(chosen) || (picker.streamURL && chosen === 'local') ||
+      if (!isSource(chosen) || ((picker.streamURL || picker.debianChannel) && chosen === 'local') ||
           (chosen === 'internal' && !organizationAvailable)) return;
       sourceSelected = true;
       if (chosen !== source) changeSource(chosen);
@@ -102,7 +104,7 @@ function create(options: Options) {
       channel = value; version = ''; folderChoices = Object.create(null); void load();
     },
     setVersion(value) { version = value; folderChoices = Object.create(null); void load(); },
-    setVariant(value) { variant = value; draw(); },
+    setVariant(value) { if (picker.debianChannel) ++selectionSession; variant = value; draw(); },
     setFolder(base, value) {
       if (channel === 'custom') {
         search = ''; variant = ''; operatingSystem = '';
@@ -123,9 +125,10 @@ function create(options: Options) {
     },
   };
   function paintStore() {
-    const title = picker.firmwareOnly ? '选择配套固件'
+    const title = picker.debianChannel ? '测试镜像 · Debian ' + platform.toUpperCase() + (picker.debianChannel === 'daily' ? ' · Daily' : ' · Version')
+      : picker.firmwareOnly ? '选择配套固件'
       : picker.fileOnly ? '选择分区文件' + (picker.partition ? ' · ' + picker.partition : '') : '镜像商店';
-    const state = {title, source, streaming:!!picker.streamURL, organizationAvailable, preferOrganization,
+    const state = {title, source, testImage:!!picker.debianChannel, streaming:!!picker.streamURL, organizationAvailable, preferOrganization,
       search, loading, guided, platform, operatingSystem, osChoices, channel, channels, version, versions,
       variant, variants:variantChoices, path, levels, libraryFilters,
       libraryOptions, notice, historyOpen, showStorage:!!options.canManageStorage?.()};
@@ -240,20 +243,24 @@ function create(options: Options) {
       action = button('填入 URL', () => selected(item));
     } else {
       const url = item.url || '', firmware = companion(item);
-      const includeFirmware = !!firmware && firmwareSelections.get(url) !== false;
+      const includeFirmware = !!firmware && (firmwareSelections.get(url) ?? !picker.debianChannel);
       if (firmware) annotation = h('label', null,
         h('input', {type:'checkbox', checked:includeFirmware,
-          onChange:(event) => { firmwareSelections.set(url, event.currentTarget.checked); draw(); }}),
+          onChange:(event) => {
+            if (picker.debianChannel) ++selectionSession;
+            firmwareSelections.set(url, event.currentTarget.checked); draw();
+          }}),
         h('span', {'data-i18n-ignore':''}, '同时选择 ' + firmware.name));
       const selection = firmware && includeFirmware ? [item, firmware] : [item];
       const allCached = selection.every(value => downloadState(value) === 'cached');
       const waiting = !allCached && selection.every(value => ['cached','downloading'].includes(downloadState(value)));
       const pending = selection.some(value => pendingDownloads.has(value.url || ''));
-      const label = pending ? '核对原下载任务' : allCached ? (choose ? '使用缓存' : '已缓存')
+      const locked = !!picker.debianChannel && preparingSelection === selectionSession;
+      const label = locked ? '正在准备镜像…' : pending ? '核对原下载任务' : allCached ? (choose ? '使用缓存' : '已缓存')
         : waiting ? (choose ? '等待下载并使用' : '正在下载')
         : choose ? '下载并使用' : '下载到控制机';
       action = button(label, () => startDownload(item, includeFirmware ? firmware : null), {
-        disabled:!url || jobs.has(url) || !pending && !choose && (allCached || waiting)
+        disabled:!url || locked || jobs.has(url) || !pending && !choose && (allCached || waiting)
       });
     }
     return h('div', {class:'is-row'},
@@ -334,6 +341,7 @@ function create(options: Options) {
     void load();
   }
   async function load(force = false) {
+    if (picker.debianChannel) ++selectionSession;
     const seq = ++generation, current = source;
     if (force) { directories = new Map(); downloaded = new Map(); }
     guided = false;
@@ -353,6 +361,8 @@ function create(options: Options) {
           publish(update) { applyCatalog(update); paintStore(); }});
         if (!result || seq !== generation) return;
         applyCatalog(result); draw(); status('');
+      } else if (picker.debianChannel) {
+        status('此镜像源没有匹配的芯片目录，请切换镜像源或使用已准备的镜像。');
       } else { entries = data.entries; draw(); status(''); }
     } catch (error) {
       if (seq === generation) { entries = []; catalogRows = null; status(errorMessage(error)); }
@@ -428,8 +438,36 @@ function create(options: Options) {
     followed.set(task.id, watcher);
     return watcher;
   }
+  // Downloads return a snapshot of the preparation child. Wait for that
+  // original task before returning a writable artifact to the plan editor.
+  async function prepareTestImage(source: StoreImage, result: DownloadResult) {
+    const image = result.artifact;
+    if (!image?.id || !/^[a-f0-9]{24}$/.test(image.id) || !/^[a-f0-9]{64}$/.test(image.sha256 || '') ||
+        image.name !== source.name || source.sha256 && image.sha256 !== source.sha256)
+      throw new Error('下载回执与所选镜像不符。');
+    let prep = result.preparation_task;
+    if (!prep) {
+      // An older download receipt may lack the child. Look up the sealed
+      // artifact before requesting preparation, also after a lost response.
+      const lookup = async () => (await client.request<ImageLibrary>('/api/image-library')).artifacts
+        .find(row => row.id === image.id && row.sha256 === image.sha256)?.preparation_task;
+      prep = await lookup();
+      if (!prep) {
+        try { prep = (await client.request<{task: ImageTask}>('/api/image-prepare', {id:image.id})).task; }
+        catch (error) {
+          prep = await lookup();
+          if (!prep) throw error;
+        }
+      }
+    }
+    if (prep?.kind !== 'image-prepare' || !prep.id) throw new Error('没有可核对的镜像准备任务。');
+    const ready = prep.state === 'completed' ? prep.result : await follow(prep, image.name);
+    if (ready?.artifact?.id !== image.id || ready.artifact.sha256 !== image.sha256)
+      throw new Error('镜像尚未准备好，请核对镜像任务记录。');
+    return {...image, preparation_task:{...prep, state:'completed', result:ready}};
+  }
   async function startDownload(item: StoreImage, firmware: StoreImage | null) {
-    if (!item.url || jobs.has(item.url)) return;
+    if (!item.url || jobs.has(item.url) || preparingSelection === selectionSession) return;
     const target = choose ? {choose, session:++selectionSession} : null;
     function download(value: StoreImage) {
       const url = value.url;
@@ -470,13 +508,30 @@ function create(options: Options) {
       const [system, companionResult] = results;
       if (!system?.artifact || firmware && !companionResult?.artifact) return;
       if (target && target.session === selectionSession && choose === target.choose && dialog.open) {
+        if (picker.debianChannel) {
+          if (!catalogItem(item)) throw new Error('镜像与所选芯片或系统不匹配。');
+          preparingSelection = target.session;
+          draw();
+          const preparing = [prepareTestImage(item, system)];
+          if (firmware && companionResult) preparing.push(prepareTestImage(firmware, companionResult));
+          const [os, fw] = await Promise.all(preparing);
+          if (target.session !== selectionSession || choose !== target.choose || !dialog.open) return;
+          selected(fw ? {...os, firmware:fw} : os);
+          return;
+        }
         const artifact: StoreImage = {...system.artifact, preparation_task:system.preparation_task};
         if (companionResult?.artifact) artifact.firmware = {...companionResult.artifact, preparation_task:companionResult.preparation_task};
         selected(artifact);
       } else if (dialog.open) status('镜像已缓存在控制机。');
     } catch (error) {
+      if (target && target.session !== selectionSession) return;
       status(errorMessage(error));
       if (source !== 'local' && dialog.open) draw();
+    } finally {
+      if (target && preparingSelection === target.session) {
+        preparingSelection = undefined;
+        if (target.session === selectionSession && dialog.open) draw();
+      }
     }
   }
   function open(onChoose?: ((item: StoreImage) => void) | null, configuration?: Picker) {
@@ -487,7 +542,8 @@ function create(options: Options) {
     choose = typeof onChoose === 'function' ? onChoose : null;
     const forced = isSource(picker.source) ? picker.source : '';
     viewKey = picker.streamURL ? 'stream' : picker.fileOnly ? 'partition' : picker.firmwareOnly ? 'firmware' : forced || 'store';
-    const saved = picker.fromStream && views.stream || views[viewKey] || (picker.streamURL && views.store) || {};
+    if (picker.debianChannel) viewKey = '';
+    const saved: SavedView = picker.debianChannel ? {} : picker.fromStream && views.stream || views[viewKey] || (picker.streamURL && views.store) || {};
     const remote = preferOrganization ? 'internal' : 'public';
     // Older views saved 'public' even when the user never chose a source.
     // New implicit defaults follow the current edition and configuration.
@@ -498,7 +554,7 @@ function create(options: Options) {
     if (picker.streamURL && source === 'local') source = remote;
     const sameSource = source === saved.source;
     path = sameSource && saved.path || ''; platform = saved.platform === 'k1' ? 'k1' : 'k3';
-    if (picker.streamURL && (picker.chip === 'k1' || picker.chip === 'k3') && picker.chip !== platform) {
+    if ((picker.streamURL || picker.debianChannel) && (picker.chip === 'k1' || picker.chip === 'k3') && picker.chip !== platform) {
       platform = picker.chip;
       path = '';
     }
@@ -506,6 +562,10 @@ function create(options: Options) {
     operatingSystem = changedCustom ? '' : saved.os || '';
     channel = sameSource && source === 'internal' && saved.channel === 'custom' ? 'custom'
       : saved.channel === 'daily' ? 'daily' : 'version';
+    if (picker.debianChannel) {
+      operatingSystem = 'debian';
+      channel = picker.debianChannel;
+    }
     version = sameSource && saved.version || ''; variant = changedCustom ? '' : saved.variant || '';
     libraryFilters = Object.assign({}, saved.library);
     folderChoices = Object.assign(Object.create(null), sameSource && !changedCustom && saved.folders);

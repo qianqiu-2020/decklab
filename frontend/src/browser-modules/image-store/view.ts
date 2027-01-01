@@ -7,6 +7,7 @@ export interface ImageStoreViewState {
   title: string;
   source: Source;
   streaming: boolean;
+  testImage: boolean;
   organizationAvailable: boolean;
   preferOrganization: boolean;
   search: string;
@@ -93,25 +94,25 @@ export function ImageStoreView({state, actions, rows, downloads, history}: {
         (state.preferOrganization ? ['internal', 'public'] : ['public', 'internal']).map(id =>
           h('option', {key:id, value:id, disabled:id === 'internal' && !state.organizationAvailable},
             id === 'internal' ? '组织镜像' : '公开镜像')),
-        h('option', {value:'local', hidden:state.streaming, disabled:state.streaming}, '已下载')),
+        h('option', {value:'local', hidden:state.streaming || state.testImage, disabled:state.streaming || state.testImage}, '已下载')),
       h('input', {id:'is-search', type:'text', value:state.search, placeholder:state.channel === 'custom' && state.guided ? '搜索当前目录' : '搜索当前版本', 'aria-label':'搜索镜像',
         onInput:event => actions.setSearch(event.currentTarget.value)}),
       h('button', {id:'is-refresh', type:'button', disabled:state.loading, onClick:actions.refresh}, '刷新')),
     h('section', {id:'is-catalog', 'aria-label':'镜像分类', hidden:!state.guided},
-      h('div', {class:'is-platform'}, h('label', null, '芯片 ',
+      !state.testImage && h('div', {class:'is-platform'}, h('label', null, '芯片 ',
         h('select', {id:'is-platform', 'aria-label':'芯片', value:state.platform,
           onChange:(event: SelectEvent) => actions.setPlatform(event.currentTarget.value === 'k1' ? 'k1' : 'k3')},
           h('option', {value:'k3'}, 'K3'), h('option', {value:'k1'}, 'K1')))),
-      h('div', {id:'is-os', class:'is-tabs', 'aria-label':'操作系统'}, tabs(state.osChoices, state.operatingSystem, actions.setOS)),
+      !state.testImage && h('div', {id:'is-os', class:'is-tabs', 'aria-label':'操作系统'}, tabs(state.osChoices, state.operatingSystem, actions.setOS)),
       h('div', {class:'is-release-toolbar'},
-        h('div', {id:'is-channel', class:'is-tabs', 'aria-label':'发布类型'}, tabs(state.channels, state.channel,
+        !state.testImage && h('div', {id:'is-channel', class:'is-tabs', 'aria-label':'发布类型'}, tabs(state.channels, state.channel,
           value => actions.setChannel(value === 'daily' || value === 'custom' ? value : 'version'))),
         state.channel !== 'custom' && h('label', {id:'is-version-label'}, h('span', {id:'is-version-caption'}, state.channel === 'daily' ? '日期' : '版本'), ' ',
           h('select', {id:'is-version', 'aria-label':'版本或 Daily 日期', value:state.version, disabled:!state.versions.length,
             onChange:(event: SelectEvent) => actions.setVersion(event.currentTarget.value)}, options(state.versions, true)))),
       h('div', {id:'is-variants', class:'is-tabs is-variants', 'aria-label':'镜像变体', hidden:state.variants.length < 3},
         tabs(state.variants, state.variant, actions.setVariant))),
-    h('nav', {id:'is-path', class:'is-path', 'aria-label':'镜像目录', hidden:local || (state.guided && !state.levels.length)},
+    h('nav', {id:'is-path', class:'is-path', 'aria-label':'镜像目录', hidden:local || (state.testImage || state.guided) && !state.levels.length},
       local ? null : state.guided ? state.levels.map((level, index) => h('label', {key:level.base}, '内容目录 ',
         h('select', {value:level.value, 'aria-label':'内容目录 ' + (index + 1),
           onChange:(event: SelectEvent) => actions.setFolder(level.base, event.currentTarget.value)}, options(level.options))))
@@ -128,5 +129,5 @@ export function ImageStoreView({state, actions, rows, downloads, history}: {
       onToggle:(event: TargetedEvent<HTMLDetailsElement>) => actions.setHistoryOpen(event.currentTarget.open)},
       h('summary', null, '镜像任务记录'), h('div', {id:'is-task-list'}, history)),
     h('p', {id:'is-download-note', class:'log-note', hidden:state.streaming},
-      '镜像下载到控制机；刷写前仍需核对板型、预览范围并确认。'));
+      state.testImage ? '此处只准备镜像。返回计划后核对目标盘，确认启动才会刷写。' : '镜像下载到控制机，刷写前仍需核对板型、预览范围并确认。'));
 }

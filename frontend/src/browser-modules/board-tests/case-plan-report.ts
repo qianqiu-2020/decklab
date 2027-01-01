@@ -1,6 +1,7 @@
+import {imageReceipt} from './case-components';
 import {createInitialUser} from './initial-user';
 import {active,stateLabel,taskError,type createClient} from '../tasks/client';
-import {channelName,cleanupText,checkedTask,conditionText,temporaryLabel,desktopEvidence,routeText,stepName,type Dispatch,type Plan,type Report,type Run} from './case-plan-model';
+import {channelName,isPlanImage,pendingSteps,cleanupText,checkedTask,conditionText,temporaryLabel,desktopEvidence,routeText,stepName,type Dispatch,type Plan,type Report,type Run} from './case-plan-model';
 import {matchesPinyin,pinyinLabel,pinyinStep} from './pinyin';
 import type {Task} from '../tasks/model';
 import type {BoardTask} from './run-model';
@@ -196,7 +197,7 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
     const reference=h('p',{class:'log-note'},'原请求 ',h('code',null,row.request_id),'　',row.task_id && '任务 '+row.task_id);
     const bound=plan?.steps.some(s=>s.temporary_upload || s.initial_user_run_id);
     const remaining=!bound && !plan?.team_batches && !expanded && task?.state==='cancelled' && !active(task) && task.outcome==='observed' && !!plan &&
-      !!p?.done && p.done<plan.steps.length && report.slice(0,p.done).length===p.done &&
+      !!p?.done && p.done<plan.steps.length && !plan.steps.slice(0,p.done+1).some(s=>s.after_flash) && report.slice(0,p.done).length===p.done &&
       report.slice(0,p.done).every(item=>item.state==='completed') && report.slice(p.done).every(item=>!item.attempts?.length);
     render(h(Fragment,null,
       h('aside',{class:'case-side'},
@@ -207,19 +208,27 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
           h('small',null,status(r),stepCount(r.summary || r.task),' · ',r.board.serial)))),
       h('section',{class:'case-work'},
         h('div',{class:'case-title'},h('h3',{'data-i18n-ignore':''},plan?.name || '测试计划'),
-          remaining && plan && h('button',{type:'button',onClick:()=>use({...plan,steps:plan.steps.slice(p?.done)})},'只复制未执行步骤'),
+          remaining && plan && h('button',{type:'button',onClick:()=>use({...plan,steps:pendingSteps(plan.steps,p.done!)})},
+            plan.steps[0]?.image_task_id ? '保留镜像核对，复制未执行步骤' : '只复制未执行步骤'),
           !bound && plan && h('button',{type:'button',onClick:()=>use(plan)},'复制为新计划')),
         h('div',{class:'case-meta'},status(row),task?.state==='completed'?' · ':' · 已完成 ',String(p?.done ?? 0),' / ',String(p?.total ?? plan?.steps.length ?? '—'),
           p?.degraded && h('strong',{class:'plan-warn'},'发生重试或换路'),
           task && active(task) && h('button',{type:'button',disabled:row.cancelling||task.cancel_requested,onClick:()=>cancel(row)},'停止后续步骤')),
         initial ? h('details',{class:'log-note'},h('summary',null,'查看计划编号'),reference) : reference,
         (row.error || task?.error) && h('p',{role:'alert'},row.error || task?.error),
+        task?.state==='cancelled' && plan?.steps.some(s=>s.after_flash) && h('p',{class:'plan-warn'},
+          '复制整份计划会保留刷机步骤。请先核对原任务和启动盘，已刷好可选“当前系统”重新选测。'),
         task?.outcome==='unknown' && h('p',{class:'plan-warn'},'操作结果尚未确认。请核对下方原回执，避免重复执行。'),
         note && h('p',{role:'status'},note),
         firstUser.card(row),
         report.some(item=>item.initial_user_run_id) && h('p',{class:'log-note'},'沿用本板首用户。请在本组最后一个图形步骤的原运行中核对退出结果。'),
         (expanded || plan?.steps)?.map((s,i)=>{
           const info=report[i];
+          const write=s.after_flash ? report[i-1] : undefined;
+          const last=write?.attempts?.[write.attempts.length-1];
+          const linked=s.after_flash ? info?.kind==='check' && info.step===i+1 && write?.kind==='flash' && write.step===i &&
+            write.state==='completed' && write.write_result==='completed' && last?.channel==='flash' && last.status==='completed' &&
+            last.task_id : s.image_task_id;
           const interrupted=info?.state==='running' && task && !active(task);
           return h('details',{key:row.request_id+i,class:'plan-evidence',open:!!info && (info.state!=='completed' ||
             info.dispatch_check || info.attempts?.some(a=>a.retry || a.switched_from) || report.length===1)},
@@ -246,8 +255,17 @@ export function createPlanReport({host,visible,request,use,receipt,command,flash
               info?.project && '项目 '+info.project].filter(Boolean).join(' · ')),
             (info?.script_sha256 || s.visual_sha256 || s.catalogue_revision) &&
               h('small',null,'SHA-256 ',info?.script_sha256 || s.visual_sha256 || s.catalogue_revision),
-            [info?.image,info?.firmware].map((file,k)=>file &&
-              h('p',{key:k},k?'固件 ':'系统 ',file.name,' · SHA-256 ',file.sha256)),
+            s.kind==='check' && (s.image_task_id || s.after_flash) ? isPlanImage(info?.image) && info.image.task_id===linked &&
+              (!s.after_flash || info.after_flash===true && write?.image?.sha256===info.image.sha256 &&
+                write.firmware?.sha256===info.image.firmware_sha256 && write.target_storage===info.image.system_disk) ?
+              h('div',{class:'plan-image'},
+                h('strong',{'data-i18n-ignore':''},'关联镜像 · ',info.image.name),
+                info.image_version_matched===true && h('small',null,'版本核对通过'),
+                info.image_disk_matched===true && h('small',null,'启动盘类型一致'),
+                imageReceipt(info.image)) :
+              info && h('p',{class:'plan-warn'},'未能确认原步骤关联的镜像记录') :
+              [info?.image,info?.firmware].map((file,k)=>file &&
+                h('p',{key:k},k?'固件 ':'系统 ',file.name,' · SHA-256 ',file.sha256)),
             info?.dispatch_check==='directory-retrying' && !interrupted &&
               h('p',{class:'plan-warn'},'设备目录暂不可读，正在重新核对'),
             info?.dispatch_check==='directory-recovered' &&

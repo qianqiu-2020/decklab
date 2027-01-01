@@ -112,7 +112,7 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 ### 生成 Debian 自测草稿
 
-读取 `get_team_test_case_authoring(view="devices", source="personal")`。仅当 `debian_release_template` 为布尔真时，才对单板调用 `run_test_plan` 生成模板。缺失表示工位未声明能力，显式假表示没有可用清单。用 `list_devices` 中的实际设备键和连接编号替换下面的示例。
+读取 `get_team_test_case_authoring(view="devices", source="personal")`。仅当 `debian_release_template` 为布尔真时，才对单板调用 `run_test_plan` 生成模板。缺失表示工位未声明能力，显式假表示没有可用清单。默认核对当前 Debian 系统。`daily`、`version` 只选择测试范围，均不授权写盘。用 `list_devices` 中的实际设备键和连接编号替换下面的示例。
 
 ```json
 {
@@ -123,13 +123,25 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
     "id": "debian-release",
     "chip": "K3",
     "suite": "release",
-    "rounds": 500,
-    "verify_case": {"case_id": "shell-0123456789abcdef01234567", "case_revision": 1}
+    "rounds": 500
   }
 }
 ```
 
-`chip` 支持 `K1`、`K3`。[各阶段和执行顺序](case-plans.md#debian-发版自测)由 `suite` 指定。只有含老化的阶段可传 `rounds`。冒烟和图形阶段可用 `checks` 选取本阶段内不重复的检查，按给定顺序执行。例如在 `desktop` 选 `["GUI-16","GUI-11"]`。图形阶段可指定 `desktop_transport="usb"`。不传 `verify_case` 时没有针对具体候选的核版步骤。
+`chip` 支持 `K1`、`K3`。[各阶段和执行顺序](case-plans.md#debian-发版自测)由 `suite` 指定。只有含老化的阶段可传 `rounds`。冒烟和图形阶段可用 `checks` 选取本阶段内不重复的检查，按给定顺序执行。例如在 `desktop` 选 `["GUI-16","GUI-11"]`。图形阶段可指定 `desktop_transport="usb"`。
+
+只有用户要求核对上次刷机，且设备视图或 `list_visual_cases` 返回 `debian_release_image=true` 时，才传 `template.auto_image=true`。`coverage.image` 返回该板最近确认的系统刷写任务、镜像名、摘要和已知的版本、内核、系统盘信息。值为 `null` 时只检查 Debian 标识。执行时按可用信息比对版本和根盘类型，`coverage.verify_case=true` 表示还会复用同一系统和固件原计划中的配套检查。保留草稿中的 `image_task_id` 和步骤顺序，关联变化后重新生成草稿。旧的发版客户端也可以单独传 `verify_case`（`case_id`、`case_revision`）指定已审核的检查，例如计划会先刷写新镜像时。不能与 `auto_image` 同传。
+
+用户明确选择先刷镜像时，确认 `debian_release_after_flash=true`。先生成不带 `auto_image` 的草稿。在首个 Debian 检查前插入 `kind="flash"`，将原检查标为 `after_flash=true`。每个 `team_batches` 步骤号加一，核对覆盖项时同样换算。示例为仅写系统盘的前两步，替换为本板已准备的镜像 ID 和核实的物理盘。
+
+```json
+[
+  {"kind":"flash","artifact_id":"aaaaaaaaaaaaaaaaaaaaaaaa","target_storage":"scsi:0","verify":"required","skip_ec":true},
+  {"kind":"check","systems":["debian"],"channels":["adb"],"retries":3,"wait_seconds":180,"after_flash":true}
+]
+```
+
+预检必须回显本次检查的 `after_flash=true` 和芯片。核对板卡、写入范围与摘要，取得明确的写盘授权后才可用原计划及 `review`、`confirm_flash=true` 启动。此检查只匹配紧邻的刷写任务。OTA 后用普通检查和产品的目标版本、数据保留断言，避免重刷或按旧版本验收。
 
 响应中的 `plan` 是普通计划草稿，先查 `coverage.selected` 和 `coverage.excluded` 再预检。生成草稿没有执行许可。核对专用项目时，只有 `get_team_test_case` 返回 `projects_explicit=true` 才能按显式标签选择。详情、预检和步骤报告中的 `required_system`、`required_desktop` 表示执行要求，实测环境及是否执行需另查原任务回执。中断后查最初的请求，不能拿新模板代替原计划。
 
@@ -155,7 +167,7 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 **桌面专项的预检**。先在个人设备视图和 `list_visual_cases` 确认 `debian_release_template`、`desktop_checks_supported` 都为真。图形目录的 `desktop_workflows` 列出可选阶段和顺序。再核对 `revision`、`desktop_usb_supported`、`session_handoff_supported`、`test_user` 和桌面可用状态。`team_only` 用例只按已评审的团队编号运行。涉及素材时要求 `fixture_available=true`，网页视频还需 `video_site_available=true`。缺少能力时不得以普通截图用例替代。
 
-对当前设备和连接调用 `get_team_test_case`，核对唯一显式的 `Debian` 项目、支持的板型、空闲个人设备编号、评审状态、步骤、`visual_sha256` 和 USB 桌面权限。将示例中的 `suite` 改为 `desktop-basics`，删掉 `rounds`，保留候选核版引用。模板将三项列为 `team-login-desktop`、`desktop_transport=usb` 和各自的 `TX-<id>`。配套目录接收旧键 `local-desktop`，响应中的 `suite` 为 `desktop-basics`。升级后复查只接受完整的四项原顺序。
+对当前设备和连接调用 `get_team_test_case`，核对唯一显式的 `Debian` 项目、支持的板型、空闲个人设备编号、评审状态、步骤、`visual_sha256` 和 USB 桌面权限。将示例中的 `suite` 改为 `desktop-basics`，删掉 `rounds`，若有已关联的检查则保留原引用。模板将三项列为 `team-login-desktop`、`desktop_transport=usb` 和各自的 `TX-<id>`。配套目录接收旧键 `local-desktop`，响应中的 `suite` 为 `desktop-basics`。升级后复查只接受完整的四项原顺序。
 
 从预检的 `desktop_profile` 和 `desktop_probe` 定位专项。按原 `run_id` 查询 `get_visual_case_run`，区分登录和 `TX-<id>-1` 的业务结果。查看 `visual_verdict`、`input_confirmed`、最终 `verdict` 和清理回执。画面观察另有 `nonblack_ratio`。有读回要求时，核实 `desktop_check` 的 `probe`、`boot_id`、`session`、`task_receipts`、`confirmed` 和 `cleanup_confirmed`。用 `get_visual_case_replay` 指定业务步骤或 `desktop_steps` 中的播放复核步骤，传 `recorded=true` 查看原帧。读回缺失、输入未确认、恢复失败均不得算通过。
 

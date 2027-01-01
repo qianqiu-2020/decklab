@@ -1,4 +1,5 @@
 import {cardLabel, cardMode, cardName, cardWarning} from './media';
+import {diskMedia} from './storage-inventory';
 import {DeckLabFlashStorageLayout} from './storage-layout';
 
 /* Review the proposed writes and erase ranges against observed media. */
@@ -54,8 +55,7 @@ export const {mountReview} = (function (global: Window) {
   const skipECNote = '本计划仅恢复 NOR 固件；包内可选 EC 升级不执行。';
 
   function diskTitle(id?: string) {
-    const types: Record<string, string> = {nvme:'SSD / NVMe', scsi:'UFS / SCSI', mmc:'eMMC / SD', usb:'USB'};
-    return [types[(id || '').split(':')[0]] || translate('系统盘'), id].filter(Boolean).join(' · ');
+    return [diskMedia[(id || '').split(':')[0]] || translate('系统盘'), id].filter(Boolean).join(' · ');
   }
   function partitionName(write: Write) { return write.partition || write.target || write.partition_id || '完整磁盘'; }
   function writeMetadata(value: FlashPlan, write: Write) {

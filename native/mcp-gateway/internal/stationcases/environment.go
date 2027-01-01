@@ -1,6 +1,7 @@
 package stationcases
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 
@@ -120,6 +121,42 @@ func (idx *ReleaseIndex) Environment(code, pre, project string, visual bool) (Ca
 }
 
 func (e CaseEnvironment) Required() bool { return e.Debian || e.MemoryTool }
+
+// ReadRootDisk resolves the physical parent of the mounted root partition.
+// It deliberately ignores boot preferences and disks that are merely present.
+const ReadRootDisk = `
+root_id=$(findmnt -nr -o MAJ:MIN --target /) || exit 125
+part=$(readlink -f "/sys/dev/block/$root_id") || exit 125
+test -f "$part/partition" || exit 125
+disk=$(dirname "$part") || exit 125`
+
+var (
+	rootMMC  = regexp.MustCompile(`/mmc_host/mmc[0-9]+/mmc[0-9]+:[0-9a-fA-F]+/block/mmcblk[0-9]+$`)
+	rootNVMe = regexp.MustCompile(`/nvme/nvme[0-9]+/nvme[0-9]+n[0-9]+$`)
+	rootSCSI = regexp.MustCompile(`/block/sd[a-z]+$`)
+	rootUSB  = regexp.MustCompile(`/usb[0-9]+/`)
+)
+
+// RootDiskBus classifies a resolved Linux sysfs path.
+// The loader's index is not a Linux device number. Compare only the bus
+// that can be proved from sysfs. A USB bridge also exposes a SCSI disk.
+func RootDiskBus(disk string) string {
+	if !strings.HasPrefix(disk, "/sys/devices/") || strings.ContainsAny(disk, " \t\r\n") {
+		return ""
+	}
+	switch {
+	case rootNVMe.MatchString(disk):
+		return "nvme"
+	case rootMMC.MatchString(disk):
+		return "mmc"
+	case rootSCSI.MatchString(disk):
+		if rootUSB.MatchString(disk) {
+			return "usb"
+		}
+		return "scsi"
+	}
+	return ""
+}
 
 // Fixed read-only probes. No case definition, label or user input is
 // interpolated into the shell. Validate each field before storing evidence.

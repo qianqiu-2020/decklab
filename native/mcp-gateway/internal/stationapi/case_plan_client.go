@@ -39,6 +39,9 @@ func (s *Session) submitCasePlan(ctx context.Context, a Attachment, args Object)
 			return nil, err
 		}
 		coverage := obj(reply, "coverage")
+		if !options.bindTemplateImage(&plan, coverage) {
+			return nil, errPlanImageChanged
+		}
 		valid := false
 		if options.full() {
 			cat, e := s.Visual(ctx, "list_visual_cases", nil)
@@ -101,6 +104,21 @@ func (s *Session) submitCasePlan(ctx context.Context, a Attachment, args Object)
 		device := ""
 		for i, step := range expanded.Steps {
 			info, _ := list(reply, "steps")[i].(Object)
+			// Local clients may supply just the selected key, serial and
+			// connection. ReviewPlan always validates the live registry row.
+			// When we also have a snapshot, reject a conflicting reply.
+			chip := str(info, "chip")
+			if has(info, "after_flash") != step.AfterFlash || step.AfterFlash &&
+				(info["kind"] != "check" || info["after_flash"] != true || chip != "K1" && chip != "K3" ||
+					a.RegistryDegraded() || a.Row != nil && !a.releaseBoard(chip)) {
+				return nil, errors.New("Plan preview does not confirm the requested post-flash check")
+			}
+			if step.Kind == "check" && (step.ImageTaskID != "" || has(info, "image")) {
+				image, err := DecodePlanImage(info["image"])
+				if i != 0 || err != nil || !image.Matches(expanded.Steps) {
+					return nil, errPlanImageChanged
+				}
+			}
 			batch, index := stationcases.StepPlan(expanded).BatchAt(i)
 			if batch > 0 {
 				b, ok := number64(info, "team_batch")

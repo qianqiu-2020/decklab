@@ -1,5 +1,5 @@
 import {sameBoard,validHandoff,type Plan,type Preview} from './case-plan-model';
-import type {ReleaseCatalogue, TemplateForm, TemplateResponse} from './release-template';
+import type {ReleaseCatalogue, TemplateForm, TemplateResponse, TemplateDraft} from './release-template';
 
 export interface ReleaseLayer {
   key:string; title:string; group_id?:number; checks?:string[]; station?:string[]; daily?:string[];
@@ -74,7 +74,7 @@ export function layerHint(f:TemplateForm,view:StationSelection) {
       '工位软件重启、深度挂起唤醒默认各 '+r.aging+' 轮。机房另行执行硬复位、内核直接挂起各 1 次。' :
       '机房每日对每块板执行软件重启 '+r['RBT-01']+' 次，连续完成 '+r['PWR-02']+' 次系统深度挂起和定时唤醒。工位不重复下发。';
   }
-  if (f.layer==='delivery') return '工位通过 ADB 核对 Debian。制作镜像、刷写和首次启动另行完成。';
+  if (f.layer==='delivery') return '工位通过 ADB 核对 Debian。升级后可追加此检查，目标版本和保留数据需另加断言。';
   if (f.suite==='daily-batch') return '组 '+view.groups.smoke+' 跨固件与多媒体两层，八项合批各跑一次。须预装 memtester。';
   if (f.layer==='desktop') return f.phase==='daily' ? '该组需要 Debian GNOME，按组序各跑一次。' :
     '需要 Debian GNOME。相机检查需在现场准备测试卡，从图形用例单独进入。';
@@ -142,10 +142,10 @@ export function validSelection(plan:Plan,result:TemplateResponse,request:{suite:
     plan.team_batches[0].every((step,i)=>step===selected[i].step);
 }
 
-export function confirmedSelection(template:TemplateResponse|undefined,plan:Plan,preview:Preview) {
+export function confirmedSelection(template:TemplateDraft|undefined,plan:Plan,preview:Preview) {
   if (!template || !fullSuite(template.suite) && !['daily-batch','board','system'].includes(template.suite)) return true;
   if (!sameBoard(template,preview) || preview.steps.length!==plan.steps.length ||
-      preview.steps.filter(s=>s.kind==='titanx'||s.kind==='visual').length!==template.coverage.selected.length) return false;
+      preview.steps.slice(template.prefix||0).filter(s=>s.kind==='titanx'||s.kind==='visual').length!==template.coverage.selected.length) return false;
   let device='';
   return template.coverage.selected.every(row=>{
     const s=plan.steps[row.step-1],info=preview.steps[row.step-1];

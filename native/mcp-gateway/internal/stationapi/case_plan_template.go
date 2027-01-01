@@ -17,6 +17,7 @@ type releaseOptions struct {
 	rounds                        int
 	checks                        []string
 	verify                        *CaseStep
+	autoImage                     bool
 }
 
 var releaseSuites = map[string]string{
@@ -38,6 +39,12 @@ func parseReleaseOptions(m Object) (releaseOptions, error) {
 	for k := range m {
 		switch k {
 		case "id", "chip", "suite", "verify_case":
+		case "auto_image":
+			enabled, ok := m[k].(bool)
+			if !ok || has(m, "verify_case") {
+				return o, invalid
+			}
+			o.autoImage = enabled
 		case "layer":
 			if o.suite != "board" || !slices.Contains([]string{"kernel", "io", "system", "media", "desktop"}, o.layer) {
 				return o, invalid
@@ -298,6 +305,17 @@ func (s *Session) ReleaseTemplate(ctx context.Context, a Attachment, opts Object
 	}
 	plan := CasePlan{Name: "Debian " + o.chip + " · " + releaseSuites[o.suite]}
 	plan.Steps = []CaseStep{debianGate()}
+	var image *stationcases.PlanImage
+	if o.autoImage {
+		image, err = s.currentPlanImage(ctx, a)
+		if err != nil {
+			return nil, err
+		}
+		if image != nil {
+			plan.Steps[0].ImageTaskID = image.TaskID
+			o.verify = image.VerifyStep()
+		}
+	}
 	verify := func() {
 		if o.verify != nil && plan.Steps[len(plan.Steps)-1].Kind != "shell" {
 			plan.Steps = append(plan.Steps, *o.verify)
@@ -313,6 +331,9 @@ func (s *Session) ReleaseTemplate(ctx context.Context, a Attachment, opts Object
 	// The admitted plan is the only execution record. Coverage describes
 	// prerequisites and exclusions, never observed results.
 	coverage := Object{"catalogue_count": len(idx.Checks), "verify_case": o.verify != nil}
+	if o.autoImage {
+		coverage["image"] = image
+	}
 	if o.full() {
 		coverage["groups"] = groups
 	} else if v := idx.Selection(); v != nil {

@@ -1,3 +1,5 @@
+export const diskMedia: Record<string, string> = {nvme:'SSD / NVMe', scsi:'UFS / SCSI', mmc:'eMMC / SD', usb:'USB'};
+
 /* Read the attached storage and restore only receipts for the same USB attachment. */
 export function activeGPT(inventory?: Partial<FlashStorageInventoryReceipt> | null) {
   return inventory?.default_storage === 'active' && inventory.storages?.length === 1

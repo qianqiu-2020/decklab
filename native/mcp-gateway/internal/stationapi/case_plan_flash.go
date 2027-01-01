@@ -17,6 +17,30 @@ func matchesFlashScope(s CaseStep, p Object) bool {
 		len(list(p, "writes")) != 0 && stationflash.CheckScope(planFlashFields(s), p) == nil
 }
 
+// Before a plan promises a post-flash image check, match the sealed
+// preview to both hashes in the operator's review. An artifact ID alone
+// is insufficient if the firmware or the system component was replaced.
+func matchesImageInputs(review, plan Object) bool {
+	matches := func(artifact, source Object) bool {
+		return receiptID.MatchString(str(artifact, "id")) && artifact["id"] == source["id"] &&
+			revisionHash.MatchString(str(artifact, "sha256")) && artifact["sha256"] == source["sha256"]
+	}
+	os := obj(review, "image")
+	if !matches(os, obj(plan, "artifact")) {
+		return false
+	}
+	if review["firmware"] == nil {
+		return plan["image_type"] != "bundle" && len(list(plan, "components")) == 0
+	}
+	parts := list(plan, "components")
+	if plan["image_type"] != "bundle" || len(parts) != 2 {
+		return false
+	}
+	fw, _ := parts[0].(Object)
+	system, _ := parts[1].(Object)
+	return fw["label"] == "Firmware" && system["label"] == "OS" && matches(obj(review, "firmware"), fw) && matches(os, system)
+}
+
 // A recipe names artifacts and a physical disk, never a reusable USB handle.
 // Discover the USB generation on the selected board, preview once, and consume
 // only that sealed preview. The RAM loader can re-enumerate exactly once.
@@ -75,6 +99,9 @@ func (r *planRun) flash(step CaseStep) error {
 		obj(task, "result")["requires_prepare"] == true || plan["requires_prepare"] == true || plan["ready"] != true ||
 		!revisionHash.MatchString(str(plan, "digest")) || !matchesFlashScope(step, plan) {
 		return errors.New("预览未确认指定磁盘、固件、EC 策略或校验范围，未下发写入")
+	}
+	if next := len(r.report); next < len(r.review.Items) && r.review.Items[next]["after_flash"] == true && !matchesImageInputs(r.row, plan) {
+		return errors.New("刷机预览和测试计划中的镜像或固件不符，未下发写入")
 	}
 	if _, ok := stationflash.ExpectedEC(plan); !ok {
 		return errors.New("预览未确认 EC 适用范围，未下发写入")

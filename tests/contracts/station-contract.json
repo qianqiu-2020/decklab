@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "b602c6abd1fe12382163b1fd5daa2856d6c30d1f9bf833a8e9348ed0df0f6cbc",
+ "catalog_sha256": "2c42e7014dc1356675083286e81abc6b7919824df2e42ac888eee76cd9b2905c",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -8703,6 +8703,18 @@
              "boot_id"
             ]
            },
+           "after_flash": {
+            "type": "boolean",
+            "enum": [
+             true
+            ],
+            "description": "Use only on a check for systems=[debian], channels=[adb] immediately after a full flash. Requires debian_release_after_flash=true. Match this plan's exact write receipt, root disk bus and available image versions. Omit for a regular current-system check or after OTA."
+           },
+           "image_task_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{24}$",
+            "description": "Original system flash receipt returned by auto_image. Preserve on the first Debian ADB check and its matching verification steps for this board. Do not combine with a flash or mixed case."
+           },
            "initial_user_run_id": {
             "type": "string",
             "pattern": "^[0-9a-f]{32}$",
@@ -8795,6 +8807,10 @@
          ],
          "description": "Required only for suite=board. Select one installed OS layer for one pass, without room-only or aging checks."
         },
+        "auto_image": {
+         "type": "boolean",
+         "description": "When debian_release_image is true, set true to use the selected board's latest confirmed system write. Inspect coverage.image and coverage.verify_case. A null image limits the check to Debian ID. Mutually exclusive with verify_case."
+        },
         "verify_case": {
          "type": "object",
          "additionalProperties": false,
@@ -8812,7 +8828,7 @@
           "case_id",
           "case_revision"
          ],
-         "description": "Saved and reviewed candidate verification via ADB. Omit only for planning or debugging."
+         "description": "Explicit approved ADB verification for automation with a pinned image, for example before flashing it. Do not combine with auto_image."
         },
         "rounds": {
          "type": "integer",

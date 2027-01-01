@@ -172,7 +172,31 @@ func WrittenSystem(record Document) (string, bool) {
 	if CardMode(str(sub(record, "intent"), "mode")) || sub(record, "executor_plan")["image_type"] == "card" {
 		return "", false
 	}
-	writes, _ := sub(record, "executor_plan")["writes"].([]any)
+	content, replaced := WrittenContents(sub(record, "executor_plan"), record["payload_metadata"])
+	family, found := "", false
+	for _, row := range content {
+		info := sub(row, "os")
+		if len(info) == 0 {
+			continue
+		}
+		id := strings.ToLower(strings.Trim(strings.TrimSpace(str(info, "id")), "\"'"))
+		switch id {
+		case "debian", "bianbu", "buildroot":
+		default:
+			id = ""
+		}
+		if found && family != id {
+			return "", true
+		}
+		family, found = id, true
+	}
+	return family, found || replaced
+}
+
+// WrittenContents joins inspection results only to ranges in this system
+// write. The same selection is used for login hints and plan verification.
+func WrittenContents(plan Document, metadata any) ([]Document, bool) {
+	writes, _ := plan["writes"].([]any)
 	selected := make(map[[3]string]bool)
 	replaced := false
 	for _, raw := range writes {
@@ -192,26 +216,15 @@ func WrittenSystem(record Document) (string, bool) {
 			selected[payloadKey(d)] = true
 		}
 	}
-	metadata, _ := record["payload_metadata"].([]any)
-	family, found := "", false
-	for _, raw := range metadata {
+	rows, _ := metadata.([]any)
+	var contents []Document
+	for _, raw := range rows {
 		d, _ := raw.(Document)
-		info := sub(sub(d, "content"), "os")
-		if len(info) == 0 || !selected[payloadKey(d)] {
-			continue
+		if selected[payloadKey(d)] {
+			contents = append(contents, sub(d, "content"))
 		}
-		id := strings.ToLower(strings.Trim(strings.TrimSpace(str(info, "id")), "\"'"))
-		switch id {
-		case "debian", "bianbu", "buildroot":
-		default:
-			id = ""
-		}
-		if found && family != id {
-			return "", true
-		}
-		family, found = id, true
 	}
-	return family, found || replaced
+	return contents, replaced
 }
 
 func PayloadMetadata(ctx context.Context, base string, folders []string, result Document, inputs map[string]SealedPayload) ([]any, error) {

@@ -42,6 +42,7 @@ func TestFlashStreamReadyTargetHoldsOriginalAttemptAndHistory(t *testing.T) {
 		}
 		return reply
 	}
+	req.Details = flashStreamFixtureOptions(streamFixtureSource+"?key=example", "nvme:0", "", "")
 	reply := call("stream-accept")
 	if reply.TaskID == nil || *reply.TaskID != req.TaskID || reply.Replayed == nil || *reply.Replayed {
 		t.Fatalf("incorrect admission: %+v", reply)
@@ -55,7 +56,7 @@ func TestFlashStreamReadyTargetHoldsOriginalAttemptAndHistory(t *testing.T) {
 	if err != nil || replayed.TaskID == nil || *replayed.TaskID != req.TaskID || replayed.Replayed == nil || !*replayed.Replayed {
 		t.Fatalf("incorrect replay: %+v %v", replayed, err)
 	}
-	req.Result = json.RawMessage(`{"ok":true,"write_result":"completed","verify_result":"archive-sha256","archive_bytes":80,"system_disk":"nvme:0",
+	req.Result = json.RawMessage(`{"ok":true,"write_result":"completed","verify_result":"archive-sha256","archive_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","archive_bytes":80,"system_disk":"nvme:0",
 		"media_written":{"system":{"target":"nvme:0","partition_table":"partition_universal.json"},
 		"nor":{"target":"nor0","partition_table":"partition_4M.json","writes":[{"partition":"uboot","payload":"uboot.bin","extents":[{"offset":0,"size":100}]}]}},
 		"payload_bytes":290,"nor_partitions":5,"device_timing":{"total_ns":100},"digest_checked":["rootfs.img"]}`)
@@ -76,6 +77,10 @@ func TestFlashStreamReadyTargetHoldsOriginalAttemptAndHistory(t *testing.T) {
 	_, err = flashPrepareJournal(ctx, db, incorrect)
 	checkManualRecoveryFailure(t, err, 409, flashStreamStale.Detail)
 	call("stream-finish")
+	image, e := latestPlanImage(ctx, db, req.Serial)
+	if e != nil || image == nil || image.TaskID != req.TaskID || image.SystemDisk != "nvme:0" || image.SHA256 != strings.Repeat("a", 64) || image.CaseID != "" || strings.ContainsAny(image.Name, "?/:") {
+		t.Fatalf("did not bind stream by archive digest: %v %+v", e, image)
+	}
 	after := int64(0)
 	read := ReadReceipt(ctx, db, ReceiptQuery{Actor: req.Actor, TaskID: &req.TaskID, TargetID: &req.TargetID, FlashEventsAfter: &after})
 	if read.Status != 200 || read.Task == nil || read.Task.State != "completed" || string(read.Task.Outcome) != `"verified"` ||

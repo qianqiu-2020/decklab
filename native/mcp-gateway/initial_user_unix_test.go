@@ -224,7 +224,7 @@ func testInitialUserNative(t *testing.T, split bool, role string) {
 		Properties           map[string]*schema
 		Items                *schema
 		AdditionalProperties json.RawMessage
-		Enum                 []string
+		Enum                 []any
 		Pattern              string
 	}
 	for _, token := range []string{owner, maintenance, ordinary, operator} {
@@ -256,6 +256,9 @@ func testInitialUserNative(t *testing.T, split bool, role string) {
 			t.Fatal("missing privileged tool")
 		}
 		item := plan.Properties["plan"].Properties["steps"].Items
+		if flag := item.Properties["after_flash"]; flag == nil || len(flag.Enum) != 1 || flag.Enum[0] != true {
+			t.Fatal("a post-flash check requires an explicit true flag")
+		}
 		for _, scope := range []*schema{start, account, item} {
 			if string(scope.AdditionalProperties) != "false" {
 				t.Fatal("schema is not closed")

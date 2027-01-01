@@ -73,6 +73,8 @@ K3 从 BootROM 启动临时加载器时默认优先尝试 USB 3.0。若单独使
 
 仅在用户已授权整包写盘并指定目标时，将已准备的 `artifact_id`、明确的物理 `target_storage` 和 `verify` 放入 `run_test_plan` 的 `kind="flash"` 步骤。配套 NOR 固件单独填 `firmware_artifact_id`。URL 来源先下载并准备，计划不会接受临时凭证或自动选盘。预检不探测 USB，也不写盘。核对工位、每块板的连接、镜像摘要、盘与全部覆盖范围后，用原计划、各板 `review` 和新请求号启动，写盘还需 `confirm_flash=true`。工位在执行时才进入下载模式、核对板号与 USB 代次、预览并按原预览写盘。保留父任务和每个刷机子任务，按原号查明逐介质结果后才能处理未确认的写入。单独刷机继续用下述工具。
 
+Debian 选测默认使用当前系统。`daily` 和 `version` 只指定测试范围。用户明确要求先刷且工位声明 `debian_release_after_flash=true` 时，先生成不带 `auto_image` 的草稿，在开头加入已核对的整包刷写，将原首个 Debian ADB 检查标为 `after_flash=true`，各 `team_batches` 步骤号加一。核对预检回显、原刷机子任务、摘要、目标盘、启动盘类型和可读版本。OTA 后另查目标版本和数据保留情况，不复用旧镜像检查。仅在明确核对上次刷机且 `debian_release_image=true` 时用 `auto_image=true`。
+
 独立配套固件使用不同内容的 NOR 包。不要把同一系统镜像重复上传作为配套固件。普通整包预览只刷系统时省略 `firmware_artifact_id` 和 `firmware_table`。获准同时写包内 NOR 时，用 `firmware_table` 指定对应分区表，`target_storage` 只用于系统盘。
 
 如需保留嵌入式控制器（EC）固件，刷机步骤必须明确给布尔值 `skip_ec=true`。省略或传 `false` 时由镜像和板型决定。两包刷机使用 `artifact_id` 和 `firmware_artifact_id`，不要另传 `firmware_table`。核对预检 `steps`、实际预览、任务 `result.report` 的目标盘、EC 策略和校验范围。双包分别检查 `component_results.nor` 和 `component_results.system`。范围或回执不一致时停止并查询原操作。

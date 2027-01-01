@@ -36,6 +36,8 @@ type TemporaryUpload struct {
 }
 
 type PlanStep struct {
+	ImageTaskID      string           `json:"image_task_id,omitempty"`
+	AfterFlash       bool             `json:"after_flash,omitempty"`
 	Temporary        *TemporaryUpload `json:"temporary_upload,omitempty"`
 	Kind             string           `json:"kind"`
 	CaseID           string           `json:"case_id,omitempty"`
@@ -77,6 +79,8 @@ func (s *PlanStep) UnmarshalJSON(raw []byte) error {
 	type step PlanStep
 	var in struct {
 		step
+		ImageTaskID      json.RawMessage `json:"image_task_id"`
+		AfterFlash       json.RawMessage `json:"after_flash"`
 		Temporary        json.RawMessage `json:"temporary_upload"`
 		InitialUserRunID json.RawMessage `json:"initial_user_run_id"`
 		DesktopTransport json.RawMessage `json:"desktop_transport"`
@@ -86,6 +90,15 @@ func (s *PlanStep) UnmarshalJSON(raw []byte) error {
 	d.DisallowUnknownFields()
 	if err := d.Decode(&in); err != nil {
 		return err
+	}
+	if in.ImageTaskID != nil && (json.Unmarshal(in.ImageTaskID, &in.step.ImageTaskID) != nil || !imageTaskID.MatchString(in.step.ImageTaskID)) {
+		return errors.New("image_task_id must reference the original system write")
+	}
+	if in.AfterFlash != nil {
+		if string(in.AfterFlash) != "true" {
+			return errors.New("after_flash must be true when specified")
+		}
+		in.step.AfterFlash = true
 	}
 	if in.Temporary != nil {
 		upload := json.NewDecoder(bytes.NewReader(in.Temporary))
@@ -121,6 +134,13 @@ func ParseStepPlan(input any) (StepPlan, error) {
 		return StepPlan{}, fmt.Errorf("请提供计划名称和 1 至 %d 个步骤，定义不超过 24 KiB，仅引用已保存的用例或镜像", MaxPlanSteps)
 	}
 	for i, step := range plan.Steps {
+		if step.AfterFlash && (i == 0 || plan.Steps[i-1].Kind != "flash" || step.Kind != "check" || step.ImageTaskID != "" ||
+			!slices.Equal(step.Systems, []string{"debian"}) || !slices.Equal(step.Channels, []string{"adb"})) {
+			return StepPlan{}, fmt.Errorf("第 %d 步，刷后核对必须紧跟整包刷写，通过 ADB 检查 Debian", i+1)
+		}
+		if !step.validImageRef(i, plan.Steps[0].ImageTaskID) || plan.Steps[0].ImageTaskID != "" && (step.Kind == "flash" || step.Kind == "mixed") {
+			return StepPlan{}, errors.New("镜像核对须从原板的 Debian ADB 检查开始，不可与刷写或混合用例组合")
+		}
 		if err := step.validate(); err != nil {
 			return StepPlan{}, fmt.Errorf("第 %d 步，%w", i+1, err)
 		}

@@ -34,6 +34,7 @@ func installReleaseFixture(t *testing.T, f *apiFixture, model, code, digest stri
 		{ID: "SYS-11", Title: "Boot", Mode: "titanx", Both: pin("22", "EXAMPLE_BOOT_0001", "board")},
 		{ID: "RBT-01", Title: "Restart", Mode: "reboot", K1: pin("23", "EXAMPLE_EMMC_0001", "pc"), K3: pin("24", "EXAMPLE_UFS_0001", "pc")},
 		{ID: "PWR-02", Title: "Suspend", Mode: "reboot", Both: pin("25", "EXAMPLE_WAKE_0001", "pc")},
+		{ID: "GUI-01", Title: "Setup", Mode: "setup"},
 	}}
 	for _, row := range idx.Checks {
 		for _, p := range []*stationcases.ReleaseReference{row.Both, row.K1, row.K3} {
@@ -42,7 +43,9 @@ func installReleaseFixture(t *testing.T, f *apiFixture, model, code, digest stri
 			}
 		}
 	}
-	data, e := json.Marshal(object{"release_plan": idx, "gui_checks": []object{}})
+	data, e := json.Marshal(object{"release_plan": idx, "gui_checks": []object{
+		{"id": "GUI-01", "session": "setup", "desktop": "observe", "title": "Setup", "steps": "Check screen", "assertion": "Welcome page"},
+	}})
 	if e != nil || os.WriteFile(filepath.Join(f.s.config.Base, "visual-cases.json"), data, 0600) != nil {
 		t.Fatal("fixture")
 	}

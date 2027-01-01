@@ -881,6 +881,9 @@ func (r *planRun) appendStep(i int, step CaseStep) {
 	if step.CaseID != "" {
 		r.row["case_id"] = step.CaseID
 	}
+	if step.AfterFlash {
+		r.row["after_flash"] = true
+	}
 	if code := str(r.review.Items[i], "code"); code != "" {
 		r.row["case_code"] = code
 	}
