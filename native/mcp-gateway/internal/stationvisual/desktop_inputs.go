@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"decklab/mcp-gateway/internal/stationpath"
 )
 
 // The site is selected at installation, never supplied by a plan, a model
@@ -16,14 +18,24 @@ import (
 var videoAddress = regexp.MustCompile("^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}/[A-Za-z0-9_./~-]+$")
 
 func (s *Service) videoURL() string {
+	const maxBytes = 256 + 2 // URL and an optional CRLF
 	path := filepath.Join(s.root, "visual-video-url.txt")
 	info, e := os.Lstat(path)
-	if e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > 258 {
+	if e != nil || !stationpath.Regular(info) || info.Size() > maxBytes {
 		return ""
 	}
-	data, e := os.ReadFile(path)
+	file, e := os.Open(path)
+	if e != nil {
+		return ""
+	}
+	defer file.Close()
+	pinned, e := file.Stat()
+	if e != nil || !os.SameFile(info, pinned) || !trustedVideoFile(file, pinned) {
+		return ""
+	}
+	data, e := io.ReadAll(io.LimitReader(file, maxBytes+1))
 	address := strings.TrimSpace(string(data))
-	if e != nil || len(address) > 256 || !videoAddress.MatchString(address) {
+	if e != nil || len(data) > maxBytes || len(address) > 256 || !videoAddress.MatchString(address) {
 		return ""
 	}
 	u, e := url.Parse(address)

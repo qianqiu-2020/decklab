@@ -8,7 +8,6 @@ import (
 	"image/draw"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -43,9 +42,12 @@ func TestDesktopMediaAndSite(t *testing.T) {
 	if s.videoURL() != "" {
 		t.Fatal("missing address")
 	}
+	// The host's temp directory can grant write access to additional users.
+	write("")
+	allowVideoReaders(t, name)
 	for _, bad := range []string{
 		"http://media.example.test/videos/a.mp4", "https://user@media.example.test/video",
-		good + "?key=value", good + "#test", good + "\n" + good, "https://127.0.0.1/a", "https://host.local/a",
+		good + strings.Repeat(" ", 259), good + "?key=value", good + "#test", good + "\n" + good, "https://127.0.0.1/a", "https://host.local/a",
 		"https://media.example.test/sub/../video", "https://media.example.test:9000/video",
 	} {
 		write(bad)
@@ -57,26 +59,7 @@ func TestDesktopMediaAndSite(t *testing.T) {
 	if s.videoURL() != good {
 		t.Fatal("missing reviewed URL")
 	}
-	if runtime.GOOS != "windows" {
-		if e := os.Chmod(name, 0664); e != nil {
-			t.Fatal(e)
-		}
-		if s.videoURL() != "" {
-			t.Fatal("mutable URL accepted")
-		}
-		if e := os.Rename(name, name+".old"); e != nil {
-			t.Fatal(e)
-		}
-		if e := os.Chmod(name+".old", 0600); e != nil {
-			t.Fatal(e)
-		}
-		if e := os.Symlink(name+".old", name); e != nil {
-			t.Fatal(e)
-		}
-		if s.videoURL() != "" {
-			t.Fatal("linked input")
-		}
-	}
+	checkUntrustedVideoFile(t, name, &s)
 	const movie = "release-av.mp4"
 	root := filepath.Join(s.base, "visual-fixtures")
 	if e := os.Mkdir(root, 0700); e != nil {
