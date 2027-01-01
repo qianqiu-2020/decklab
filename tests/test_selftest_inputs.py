@@ -74,6 +74,26 @@ class ReleaseInputTests(unittest.TestCase):
         stage_batch(self.root)
         self.assertFalse(output.exists())
 
+    def test_packaged_batch_is_revalidated_against_destination_catalogue(self):
+        source = self.batch_source()
+        self.read(with_release_plan(self.original, source))
+        pins = batch_index(source)
+        packaged = self.root / 'baseline.json'
+        packaged.write_text(json.dumps(pins))
+        stage_batch(self.root, packaged)
+        destination = self.root / BATCH_FILE
+        self.assertEqual(json.loads(destination.read_bytes()), pins)
+        stage_batch(self.root)
+        for edit in (lambda data: data['pins'][0].update(sha256='0' * 64),
+                     lambda data: data['pins'][-1].update(target='pc'),
+                     lambda data: data.update(cases=[])):
+            bad = deepcopy(pins)
+            edit(bad)
+            packaged.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):
+                stage_batch(self.root, packaged)
+            self.assertFalse(destination.exists())
+
     def test_batch_rejects_mismatched_or_non_board_references(self):
         source = self.batch_source()
         original = with_release_plan(self.original, source)['release_plan']

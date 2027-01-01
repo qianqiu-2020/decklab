@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 from tools import ci_workers
 from tools.install_components import digest, tree_inventory
-from tools.release_inputs import updates
+from tools.release_inputs import selftest, updates
 from tools.release_inputs.version import __version__
 
 PLATFORMS = ('linux', 'arch', 'windows', 'darwin')
@@ -86,6 +86,8 @@ def build_development(deb, work, output, base, commit):
     app = usr / 'lib/decklab'
     if updates.packaged_update_channel(app)['nexus_base'] != base:
         raise ValueError('The baseline must use the configured update channel')
+    batch = app / selftest.BATCH_FILE
+    selftest.check_packaged_batch(app)
     stage_components(usr, work)
     version = __version__ + '+local.g' + commit[:12]
     subprocess.run([
@@ -93,6 +95,7 @@ def build_development(deb, work, output, base, commit):
         '--local-fast', *ci_workers.linux_arguments(app, work), '--titanx-tools', work / 'titanx',
         '--components-manifest', work / 'manifest.json',
         '--visual-cases', app / 'visual-cases.json', '--visual-fixtures', app / 'visual-fixtures',
+        *(['--release-batch', batch] if batch.is_file() else []),
         '--legacy-components', app / 'legacy-components.json',
         '--fastboot-examples', app / 'fastboot-examples.json',
         '--station-root-ca', work / 'root.pem', '--station-defaults', app / 'station-defaults.json',

@@ -1,7 +1,7 @@
 import type {Step,Summary} from './case-plan-model';
 
 // Only the approved ten-step definition uses the Pinyin input receipts.
-export const pinyin={id:'TX-4990',code:'DEBIAN_OS_DEBIAN_FCITX_0001',
+export const pinyin={project:'Debian',id:'TX-4990',code:'DEBIAN_OS_DEBIAN_FCITX_0001',
   sha256:'ea7666cfa6073c6a6d5fc775eb9e91eef6bd9bc90a618558ce4b61529a5e0c83'};
 // Reports and saved plans may still reference the original project.
 const legacyPinyin={id:'TX-4931',code:'OS_DEBIAN_FCITX_0001',

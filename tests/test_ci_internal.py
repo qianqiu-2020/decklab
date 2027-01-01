@@ -143,6 +143,31 @@ printf '%s' "$payload" > "$2"
                     self.assertEqual([row.args[0] for row in open_url.call_args_list],
                                      [f'{BASE}/{TAG}/release.json', f'{BASE}/{TAG}/{path.name}'])
 
+    def test_development_package_inherits_only_a_verified_batch(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(ci.subprocess, 'run') as run, \
+                patch.object(ci, 'stage_components'), patch.object(ci.ci_workers, 'linux_arguments', return_value=[]), \
+                patch.object(updates, 'packaged_update_channel', return_value={'nexus_base': BASE}):
+            work = Path(tmp)
+            app = work / 'base/usr/lib/decklab'
+            app.mkdir(parents=True)
+            batch = app / ci.selftest.BATCH_FILE
+
+            def build():
+                run.reset_mock()
+                ci.build_development(work / 'input.deb', work, work / 'out', BASE, COMMIT)
+                return run.call_args_list[1].args[0]
+
+            self.assertNotIn('--release-batch', build())
+            batch.write_text('{}')
+            (app / 'visual-cases.json').write_text('{"release_plan":{"checks":[]}}')
+            with self.assertRaises(ValueError):
+                build()
+            self.assertEqual(run.call_count, 1)  # Extracted only, never built.
+            with patch.object(ci.selftest, 'check_packaged_batch') as verify:
+                command = build()
+                verify.assert_called_once_with(app)
+                self.assertEqual(command[command.index('--release-batch') + 1], batch)
+
     def test_tag_fails_closed(self):
         for change in (dict(edition='community'), dict(edition=None), dict(packages={}),
                        dict(public_commit=None), dict(public_commit='b' * 40), dict(version='0.0.0')):

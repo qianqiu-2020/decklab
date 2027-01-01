@@ -13,8 +13,37 @@ func releaseItem(ref *ReleaseReference, projects ...string) object {
 	for _, code := range projects {
 		options = append(options, object{"code": code})
 	}
-	return object{"id": ref.ID, "code": ref.Code, "script_sha256": ref.SHA, "target": ref.Target, "personal": true,
+	item := object{"id": ref.ID, "code": ref.Code, "script_sha256": ref.SHA, "target": ref.Target, "personal": true,
 		"execution_mode": "script", "runnable": true, "reviewed": true, "projects": options, "projects_explicit": true}
+	if len(projects) == 1 {
+		item["project"] = projects[0]
+	}
+	return item
+}
+
+func TestCopiedReleaseRequiresResolvedDebianOwner(t *testing.T) {
+	idx, _ := environmentFixture()
+	for _, row := range idx.Checks {
+		for _, chip := range []string{"K1", "K3"} {
+			ref := row.Reference(chip)
+			if ref == nil || row.ID == "PWR-02" {
+				continue
+			}
+			ref.Code = "DEBIAN_DEMO_" + ref.ID
+			item := releaseItem(ref, "Debian")
+			if project, err := row.Project(chip, item); err != nil || project != "Debian" {
+				t.Fatal(row.ID, chip, err)
+			}
+			unresolved := maps.Clone(item)
+			delete(unresolved, "project")
+			item["project"] = chip
+			for _, bad := range []object{releaseItem(ref, chip), releaseItem(ref, "Debian", chip), unresolved, item} {
+				if _, err := row.Project(chip, bad); err == nil {
+					t.Fatal("accepted stale project", row.ID, chip, bad)
+				}
+			}
+		}
+	}
 }
 
 func TestSharedProjectBoundToReleaseScript(t *testing.T) {
@@ -24,6 +53,9 @@ func TestSharedProjectBoundToReleaseScript(t *testing.T) {
 			t.Run(c.ID+"-"+chip, func(t *testing.T) {
 				ref := c.Reference(chip)
 				project := "K3"
+				if ref.Target == "board" {
+					project = "Debian"
+				}
 				if c.ID == "RBT-01" {
 					project = chip
 				}
@@ -34,6 +66,7 @@ func TestSharedProjectBoundToReleaseScript(t *testing.T) {
 					s.ScriptSHA, s.Rounds = ref.SHA, 500
 				}
 				item := releaseItem(ref, project)
+				item["project"] = project
 				id, _ := strconv.ParseInt(ref.ID, 10, 64)
 				p := Plan{Project: project, CaseID: id, CaseCode: s.CaseCode, ScriptSHA256: ref.SHA, Rounds: s.Rounds}
 				platform := &Platform{LocalReleaseIndex: func() (*ReleaseIndex, error) { return &index, nil }}
@@ -93,6 +126,19 @@ func TestReleaseProjectPreference(t *testing.T) {
 	for _, row := range idx.Checks[:5] {
 		for _, chip := range []string{"K1", "K3"} {
 			ref := row.Reference(chip)
+			if ref.Target == "board" {
+				for _, codes := range [][]string{{"K1"}, {"K3"}, {"Debian", chip}, {"Debian", "Debian"}, {"Debian"}} {
+					for _, explicit := range []bool{false, true} {
+						item := releaseItem(ref, codes...)
+						item["projects_explicit"] = explicit
+						got, e := row.Project(chip, item)
+						if (e == nil) != (explicit && len(codes) == 1 && codes[0] == "Debian") || e == nil && got != "Debian" {
+							t.Fatal(row.ID, chip, codes, explicit, got, e)
+						}
+					}
+				}
+				continue
+			}
 			for _, order := range [][]string{{"K1", "K3"}, {"K3", "K1"}, {"Debian-K1", "K3", "Debian-K3", "K1"}} {
 				want := chip
 				if len(order) == 4 && ref.Target == "pc" {

@@ -99,9 +99,9 @@ func (b *batchFixture) respond(t *testing.T, cfg *planSimulation, name string, a
 				return object{"found": true, "engine": "shell", "caseCode": pin.Code, "content": src, "contentSha": fmt.Sprintf("%x", sha256.Sum256([]byte(src)))}
 			}
 			id, _ := strconv.Atoi(pin.ID)
-			label := object{"project": "K3"}
+			label := object{"project": "Debian"}
 			if i%2 == 1 {
-				label = object{"projects": []string{"K3"}}
+				label = object{"projects": []string{"Debian"}}
 			}
 			if mode == "project" && created && i == 5 {
 				label = object{"project": "K1"}
@@ -116,8 +116,8 @@ func (b *batchFixture) respond(t *testing.T, cfg *planSimulation, name string, a
 		for _, p := range b.pins {
 			want = append(want, object{"caseCode": p.Code, "times": 1})
 		}
-		if cfg.creates.Add(1) != 1 || a["project"] != "K3" || a["autoCommitBug"] != false || a["restartDeviceBeforeTest"] != false ||
-			fmt.Sprint(a["deviceCodes"]) != "["+slot+"]" || len(a) != 7 || fmt.Sprint(a["cases"]) != fmt.Sprint(want) || a["timeoutMinutes"] != float64(10080) {
+		if cfg.creates.Add(1) != 1 || a["project"] != "Debian" || a["autoCommitBug"] != false || a["restartDeviceBeforeTest"] != false ||
+			fmt.Sprint(a["deviceCodes"]) != "["+slot+"]" || len(a) != 8 || a["chip"] != "SPACEMIT-"+cfg.chip || fmt.Sprint(a["cases"]) != fmt.Sprint(want) || a["timeoutMinutes"] != float64(10080) {
 			t.Error("invalid or repeated creation", a)
 		}
 		b.planName = text(a, "name")
@@ -137,7 +137,7 @@ func (b *batchFixture) respond(t *testing.T, cfg *planSimulation, name string, a
 		if !created || a["taskId"] != float64(91) {
 			t.Error("wrong original plan")
 		}
-		conf := object{"projectCode": "K3", "images": []any{}, "deviceCodes": []string{slot}, "timeoutMinutes": 10080, "autoCommitBug": false, "restartDeviceBeforeTest": false}
+		conf := object{"projectCode": "Debian", "chip": "SPACEMIT-" + cfg.chip, "images": []any{}, "deviceCodes": []string{slot}, "timeoutMinutes": 10080, "autoCommitBug": false, "restartDeviceBeforeTest": false}
 		if mode == "images" {
 			conf["images"] = []string{"unreviewed"}
 		}
@@ -207,7 +207,7 @@ func testTeamBatch(t *testing.T, chip, mode string) {
 	if mode == "smoke" {
 		b.pins = b.pins[:3]
 	}
-	cfg := &planSimulation{chip: chip, mode: mode, project: "K3"}
+	cfg := &planSimulation{chip: chip, mode: mode, project: "Debian"}
 	cfg.batch = func(name string, a object) any { return b.respond(t, cfg, name, a) }
 	api := cfg.connect(t, f)
 	f.fileClient(t, "adb")
@@ -225,7 +225,7 @@ func testTeamBatch(t *testing.T, chip, mode string) {
 	group := []int{}
 	for i, p := range b.pins {
 		group = append(group, i+2)
-		plan.Steps = append(plan.Steps, stationapi.CaseStep{Kind: "titanx", CaseID: p.ID, CaseCode: p.Code, Project: "K3", BoardSHA: p.SHA, Rounds: 1})
+		plan.Steps = append(plan.Steps, stationapi.CaseStep{Kind: "titanx", CaseID: p.ID, CaseCode: p.Code, Project: "Debian", BoardSHA: p.SHA, Rounds: 1})
 	}
 	plan.TeamBatches = [][]int{group}
 	plan.Steps = append(plan.Steps, check)

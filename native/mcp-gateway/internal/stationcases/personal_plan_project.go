@@ -212,6 +212,9 @@ func (p *Platform) DefaultProject(ctx context.Context, m *Mapping, item object) 
 // CheckProject runs before admitting the task and again on the refreshed
 // definition before starting the exact platform plan.
 func (plan Plan) CheckProject(item object) error {
+	if dedicatedDebianCase(item) && (plan.Project != "Debian" || item["project"] != "Debian" || item["projects_explicit"] != true) {
+		return &Error{409, "请核对 Debian 用例的显式项目归属"}
+	}
 	if plan.release != nil {
 		if err := plan.release.validate(item); err != nil {
 			return err

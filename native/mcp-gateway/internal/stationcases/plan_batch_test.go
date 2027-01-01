@@ -13,7 +13,7 @@ func groupedPlan(count int) StepPlan {
 	p := StepPlan{Name: "Board batch", Steps: []PlanStep{{Kind: "check", Systems: []string{"debian"}}}}
 	var group []int
 	for i := range count {
-		p.Steps = append(p.Steps, PlanStep{Kind: "titanx", Project: "K3", CaseID: fmt.Sprint(101 + i), CaseCode: fmt.Sprintf("example_%d", i), Rounds: 1, BoardSHA: strings.Repeat("b", 64)})
+		p.Steps = append(p.Steps, PlanStep{Kind: "titanx", Project: "Debian", CaseID: fmt.Sprint(101 + i), CaseCode: fmt.Sprintf("example_%d", i), Rounds: 1, BoardSHA: strings.Repeat("b", 64)})
 		group = append(group, i+2)
 	}
 	p.TeamBatches = [][]int{group}
@@ -105,14 +105,14 @@ func TestSupplementOnlyAppliesToExactReviewedGroup(t *testing.T) {
 		}
 		for i, ref := range pins {
 			step := p.Steps[i+1]
-			if _, e := scoped.ScriptCheck(step, BoardChip(model), releaseItem(&ref, "K3")); e != nil {
+			if _, e := scoped.ScriptCheck(step, BoardChip(model), releaseItem(&ref, "Debian")); e != nil {
 				t.Fatal(model, e)
 			}
 			if i >= 3 {
 				if _, e := scoped.ScriptCheck(step, BoardChip(model), releaseItem(&ref, "K1", "K3")); e == nil {
 					t.Fatal("extra project")
 				}
-				if key, _ := got.ScriptCheck(step, BoardChip(model), releaseItem(&ref, "K3")); key != "" {
+				if key, _ := got.ScriptCheck(step, BoardChip(model), releaseItem(&ref, "Debian")); key != "" {
 					t.Fatal("scope leaked to a single case")
 				}
 			}
@@ -126,6 +126,7 @@ func TestSupplementOnlyAppliesToExactReviewedGroup(t *testing.T) {
 	}
 	for i, change := range []func(*StepPlan){
 		func(q *StepPlan) { q.TeamBatches[0] = q.TeamBatches[0][:7] }, func(q *StepPlan) { q.Steps[0].Systems = []string{"bianbu"} },
+		func(q *StepPlan) { q.Steps[6].Project = "K3" },
 		func(q *StepPlan) { q.Steps[6].CaseCode = "EXAMPLE_5" }, func(q *StepPlan) { q.Steps[4], q.Steps[7] = q.Steps[7], q.Steps[4] },
 		func(q *StepPlan) { q.Steps[4].BoardSHA = strings.Repeat("c", 64) }, func(q *StepPlan) { q.Steps[6].Rounds = 2 },
 	} {

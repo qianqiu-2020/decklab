@@ -169,13 +169,16 @@ func (cfg *planSimulation) connect(t *testing.T, f *apiFixture) *stationapi.Sess
 			return
 		case "tools/list":
 			reply = object{"tools": []object{}}
-			if cfg.mode == "catalogue" {
+			if project == "Debian" {
+				props := object{"chip": object{"type": "string"}, "project": object{"type": "string"}}
+				reply = object{"tools": []object{{"name": "createTestPlan", "inputSchema": object{"type": "object", "properties": props}}}}
+			} else if cfg.mode == "catalogue" {
 				reply = object{"tools": []object{{"name": "listCases", "inputSchema": object{"type": "object", "properties": object{"project": object{"type": "string"}}, "required": []string{"project"}}}}}
 			}
 		case "tools/call":
 			a := req.Params.Arguments
 			var value any
-			if cfg.batch != nil && req.Params.Name != "listPersonalDevices" && req.Params.Name != "listProjects" {
+			if cfg.batch != nil && req.Params.Name != "listPersonalDevices" && req.Params.Name != "listProjects" && req.Params.Name != "listBoardModels" {
 				value = cfg.batch(req.Params.Name, a)
 			} else {
 				switch req.Params.Name {
@@ -188,9 +191,20 @@ func (cfg *planSimulation) connect(t *testing.T, f *apiFixture) *stationapi.Sess
 						row["deviceCode"] = "pc-example:9"
 					}
 					value = []object{row}
+				case "listBoardModels":
+					if project != "Debian" || len(a) != 1 || a["project"] != project {
+						t.Error("wrong model lookup", a)
+					}
+					value = []object{{"chip": "SPACEMIT-K3", "name": "K3-Pico-ITX"}, {"chip": "SPACEMIT-K1", "name": "K1-MUSE-Pi-Pro"}, {"chip": "SPACEMIT-K3", "name": "K3-CoM260"}}
 				case "listProjects":
 					value = []object{{"code": project, "name": project}}
-					if mode == "project" || mode == "catalogue" {
+					if project == "Debian" {
+						all := []object{{"code": project, "name": project, "chip": "SPACEMIT-K1,SPACEMIT-K3", "boardModels": []string{"K1-MUSE-Pi-Pro", "K3-Pico-ITX", "K3-CoM260"}}}
+						if mode == "project" {
+							all = append(all, object{"code": "K3", "name": "K3"}, object{"code": "K1", "name": "K1"})
+						}
+						value = all
+					} else if mode == "project" || mode == "catalogue" {
 						value = []object{{"code": "K3", "name": "K3"}, {"code": "K1", "name": "K1"}}
 					}
 				case "listCases":
@@ -216,6 +230,9 @@ func (cfg *planSimulation) connect(t *testing.T, f *apiFixture) *stationapi.Sess
 				case "getCaseScript":
 					value = object{"found": true, "engine": "shell", "caseCode": code, "content": source, "contentSha": digest}
 				case "createTestPlan":
+					if project == "Debian" && a["chip"] != "SPACEMIT-"+chip {
+						t.Error("wrong chip", a)
+					}
 					if a["project"] != project || a["restartDeviceBeforeTest"] != false || a["autoCommitBug"] != false || fmt.Sprint(a["cases"]) != fmt.Sprintf("[map[caseCode:%s times:%d]]", code, cfg.rounds) || a["timeoutMinutes"] != float64(10080) || fmt.Sprint(a["deviceCodes"]) != "["+slot+"]" {
 						t.Error("wrong project, timeout or slot")
 					}
@@ -233,6 +250,9 @@ func (cfg *planSimulation) connect(t *testing.T, f *apiFixture) *stationapi.Sess
 					row := object{"taskId": 91, "taskName": planName, "status": 0, "isPass": true,
 						"config":    object{"deviceCodes": []string{slot}, "restartDeviceBeforeTest": false, "autoCommitBug": false, "projectCode": project, "timeoutMinutes": 10080},
 						"caseTotal": 1, "cases": []object{item}, "jobTotal": 0, "jobs": []object{}}
+					if project == "Debian" {
+						row["config"].(object)["chip"] = "SPACEMIT-" + chip
+					}
 					if mode == "wrong-device" {
 						row["config"].(object)["deviceCodes"] = []string{"pc-example:9"}
 					}
@@ -335,7 +355,7 @@ func testUploadRun(t *testing.T, chip, mode string) {
 	project := "Debian-" + chip
 	model := map[string]string{"K1": "spacemit k1-x MUSE-Pi-Pro board", "K3": "SpacemiT K3 CoM260 IFX"}[chip]
 	if releasePlan {
-		code, project = "EXAMPLE_MEMORY_0001", "K3"
+		code, project = "EXAMPLE_MEMORY_0001", "Debian"
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(source)))
 	ctx := t.Context()

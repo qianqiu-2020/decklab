@@ -95,7 +95,7 @@ func (idx *ReleaseIndex) ForBatch(p StepPlan, batch int, model string) (*Release
 	out.Checks = slices.Clone(idx.Checks)
 	for i, ref := range idx.batch {
 		step := p.Steps[group[i]-1]
-		if step.Kind != "titanx" || step.CaseID != ref.ID || step.CaseCode != ref.Code || step.BoardSHA != ref.SHA || step.Rounds != 1 || step.Project != "K3" {
+		if step.Kind != "titanx" || step.CaseID != ref.ID || step.CaseCode != ref.Code || step.BoardSHA != ref.SHA || step.Rounds != 1 || step.Project != "Debian" {
 			return nil, ErrReleaseIndex
 		}
 		if i >= 3 {

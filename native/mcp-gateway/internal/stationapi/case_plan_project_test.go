@@ -21,14 +21,18 @@ func releaseScriptFixture(t *testing.T, idx *stationcases.ReleaseIndex, labels f
 			}
 			var projects []Object
 			for _, code := range labels(c, ref) {
-				projects = append(projects, Object{"code": code, "name": code})
+				project := Object{"code": code, "name": code}
+				if code == "Debian" {
+					project["board_models"] = []string{"K1-MUSE-Pi-Pro", "K3-Pico-ITX"}
+				}
+				projects = append(projects, project)
 			}
 			item := Object{"target": ref.Target, "id": ref.ID, "name": c.Title, "code": ref.Code, "personal": true, "reviewed": true, "runnable": true, "execution_mode": "script", "script_sha256": ref.SHA, "projects": projects, "projects_explicit": true}
 			if len(projects) == 1 {
 				item["project"] = projects[0]["code"]
 			}
 			item["device_code"] = "demo:1"
-			if ref.Target == "pc" {
+			if ref.Target == "pc" || item["project"] == "Debian" {
 				item["required_system"] = "debian"
 			}
 			items[ref.ID] = item
@@ -57,6 +61,9 @@ func releaseScriptFixture(t *testing.T, idx *stationcases.ReleaseIndex, labels f
 }
 
 func singleProjects(c stationcases.ReleaseCheck, ref *stationcases.ReleaseReference) []string {
+	if ref.Target == "board" {
+		return []string{"Debian"}
+	}
 	if ref == c.K1 {
 		return []string{"K1"}
 	}
@@ -65,9 +72,9 @@ func singleProjects(c stationcases.ReleaseCheck, ref *stationcases.ReleaseRefere
 
 func TestReleaseParentChecksChildEvidence(t *testing.T) {
 	const boot = "01234567-0123-4567-8901-0123456789ab"
-	step := CaseStep{Kind: "titanx", CaseID: "2", CaseCode: "EXAMPLE_02", BoardSHA: strings.Repeat("a", 64), Project: "K3", Rounds: 1,
+	step := CaseStep{Kind: "titanx", CaseID: "2", CaseCode: "EXAMPLE_02", BoardSHA: strings.Repeat("a", 64), Project: "Debian", Rounds: 1,
 		Temporary: &stationcases.TemporaryUpload{BootID: boot}}
-	meta := Object{"chip": "K1", "device_code": "demo:1", "project": "K3", "release_check": "SYS-09",
+	meta := Object{"chip": "K1", "device_code": "demo:1", "project": "Debian", "release_check": "SYS-09",
 		"personal": true, "code": step.CaseCode, "target": "board", "script_sha256": step.BoardSHA}
 	for label, change := range map[string]func(Object, Object){
 		"valid":                nil,
@@ -76,6 +83,7 @@ func TestReleaseParentChecksChildEvidence(t *testing.T) {
 		"missing environment":  func(v, _ Object) { delete(v, "environment") },
 		"project used as chip": func(_, env Object) { env["chip"] = "K3" },
 		"chip used as project": func(v, _ Object) { v["project"] = "K1" },
+		"previous project":     func(v, _ Object) { v["project"] = "K3" },
 		"wrong system":         func(_, env Object) { env["debian"] = false },
 		"unknown tool":         func(_, env Object) { delete(env, "memtester") },
 		"another boot":         func(_, env Object) { env["boot_id"] = "11234567-0123-4567-8901-0123456789ab" },
@@ -84,7 +92,7 @@ func TestReleaseParentChecksChildEvidence(t *testing.T) {
 		t.Run(label, func(t *testing.T) {
 			env := Object{"chip": "K1", "debian": true, "memtester": true, "boot_id": boot}
 			result := Object{"source": "titanx", "case_id": json.Number("2"), "case_code": step.CaseCode, "personal": true,
-				"project": "K3", "target": "board", "script_sha256": step.BoardSHA, "environment": env,
+				"project": "Debian", "target": "board", "script_sha256": step.BoardSHA, "environment": env,
 				"platform_device": "demo:1", "platform_task_id": json.Number("42"), "completed_rounds": json.Number("1")}
 			if change != nil {
 				change(result, env)
@@ -106,14 +114,11 @@ func TestReleaseParentChecksChildEvidence(t *testing.T) {
 func TestDebianProjectReleaseTemplateAndReview(t *testing.T) {
 	idx := releaseFixture()
 	s, items := releaseScriptFixture(t, idx, func(c stationcases.ReleaseCheck, ref *stationcases.ReleaseReference) []string {
-		if c.ID == "RBT-01" {
+		if c.ID == "RBT-01" || ref.Target == "board" {
 			return []string{"Debian"}
 		}
 		return []string{"K3"}
 	})
-	for _, id := range []string{"4", "5"} {
-		items[id]["projects"] = []Object{{"code": "Debian", "board_models": []string{"K1-MUSE-Pi-Pro", "K3-Pico-ITX"}}}
-	}
 	for _, tc := range []struct{ chip, id, medium string }{{"K1", "4", "emmc"}, {"K3", "5", "ufs"}} {
 		a := releaseBoardFixture(tc.chip)
 		opts := Object{"id": idx.ID, "chip": tc.chip, "suite": "release"}
@@ -129,7 +134,7 @@ func TestDebianProjectReleaseTemplateAndReview(t *testing.T) {
 		if err != nil || len(review.Items) != 6 {
 			t.Fatal(tc.chip, err)
 		}
-		for i, want := range []string{"K3", "K3", "K3", "Debian", "K3"} {
+		for i, want := range []string{"Debian", "Debian", "Debian", "Debian", "K3"} {
 			row := review.Items[i+1]
 			if row["chip"] != tc.chip || row["project"] != want || plan.Steps[i+1].Project != want {
 				t.Fatal(tc, row)

@@ -91,6 +91,10 @@ func TestMCPReleaseTemplate(t *testing.T) {
 						}
 						item := Object{"target": ref.Target, "id": ref.ID, "code": ref.Code, "name": row.Title, "personal": true, "runnable": true, "reviewed": true,
 							"execution_mode": "script", "script_sha256": ref.SHA, "projects": []Object{{"code": project}}, "projects_explicit": true}
+						if ref.Target == "board" {
+							item["project"] = "Debian"
+							item["projects"] = []Object{{"code": "Debian", "board_models": []string{"K1-MUSE-Pi-Pro", "K3-Pico-ITX"}}}
+						}
 						if ref.Target == "desktop" {
 							item["execution_mode"] = "ai_visual"
 							item["prerequisite"] = "DeckLab " + row.ID + " · demo"
@@ -126,8 +130,8 @@ func TestMCPReleaseTemplate(t *testing.T) {
 					if step.Kind == "shell" && (step.CaseID != recipeShell || step.Revision != 2 || !slices.Equal(step.Channels, []string{"adb"})) {
 						t.Fatal(step)
 					}
-					if step.BoardSHA != "" && (step.Project != chip || step.Rounds != 1) {
-						t.Fatal("shared case migrated", step)
+					if step.BoardSHA != "" && (step.Project != "Debian" || step.Rounds != 1) {
+						t.Fatal("incorrect Debian project", step)
 					}
 					if step.ScriptSHA != "" && step.Rounds != 500 {
 						t.Fatal("wrong aging budget")
@@ -186,8 +190,8 @@ func TestReleaseTemplateRejectsUnsafeInputs(t *testing.T) {
 	if _, err := idx.Checks[3].Project("K3", old); err == nil {
 		t.Error("unrestricted label")
 	}
-	if p, err := idx.Checks[0].Project("K3", old); err != nil || p != "K3" {
-		t.Error("shared label")
+	if _, err := idx.Checks[0].Project("K3", old); err == nil {
+		t.Error("unexpected legacy smoke project")
 	}
 	if _, err := s.ReleaseTemplate(t.Context(), recipeBoard, Object{}, nil, strings.Repeat("e", 64)); err == nil {
 		t.Error("missing release index")

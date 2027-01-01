@@ -69,6 +69,7 @@ func TestDebianPhysicalProject(t *testing.T) {
 		t.Fatal("prefix")
 	}
 	generic := index.Checks[0]
+	generic.ID = "SYS-99"
 	if _, err := generic.Project("K3", releaseItem(generic.Both, "Debian")); err == nil {
 		t.Error("general check rebound")
 	}
@@ -149,5 +150,19 @@ func TestDebianBatchRefresh(t *testing.T) {
 	members[1].boardModel = "SpacemiT K3 Pico-ITX"
 	if _, err := NewBatch(members); err == nil {
 		t.Fatal("mixed boards")
+	}
+}
+
+func TestDedicatedCaseRejectsPreviousOwner(t *testing.T) {
+	const model = "SpacemiT K3 CoM260 IFX"
+	for _, code := range []string{debianPinyin.Code, "DEBIAN_OS_DESKTOP_VISUAL_EXAMPLE", "DEBIAN_OS_DEBIAN_DPKG_EXAMPLE", "DEBIAN_OS_DEBIAN_BOOT_EXAMPLE"} {
+		for _, owner := range []string{"Debian", "K3", ""} {
+			item := object{"code": code, "prerequisite": "DeckLab GUI-01 · sample", "project": owner, "projects_explicit": true,
+				"projects": []object{{"code": owner, "board_models": []string{"K3-CoM260"}}}}
+			plan := Plan{Project: owner}
+			if (CheckProjectBoard(item, model) == nil) != (owner == "Debian") || (plan.CheckProject(item) == nil) != (owner == "Debian") {
+				t.Fatalf("wrong ownership check %s %q", code, owner)
+			}
+		}
 	}
 }

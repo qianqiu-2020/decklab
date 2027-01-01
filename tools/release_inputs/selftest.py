@@ -174,7 +174,10 @@ def stage_batch(root, source=None):
     if not source:
         path.unlink(missing_ok=True)
         return
-    doc = batch_index(load_object(Path(source).read_bytes()))
+    data = load_object(Path(source).read_bytes())
+    # Development builds inherit the approved index from a verified package.
+    # Both input formats must bind to the same three checks in this catalogue.
+    doc = data if 'pins' in data else batch_index(data)
     original = load_object((path.parent / 'visual-cases.json').read_bytes())['release_plan']
     validate_batch(doc, original)
     with path.open('x', encoding='utf-8', newline='\n') as out:

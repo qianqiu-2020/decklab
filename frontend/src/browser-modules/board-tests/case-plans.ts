@@ -486,12 +486,12 @@ export function createPlans(o:Options) {
         selected.length!==1 && h('small',null,'请先选择一块已识别板卡。'),
         entry('生成计划草稿',()=>void generateTemplate(),selected.length!==1 || !form.chip || !!interactive && !form.check || !!binding?.use && !binding.id,'pri')));
   }
-  function coveragePanel({coverage:c,pinyinDevice,pinyinProject,chip}:TemplateDraft) {
+  function coveragePanel({coverage:c,pinyinDevice,chip}:TemplateDraft) {
     const names=new Map(checks.map(x=>[x.id,x.title]));
     return h('details',{class:'plan-step-config'},
       h('summary',null,pinyinDevice?'系统检查和清单外拼音专项':['发版清单 · 已选 ',c.selected.length,' 项 / ',c.catalogue_count,' 项'],
         ' · ',c.verify_case?'含候选核版脚本':'未选候选核版脚本'),
-      pinyinDevice && h('div',null,chip,' · ',pinyinDevice,' · ',pinyinProject,' · ',pinyin.id),
+      pinyinDevice && h('div',null,chip,' · ',pinyinDevice,' · ',pinyin.project,' · ',pinyin.id),
       h('p',null,'以下为生成时的选项，执行结果以任务回执为准。'),
       c.selected.map(row=>h('div',{key:row.id},'第 ',row.step,' 步 · ',row.title,row.project && ' · '+row.project,
         row.requires && h('span',{class:'plan-warn'},' · 需提前准备 ',row.requires))),

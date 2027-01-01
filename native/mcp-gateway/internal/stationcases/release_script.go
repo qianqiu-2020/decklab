@@ -69,37 +69,27 @@ func (c ReleaseCheck) sharedScript() bool {
 	if c.Both == nil {
 		return false
 	}
-	if c.batchOnly {
-		return c.Mode == "titanx" && c.Both.Target == "board"
+	if c.Mode == "titanx" && c.Both.Target == "board" {
+		return c.batchOnly || c.ID == "SYS-08" || c.ID == "SYS-09" || c.ID == "SYS-11"
 	}
-	switch c.ID {
-	case "SYS-08", "SYS-09", "SYS-11":
-		return c.Mode == "titanx" && c.Both.Target == "board"
-	case "PWR-02":
-		return c.Mode == "reboot" && c.Both.Target == "pc"
-	}
-	return false
+	return c.ID == "PWR-02" && c.Mode == "reboot" && c.Both.Target == "pc"
 }
 
-// Project chooses the case owner, never the hardware. Only an explicit
-// singleton K3 on an approved shared check permits a K1 exception.
+// Project resolves the case owner independently from the physical chip.
+// The two chips use the same Debian board scripts. Only the suspend
+// check still shares an upstream K3 host script.
 func (c ReleaseCheck) Project(chip string, item object) (string, error) {
 	invalid := &Error{409, "请核对当前已评审用例的显式项目和板型"}
 	ref := c.Reference(chip)
 	if ref == nil || chip != "K1" && chip != "K3" {
 		return "", invalid
 	}
-	explicit := item["projects_explicit"] == true
-	dedicated := ref.Target != "board"
-	if dedicated && !explicit {
+	if item["projects_explicit"] != true {
 		return "", invalid
 	}
-	options, ok := item["projects"].([]object)
-	if !ok {
-		var err error
-		if options, err = objects(item["projects"]); err != nil {
-			return "", invalid
-		}
+	options, err := visualObjects(item["projects"])
+	if err != nil {
+		return "", invalid
 	}
 	codes := make(map[string]bool, len(options))
 	for _, p := range options {
@@ -109,22 +99,24 @@ func (c ReleaseCheck) Project(chip string, item object) (string, error) {
 		}
 		codes[code] = true
 	}
-	if c.batchOnly {
-		if !explicit || !codes["K3"] || len(codes) != 1 {
+	if ref.Target == "board" && !c.sharedScript() {
+		return "", invalid
+	}
+	// A copied release reference cannot acquire the old project's permissions
+	// by retaining a stale label. Verify the resolved owner as well as options.
+	if ref.Target == "board" || strings.HasPrefix(ref.Code, "DEBIAN_") || codes["Debian"] {
+		if !codes["Debian"] || len(codes) != 1 || item["project"] != "Debian" {
 			return "", invalid
 		}
-		return "K3", nil
-	}
-	if dedicated && codes["Debian"] && len(codes) == 1 {
 		return "Debian", nil
 	}
-	if dedicated && codes["Debian-"+chip] {
+	if codes["Debian-"+chip] {
 		return "Debian-" + chip, nil
 	}
 	if codes[chip] {
 		return chip, nil
 	}
-	if chip == "K1" && explicit && len(codes) == 1 && codes["K3"] && c.sharedScript() {
+	if chip == "K1" && len(codes) == 1 && codes["K3"] && c.sharedScript() {
 		return "K3", nil
 	}
 	return "", invalid

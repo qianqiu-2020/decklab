@@ -47,13 +47,21 @@ func debianModel(model string) string {
 	return ""
 }
 
+// The platform assigns a project prefix to new copies. A stale response
+// with the original owner must not bypass the board check. A code alone
+// never grants access: the live project and its board list are mandatory.
+func dedicatedDebianCase(item object) bool {
+	code := strings.ToUpper(str(item["code"]))
+	return strings.HasPrefix(code, "DEBIAN_") && DebianDefinition(code, str(item["prerequisite"]))
+}
+
 func CheckProjectBoard(item object, model string) error {
-	if item["project"] != "Debian" {
+	if item["project"] != "Debian" && !dedicatedDebianCase(item) {
 		return nil
 	}
 	name := debianModel(model)
 	projects, err := visualObjects(item["projects"])
-	if name != "" && err == nil && item["projects_explicit"] == true && len(projects) == 1 && projects[0]["code"] == "Debian" {
+	if name != "" && err == nil && item["project"] == "Debian" && item["projects_explicit"] == true && len(projects) == 1 && projects[0]["code"] == "Debian" {
 		models, ok := projects[0]["board_models"].([]string)
 		if !ok {
 			models, err = definitionStrings(projects[0]["board_models"])

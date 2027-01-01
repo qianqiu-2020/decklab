@@ -133,7 +133,9 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 响应中的 `plan` 是普通计划草稿，先查 `coverage.selected` 和 `coverage.excluded` 再预检。生成草稿没有执行许可。核对专用项目时，只有 `get_team_test_case` 返回 `projects_explicit=true` 才能按显式标签选择。详情、预检和步骤报告中的 `required_system`、`required_desktop` 表示执行要求，实测环境及是否执行需另查原任务回执。中断后查最初的请求，不能拿新模板代替原计划。
 
-`Debian` 项目可同时覆盖 K1 和 K3。首次设置、登录、桌面和拼音均按当前板型核对。预检、父任务和原图形子运行中的 `project=Debian`、实际 `chip`、个人设备 `device_code` 和定义摘要须一致。旧版 K1 借用 K3 项目的图形用例保留 `project=K3` 并额外核对原 `release_check`。已归入 `Debian` 的图形用例不带这个字段。
+K1 和 K3 使用同一套 `Debian` 板端冒烟用例。三项模板检查和可选的八项批次都要求唯一、显式的 `Debian` 项目，并核对实板型号。软件重启按 K1 的 eMMC 或 K3 的 UFS 选取各自的脚本。定时挂起唤醒继续使用 K3 项目的原脚本。
+
+首次设置、登录、桌面和拼音均按当前板型核对。预检、父任务和原图形子运行中的 `project=Debian`、实际 `chip`、个人设备 `device_code` 和定义摘要须一致。旧版 K1 借用 K3 项目的图形用例保留 `project=K3` 并额外核对原 `release_check`。已归入 `Debian` 的图形用例不带这个字段。
 
 K1 MUSE-Pi-Pro 的首次设置要求设备视图明确返回 `debian_release_k1_setup=true`，还需核对本人设备映射、唯一显式项目、评审、原摘要和 USB 桌面许可。
 
@@ -153,7 +155,7 @@ K1 MUSE-Pi-Pro 选择登录、桌面、拼音用例时，分别在个人设备�
 
 K1 和 K3 新选拼音专项时，`list_visual_cases` 还须返回 `pinyin_input_supported=true`。此字段只在图形目录中声明，不能用它推断 K1 的组能力。旧版 `TX-4931` 按历史编号、编码和摘要查原报告，不能直接替换成新编号执行。
 
-拼音专项的 `check` 模板不传 `checks` 或 `desktop_transport`。先用 `get_team_test_case` 核对原编号 4990、编码 `DEBIAN_OS_DEBIAN_FCITX_0001`、完整十步和已评审摘要。向草稿追加一个 `kind="visual"` 步骤，填原 `case_id="TX-4990"`、`case_code`、`visual_sha256`、当前 `catalogue_revision`、`stage="team-login-desktop"` 和 `desktop_transport="usb"`。若有候选核版，在末尾重复原核版步骤。K1 跨项目时不得单独启动图形运行或替换专用登录步骤。
+拼音专项的 `check` 模板不传 `checks` 或 `desktop_transport`。先用 `get_team_test_case` 核对唯一显式项目 `Debian`、编号 4990、编码 `DEBIAN_OS_DEBIAN_FCITX_0001`、完整十步和已评审摘要。向草稿追加一个 `kind="visual"` 步骤，填原 `case_id="TX-4990"`、`case_code`、`visual_sha256`、当前 `catalogue_revision`、`stage="team-login-desktop"` 和 `desktop_transport="usb"`。若有候选核版，在末尾重复原核版步骤。K1 跨项目时不得单独启动图形运行或替换专用登录步骤。
 
 按原编号读取 `get_visual_case_run`。拼音专项须核对顶层 `pinyin_input_confirmed=true`，以及 `results` 中按顺序排列的 `TX-4990-1` 至 `TX-4990-10` 各自的 `pinyin_input_confirmed=true` 和 `verdict="PASS"`。内置登录另核对，不计入十步。用 `get_visual_case_replay` 核对各步原回放的 `result`，旧记录保留原状，不因缺字段重发。
 

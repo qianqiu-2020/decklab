@@ -39,7 +39,7 @@ export interface TemplateResponse extends Target {
   coverage:{catalogue_count:number;verify_case:boolean;excluded:Record<string,string[]>;
     selected:{id:string;title:string;step:number;project?:string;requires?:string}[]};
 }
-export interface TemplateDraft extends TemplateResponse {pinyinDevice?:string;pinyinProject?:string}
+export interface TemplateDraft extends TemplateResponse {pinyinDevice?:string}
 
 // Only explicit, ordered selections may cross projects. The server checks
 // these against the installed catalogue and the current team definitions.
@@ -68,7 +68,7 @@ export function withPinyin(plan:Plan,revision:string,data:Details) {
       c.runnable!==true || !Array.isArray(c.steps) || !reviewedVisual(c) ||
       'TX-'+c.id!==pinyin.id || !isPinyin('TX-'+c.id,c.code,c.visual_sha256) || c.steps.length!==10 ||
       c.projects_explicit!==true || !Array.isArray(c.projects) || c.projects.length!==1 || c.projects[0]?.code!==c.project ||
-      c.project!=='K3' && c.project!=='Debian' ||
+      c.project!==pinyin.project ||
       c.device_state!=='idle' || !c.device_code?.trim() || c.desktop_usb_available!==true ||
       c.required_system!=='debian' || c.required_desktop!=='gnome' || !/^[a-f0-9]{64}$/.test(revision))
     throw new Error('请核对拼音专项的原用例、所属项目、个人设备和 USB 桌面授权。');
@@ -76,7 +76,7 @@ export function withPinyin(plan:Plan,revision:string,data:Details) {
   steps.push({kind:'visual',stage:'team-login-desktop',case_id:pinyin.id,case_code:c.code,
     visual_sha256:c.visual_sha256,catalogue_revision:revision,desktop_transport:'usb'});
   if (plan.steps[1]) steps.push({...plan.steps[1]});
-  return {plan:readPlan({name:plan.name+' · 拼音专项',steps}),pinyinDevice:c.device_code,pinyinProject:c.project};
+  return {plan:readPlan({name:plan.name+' · 拼音专项',steps}),pinyinDevice:c.device_code};
 }
 
 export function releaseRequest(f:TemplateForm,cases:Case[],cat?:ReleaseCatalogue) {
@@ -131,10 +131,9 @@ export function checkedTemplate(result:TemplateResponse,board:Target,request:Ret
   for (const r of selected) {
     const s=plan.steps[r.step-1];
     if (all.get(r.id)!==r.title || !s || !s.case_id) throw invalid;
-    // The shared smoke and RTC definitions stay with K3. Reboot always
-    // uses the selected chip's own eMMC or UFS definition.
+    // Only the suspend host script can borrow the K3 project on a K1.
     const sharedScript=request.chip==='K1' && r.project==='K3' && s.kind==='titanx' &&
-      (s.script_sha256 ? r.id==='PWR-02' : ['SYS-08','SYS-09','SYS-11'].includes(r.id));
+      !!s.script_sha256 && r.id==='PWR-02';
     if (graphical(request.suite)) {
       const local=request.suite==='local-desktop';
       const stage=local ? 'login-desktop' : request.suite==='desktop' ? 'team-login-desktop' : 'team-'+request.suite;
@@ -146,7 +145,8 @@ export function checkedTemplate(result:TemplateResponse,board:Target,request:Ret
       if (s.script_sha256) {
         if (!aging(request.suite) || s.rounds!==request.rounds || s.board_script_sha256) throw invalid;
         verify();
-      } else if (!s.board_script_sha256 || s.rounds!==1 || s.project!==request.chip && !sharedScript) throw invalid;
+      } else if (!s.board_script_sha256 || s.rounds!==1 || s.project!=='Debian' ||
+                 !['SYS-08','SYS-09','SYS-11'].includes(r.id)) throw invalid;
     }
     if (!shared && !sharedScript && r.project && ![request.chip,'Debian','Debian-'+request.chip].includes(r.project) ||
         r.step!==++next || r.id==='SYS-09' && r.requires!=='memtester') throw invalid;
@@ -184,26 +184,26 @@ export function confirmedVisual(template:TemplateDraft|undefined,plan:Plan,previ
     }
     if (!pinyinStep(step)) continue;
     if (!matchesPinyin(step,info,info?.code) || cat?.pinyin_input_supported!==true || cat.revision!==step.catalogue_revision ||
-        info?.chip==='K1' && info.project==='K3' && cat.debian_release_k1_pinyin!==true) return false;
+        step.case_id===pinyin.id && (info?.project!==pinyin.project || info.session_handoff!==undefined) ||
+        info?.chip==='K1' && cat.debian_release_k1_pinyin!==true) return false;
   }
   if (template?.pinyinDevice) {
     if (rows.length!==1 || !sameBoard(template,preview) || !hasPinyin(template,cat)) return false;
     const {step,info}=rows[0];
-    if (!isPinyin(step.case_id,step.case_code,step.visual_sha256) || step.stage!=='team-login-desktop' ||
-        step.desktop_transport!=='usb' || (info?.project!==template.pinyinProject || !['Debian','K3'].includes(info?.project || '')) || info.kind!=='visual' || info.stage!==step.stage ||
+    if (step.case_id!==pinyin.id || !isPinyin(step.case_id,step.case_code,step.visual_sha256) || step.stage!=='team-login-desktop' ||
+        step.desktop_transport!=='usb' || info?.project!==pinyin.project || info.kind!=='visual' || info.stage!==step.stage ||
         info.desktop_transport!=='usb' || info.target!=='desktop' || info.execution_mode!=='ai_visual' || info.personal!==true ||
         !isPinyin(info.case_id,info.code,info.visual_sha256) || info.session_handoff!==undefined ||
         info.required_system!=='debian' || info.required_desktop!=='gnome') return false;
-    if (template.pinyinProject==='Debian') return true;
-    if (template.chip==='K3') return info.chip===undefined && info.release_check===undefined && info.device_code===undefined;
+    return true;
   }
-  const expected=template?.chip==='K1' && (!!template.pinyinDevice || template.coverage.selected.some(r=>r.project==='K3'));
+  const expected=template?.chip==='K1' && template.coverage.selected.some(r=>r.project==='K3');
   if (!rows.length || !expected && !rows.some(({info})=>info?.chip==='K1' && info.project==='K3')) return true;
   if (template && (!expected || !sameBoard(template,preview))) return false;
   const {step:first,info}=rows[0],device=info?.device_code;
   const group=first.stage==='team-setup' ? setupGroup : first.stage==='team-login' ? loginGroup :
-    first.case_id===pinyin.id ? [pinyin.id] : desktopGroup;
-  if (!device?.trim() || template?.pinyinDevice && template.pinyinDevice!==device ||
+    pinyinStep(first) ? [first.case_id] : desktopGroup;
+  if (!device?.trim() ||
       rows.length!==group.length && !(group===setupGroup && rows.length===1)) return false;
   return rows.every(({step,info},i)=>{
     const handoff=i===rows.length-1 || group===setupGroup ? undefined :
