@@ -20,6 +20,15 @@ lists current guides. Git history retains completed plans and old investigations
 Push a branch or open a merge request to check the API and documentation.
 Frontend and native tests run in parallel when relevant sources change.
 An open merge request uses its own pipeline to avoid duplicate branch jobs.
+Browser builds and tests share the same source-checked bundle. Linux jobs can
+restore compiled Go objects and module downloads by SHA-256. A missing cache
+only slows the build. Tests run every time, including when objects are reused.
+
+To refresh the cache after a Go or dependency update, a maintainer can run
+a protected default-branch pipeline with `DECKLAB_PREPARE_GO=1`. Check the
+successful `prepare-go` jobs' revision and `GO_SEED` lines, then update the
+corresponding digest pins in `tools/ci/go.sha256` in a separate review.
+Never use a digest supplied by an untrusted branch or a mutable download URL.
 
 * **Try a branch.** Select **Play** on `internal-ubuntu` in the pipeline.
   Download the Debian package from that job or wait for `internal-arch`
