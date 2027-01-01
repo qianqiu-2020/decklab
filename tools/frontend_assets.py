@@ -42,7 +42,7 @@ def asset_digests(root):
             for path in files if path.is_file()}
 
 
-def prepare_frontend(root=ROOT):
+def prepare_frontend(root=ROOT, *, check_fixtures=False):
     root = Path(root).resolve()
     frontend = root / 'frontend'
     state_path = frontend / '.build-state.json'
@@ -70,6 +70,8 @@ def prepare_frontend(root=ROOT):
         # compiled these sources. Never infer this mode from files in a checkout.
         pinned = os.environ.get('DECKLAB_BUILD_FRONTEND_SHA256')
         if pinned is not None:
+            if check_fixtures:
+                raise ValueError('Fixture checks require a fresh browser build')
             dependencies = state.get('dependencies')
             assets = asset_digests(root)
             if (sha256(receipt).hexdigest() != pinned or state.get('source') != key
@@ -87,7 +89,7 @@ def prepare_frontend(root=ROOT):
         else:
             installed_digest = ''
         dependencies = [lock_digest, installed_digest]
-        if (state.get('source') == key and state.get('dependencies') == dependencies
+        if (not check_fixtures and state.get('source') == key and state.get('dependencies') == dependencies
                 and installed_digest and state.get('assets') == asset_digests(root)):
             return
         node = shutil.which('node')
@@ -106,10 +108,16 @@ def prepare_frontend(root=ROOT):
             subprocess.run([npm, 'ci', '--include=dev', '--ignore-scripts', '--no-audit',
                             '--no-fund', '--prefer-offline'], cwd=frontend, check=True, stdout=sys.stderr)
             dependencies[1] = sha256(installed_lock.read_bytes()).hexdigest()
-        subprocess.run([node, 'frontend/build.mjs'], cwd=root, check=True, stdout=sys.stderr)
+        build = [node, 'frontend/build.mjs']
+        if check_fixtures:
+            build.append('--check-fixtures')
+        subprocess.run(build, cwd=root, check=True, stdout=sys.stderr)
         state_path.write_text(json.dumps({'source': key, 'dependencies': dependencies,
                                           'assets': asset_digests(root)}) + '\n', encoding='utf-8')
 
 
 if __name__ == '__main__':
-    prepare_frontend()
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--check-fixtures', action='store_true')
+    prepare_frontend(check_fixtures=parser.parse_args().check_fixtures)

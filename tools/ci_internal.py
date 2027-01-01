@@ -14,6 +14,7 @@ from urllib.request import HTTPSHandler, build_opener
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from tools import ci_workers
 from tools.install_components import digest, tree_inventory
 from tools.release_inputs import updates
 from tools.release_inputs.version import __version__
@@ -89,9 +90,8 @@ def build_development(deb, work, output, base, commit):
     version = __version__ + '+local.g' + commit[:12]
     subprocess.run([
         sys.executable, 'tools/build_deb.py', '--version', version, '--output', output,
-        '--local-fast', '--terminal-worker', app / 'terminal-worker',
-        '--runtime', app / 'desktop-worker', '--titanx-tools', work / 'titanx',
-        '--components-manifest', work / 'manifest.json', '--visual-runner', app,
+        '--local-fast', *ci_workers.linux_arguments(app, work), '--titanx-tools', work / 'titanx',
+        '--components-manifest', work / 'manifest.json',
         '--visual-cases', app / 'visual-cases.json', '--visual-fixtures', app / 'visual-fixtures',
         '--legacy-components', app / 'legacy-components.json',
         '--fastboot-examples', app / 'fastboot-examples.json',

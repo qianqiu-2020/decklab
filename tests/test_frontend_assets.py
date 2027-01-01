@@ -129,6 +129,10 @@ class PrepareFrontendTests(unittest.TestCase):
                 commands.clear()
                 frontend_assets.prepare_frontend(root)
                 self.assertEqual(commands, [])
+                # Even an existing verified browser build must check the current test fixtures.
+                with patch.object(frontend_assets.subprocess, 'run') as compile_tests:
+                    frontend_assets.prepare_frontend(root, check_fixtures=True)
+                self.assertEqual(compile_tests.call_args.args[0][-1], '--check-fixtures')
                 example.write_text('{"id":"changed-board"}')
                 frontend_assets.prepare_frontend(root)
                 self.assertEqual(commands, [('node', 'frontend/build.mjs', root)])

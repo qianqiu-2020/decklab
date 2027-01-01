@@ -36,6 +36,12 @@ Never use a digest supplied by an untrusted branch or a mutable download URL.
   their SHA-256 checksums. **Run pipeline** on a branch starts the build
   automatically and runs all checks. The test version ends in
   `+local.g<commit>`. Artifacts expire after seven days.
+  A Linux build checks the source inventories of the terminal, desktop
+  and visual workers against the verified baseline package. It rebuilds
+  changed workers in temporary directories. A missing inventory, incompatible
+  runtime or failed build stops packaging. All bundles still go through
+  the usual package verification. A visual worker change may require
+  downloading the pinned Rust toolchain and locked Cargo dependencies.
 * **Get a release.** For a protected `vX.Y.Z` tag, follow `internal-build`
   to the downstream pipeline and download the installer for your platform
   after verification. With no build project configured, `internal-release`

@@ -1,12 +1,16 @@
 """Exercise the disposable build cache without a network or a Runner."""
 from hashlib import sha256
 from io import BytesIO
+import json
 import os
 from pathlib import Path
 import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+
+from tools import ci_workers as workers
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -108,6 +112,71 @@ printf "%s" "$payload" > "$2"
         with (self.root / 'pins').open('a') as stream:
             stream.write('checks ' + 'a' * 64 + '\n')
         self.assertEqual(self.restore(), ['modules'])
+
+
+class WorkerRefreshTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.app = self.root / 'app'
+        self.rows = {
+            'terminal': ('terminal-worker/source.json', dict(source=workers.terminal.terminal_source_digests(),
+                         xterm_go_revision=workers.terminal.XTERM_GO_REVISION)),
+            'desktop': ('desktop-worker/' + workers.desktop.MANIFEST, dict(source_files=workers.desktop.sources())),
+            'visual': (workers.visual.NOTICES + '/source.json', dict(sources=workers.visual.source_digests(),
+                       rust=workers.visual.RUST, target=workers.visual.TARGETS[workers.LINUX])),
+        }
+        for key in self.rows:
+            self.receipt(key)
+
+    def receipt(self, key, **changes):
+        name, row = self.rows[key]
+        path = self.app / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({'platform': workers.LINUX, **row, **changes}))
+
+    def test_unchanged_input_does_not_download_or_recompile(self):
+        with patch('subprocess.run', side_effect=AssertionError):
+            args = workers.linux_arguments(self.app, self.root)
+        self.assertEqual(args[1::2], [self.app / 'terminal-worker', self.app / 'desktop-worker', self.app])
+
+    def test_refresh_only_the_changed_worker_and_use_the_original_sdk(self):
+        for key, change in [('terminal', dict(source={'changed': '1'})),
+                            ('terminal', dict(xterm_go_revision='other')),
+                            ('desktop', dict(source_files={'changed': '1'})),
+                            ('visual', dict(sources={'changed': '1'})),
+                            ('visual', dict(rust='other'))]:
+            with self.subTest(key=key, field=list(change)[0]), TemporaryDirectory() as directory:
+                self.receipt(key, **change)
+                with patch.object(workers, 'xterm_input', return_value=self.root) as fetch, \
+                        patch.object(workers.terminal, 'build') as terminal, \
+                        patch.object(workers.desktop, 'build') as desktop, \
+                        patch.object(workers.shutil, 'which', return_value=None), \
+                        patch.object(workers.subprocess, 'run') as command:
+                    args = workers.linux_arguments(self.app, Path(directory))
+                self.receipt(key)
+                scratch = Path(directory).resolve() / 'workers'
+                self.assertEqual([p for p in args[1::2] if p.parent == scratch], [scratch / key])
+                self.assertEqual(terminal.called, key == 'terminal')
+                self.assertEqual(fetch.called, key == 'terminal')
+                self.assertEqual(desktop.called, key == 'desktop')
+                if desktop.called:
+                    self.assertEqual(desktop.call_args.args[2], self.app / 'desktop-worker' / workers.desktop.RESOURCE_PATH)
+                self.assertEqual(command.call_count, 2 if key == 'visual' else 0)
+                for call in command.call_args_list:
+                    self.assertTrue(call.kwargs['check'])
+
+    def test_failed_rebuild_or_foreign_receipt_cannot_reuse_old_binary(self):
+        self.receipt('terminal', platform='windows-amd64')
+        with self.assertRaises(ValueError):
+            workers.ensure_terminal(self.app / 'terminal-worker', self.root, workers.LINUX)
+        self.receipt('desktop', source_files={})
+        with self.assertRaises(ValueError):
+            workers.ensure_desktop(self.app / 'desktop-worker', self.root, workers.LINUX, 'gcc-11')
+        self.receipt('visual', rust='old')
+        with patch.object(workers.subprocess, 'run', side_effect=OSError('missing tool')), self.assertRaises(OSError):
+            workers.ensure_visual(self.app, self.root)
 
 
 if __name__ == '__main__':

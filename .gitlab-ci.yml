@@ -51,6 +51,7 @@ contracts:
         - native/fleet-center/ui/**/*
         - index.html
         - tests/**/*.js
+        - tests/frontend-fixtures/**/*.ts
         - tools/frontend_assets.py
         - tools/ci/frontend.sh
         - examples/serial-drivers/*.json

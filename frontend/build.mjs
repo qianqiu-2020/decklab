@@ -14,15 +14,20 @@ const output = mkdtempSync(join(tmpdir(), 'decklab-frontend-'));
 
 try {
   const compiler = new URL('node_modules/typescript/bin/tsc', import.meta.url);
-  const config = new URL('tsconfig.json', import.meta.url);
+  // Check the fixture entry points in the same strict compiler pass in CI. Only
+  // the original frontend sources may contribute files to the browser build.
+  const fixtures = process.argv.includes('--check-fixtures');
+  const config = new URL(fixtures ? 'tsconfig.tests.json' : 'tsconfig.json', import.meta.url);
+  const sourceOutput = fixtures ? join(output, 'frontend', 'src') : output;
   const result = spawnSync(process.execPath, [fileURLToPath(compiler), '-p', fileURLToPath(config),
+    ...(fixtures ? ['--rootDir', fileURLToPath(new URL('../', import.meta.url))] : []),
     '--outDir', output], {stdio: 'inherit'});
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error('TypeScript compilation failed');
 
-  const emitted = new Map(readdirSync(output, {recursive:true})
+  const emitted = new Map(readdirSync(sourceOutput, {recursive:true})
     .filter(file => file.endsWith('.js'))
-    .map(file => [file.split(sep).join('/'), readFileSync(join(output, file), 'utf8')]));
+    .map(file => [file.split(sep).join('/'), readFileSync(join(sourceOutput, file), 'utf8')]));
   const bundles = bundleAssets(emitted);
   mkdirSync(staticDir, {recursive:true});
   mkdirSync(fleetDirectory, {recursive:true});

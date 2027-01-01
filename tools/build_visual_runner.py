@@ -39,7 +39,7 @@ def build(platform, destination, *, target=None):
     target = target or TARGETS[platform]
     target_dir = Path(os.environ.get('CARGO_TARGET_DIR', ROOT / 'build/visual-runner')).resolve()
     command = ['cargo', '+' + RUST]
-    if sys.platform == 'darwin' and not shutil.which('rustup'):
+    if sys.platform in ('darwin', 'linux') and not shutil.which('rustup'):
         # A standalone, pinned toolchain can be installed into a disposable
         # build directory. The +version syntax is specific to rustup.
         for program in ('cargo', 'rustc'):
