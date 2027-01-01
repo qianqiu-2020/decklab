@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -30,6 +31,51 @@ def manifest():
 
 
 class InternalPipeline(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('sha256sum'), 'Requires the Linux SDK tools')
+    def test_go_sdk_mirror_fails_over_only_on_transfer_error(self):
+        script = (ci.ROOT / 'tools/ci/linux-package.sh').read_text()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            # Only the simulated package managers and downloader are on PATH.
+            for program in ('apt-get', 'tar', 'python3'):
+                (root / program).symlink_to('/bin/true')
+            for program in ('mktemp', 'sha256sum', 'rm'):
+                (root / program).symlink_to(shutil.which(program))
+            for line in script.splitlines():
+                if line.startswith('get_sdk https://'):
+                    pin = script.split(line)[1].split()[0]
+                    script = script.replace(pin, hashlib.sha256(PAYLOAD).hexdigest())
+            client = root / 'curl'
+            client.write_text("""#!/bin/bash
+set -eu
+while [[ $1 != -o ]]; do shift; done
+echo "$3" >> requests
+if [[ ! -f tried ]]; then
+  : > tried
+  echo partial > "$2"
+  exit "$status"
+fi
+printf '%s' "$payload" > "$2"
+""")
+            client.chmod(0o700)
+            for status in (0, 35):
+                with self.subTest(status=status):
+                    (root / 'tried').unlink(missing_ok=True)
+                    log = root / 'requests'
+                    log.write_text('')
+                    env = dict(PATH=directory, TMPDIR=directory, status=str(status), payload=PAYLOAD.decode())
+                    result = subprocess.run(['/bin/bash', '-c', script], env=env, cwd=root,
+                                            capture_output=True, text=True)
+                    urls = log.read_text().splitlines()
+                    self.assertTrue(urls[0].startswith('https://mirrors.aliyun.com/golang/'))
+                    if status == 0:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(len(urls), 1)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(urls[1], 'https://mirrors.nju.edu.cn/golang/' + Path(urls[0]).name)
+                        self.assertEqual(len(urls), 3)
+
     def test_tag_fetches_only_matching_complete_installer(self):
         for platform in ci.PLATFORMS:
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as output:

@@ -17,7 +17,8 @@ default:
     - . tools/ci/network.sh
 
 variables:
-  GOPROXY: "https://proxy.golang.org,https://goproxy.cn"
+  # A pipe lets Go use the next mirror on transport errors too.
+  GOPROXY: "https://goproxy.cn|https://mirrors.aliyun.com/goproxy/"
 
 contracts:
   image: ${DECKLAB_CI_IMAGE_PREFIX}python:3.12-slim
