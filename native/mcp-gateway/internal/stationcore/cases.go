@@ -266,6 +266,8 @@ func (s *Station) cases(r request) (int, object, error) {
 			reply["plan_temporary_upload"] = true
 			reply["plan_team_batch"] = true
 			reply["debian_release_batch"] = e == nil && index.HasBatch()
+			reply["debian_release_layers"] = e == nil && index.Selection() != nil
+			reply["debian_release_full"] = e == nil && index.Selection() != nil && len(index.Selection().Full) > 0
 			for _, suite := range []string{"setup", "login", "desktop", "pinyin"} {
 				reply["debian_release_k1_"+suite] = e == nil && index.SupportsK1Visual(suite)
 			}

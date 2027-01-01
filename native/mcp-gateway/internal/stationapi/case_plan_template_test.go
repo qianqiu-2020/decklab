@@ -169,6 +169,12 @@ func TestReleaseTemplateRejectsUnsafeInputs(t *testing.T) {
 	s := PlanSession(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Fatal("invalid options made a request") }), true, "test")
 	idx := releaseFixture()
 	for _, extra := range []Object{
+		// An older catalogue must reject layered templates before any team query.
+		{"suite": "board"}, {"suite": "board", "layer": "kernel"},
+		{"suite": "board", "layer": "power"}, {"suite": "smoke", "layer": "kernel"},
+		{"suite": "daily-batch"}, {"suite": "daily-batch", "rounds": json.Number("500")},
+		{"suite": "daily-batch", "checks": []any{"SYS-08"}}, {"suite": "system"},
+		{"suite": "system", "chip": "K1"}, {"suite": "board", "layer": "io", "rounds": json.Number("1")},
 		{"chip": "k3"}, {"suite": "unknown"}, {"rounds": json.Number("501")}, {"rounds": json.Number("0")}, {"target_storage": "disk"},
 		{"suite": "smoke", "checks": []any{"GUI-05"}}, {"suite": "login", "checks": []any{"GUI-25", "GUI-25"}},
 		{"suite": "release", "checks": []any{"SYS-08"}}, {"suite": "check", "desktop_transport": "usb"},

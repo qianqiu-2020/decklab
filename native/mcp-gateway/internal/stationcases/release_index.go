@@ -16,6 +16,7 @@ import (
 // definitions so a station without release inputs remains usable as before.
 type ReleaseIndex struct {
 	// Optional bundled pins, never read from user-supplied plan JSON.
+	selection    *StationSelection
 	batch        []ReleaseReference
 	setup        []visualPin
 	login        map[string]visualPin
@@ -27,6 +28,7 @@ type ReleaseIndex struct {
 }
 
 type ReleaseCheck struct {
+	layer        string
 	batchOnly    bool
 	ID           string            `json:"id"`
 	Title        string            `json:"title"`

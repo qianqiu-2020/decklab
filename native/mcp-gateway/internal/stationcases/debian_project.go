@@ -96,8 +96,13 @@ func (plan *Plan) BindProjectBoard(item object, model string, env *CaseEnvironme
 // model, even for two different models of the same chip.
 func (env *CaseEnvironment) BindDebianModel(model string) error {
 	chip, name := BoardChip(model), debianModel(model)
-	if name == "" || chip == "" || env.Chip != "" && env.Chip != chip {
+	if env.stationBoard && !BatchBoard(model) || name == "" || chip == "" || env.Chip != "" && env.Chip != chip {
 		return &Error{409, "此 Debian 用例与实板芯片不匹配"}
+	}
+	// The project groups several aliases. A layered script is approved for
+	// the specific station model, just like the full board-script batch.
+	if env.stationBoard {
+		env.BatchModel = model
 	}
 	env.Chip, env.projectModel = chip, name
 	return nil

@@ -136,7 +136,7 @@ module.exports = async function initialUser({board,reopen,evaluate,rpc,until,sav
   await shot(v+'feedback','restored');
   await click('#case-plan-tab');
   for (const [suite,count] of [['login',4],['desktop',14],['check',1]]) {
-    await press('Debian 发版自测');
+    await press('Debian 选测');
     await waitText(root,'芯片与板载存储');
     await fieldValue('芯片与板载存储','K3');
     await fieldValue('测试阶段',suite);

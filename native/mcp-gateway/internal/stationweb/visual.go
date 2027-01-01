@@ -118,6 +118,9 @@ func (s *Server) visualCall(r *http.Request, p principal, d object) (object, []b
 		data, e = service.PlanCatalogue(manager && r.URL.Query().Get("template") == "debian-release")
 		if !manager && e == nil {
 			data["can_edit"] = false
+			delete(data, "release_selection")
+			delete(data, "debian_release_layers")
+			delete(data, "debian_release_full")
 		} else if e == nil {
 			data["desktop_usb_supported"] = true
 			data["session_handoff_supported"] = true

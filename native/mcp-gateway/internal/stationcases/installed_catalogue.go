@@ -120,16 +120,5 @@ func InstalledReleaseIndex(base, root string) (*ReleaseIndex, error) {
 	if err != nil {
 		return nil, ErrReleaseIndex
 	}
-	idx, err := CatalogueIndex(doc, profiles, root)
-	if err == nil && root != "" {
-		// Missing pins do not change ordinary plans. Never source extra
-		// cross-chip permissions from the mutable data or config directory.
-		path := filepath.Join(root, "release-batch.json")
-		if info, e := os.Lstat(path); e == nil && info.Mode().IsRegular() {
-			if extra, e := readCatalogueObject(path); e == nil {
-				idx.attachBatch(extra)
-			}
-		}
-	}
-	return idx, err
+	return CatalogueIndex(doc, profiles, root)
 }

@@ -281,6 +281,8 @@ func (s *Session) teamAuthor(ctx context.Context, a Attachment, action string, a
 			out["desktop_checks_supported"] = s.managesCases() && out["debian_release_template"] == true && out["desktop_checks_supported"] == true
 			out["plan_team_batch"] = paired && s.managesCases() && out["plan_team_batch"] == true
 			out["debian_release_batch"] = out["plan_team_batch"] == true && out["debian_release_template"] == true && out["debian_release_batch"] == true
+			out["debian_release_layers"] = out["debian_release_batch"] == true && out["debian_release_layers"] == true
+			out["debian_release_full"] = out["debian_release_layers"] == true && out["debian_release_full"] == true
 			for _, suite := range []string{"setup", "login", "desktop", "pinyin"} {
 				k := "debian_release_k1_" + suite
 				out[k] = s.managesCases() && out["debian_release_template"] == true && out[k] == true

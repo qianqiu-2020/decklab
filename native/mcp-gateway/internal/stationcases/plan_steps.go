@@ -13,6 +13,10 @@ import (
 	"unicode/utf8"
 )
 
+// MaxPlanSteps covers a complete workstation run with verification checkpoints.
+// Saved mixed cases and their expansion retain their separate 32-step budget.
+const MaxPlanSteps = 96
+
 // StepPlan is an ordered set of references, not another case library. The
 // station never accepts a command, remote address, account or runner program
 // in a plan. Each reference is resolved again at its own dispatch boundary.
@@ -113,8 +117,8 @@ func ParseStepPlan(input any) (StepPlan, error) {
 	raw, e := json.Marshal(input)
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if e != nil || len(raw) > 24<<10 || d.Decode(&plan) != nil || !planLabel(plan.Name, 80) || len(plan.Steps) < 1 || len(plan.Steps) > 32 {
-		return StepPlan{}, errors.New("请提供计划名称和 1 至 32 个步骤，仅引用已保存的用例或镜像")
+	if e != nil || len(raw) > 24<<10 || d.Decode(&plan) != nil || !planLabel(plan.Name, 80) || len(plan.Steps) < 1 || len(plan.Steps) > MaxPlanSteps {
+		return StepPlan{}, fmt.Errorf("请提供计划名称和 1 至 %d 个步骤，定义不超过 24 KiB，仅引用已保存的用例或镜像", MaxPlanSteps)
 	}
 	for i, step := range plan.Steps {
 		if err := step.validate(); err != nil {
@@ -223,6 +227,9 @@ func ParseMixedCase(name string, steps any) (StepPlan, error) {
 	plan, err := ParseStepPlan(object{"name": name, "steps": steps})
 	if err != nil {
 		return StepPlan{}, err
+	}
+	if len(plan.Steps) > 32 {
+		return StepPlan{}, errors.New("混合用例最多允许 32 步")
 	}
 	script, visual := false, false
 	for i, step := range plan.Steps {

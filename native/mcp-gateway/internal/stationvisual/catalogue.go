@@ -294,6 +294,11 @@ func (s *Service) PlanCatalogue(withRelease bool) (Object, error) {
 	for _, suite := range []string{"setup", "login", "desktop", "pinyin"} {
 		c["debian_release_k1_"+suite] = index.SupportsK1Visual(suite)
 	}
+	if view := index.Selection(); view != nil {
+		c["release_selection"] = view
+		c["debian_release_layers"] = true
+		c["debian_release_full"] = len(view.Full) > 0
+	}
 	if withRelease && index != nil {
 		checks := make([]Object, 0, len(index.Checks))
 		for _, row := range index.Checks {

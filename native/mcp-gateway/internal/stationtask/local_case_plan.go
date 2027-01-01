@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+
+	"decklab/mcp-gateway/internal/stationcases"
 )
 
 // A plan owns only the order of its children. The original child journals
@@ -71,7 +73,7 @@ func checkPlanUploads(ctx context.Context, tx *sql.Tx, p PlanAdmission) error {
 
 func (r *LocalRegistry) AdmitPlan(ctx context.Context, p PlanAdmission) (Accepted, error) {
 	if p.Actor == "" || !requestIDPattern.MatchString(p.RequestID) || !taskReceiptID.MatchString(p.TaskID) ||
-		!desktopDigest.MatchString(p.Digest) || len(p.Definition) > 24<<10 || !json.Valid(p.Definition) || p.Expanded != nil && (len(p.Expanded) > 24<<10 || !json.Valid(p.Expanded)) || p.Steps < 1 || p.Steps > 32 {
+		!desktopDigest.MatchString(p.Digest) || len(p.Definition) > 24<<10 || !json.Valid(p.Definition) || p.Expanded != nil && (len(p.Expanded) > 24<<10 || !json.Valid(p.Expanded)) || p.Steps < 1 || p.Steps > stationcases.MaxPlanSteps || p.Expanded != nil && p.Steps > 32 {
 		return Accepted{}, &QueueFailure{400, "invalid test plan"}
 	}
 	return useLocal(ctx, r, true, func(ctx context.Context, db *sql.Conn) (Accepted, error) {
@@ -137,7 +139,7 @@ func (r *LocalRegistry) PlanCheckpoint(ctx context.Context, id, actor, state, ou
 	if !taskReceiptID.MatchString(id) || actor == "" || len(message) > 512 ||
 		state != "running" && state != "completed" && state != "cancelled" && state != "failed" && state != "interrupted" ||
 		outcome != "not-issued" && outcome != "issued" && outcome != "observed" && outcome != "verified" && outcome != "unknown" ||
-		state == "completed" && outcome != "verified" || len(progress) > 4096 || len(report) > 128<<10 ||
+		state == "completed" && outcome != "verified" || len(progress) > 4096 || len(report) > 384<<10 ||
 		!json.Valid(progress) || !json.Valid(report) {
 		return false, &QueueFailure{400, "invalid test plan checkpoint"}
 	}

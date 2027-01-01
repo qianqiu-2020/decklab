@@ -210,7 +210,9 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
       }
       if (path==='/api/image-library') return response({artifacts:[image]});
       if (path==='/api/visual-case-catalog') return response({revision:'c'.repeat(64),
-        ...(query.template==='debian-release' && {debian_release_template:true,release_checks:releaseChecks}),
+        ...(query.template==='debian-release' && {debian_release_template:true,
+          release_checks:f.layers ? [...releaseChecks,{id:'FW-01',mode:'board',title:'固件检查'}] : releaseChecks}),
+        ...(f.layers && {debian_release_layers:true,debian_release_full:!!f.layers.full,release_selection:f.layers}),
         debian_release_k1_setup:f.setup,debian_release_k1_login:f.login,debian_release_k1_desktop:f.desktop,
         debian_release_k1_pinyin:f.pinyin,pinyin_input_supported:f.input,
         desktop_usb_supported:!f.noUSB,session_handoff_supported:!f.noHandoff,
@@ -255,7 +257,112 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   await run(fixture);
   await open();
   await click('.plan-board:nth-last-of-type(1) input');
-  await press('Debian 发版自测');
+  // Selecting a layer never starts a run. After reading an older catalogue,
+  // a workstation must offer the original stages with no stale layer choice.
+  await run(()=>{
+    planFixture.layers={rounds:{'RBT-01':3,'PWR-02':10,aging:500},groups:{smoke:21,system:22},batch:['SYS-08','SYS-09','SYS-11','TX-13','TX-14','TX-15','TX-16','TX-17'],
+      system:['TX-18','TX-19'],layers:[
+        {key:'delivery',title:'镜像交付与安装'},
+        {key:'kernel',title:'固件与内核',group_id:31,checks:['FW-01'],daily:['SYS-09']},
+        {key:'io',title:'存储与网络',group_id:32,checks:['NET-01']},
+        {key:'system',title:'基础系统与软件包',group_id:33,checks:['SYS-01'],station:['system']},
+        {key:'media',title:'图形与多媒体',group_id:34,checks:['GPU-01']},
+        {key:'desktop',title:'桌面与应用',group_id:35,checks:['APP-01'],station:['setup','pinyin','desktop']},
+        {key:'power',title:'电源与稳定性',station:['aging']},
+      ]};
+  });
+  await press('Debian 选测');
+  await waitText(root,'每日功能与短测');
+  await fieldValue('芯片与板载存储','K3');
+  await fieldValue('检查范围','FW-01');
+  await snapshot('layered-board');
+  await size(390);
+  await run(()=>document.querySelector('#case-plan-editor .plan-step-config').scrollIntoView({block:'start'}));
+  await snapshot('mobile-layered');
+  await size(1480);
+  await fieldValue('芯片与板载存储','K1');
+  await fieldValue('用例组','daily-batch');
+  await waitText(root,'八项合批');
+  await fieldValue('系统层级','power');
+  const dailyPower=async()=>{
+    await waitText(root,'每块板执行软件重启 3 次，连续完成 10 次系统深度挂起和定时唤醒');
+    assert.equal(await run(()=>/生成计划草稿|每项老化轮数|500 轮/.test(document.querySelector('#case-plan-editor').innerText)),false);
+  };
+  await dailyPower();
+  await fieldValue('芯片与板载存储','K3');
+  await dailyPower();
+  await snapshot('layered-daily-power');
+  await size(390);
+  await run(()=>document.querySelector('#case-plan-editor .plan-step-config').scrollIntoView({block:'start'}));
+  await snapshot('mobile-layered-power');
+  await size(1480);
+  await fieldValue('测试范围','release');
+  await waitText(root,'默认各 500 轮');
+  await waitText(root,'硬复位、内核直接挂起各 1 次');
+  assert.equal(await run(()=>document.querySelector('#case-plan-editor .plan-step-config input[type="number"]').value),'500');
+  await snapshot('layered-release-power');
+  await fieldValue('测试范围','daily');
+  await dailyPower();
+  await fieldValue('芯片与板载存储','K1');
+  await fieldValue('测试范围','release');
+  await fieldValue('系统层级','system');
+  const hasSystem=()=>run(()=>!!document.querySelector('#case-plan-editor option[value="system"]') &&
+    !![...document.querySelectorAll('#case-plan-editor option')].find(o=>o.textContent.includes('系统专项')));
+  assert.equal(await hasSystem(),false);
+  await fieldValue('芯片与板载存储','K3');
+  assert.equal(await hasSystem(),true);
+  await fieldValue('用例组','system');
+  await fieldValue('测试范围','daily');
+  assert.equal(await hasSystem(),false);
+  assert.deepEqual(await evaluate('planFixture.templates'),[]);
+  await press('Debian 选测');
+  // Both presets are one draft per board. Switching from a partial layer
+  // back to a preset must discard the previous subset, never start a run.
+  await run(()=>{
+    const v=planFixture.layers;
+    const rows=(suite,layer,group_id,checks)=>({suite,layer,group_id,checks});
+    const ids=(prefix,n)=>Array.from({length:n},(_,i)=>prefix+'-'+i);
+    v.full=[rows('daily-batch','kernel',v.groups.smoke,v.batch)];
+    [7,8,10,4,9].forEach((n,i)=>{
+      const l=v.layers[i+1];
+      l.checks=ids('sample'+i,n);
+      v.full.push(rows('board',l.key,l.group_id,l.checks));
+    });
+    v.full.push(rows('system','system',v.groups.system,v.system));
+    for (const [i,[name,count]] of [['login',4],['desktop-basics',3],['desktop',14],['pinyin',1],
+      ['applications',4],['appearance',3],['sound',5],['video-site',1]].entries()) {
+      v.full.push(rows(name,'desktop',name==='video-site'?undefined:41+i,ids(name,count)));
+    }
+    v.full.push(rows('aging','power',51,['RBT-01','PWR-02']));
+    for (const g of v.full.slice(6)) if (g.group_id) v.groups[g.suite]=g.group_id;
+  });
+  await press('Debian 选测');
+  await waitText(root,'一份计划');
+  await fieldValue('芯片与板载存储','K1');
+  await waitText(root,'46 项');
+  const completeScope=()=>run(()=>[...document.querySelectorAll('#case-plan-editor .plan-step-config select')].map(s=>s.value));
+  assert.deepEqual((await completeScope()).slice(0,3),['K1','daily','all']);
+  await snapshot('complete-daily');
+  await fieldValue('系统层级','kernel');
+  await fieldValue('测试范围','version');
+  await waitText(root,'82 项');
+  assert.deepEqual((await completeScope()).slice(0,3),['K1','version','all']);
+  await fieldValue('芯片与板载存储','K3');
+  await waitText(root,'84 项');
+  await waitText(root,'各 500 轮');
+  await snapshot('complete-version');
+  await size(390);
+  await run(()=>document.querySelector('#case-plan-editor .plan-step-config').scrollIntoView({block:'start'}));
+  await snapshot('mobile-complete');
+  await size(1480);
+  await fieldValue('测试范围','daily');
+  await waitText(root,'46 项');
+  assert.equal(await run(()=>document.querySelector('#case-plan-editor').innerText.includes('500 轮')),false);
+  assert.deepEqual(await evaluate('planFixture.templates'),[]);
+  assert.deepEqual(await evaluate('planFixture.start'),[]);
+  await press('Debian 选测');
+  await evaluate('planFixture.layers=null');
+  await press('Debian 选测');
   await waitText(root,'芯片与板载存储');
   await fieldValue('芯片与板载存储','K3');
   await fieldValue('测试阶段','smoke');
@@ -269,7 +376,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   await waitText(root,'现场抽测');
   await snapshot('release-coverage');
   await size(390);await snapshot('mobile-release');await size(1480);
-  await press('Debian 发版自测');
+  await press('Debian 选测');
   await waitText(root,'芯片与板载存储');
   await fieldValue('测试阶段','local-desktop');
   await fieldValue('检查范围','GUI-07');
@@ -283,7 +390,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   assert.equal(templates[1].desktop_transport,'usb');
   assert.deepEqual(templates[1].checks,['GUI-07']);
   assert.deepEqual(await evaluate('planFixture.start'),[]);
-  await press('Debian 发版自测');
+  await press('Debian 选测');
   await waitText(root,'芯片与板载存储');
   await evaluate('planFixture.corruptVerify=true');
   await press('生成计划草稿');
@@ -301,21 +408,21 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
     assert.deepEqual(await evaluate("[...document.querySelectorAll('.plan-board input:checked')].map(x=>x.closest('label').querySelector('small').textContent)"),[serial]);
   };
   await selectDemo('DEMO-001');
-  await press('Debian 发版自测');
+  await press('Debian 选测');
   await waitText(root,'芯片与板载存储');
   await fieldValue('芯片与板载存储','K1');
   await fieldValue('测试阶段','setup');
   assert.equal(await evaluate("!!document.querySelector('option[value=setup-all]')"),false);
   await press('关闭');
   await evaluate('planFixture.setup=true');
-  await press('Debian 发版自测');
+  await press('Debian 选测');
   await waitText(root,'芯片与板载存储');
   await waitText(root,'辅助功能菜单和语言搜索框');
   await snapshot('k1-observe');
   await press('生成计划草稿');
   await waitText(root,'发版清单 · 已选 1 项');
   assert.deepEqual(await evaluate('planFixture.templates.at(-1).checks'),['GUI-01']);
-  await press('Debian 发版自测');
+  await press('Debian 选测');
   await waitText(root,'芯片与板载存储');
   await fieldValue('检查范围','setup-all');
   await evaluate('planFixture.swapSetup=true');
@@ -337,7 +444,7 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   // Cross-project checks are separate opt-ins. A legacy response, a string
   // marker, another chip or a non-USB route cannot enable a selection.
   const openRelease=async suite=>{
-    await press('Debian 发版自测');
+    await press('Debian 选测');
     await waitText(root,'芯片与板载存储');
     await fieldValue('测试阶段',suite);
   };

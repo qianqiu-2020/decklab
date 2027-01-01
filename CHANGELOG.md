@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+## [1.19.233] - 2027-01-01
+
+### Added
+
+- 安装了配套清单的工位可在「测试计划 → Debian 选测」选择 `daily` 或 `version`。每日测试将八项冒烟和五组板端检查合为一份计划，发版验收另含适用的系统专项、桌面操作和两项各 500 轮的老化。也可按系统层级单独复测。
+- 普通测试计划最多支持 96 步，保留逐批预检、同板校验、取消和原任务回查。混合用例展开后仍限 32 步。
+
+### Changed
+
+- 通用 Debian 系统核对和前四组板端检查不再要求 GNOME。桌面组和图形操作继续核对桌面环境。
+
 ## [1.19.232] - 2027-01-01
 
 ### Fixed
@@ -1694,7 +1705,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.232...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.233...HEAD
+[1.19.233]: https://github.com/qianqiu-2020/decklab/compare/v1.19.232...v1.19.233
 [1.19.232]: https://github.com/qianqiu-2020/decklab/compare/v1.19.231...v1.19.232
 [1.19.231]: https://github.com/qianqiu-2020/decklab/compare/v1.19.230...v1.19.231
 [1.19.230]: https://github.com/qianqiu-2020/decklab/compare/v1.19.229...v1.19.230

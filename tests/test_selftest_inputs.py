@@ -155,6 +155,67 @@ class ReleaseInputTests(unittest.TestCase):
                 stage_batch(self.root, packaged)
             self.assertFalse(destination.exists())
 
+    def test_optional_layer_packaging_keeps_original_order_and_targets(self):
+        source = self.batch_source()
+        board_ids = {
+            'kernel': ['FW-01'], 'io': ['STO-01'], 'system': ['PKG-01'], 'media': ['GPU-01'],
+            'desktop': ['PKG-05', 'SVC-01', 'SVC-02', 'USR-02', 'DSK-01', 'DSK-02', 'DSK-03', 'APP-01', 'APP-02'],
+        }
+        suites = {'system': ['system'], 'power': ['aging'],
+                  'desktop': ['setup', 'login', 'desktop-basics', 'desktop', 'pinyin', 'applications',
+                              'appearance', 'sound', 'camera', 'video-site']}
+        groups = {'smoke': 21}
+        layers = []
+
+        def pin(n, target='board'):
+            return dict(id=str(n), code=f'EXAMPLE_{n}', target=target, sha256=f'{n:064x}')
+
+        for k in ['delivery', *board_ids, 'power']:
+            layer = dict(key=k, title=k)
+            layers.append(layer)
+            if k in board_ids:
+                layer.update(group_id=100 + len(layers), board=[])
+                for key in board_ids[k]:
+                    source['cases'].append(dict(id=key, title=key, mode='board'))
+                    layer['board'].append(dict(check=key, ref=pin(len(source['cases']) + 100)))
+            if k in suites:
+                layer['station'] = suites[k]
+                for name in suites[k]:
+                    if name != 'video-site':
+                        groups[name] = 21 + len(groups)
+        layers[1]['daily'] = ['SYS-08', 'SYS-09', 'SYS-11', 'TX-13', 'TX-14']
+        layers[4]['daily'] = ['TX-10', 'TX-11', 'TX-12']
+        source['selection'] = dict(groups=groups, layers=layers, batch_titles=list('ABCDE'),
+                                   rounds={'RBT-01': 3, 'PWR-02': 10, 'aging': 500},
+                                   system=[dict(title='First', ref=pin(300)), dict(title='Then', ref=pin(301, 'pc'))])
+        self.read(with_release_plan(self.original, source))
+        original = self.path.read_bytes()
+        raw = self.root / 'source.json'
+        raw.write_text(json.dumps(source))
+        stage_batch(self.root, raw)
+        check_packaged_batch(self.root)
+        self.assertEqual(original, self.path.read_bytes())
+        self.assertEqual(source['selection'], json.loads((self.root / BATCH_FILE).read_bytes())['selection'])
+        stage_batch(self.root)
+        for alter in (lambda r: r['system'].reverse(),
+                      lambda r: r.pop('rounds'),
+                      lambda r: r['rounds'].update({'PWR-02': 500}),
+                      lambda r: r['rounds'].update({'RBT-01': True}),
+                      lambda r: r['rounds'].update(aging=10),
+                      lambda r: r['layers'][1]['daily'].append('RBT-01'),
+                      lambda r: r['layers'][4]['board'][0]['ref'].update(id='10'),
+                      lambda r: r['layers'][5]['board'].pop(),
+                      lambda r: r['layers'][5]['board'].reverse(),
+                      lambda r: r['layers'][1].update(group_id=21),
+                      lambda r: r['layers'][2]['board'][0].update(script='example'),
+                      lambda r: r['groups'].update(smoke=True)):
+            changed = deepcopy(source)
+            alter(changed['selection'])
+            raw.write_text(json.dumps(changed))
+            with self.assertRaises(ValueError):
+                stage_batch(self.root, raw)
+            self.assertFalse((self.root / BATCH_FILE).exists())
+
     def test_batch_rejects_mismatched_or_non_board_references(self):
         source = self.batch_source()
         original = with_release_plan(self.original, source)['release_plan']

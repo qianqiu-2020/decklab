@@ -186,11 +186,12 @@ export function matchesUpload(steps:Step[],i:number,info:Summary) {
     info.script_sha256===step.board_script_sha256 && info.temporary_command_sha256===undefined;
   return step.kind==='shell' && step.case_revision===info.revision && /^[a-f0-9]{64}$/.test(info.temporary_command_sha256 || '');
 }
+export const maxPlanSteps=96;
 export function readPlan(input:unknown):Plan {
   const invalid = new Error('请使用计划 JSON。仅支持用例和镜像引用，不能包含授权、命令或登录信息。');
   const p = input as Plan;
   if (!p || typeof p.name!=='string' || !p.name.trim() || Array.from(p.name).length>80 || !Array.isArray(p.steps) ||
-      p.steps.length>32 || Object.keys(p).some(k=>k!=='name' && k!=='steps' && k!=='team_batches')) throw invalid;
+      p.steps.length>maxPlanSteps || p.steps.length>32 && p.steps.some(s=>s?.kind==='mixed') || Object.keys(p).some(k=>k!=='name' && k!=='steps' && k!=='team_batches')) throw invalid;
   for (const step of p.steps) {
     if (!step || !['mixed','check','local','shell','pc','titanx','visual','flash'].includes(step.kind)) throw invalid;
     if (step.kind==='mixed' && (!/^mixed-[0-9a-f]{24}$/.test(step.case_id || '') ||

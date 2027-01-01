@@ -66,6 +66,9 @@ func DebianCheck(steps []PlanStep, before int) int {
 }
 
 func (c ReleaseCheck) sharedScript() bool {
+	if c.Mode == "system" && c.K3 != nil || c.layer != "" && c.Mode == "board" && c.Both != nil {
+		return true
+	}
 	if c.Both == nil {
 		return false
 	}
@@ -104,7 +107,7 @@ func (c ReleaseCheck) Project(chip string, item object) (string, error) {
 	}
 	// A copied release reference cannot acquire the old project's permissions
 	// by retaining a stale label. Verify the resolved owner as well as options.
-	if ref.Target == "board" || strings.HasPrefix(ref.Code, "DEBIAN_") || codes["Debian"] {
+	if c.Mode == "system" || ref.Target == "board" || strings.HasPrefix(ref.Code, "DEBIAN_") || codes["Debian"] {
 		if !codes["Debian"] || len(codes) != 1 || item["project"] != "Debian" {
 			return "", invalid
 		}
@@ -138,7 +141,7 @@ func (idx *ReleaseIndex) ScriptCheck(step PlanStep, chip string, item object) (s
 				continue
 			}
 			project, err := c.Project(chip, item)
-			if err != nil || pin != c.Reference(chip) || step.Project != project ||
+			if c.Mode == "system" && step.Rounds != 1 || err != nil || pin != c.Reference(chip) || step.Project != project ||
 				step.CaseID != pin.ID || step.CaseCode != pin.Code || fmt.Sprint(item["id"]) != pin.ID || item["code"] != pin.Code ||
 				item["personal"] != true || item["runnable"] != true || item["execution_mode"] != "script" ||
 				item["target"] != pin.Target || item["script_sha256"] != pin.SHA ||
@@ -194,5 +197,5 @@ func (plan *Plan) BindIndexedRelease(idx *ReleaseIndex, step PlanStep, chip, che
 		return CaseEnvironment{}, err
 	}
 	plan.release = r
-	return CaseEnvironment{Debian: true, Chip: chip, Release: true, Medium: ReleaseMedium(check, chip), MemoryTool: check == "SYS-09"}, nil
+	return CaseEnvironment{Debian: true, GNOME: idx.DesktopBoard(check), stationBoard: idx.requiresBoard(check), Chip: chip, Release: true, Medium: ReleaseMedium(check, chip), MemoryTool: check == "SYS-09"}, nil
 }

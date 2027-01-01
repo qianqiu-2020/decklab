@@ -1,4 +1,5 @@
-import {readPlan,sameBoard,sameStep,type Plan,type Preview} from './case-plan-model';
+import {selection,layerChoices,validSelection,fullGroups,fullSuite,type ReleaseGroup,type StationSelection} from './release-layers';
+import {readPlan,sameBoard,sameStep,validHandoff,type Plan,type Preview} from './case-plan-model';
 import {isPinyin,matchesPinyin,pinyin,pinyinStep} from './pinyin';
 import type {Case} from './local-definition';
 import {reviewedVisual,type Details} from './team-catalogue';
@@ -46,12 +47,15 @@ export interface ReleaseCatalogue {
   initial_user_supported?:boolean;
   test_user?:string;
   release_checks?:ReleaseCheck[];
+  debian_release_layers?:boolean;
+  debian_release_full?:boolean;
+  release_selection?:StationSelection;
 }
-export interface TemplateForm {chip:string;suite:string;rounds:number;verify:string;check:string;usb:boolean}
+export interface TemplateForm {phase?:'daily'|'release';layer?:string;chip:string;suite:string;rounds:number;verify:string;check:string;usb:boolean}
 export interface TemplateResponse extends Target {
   template_id:string;chip:string;suite:string;plan:Plan;
-  coverage:{catalogue_count:number;verify_case:boolean;excluded:Record<string,string[]>;
-    selected:{id:string;title:string;step:number;project?:string;requires?:string;desktop_probe?:string}[]};
+  coverage:{groups?:ReleaseGroup[];layer?:string;group_id?:number;catalogue_count:number;verify_case:boolean;excluded:Record<string,string[]>;
+    selected:{id:string;title:string;step:number;project?:string;requires?:string;required_desktop?:string;desktop_probe?:string}[]};
 }
 export interface TemplateDraft extends TemplateResponse {pinyinDevice?:string}
 
@@ -97,6 +101,21 @@ export function releaseRequest(f:TemplateForm,cases:Case[],cat?:ReleaseCatalogue
   const verify=cases.find(c=>c.id===f.verify && c.kind==='shell' && c.target!=='pc' && c.revision);
   if (f.verify && !verify) throw new Error('核版脚本已变化，请重新选择。');
   const group=k1Group(f,cat),invalid=new Error('请重新选择检查范围。');
+  const view=selection(cat);
+  const layer=view?.layers.find(l=>l.key===f.layer);
+  if (fullSuite(f.suite)) {
+    if (!fullGroups(cat,f.suite,f.chip) || f.layer!=='all' || f.check ||
+        f.phase!==(f.suite==='daily'?'daily':'release')) throw invalid;
+    if (f.suite==='version' && (!loginReady(cat) || !cat?.test_user || !cat.pinyin_input_supported ||
+        !cat.desktop_checks_supported || cat.desktop_available===false))
+      throw new Error('完整发版需要专用账号、USB 桌面和桌面专项支持。');
+  } else if (f.phase || f.layer || ['daily-batch','system','board'].includes(f.suite)) {
+    if (!view || !layer || !['daily','release'].includes(f.phase||'') ||
+        !layerChoices(view,f,releaseSuites(cat)).some(([key])=>key===f.suite) ||
+        f.suite==='board' && f.check && !layer.checks?.includes(f.check) ||
+        ['daily-batch','system'].includes(f.suite) && f.check ||
+        f.suite==='check' && (f.layer==='desktop' ? f.check!==pinyin.id : !!f.check)) throw invalid;
+  }
   const desktop=desktopSuite(f.suite);
   const workflow=cat?.desktop_workflows?.[f.suite];
   if (desktop && (cat?.desktop_checks_supported!==true || !cat.test_user || !loginReady(cat) ||
@@ -115,6 +134,7 @@ export function releaseRequest(f:TemplateForm,cases:Case[],cat?:ReleaseCatalogue
   }
   return {
     id:'debian-release',chip:f.chip,suite:f.suite,
+    ...(f.suite==='board' && {layer:f.layer}),
     ...(aging(f.suite) && {rounds:f.rounds}),
     ...(checks && {checks}),
     ...(graphical(f.suite) && (desktop || f.usb || f.suite==='local-desktop') && {desktop_transport:'usb'}),
@@ -132,9 +152,12 @@ export function checkedTemplate(result:TemplateResponse,board:Target,request:Ret
   if (plan.steps.some(step=>step.temporary_upload)) throw invalid;
   const all=new Map(checks.map(c=>[c.id,c.title]));
   const {selected,excluded,catalogue_count}=result.coverage;
+  const full=fullSuite(request.suite);
+  if (request.suite==='version') all.set(pinyin.id,'拼音输入');
   if (!Array.isArray(selected) || !excluded || !all.size || all.size!==catalogue_count ||
       selected.length!==plan.steps.filter(s=>s.kind==='visual'||s.kind==='titanx').length ||
       request.checks && (selected.length!==request.checks.length || selected.some((r,i)=>r.id!==request.checks![i]))) throw invalid;
+  if (!validSelection(plan,result,request,cat)) throw invalid;
   const desktop=desktopSuite(request.suite);
   if (desktop) {
     const ids=request.checks || cat?.desktop_workflows?.[request.suite];
@@ -158,7 +181,10 @@ export function checkedTemplate(result:TemplateResponse,board:Target,request:Ret
     // Only the suspend host script can borrow the K3 project on a K1.
     const sharedScript=request.chip==='K1' && r.project==='K3' && s.kind==='titanx' &&
       !!s.script_sha256 && r.id==='PWR-02';
-    if (graphical(request.suite)) {
+    if (full && s.kind==='visual') {
+      if (!s.case_code || !s.case_id.startsWith('TX-') ||
+          r.id===pinyin.id && !isPinyin(s.case_id,s.case_code,s.visual_sha256)) throw invalid;
+    } else if (graphical(request.suite)) {
       const local=request.suite==='local-desktop';
       const stage=local ? 'login-desktop' : desktop || request.suite==='desktop' ? 'team-login-desktop' : 'team-'+request.suite;
       if (s.kind!=='visual' || s.stage!==stage || !s.catalogue_revision || s.desktop_transport!==request.desktop_transport ||
@@ -167,10 +193,11 @@ export function checkedTemplate(result:TemplateResponse,board:Target,request:Ret
     } else {
       if (s.kind!=='titanx' || !s.project || s.project!==r.project || !s.case_code) throw invalid;
       if (s.script_sha256) {
-        if (!aging(request.suite) || s.rounds!==request.rounds || s.board_script_sha256) throw invalid;
+        if (!full && (s.board_script_sha256 || (request.suite==='system' ? s.rounds!==1 :
+            !aging(request.suite) || s.rounds!==request.rounds))) throw invalid;
         verify();
       } else if (!s.board_script_sha256 || s.rounds!==1 || s.project!=='Debian' ||
-                 !['SYS-08','SYS-09','SYS-11'].includes(r.id)) throw invalid;
+                 !full && !['board','daily-batch','system'].includes(request.suite) && !['SYS-08','SYS-09','SYS-11'].includes(r.id)) throw invalid;
     }
     if (!shared && !sharedScript && r.project && ![request.chip,'Debian','Debian-'+request.chip].includes(r.project) ||
         r.step!==++next || r.id==='SYS-09' && r.requires!=='memtester') throw invalid;
@@ -215,7 +242,7 @@ export function confirmedVisual(template:TemplateDraft|undefined,plan:Plan,previ
     }
     if (!pinyinStep(step)) continue;
     if (!matchesPinyin(step,info,info?.code) || cat?.pinyin_input_supported!==true || cat.revision!==step.catalogue_revision ||
-        step.case_id===pinyin.id && (info?.project!==pinyin.project || info.session_handoff!==undefined) ||
+        step.case_id===pinyin.id && (info?.project!==pinyin.project || !validHandoff(step,plan.steps[plan.steps.indexOf(step)+1],info.session_handoff)) ||
         info?.chip==='K1' && cat.debian_release_k1_pinyin!==true) return false;
   }
   if (template?.pinyinDevice) {
@@ -228,7 +255,7 @@ export function confirmedVisual(template:TemplateDraft|undefined,plan:Plan,previ
         info.required_system!=='debian' || info.required_desktop!=='gnome') return false;
     return true;
   }
-  const expected=template?.chip==='K1' && template.coverage.selected.some(r=>r.project==='K3');
+  const expected=template?.chip==='K1' && template.coverage.selected.some(r=>r.project==='K3' && plan.steps[r.step-1]?.kind==='visual');
   if (!rows.length || !expected && !rows.some(({info})=>info?.chip==='K1' && info.project==='K3')) return true;
   if (template && (!expected || !sameBoard(template,preview))) return false;
   const {step:first,info}=rows[0],device=info?.device_code;

@@ -133,6 +133,26 @@ Orca Web 的 MCP 连接由 Orca 服务端运行；应确保 Orca 服务端能访
 
 响应中的 `plan` 是普通计划草稿，先查 `coverage.selected` 和 `coverage.excluded` 再预检。生成草稿没有执行许可。核对专用项目时，只有 `get_team_test_case` 返回 `projects_explicit=true` 才能按显式标签选择。详情、预检和步骤报告中的 `required_system`、`required_desktop` 表示执行要求，实测环境及是否执行需另查原任务回执。中断后查最初的请求，不能拿新模板代替原计划。
 
+**完整测试**。在个人设备视图和 `list_visual_cases` 核对 `debian_release_full=true`，再检查 `release_selection.full`。用下面的 `template` 一次生成整套工位计划。生成后核对 `coverage.groups`、原用例顺序和个人设备，再对同一份计划预检、启动。
+
+```json
+{"id":"debian-release","chip":"K3","suite":"daily"}
+```
+
+`daily` 是八项冒烟加五组板端检查，46 项各一次，含 GNOME 桌面组。发版将 `suite` 改为 `version`，清单须包含老化组。它还会安排 K3 专项（仅 K3）、USB 桌面、拼音和两项各 500 轮的老化。配置了网页视频才会加入该项。可附核版脚本，两种完整范围均不传 `layer`、`checks`、`rounds` 或 `desktop_transport`。首次设置、升级后复查、相机和机房任务需另行安排。原 `release` 仍只跑冒烟与老化。
+
+**分层板端选测**。先确认个人设备视图和 `list_visual_cases` 都返回 `debian_release_layers=true`。从 `release_selection.layers` 读取已安装的组序和检查编号。将上例的 `template` 换为下列内容即可生成固件与内核单项草稿。要核验候选镜像时，保留原 `verify_case`。
+
+```json
+{"id":"debian-release","chip":"K1","suite":"board","layer":"kernel","checks":["FW-01"]}
+```
+
+不传 `checks` 就按该组原顺序各跑一次。选择 `io`、`system` 或 `media` 同样不要求 GNOME。`desktop` 组要求 GNOME。完整八项用 `suite=daily-batch`，先核对 `plan_team_batch` 和 `debian_release_batch`。K3 的系统专项用 `suite=system`，与板端 `layer=system` 分开。后两种模板都省略 `layer`、`rounds` 和 `checks`。缺少能力时保留原有阶段。
+
+`release_selection.rounds` 用于核对测试安排。机房每日每板执行软件重启（`RBT-01`）3 次、系统深度挂起和定时唤醒（`PWR-02`）连续 10 次。工位不重复派发。发版老化 `aging` 默认各 500 轮。
+
+核对 `coverage.group_id`、`coverage.selected` 和预检中的 `release_check`、`required_system`、`required_desktop`、`chip`、`project`、`device_code` 与脚本摘要。平台生效状态、实板型号、个人设备和各项前提仍需逐项满足。发版的板端组直接复用每日组。单独的 `suite=release` 仍是冒烟和长老化。
+
 **桌面专项的预检**。先在个人设备视图和 `list_visual_cases` 确认 `debian_release_template`、`desktop_checks_supported` 都为真。图形目录的 `desktop_workflows` 列出可选阶段和顺序。再核对 `revision`、`desktop_usb_supported`、`session_handoff_supported`、`test_user` 和桌面可用状态。`team_only` 用例只按已评审的团队编号运行。涉及素材时要求 `fixture_available=true`，网页视频还需 `video_site_available=true`。缺少能力时不得以普通截图用例替代。
 
 对当前设备和连接调用 `get_team_test_case`，核对唯一显式的 `Debian` 项目、支持的板型、空闲个人设备编号、评审状态、步骤、`visual_sha256` 和 USB 桌面权限。将示例中的 `suite` 改为 `desktop-basics`，删掉 `rounds`，保留候选核版引用。模板将三项列为 `team-login-desktop`、`desktop_transport=usb` 和各自的 `TX-<id>`。配套目录接收旧键 `local-desktop`，响应中的 `suite` 为 `desktop-basics`。升级后复查只接受完整的四项原顺序。

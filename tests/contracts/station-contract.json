@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "catalog_sha256": "96ddaaf4f04984cb26d3d30a22f8362aa2468f84bd285106bc4e4b8d21bbc22a",
+ "catalog_sha256": "b602c6abd1fe12382163b1fd5daa2856d6c30d1f9bf833a8e9348ed0df0f6cbc",
  "api_routes": [
   "/api/access",
   "/api/access-password",
@@ -8528,7 +8528,7 @@
         "steps": {
          "type": "array",
          "minItems": 1,
-         "maxItems": 32,
+         "maxItems": 96,
          "items": {
           "type": "object",
           "additionalProperties": false,
@@ -8726,7 +8726,7 @@
           "items": {
            "type": "integer",
            "minimum": 1,
-           "maximum": 32
+           "maximum": 96
           }
          },
          "description": "Ordered disjoint groups of contiguous 1-based step numbers. Each group uses one explicitly assigned project on one personal device, and distinct titanx board scripts pinned by case_id, case_code, board_script_sha256 and rounds. Up to 100 total rounds per group. No inline OS checks or temporary uploads in grouped steps. Expand mixed cases separately."
@@ -8762,6 +8762,11 @@
          "type": "string",
          "enum": [
           "check",
+          "board",
+          "daily",
+          "version",
+          "daily-batch",
+          "system",
           "smoke",
           "reboot",
           "suspend",
@@ -8778,6 +8783,17 @@
           "video-site",
           "upgrade-desktop"
          ]
+        },
+        "layer": {
+         "type": "string",
+         "enum": [
+          "kernel",
+          "io",
+          "system",
+          "media",
+          "desktop"
+         ],
+         "description": "Required only for suite=board. Select one installed OS layer for one pass, without room-only or aging checks."
         },
         "verify_case": {
          "type": "object",
@@ -8808,12 +8824,12 @@
          "type": "array",
          "items": {
           "type": "string",
-          "pattern": "^(SYS|GUI)-[0-9]{2}$"
+          "pattern": "^(SYS|GUI|FW|STO|NET|PKG|SVC|USR|DSK|APP|GPU)-[0-9]{2}$"
          },
          "minItems": 1,
          "maxItems": 28,
          "uniqueItems": true,
-         "description": "Ordered subset within one smoke or graphical phase, e.g. SYS-09 or GUI-08. For upgrade-desktop omit checks or retain all four in order."
+         "description": "Ordered subset within one board layer, smoke or graphical phase, e.g. FW-01, SYS-09 or GUI-08. For upgrade-desktop omit checks or retain all four in order."
         },
         "desktop_transport": {
          "type": "string",

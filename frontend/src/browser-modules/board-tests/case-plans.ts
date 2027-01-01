@@ -1,9 +1,10 @@
+import {selection,layerChoices,layerHint,confirmedSelection,fullGroups,fullSuite} from './release-layers';
 import {recentUser,confirmedOrigin} from './initial-user';
 import {testUserNotice} from './visual-login';
 import {icon} from './case-components';
 import {requestID,type Target} from './station-runs';
 import {taskError,type createClient} from '../tasks/client';
-import {confirmedGroups,joinPrevious,channelName,conditionText,handoffText,matchesUpload,temporaryLabel,validHandoff,localStep,readPlan,routeText,routes,sameBoard,sameStep,stageName,stepChannels,stepName,usbDesktopStage,
+import {confirmedGroups,joinPrevious,channelName,conditionText,handoffText,matchesUpload,temporaryLabel,validHandoff,localStep,readPlan,maxPlanSteps,routeText,routes,sameBoard,sameStep,stageName,stepChannels,stepName,usbDesktopStage,
   type Channel,type Image,type Plan,type Preview,type Run,type Step,type Summary} from './case-plan-model';
 import {aging,graphical,desktopSuite,releaseSuites,exclusions,k1Group,hasPinyin,withPinyin,releaseRequest,checkedTemplate,confirmedVisual,
   type ReleaseCatalogue,type ReleaseCheck,type TemplateDraft,type TemplateForm,type TemplateResponse} from './release-template';
@@ -234,6 +235,7 @@ export function createPlans(o:Options) {
       pending=false;message=taskError(e).message+' 请刷新用例库核对原版本。';paint();
     }
   }
+  const limit=()=>composition || plan.steps.some(s=>s.kind==='mixed') ? 32 : maxPlanSteps;
   function add(step:Step,name?:string) {
     init();
     if (pending) return;
@@ -242,7 +244,7 @@ export function createPlans(o:Options) {
       message='混合用例仅可选择本机脚本和 AI 步骤。其他操作请加入测试计划。';show();return;
     }
     if (plan.team_batches && step.kind==='mixed') {message='请先拆分批次，再添加混合用例。';show();return;}
-    if (plan.steps.length>=32) {message='最多添加 32 步。';show();return;}
+    if (plan.steps.length>=(step.kind==='mixed'?32:limit())) {message='最多添加 '+(step.kind==='mixed'?32:limit())+' 步。';show();return;}
     if (name) titles.set(step.case_id || step.artifact_id || '',name);
     plan.steps.push({...step});editing=plan.steps.length-1;panel='';change();show();
     host.querySelector('.plan-step-config')?.scrollIntoView?.({block:'nearest'});
@@ -293,7 +295,14 @@ export function createPlans(o:Options) {
         if (id!==undefined) origin={board,id:id||undefined,use:true};
       }
       checks=visual?.release_checks || [];
-      if (!releaseSuites(visual).some(([key])=>key===form.suite)) form.suite='release';
+      const view=selection(visual);
+      if (view) {
+        const full=fullGroups(visual,'daily',form.chip);
+        form.layer=full?'all':'kernel';form.phase='daily';form.suite=full?'daily':'board';
+      } else {
+        form.layer=undefined;form.phase=undefined;
+        if (!releaseSuites(visual).some(([key])=>key===form.suite)) form.suite='check';
+      }
       form.check='';
       if (!cases.some(c=>c.id===form.verify)) form.verify='';
     }
@@ -338,6 +347,7 @@ export function createPlans(o:Options) {
             data.writes_disk!==plan.steps.some(s=>s.kind==='flash')) throw new Error('缺少当前板卡的完整预检结果。');
         if (!confirmedOrigin(plan,data,cat?.initial_user_supported)) throw new Error('预检没有完整确认本次首用户，请核对原运行。');
         if (!confirmedGroups(plan,data)) throw new Error('预检中的合批步骤、设备或项目不匹配。请核对工位版本和计划。');
+        if (!confirmedSelection(template,plan,data)) throw new Error('分层检查的个人设备、运行环境或脚本与草稿不一致，请重新生成。');
         if (!confirmedVisual(template,plan,data,cat)) throw new Error('图形检查的板卡、项目、步骤或会话交接与草稿不一致，请重新生成。');
         flat.forEach((step,i)=>{
           const info=data.steps[i];
@@ -445,22 +455,37 @@ export function createPlans(o:Options) {
   function templatePanel() {
     const scripts=cases.filter(c=>c.kind==='shell' && c.target!=='pc' && c.revision);
     const ready=visual?.debian_release_template===true && checks.length;
-    const choices=checks.filter(c=>c.mode===(form.suite==='smoke'?'titanx':form.suite) &&
-      (graphical(form.suite)||form.suite==='smoke'));
+    const view=selection(visual),layer=view?.layers.find(l=>l.key===form.layer);
+    const complete=!!fullGroups(visual,'daily',form.chip);
+    const groups=fullGroups(visual,form.suite,form.chip);
+    const available=()=>view ? layerChoices(view,form,releaseSuites(visual)) : releaseSuites(visual);
+    const selectSuite=(suite:string)=>{
+      form.suite=suite;
+      form.check=suite==='check' && form.layer==='desktop' ? pinyin.id : '';
+    };
+    const resetSuite=()=>selectSuite(available()[0]?.[0] || '');
+    const choices=form.suite==='board' ? (layer?.checks||[]).flatMap(id=>checks.filter(c=>c.id===id)) :
+      checks.filter(c=>c.mode===(form.suite==='smoke'?'titanx':form.suite) &&
+        (graphical(form.suite)||form.suite==='smoke'));
     const group=k1Group(templateForm(),visual),setup=group && form.suite==='setup',interactive=group && !setup;
     const extra=hasPinyin(form,visual), binding=eligibleOrigin();
-    const options=choices.filter(c=>!setup || c.id!=='GUI-01').map(c=>[c.id,c.title+(group?' · 仅限本板项目':'')]);
+    const options=choices.filter(c=>!setup || c.id!=='GUI-01').map(c=>[c.id,(form.suite==='board'?c.id+' · ':'')+c.title+(group?' · 仅限本板项目':'')]);
     if (setup) options.unshift(['setup-all','完整首次设置检查 · 4 项，含交互']);
     if (interactive) options.unshift([form.suite+'-all',form.suite==='login'?'完整登录检查 · 4 项':'完整桌面检查 · 14 项']);
-    if (extra) options.push([pinyin.id,'拼音输入 · 仅 USB']);
+    if (extra && !view) options.push([pinyin.id,'拼音输入 · 仅 USB']);
     return h('div',{class:'plan-step-config'},
-      h('div',{class:'case-title'},h('strong',null,'Debian 发版自测'),entry('关闭',()=>togglePanel('template'))),
+      h('div',{class:'case-title'},h('strong',null,complete?'Debian 完整测试与分层选测':view?'Debian 分层选测':'Debian 发版自测'),entry('关闭',()=>togglePanel('template'))),
       !ready ? h('p',{class:'log-note'},visual ? '当前工位未提供有效的 Debian 发版清单，请核对安装版本。' : '需要读取工位的发版清单。') :
       h(Fragment,null,
         h('p',null,'每次按一块板的芯片和已评审的用例生成草稿。生成时不刷机、不执行，也不更改共享库。'),
         h('div',{class:'plan-fields plan-template-fields'},
-          chooser('芯片与板载存储',[['K1','K1 · eMMC'],['K3','K3 · UFS']],form.chip,v=>{form.chip=v;form.check='';}),
-          chooser('测试阶段',releaseSuites(visual),form.suite,v=>{form.suite=v;form.check='';},''),
+          chooser('芯片与板载存储',[['K1','K1 · eMMC'],['K3','K3 · UFS']],form.chip,v=>{form.chip=v;if (view) resetSuite();else form.check='';}),
+          view && chooser('测试范围',complete ? [['daily','daily · 每日测试'],['version','version · 发版验收（含每日）']] :
+            [['daily','每日功能与短测'],['release','发版验收（含每日）']],complete && form.phase==='release'?'version':form.phase||'daily',v=>{
+            form.phase=v==='daily'?'daily':'release';if (complete) form.layer='all';resetSuite();
+          },''),
+          view && chooser('系统层级',[...(complete?[['all','完整测试']]:[]),...view.layers.map(l=>[l.key,l.title])],form.layer||'',v=>{form.layer=v;resetSuite();},''),
+          form.layer!=='all' && !!available().length && chooser(view?'用例组':'测试阶段',available(),form.suite,selectSuite,''),
           !!options.length && chooser('检查范围',options,form.check,v=>form.check=v,
             setup?'只观察首屏':interactive?'请选择检查范围':extra?'仅系统与版本核对':'本阶段全部可用项'),
           aging(form.suite) && field('每项老化轮数',h('input',{type:'number',min:1,max:500,value:form.rounds,disabled:pending,
@@ -469,7 +494,15 @@ export function createPlans(o:Options) {
               e.currentTarget.value=String(form.rounds);
             }})),
           graphical(form.suite) && !testSuite() && form.suite!=='local-desktop' && chooser('桌面通路',[['usb','仅 USB'],['default','沿用桌面设置']],form.usb?'usb':'default',v=>{form.usb=v==='usb';form.check='';},''),
-          chooser('候选核版 · 板端 ADB',scripts.map(c=>[c.id,c.name+' · v'+c.revision]),form.verify,v=>form.verify=v,'仅核对 Debian 系统标识')),
+          !!form.suite && chooser('候选核版 · 板端 ADB',scripts.map(c=>[c.id,c.name+' · v'+c.revision]),form.verify,v=>form.verify=v,'仅核对 Debian 系统标识')),
+        groups && h('p',{class:'log-note'},'一份计划 · ',form.chip && groups.reduce((n,g)=>n+g.checks.length,0),form.chip && ' 项 · ',
+          '冒烟和五组板端用例各运行一次。需 ADB、memtester 和 GNOME。机房短测由每日作业执行。'),
+        form.suite==='version' && (groups ? h(Fragment,null,
+          h('p',{class:'plan-warn'},'含软件重启、深度挂起唤醒各 500 轮。',form.chip==='K3' && '含 K3 系统专项。'),
+          h('p',{class:'log-note'},'图形用例走 USB 桌面。请先退出图形会话，保持声音输出可用。',
+            visual?.video_site_available?'含网页视频。':'未配置测试视频地址，网页视频另测。','首次建号、升级复查和现场相机另测。')) :
+          h('p',{class:'plan-warn'},'工位缺少完整发版清单，请按层选测。')),
+        view && layerHint(form,view) && h('p',{class:'log-note'},layerHint(form,view)),
         binding && h('label',{class:'plan-board'},h('input',{type:'checkbox',checked:binding.use,disabled:pending,
           onChange:()=>{binding.use=!binding.use;paint();}}),
           h('div',null,h('strong',null,'沿用本板刚创建的首用户'),h('small',null,binding.id ?
@@ -487,18 +520,21 @@ export function createPlans(o:Options) {
         setup && h('p',null,'K1 通过 USB 可只观察首屏，也可检查完整四项。完整检查会操作辅助功能菜单和语言搜索框。'),
         interactive && h('p',null,'选择完整检查前，请连接 USB 并退出已有图形会话。'),
         extra && form.check===pinyin.id && h('p',null,'系统检查后用专用账号登录，再按原顺序执行 10 步拼音检查。'),
-        !form.verify && h('p',{class:'plan-warn'},'未选核版脚本，无法核对具体候选镜像、固件和包清单。'),
+        !!form.suite && !form.verify && h('p',{class:'plan-warn'},'未选核版脚本，无法核对具体候选镜像、固件和包清单。'),
         selected.length!==1 && h('small',null,'请先选择一块已识别板卡。'),
-        entry('生成计划草稿',()=>void generateTemplate(),selected.length!==1 || !form.chip || form.suite==='video-site' && !visual?.video_site_available || !!interactive && !form.check || !!binding?.use && !binding.id,'pri')));
+        !!form.suite && entry('生成计划草稿',()=>void generateTemplate(),selected.length!==1 || !form.chip || fullSuite(form.suite) && !groups || view && form.check===pinyin.id && !extra || form.suite==='video-site' && !visual?.video_site_available || !!interactive && !form.check || !!binding?.use && !binding.id,'pri')));
   }
-  function coveragePanel({coverage:c,pinyinDevice,chip}:TemplateDraft) {
+  function coveragePanel({coverage:c,pinyinDevice,chip,suite}:TemplateDraft) {
     const names=new Map(checks.map(x=>[x.id,x.title]));
     return h('details',{class:'plan-step-config'},
-      h('summary',null,pinyinDevice?'系统检查和清单外拼音专项':['发版清单 · 已选 ',c.selected.length,' 项 / ',c.catalogue_count,' 项'],
-        ' · ',c.verify_case?'含候选核版脚本':'未选候选核版脚本'),
+      h('summary',null,c.groups ? suite+' · '+c.selected.length+' 项'+(suite==='version'?' · 两项老化各 500 轮':'') :
+        pinyinDevice?'系统检查和清单外拼音专项':['发版清单 · 已选 ',c.selected.length,' 项 / ',c.catalogue_count,' 项'],
+        c.group_id && ' · 组 '+c.group_id,' · ',c.verify_case?'含候选核版脚本':'未选候选核版脚本'),
       pinyinDevice && h('div',null,chip,' · ',pinyinDevice,' · ',pinyin.project,' · ',pinyin.id),
       h('p',null,'以下为生成时的选项，执行结果以任务回执为准。'),
-      c.selected.map(row=>h('div',{key:row.id},'第 ',row.step,' 步 · ',row.title,row.project && ' · '+row.project,
+      c.groups && h('p',null,c.groups.map(g=>(g.group_id?'组 '+g.group_id:'网页视频')+'（'+g.checks.length+' 项）').join(' → ')),
+      c.selected.map(row=>h('div',{key:row.id},'第 ',row.step,' 步 · ',(c.group_id || c.groups) && row.id+' · ',row.title,row.project && ' · '+row.project,
+        row.required_desktop==='gnome' && ' · GNOME',
         row.requires && h('span',{class:'plan-warn'},' · 需提前准备 ',row.requires))),
       Object.entries(c.excluded).map(([key,ids])=>h('details',{key},
         h('summary',null,exclusions[key] || key,' · ',ids.length,' 项'),
@@ -573,7 +609,7 @@ export function createPlans(o:Options) {
       h('div',{class:'case-title'},h('strong',null,'第 ',i+1,' 步 · ',title(s)),
         h('div',{class:'case-meta'},entry('复制步骤',()=>{
           plan.steps.splice(i+1,0,structuredClone(s));editing=i+1;change();paint();
-        },plan.steps.length>=32 || !!plan.team_batches),entry('移除',()=>move(i,0),!!plan.team_batches),
+        },plan.steps.length>=limit() || !!plan.team_batches),entry('移除',()=>move(i,0),!!plan.team_batches),
         joined && entry('与上一步合批',()=>{plan.team_batches=joined;change();paint();}),entry('完成',()=>{editing=-1;paint();}))),
       h('div',{class:'plan-fields'},
         shell && chooser('执行方式',[['shell','按命令选路'],['local','板卡任务 · 支持多轮']],s.kind,v=>{
@@ -687,7 +723,7 @@ export function createPlans(o:Options) {
         composition && h('div',{class:'case-title'},h('strong',null,'脚本与 AI 混合用例')),
         composition && h('p',{class:'log-note'},'保存到工位用例库后，可单独调试或加入计划。各步骤可以分别发布到 TitanX。'),
         !composition && h('div',{class:'case-title'},h('strong',null,'计划草稿 · ',saved.length),entry('＋ 新建计划',()=>load(blank()))),
-        !composition && entry('Debian 发版自测',()=>togglePanel('template'),false,'plan-template'),
+        !composition && entry('Debian 选测',()=>togglePanel('template'),false,'plan-template'),
         !composition && saved.map(p=>h('button',{type:'button',key:p.name,class:'plan-item',disabled:pending,'aria-pressed':p.name===plan.name,onClick:()=>load(p)},
           h('strong',{'data-i18n-ignore':''},p.name),h('small',null,p.steps.length,' 步 · 当前浏览器'))),
         !composition && !!saved.length && entry('删除当前草稿',removeDraft,!saved.some(p=>p.name===plan.name)),
@@ -711,7 +747,7 @@ export function createPlans(o:Options) {
             h('div',{class:'case-title'},
               h('input',{'aria-label':composition?'混合用例名称':'计划名称',class:'plan-name',key:editorKey,disabled:pending,value:plan.name,maxLength:80,placeholder:'计划名称',
                 onInput:(e:import('preact').TargetedEvent<HTMLInputElement>)=>{plan.name=e.currentTarget.value;change();}}),
-              h('div',{class:'case-meta'},entry('通路策略',()=>togglePanel('policy')),entry('＋ 添加步骤',()=>togglePanel('add'),plan.steps.length>=32,'pri'))),
+              h('div',{class:'case-meta'},entry('通路策略',()=>togglePanel('policy')),entry('＋ 添加步骤',()=>togglePanel('add'),plan.steps.length>=limit(),'pri'))),
             h('div',{class:'plan-policy'},icon('terminal'),h('div',null,
               h('strong',null,'通路按步骤选择'),
               h('small',null,'独立命令默认 ADB → SSH → 串口。可固定通路，也可在确认未下发时自动换路。'))),

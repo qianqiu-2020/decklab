@@ -13,6 +13,7 @@ import (
 	"decklab/mcp-gateway/internal/stationaccess"
 	"decklab/mcp-gateway/internal/stationadb"
 	"decklab/mcp-gateway/internal/stationapi"
+	"decklab/mcp-gateway/internal/stationcases"
 )
 
 func TestPlanAcrossWebAndCollector(t *testing.T) {
@@ -93,7 +94,14 @@ func TestPlanAcrossWebAndCollector(t *testing.T) {
 				step.Kind = "local"
 				step.Channels = nil
 			}
-			plan := stationapi.CasePlan{Name: "two steps", Steps: []stationapi.CaseStep{step, step}}
+			plan := stationapi.CasePlan{Name: "shell steps", Steps: []stationapi.CaseStep{step, step}}
+			if mode == "cancel" {
+				// Leave a large, unstarted tail. Cancellation must not submit
+				// the second command, even if the first one returns late.
+				for len(plan.Steps) < stationcases.MaxPlanSteps {
+					plan.Steps = append(plan.Steps, step)
+				}
+			}
 			args := object{"plan": plan, "connection_id": board.Connection}
 			if _, err := s.Post(t.Context(), board, "/api/case-plan-journal", object{"action": "start", "plan": plan}); err == nil {
 				t.Fatal("private route exposed")
@@ -232,7 +240,7 @@ func TestPlanAcrossWebAndCollector(t *testing.T) {
 			}
 			compact, e := s.GetTask(t.Context(), board, object{"task_id": id, "compact": true, "until": "terminal", "wait_seconds": json.Number("45")})
 			if e != nil || compact["id"] != id || compact["state"] != want || compact["phase"] != "case-plan" ||
-				child(compact, "progress")["done"] != child(saved, "progress")["done"] || child(compact, "result")["case_name"] != "two steps" ||
+				child(compact, "progress")["done"] != child(saved, "progress")["done"] || child(compact, "result")["case_name"] != "shell steps" ||
 				child(compact, "result")["case_plan"] != nil || child(compact, "result")["report"] != nil {
 				t.Fatalf("compact plan progress: %v, %v", compact, e)
 			}

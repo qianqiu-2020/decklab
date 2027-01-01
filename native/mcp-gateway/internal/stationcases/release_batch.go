@@ -16,8 +16,9 @@ func (idx *ReleaseIndex) attachBatch(doc object) {
 		return
 	}
 	var bundle struct {
-		Version int                `json:"version"`
-		Pins    []ReleaseReference `json:"pins"`
+		Selection *layerBundle       `json:"selection"`
+		Version   int                `json:"version"`
+		Pins      []ReleaseReference `json:"pins"`
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
@@ -57,6 +58,9 @@ func (idx *ReleaseIndex) attachBatch(doc object) {
 		ids[ref.ID], codes[key] = true, true
 	}
 	idx.batch = bundle.Pins
+	if bundle.Selection != nil && !idx.withLayers(bundle.Selection, ids, codes) {
+		idx.batch = nil
+	}
 }
 
 func (idx *ReleaseIndex) HasBatch() bool { return idx != nil && len(idx.batch) == 8 }
@@ -86,23 +90,38 @@ func (idx *ReleaseIndex) ForBatch(p StepPlan, batch int, model string) (*Release
 	if !extra {
 		return idx, nil
 	}
-	m := strings.ToLower(strings.Join(strings.Fields(model), " "))
-	if len(group) != len(idx.batch) || DebianCheck(p.Steps, group[0]-1) < 0 ||
-		!ReleaseBoard(model, "K1") && m != "spacemit k3 pico-itx" && m != "spacemit k3 com260 ifx" {
+	if len(group) != len(idx.batch) || DebianCheck(p.Steps, group[0]-1) < 0 || !BatchBoard(model) {
 		return nil, ErrReleaseIndex
 	}
-	out := *idx
-	out.Checks = slices.Clone(idx.Checks)
 	for i, ref := range idx.batch {
 		step := p.Steps[group[i]-1]
 		if step.Kind != "titanx" || step.CaseID != ref.ID || step.CaseCode != ref.Code || step.BoardSHA != ref.SHA || step.Rounds != 1 || step.Project != "Debian" {
 			return nil, ErrReleaseIndex
 		}
-		if i >= 3 {
-			out.Checks = append(out.Checks, ReleaseCheck{ID: "TX-" + ref.ID, Mode: "titanx", Both: &idx.batch[i], batchOnly: true})
+	}
+	return idx.batchIndex(), nil
+}
+
+func (idx *ReleaseIndex) batchIndex() *ReleaseIndex {
+	out := *idx
+	out.Checks = slices.Clone(idx.Checks)
+	for i, ref := range idx.batch {
+		if i < 3 {
+			continue
+		}
+		extra := ReleaseCheck{ID: "TX-" + ref.ID, Mode: "titanx", Both: &idx.batch[i], batchOnly: true}
+		if idx.selection == nil {
+			out.Checks = append(out.Checks, extra)
+		} else {
+			for j, check := range out.Checks {
+				if check.Mode == "batch" && check.ID == extra.ID {
+					extra.Title = check.Title
+					out.Checks[j] = extra
+				}
+			}
 		}
 	}
-	return &out, nil
+	return &out
 }
 
 // Only the approved K1 aliases may differ between the probe and device tree.

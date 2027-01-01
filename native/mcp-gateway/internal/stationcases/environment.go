@@ -43,6 +43,7 @@ func (p *Platform) checkDefinitionScope(code, pre string, projects []string, vis
 type CaseEnvironment struct {
 	BatchModel   string
 	projectModel string
+	stationBoard bool
 	Debian       bool
 	GNOME        bool
 	Chip         string
@@ -82,6 +83,14 @@ func (idx *ReleaseIndex) Environment(code, pre, project string, visual bool) (Ca
 				if ref == nil || ref.Code != code {
 					continue
 				}
+				if c.layer != "" || c.Mode == "system" {
+					env.Debian = true
+					env.GNOME = c.layer == "desktop"
+					env.stationBoard = true
+					if c.Mode == "system" {
+						env.Chip = "K3"
+					}
+				}
 				if ref.Target == "board" {
 					env.MemoryTool = c.ID == "SYS-09"
 					continue
@@ -100,7 +109,7 @@ func (idx *ReleaseIndex) Environment(code, pre, project string, visual bool) (Ca
 	if !env.Debian {
 		return env, nil
 	}
-	env.GNOME = visual
+	env.GNOME = visual || env.GNOME
 	if project != "" && project != "Debian" {
 		env.Chip = strings.TrimPrefix(project, "Debian-")
 		if env.Chip != "K1" && env.Chip != "K3" {

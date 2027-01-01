@@ -1,4 +1,5 @@
 require('./release-desktop.test.js');
+require('./release-layers.test.js');
 require('./initial-user.test.js');
 require('./desktop-entry.test.js');
 require('./serial-progress.test.js');

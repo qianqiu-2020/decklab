@@ -56,8 +56,8 @@ func (s *Service) loginOrigin(caller Caller, target Object, stage, revision, act
 		}
 	}
 	automatic := revision == testRevision(str(target, "serial"))
-	if caller.FromAgent || !stationcases.LoginStage(stage) || !planID.MatchString(q.Plan) || q.Step < 1 || q.Step > 32 ||
-		!automatic && q.Release == nil && q.Handoff == "" && q.Previous == "" && q.InitialUserRunID == "" || q.Handoff != "" && (q.Step == 32 ||
+	if caller.FromAgent || !stationcases.LoginStage(stage) || !planID.MatchString(q.Plan) || q.Step < 1 || q.Step > stationcases.MaxPlanSteps ||
+		!automatic && q.Release == nil && q.Handoff == "" && q.Previous == "" && q.InitialUserRunID == "" || q.Handoff != "" && (q.Step == stationcases.MaxPlanSteps ||
 		q.Handoff != stationcases.LoginHandoff(action, "team-login") && q.Handoff != stationcases.LoginHandoff(action, "team-login-desktop")) {
 		return nil, invalid
 	}

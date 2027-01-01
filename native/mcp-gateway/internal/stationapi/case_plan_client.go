@@ -35,8 +35,19 @@ func (s *Session) submitCasePlan(ctx context.Context, a Attachment, args Object)
 			return nil, err
 		}
 		plan, err := ParseCasePlan(reply["plan"])
-		if err != nil || plan.TeamBatches != nil || plan.WritesDisk() || plan.hasUploads() || reply["key"] != a.Key || reply["serial"] != a.Serial || reply["connection_id"] != a.Connection ||
-			reply["template_id"] != "debian-release" || reply["suite"] != options.suite || reply["chip"] != options.chip || obj(reply, "coverage") == nil {
+		if err != nil {
+			return nil, err
+		}
+		coverage := obj(reply, "coverage")
+		valid := false
+		if options.full() {
+			cat, e := s.Visual(ctx, "list_visual_cases", nil)
+			valid = e == nil && options.validFullPlan(plan, coverage, cat)
+		} else {
+			valid = options.validTemplatePlan(plan, coverage)
+		}
+		if !valid || plan.WritesDisk() || plan.hasUploads() || reply["key"] != a.Key || reply["serial"] != a.Serial || reply["connection_id"] != a.Connection ||
+			reply["template_id"] != "debian-release" || !options.matchesSuite(str(reply, "suite")) || reply["chip"] != options.chip || obj(reply, "coverage") == nil {
 			return nil, errors.New("Unconfirmed release template or board selection")
 		}
 		reply["ok"] = true
@@ -161,3 +172,60 @@ func (s *Session) submitCasePlan(ctx context.Context, a Attachment, args Object)
 
 // Reply numbers have been decoded with UseNumber. Compare their exact wire values.
 func jsonBatches(in any) string { b, _ := json.Marshal(in); return string(b) }
+
+func (o releaseOptions) matchesSuite(got string) bool {
+	return got == o.suite || o.suite == "local-desktop" && got == "desktop-basics"
+}
+
+// Additional batches are meaningful only for the full, ordered daily set.
+// The collector binds every hash to the installed index again at preview.
+func (o releaseOptions) validTemplatePlan(plan CasePlan, coverage Object) bool {
+	if !o.layered() {
+		return plan.TeamBatches == nil
+	}
+	group, ok := number64(coverage, "group_id")
+	rows := list(coverage, "selected")
+	daily := o.suite == "daily-batch"
+	if !ok || group < 1 || len(rows) == 0 || len(plan.Steps) == 0 || coverage["verify_case"] != (o.verify != nil) ||
+		!reflect.DeepEqual(plan.Steps[0], debianGate()) || daily != (plan.TeamBatches != nil) ||
+		daily && (len(rows) != 8 || len(plan.TeamBatches) != 1 || len(plan.TeamBatches[0]) != len(rows)) ||
+		o.suite == "board" && (coverage["layer"] != o.layer || len(rows) > 16) ||
+		o.suite == "system" && len(rows) != 2 || len(o.checks) > 0 && len(o.checks) != len(rows) {
+		return false
+	}
+	next := 1
+	verify := func() bool {
+		if o.verify == nil {
+			return true
+		}
+		if next >= len(plan.Steps) || !reflect.DeepEqual(plan.Steps[next], *o.verify) {
+			return false
+		}
+		next++
+		return true
+	}
+	if !verify() {
+		return false
+	}
+	seen := map[string]bool{}
+	for i, raw := range rows {
+		row, _ := raw.(Object)
+		n, valid := number64(row, "step")
+		id := str(row, "id")
+		host := o.suite == "system" && i == 1
+		if host && !verify() || !valid || int(n) != next+1 || next >= len(plan.Steps) || id == "" || seen[id] ||
+			row["project"] != "Debian" || (o.layer == "desktop") != (row["required_desktop"] == "gnome") ||
+			len(o.checks) > 0 && id != o.checks[i] || daily && plan.TeamBatches[0][i] != next+1 {
+			return false
+		}
+		seen[id] = true
+		step := plan.Steps[next]
+		if step.Kind != "titanx" || step.Project != "Debian" || step.Rounds != 1 || step.CaseCode == "" || step.Temporary != nil ||
+			host != (step.ScriptSHA != "") || host == (step.BoardSHA != "") ||
+			(o.suite == "system" || daily && i >= 3) && id != "TX-"+step.CaseID {
+			return false
+		}
+		next++
+	}
+	return verify() && next == len(plan.Steps)
+}

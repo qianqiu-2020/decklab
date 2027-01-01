@@ -36,15 +36,28 @@ func CatalogueIndex(doc object, profiles []object, root string) (*ReleaseIndex, 
 		return idx, err
 	}
 	path := filepath.Join(root, "visual-cases.json")
-	if st, e := os.Lstat(path); e != nil || !st.Mode().IsRegular() {
-		return idx, nil
+	same := false
+	if st, e := os.Lstat(path); e == nil && st.Mode().IsRegular() {
+		bundle, e := readCatalogue(root, root)
+		same = e == nil && reflect.DeepEqual(bundle, doc)
 	}
-	bundle, e := readCatalogue(root, root)
-	if e == nil && reflect.DeepEqual(bundle, doc) {
+	// Keep the old anchored batch with a matching local override. Only
+	// attach additional layers to the complete, identical packaged index.
+	path = filepath.Join(root, "release-batch.json")
+	if info, e := os.Lstat(path); e == nil && info.Mode().IsRegular() {
+		if extra, e := readCatalogueObject(path); e == nil {
+			if !same {
+				delete(extra, "selection")
+			}
+			idx.attachBatch(extra)
+		}
+	}
+	if same {
 		idx.setup = approvedSetup(doc, setupApproval)
 		idx.login = approvedLogin(doc, loginGroups)
 		idx.desktop = approvedDesktop(doc, desktopApproval)
 		idx.debianGroups = debianVisualGroups(doc)
+		idx.attachFullGroups()
 	}
 	return idx, nil
 }
@@ -203,7 +216,7 @@ type SetupBinding struct {
 var setupPlanID = regexp.MustCompile(`^[0-9a-f]{24}$`)
 
 func (link SetupBinding) Valid() bool {
-	if !setupPlanID.MatchString(link.Plan) || link.Step < 2 || link.Step > 32 ||
+	if !setupPlanID.MatchString(link.Plan) || link.Step < 2 || link.Step > MaxPlanSteps ||
 		link.Key == "" || link.Serial == "" || link.Connection == "" || !planLabel(link.Device, 256) {
 		return false
 	}

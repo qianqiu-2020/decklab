@@ -128,7 +128,7 @@ func (c *teamCase) prepareBatch(ctx context.Context, j *job) error {
 			return stationcases.ErrReleaseIndex
 		}
 		if check != "" {
-			if row.Chip != chip || row.OS != "debian" || !stationcases.ReleaseBoard(model, chip) {
+			if !scoped.MatchesBoard(check, model) || row.Chip != chip || row.OS != "debian" || !stationcases.ReleaseBoard(model, chip) {
 				return stationcases.ErrReleaseIndex
 			}
 			s.environment, err = s.plan.BindIndexedRelease(scoped, step, chip, check, s.item)

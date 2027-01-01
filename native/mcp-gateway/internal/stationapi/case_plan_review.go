@@ -380,11 +380,14 @@ func (s *Session) ReviewPlanWithIndex(ctx context.Context, a Attachment, plan Ca
 			}
 			if check != "" {
 				device := str(row, "device_code")
-				if !a.releaseBoard(chip) || device == "" || releaseDevice != "" && device != releaseDevice {
+				if !a.releaseBoard(chip) || !scoped.MatchesBoard(check, str(obj(a.Row, "info"), "model")) || device == "" || releaseDevice != "" && device != releaseDevice {
 					return r, fmt.Errorf("第 %d 步，无法核对发版计划的当前板型或 TitanX 槽位", i+1)
 				}
 				releaseDevice, summary["device_code"] = device, device
 				summary["release_check"], summary["chip"], summary["required_system"] = check, chip, "debian"
+				if scoped.DesktopBoard(check) {
+					summary["required_desktop"] = "gnome"
+				}
 				if medium := stationcases.ReleaseMedium(check, chip); medium != "" {
 					summary["required_medium"] = medium
 				}

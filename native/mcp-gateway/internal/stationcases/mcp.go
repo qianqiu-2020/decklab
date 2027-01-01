@@ -277,7 +277,7 @@ func (p *Platform) personalDetail(ctx context.Context, id int64, code string) (o
 	}
 	if env.Debian || item["required_system"] == "debian" {
 		item["required_system"] = "debian"
-		if visual {
+		if visual || env.GNOME {
 			item["required_desktop"] = "gnome"
 		}
 	}

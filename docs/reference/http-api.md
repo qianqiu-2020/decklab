@@ -343,7 +343,31 @@ flash approval when generating a draft. The response contains `plan`,
 The optional `verify_case` pins a saved board script by ID and revision.
 The template never installs test tools, selects a disk or starts a task.
 `GET /api/visual-case-catalog?template=debian-release` lists the check IDs,
-titles and modes for the editor. Use the [template reference](../modules/mcp.md#生成-debian-自测草稿)
+titles and modes for the editor. For maintainers, `debian_release_layers=true`
+adds `release_selection.layers` with ordered `checks`, `group_id` and station
+suites where applicable. `release_selection.rounds` lists the per-board daily
+lab counts (`RBT-01` software reboots and `PWR-02` consecutive deep suspend
+and timer wake cycles) and the station's `aging` default. These daily counts
+are informational. They never schedule a station task.
+
+With `debian_release_full=true`, read `release_selection.full` and use
+`suite:"daily"` to generate one plan with 46 checks in six ordered batches.
+For `suite:"version"` the inventory must also include aging. The plan adds
+the K3 supplement on K3, USB login and desktop checks including Pinyin,
+web video if configured and two 500-round aging checks. Verify the ordered
+`coverage.groups`, chip, personal device and prerequisites before preview.
+Neither suite accepts `layer`, `checks`, `rounds` or `desktop_transport`.
+First-user setup, camera sampling, post-upgrade checks and lab jobs remain
+separate. The plan limit is 96 steps within 24 KiB. A plan with mixed cases
+is limited to 32 steps after expansion.
+
+For `suite:"board"` provide exactly one `layer`
+(`kernel`, `io`, `system`, `media`, `desktop`) and optionally an ordered subset
+of its check IDs. `suite:"system"` selects the separate K3 supplement.
+`suite:"daily-batch"` returns one ordered eight-step `team_batches` group.
+All three use one round per check. The draft specifies `coverage.group_id`
+and, for board layers, `coverage.layer`. Check actual prerequisites and the
+signed preview before starting. Use the [template reference](../modules/mcp.md#生成-debian-自测草稿)
 for phase selection.
 
 The `Debian` project supports multiple chips. Check the approved board model

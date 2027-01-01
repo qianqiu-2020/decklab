@@ -205,12 +205,15 @@ def batch_index(source):
         if i >= len(ANCHORS) and row['id'] != 'TX-' + ref['id']:
             raise ValueError('Additional check does not match its case')
         pins.append(ref)
-    return {'version': 1, 'pins': pins}
+    result = {'version': 1, 'pins': pins}
+    if 'selection' in source:
+        result['selection'] = source['selection']
+    return result
 
 
 def validate_batch(doc, original):
     """Bind to the bundled release catalogue, without modifying its revision."""
-    if (set(doc) != {'version', 'pins'} or type(doc['version']) is not int or doc['version'] != 1 or
+    if (set(doc) - {'selection'} != {'version', 'pins'} or type(doc['version']) is not int or doc['version'] != 1 or
             not isinstance(doc['pins'], list) or len(doc['pins']) != 8):
         raise ValueError('Invalid batch index')
     checks = {row['id']: row for row in original['checks']}
@@ -232,6 +235,10 @@ def validate_batch(doc, original):
             raise ValueError('Batch and original smoke references differ')
         ids.add(ref['id'])
         codes.add(ref['code'].lower())
+
+    if 'selection' in doc:
+        from .selftest_layers import validate_selection
+        validate_selection(doc['selection'], checks, ids, codes, doc['pins'])
 
 
 def check_packaged_batch(root):

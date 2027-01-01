@@ -65,12 +65,12 @@ func (s *Session) ExpandPlan(ctx context.Context, plan CasePlan) (CasePlan, map[
 			groups[len(out.Steps)] = MixedStep{step.CaseID, step.Revision, ref.Name, j + 1}
 			out.Steps = append(out.Steps, child)
 		}
-		if len(out.Steps) > 32 {
-			return CasePlan{}, nil, errors.New("展开混合用例后最多允许 32 步")
-		}
 	}
 	if groups == nil {
 		return plan, nil, nil
+	}
+	if len(out.Steps) > 32 {
+		return CasePlan{}, nil, errors.New("展开混合用例后最多允许 32 步")
 	}
 	validated, err := ParseCasePlan(out)
 	return validated, groups, err
