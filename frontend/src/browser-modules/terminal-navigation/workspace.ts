@@ -339,8 +339,11 @@ function create(options: Options) {
     });
   });
   compactTerminal?.addEventListener?.('change', () => {
-    compactControls();
-    compactPane = false;
+    // A tap can arrive after the compact buttons appear but before this event.
+    if (!compactTerminal.matches) {
+      compactControls();
+      compactPane = false;
+    }
     paintLayout();
   });
   paintLayout();

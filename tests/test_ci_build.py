@@ -19,7 +19,8 @@ ROOT = Path(__file__).resolve().parents[1]
 @unittest.skipUnless(os.name == 'posix', 'Linux build jobs')
 class GoCacheTest(unittest.TestCase):
     def setUp(self):
-        temp = TemporaryDirectory()
+        # A path containing -L is not a curl redirect option.
+        temp = TemporaryDirectory(prefix='go-L-cache-')
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.env = dict(PATH=str(self.root) + os.pathsep + os.defpath, INPUT=str(self.root),
@@ -29,7 +30,9 @@ class GoCacheTest(unittest.TestCase):
 set -eu
 read -r header
 [[ $header == 'JOB-TOKEN: example-job' && $* != *example-job* ]]
-[[ $* != *--location* && $* != *-L* ]]
+for arg in "$@"; do
+  [[ $arg != --location* && ! $arg =~ ^-[[:alpha:]]*L ]]
+done
 while [[ $1 != -o ]]; do shift; done
 case $3 in
   https://example.test/api/v4/projects/7/packages/generic/decklab-go-checks/go1.26.12/*.tar.gz) stream=checks ;;
@@ -75,10 +78,15 @@ set -eu
 case "$*" in
   *api/v4/projects/7/packages/generic/decklab-go-sdk/go1.26.12/*)
     read -r header
-    [[ $header == 'JOB-TOKEN: example-job' && $* != *-L* ]]
+    [[ $header == 'JOB-TOKEN: example-job' ]]
+    for arg in "$@"; do
+      [[ $arg != --location* && ! $arg =~ ^-[[:alpha:]]*L ]]
+    done
     payload="$MODE" ;;
   *mirror.example.test*)
-    [[ $* != *-H* ]]
+    for arg in "$@"; do
+      [[ $arg != --header* && ! $arg =~ ^-[[:alpha:]]*H ]]
+    done
     payload=valid ;;
   *) exit 8 ;;
 esac

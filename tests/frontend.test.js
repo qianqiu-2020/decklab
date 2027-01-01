@@ -335,7 +335,9 @@ function harness(options = {}) {
     getElementById: id => id === 'device-agent' && !standaloneAgent ? null : get(id),
     createElement: tag => new Element(tag),
     createTextNode: textContent => ({textContent,nodeType:3}),
-    createElementNS: (_, tag) => new Element(tag), querySelectorAll: () => [],
+    createElementNS: (_, tag) => new Element(tag),
+    querySelectorAll: selector => options.compactMedia && selector === 'button.compact-toggle'
+      ? [get('b-compact-board'), get('b-compact-input')] : [],
     documentElement: new Element('html'), head: new Element('head'), body: new Element('body'), events: {}, activeElement: null,
     addEventListener(name, fn) { (this.events[name] ||= []).push(fn); },
     removeEventListener(name, fn) { this.events[name] = (this.events[name] || []).filter(listener => listener !== fn); },
@@ -374,6 +376,9 @@ function harness(options = {}) {
   };
   // Browser globals live on window.  Mirror that relationship so separately loaded
   // modules expose the same globals here as they do in a real page.
+  if (options.compactMedia) {
+    sandbox.matchMedia = query => query.includes('max-width') ? options.compactMedia : {matches:false};
+  }
   sandbox.window = sandbox;
   if (options.i18n) sandbox.DeckLabI18n = options.i18n;
   loadPreact(sandbox);
@@ -5912,6 +5917,36 @@ test('agent SSH activity opens read-only without input or resize writes', async 
   assert.equal(h.get('b-takeover').hidden, true);
   terminal.data('human intervention\r'); await drain();
   assert.equal(h.sends().at(-1).body.data, 'human intervention\r');
+});
+
+test('switching to the compact layout preserves a tap before the media change event', async () => {
+  const listeners = [];
+  const compactMedia = {matches:false, addEventListener(type, fn) {
+    if (type === 'change') listeners.push(fn);
+  }};
+  const h = await setup({compactMedia});
+  h.select('A');
+  const board = h.get('b-compact-board'), pane = h.get('b-device-pane');
+  const notify = () => listeners.forEach(fn => fn(compactMedia));
+
+  compactMedia.matches = true;
+  board.click();
+  assert.equal(board.getAttribute('aria-expanded'), 'true');
+  notify();
+  assert.equal(board.getAttribute('aria-expanded'), 'true');
+  compactMedia.matches = false;
+  notify();
+  assert.equal(board.getAttribute('aria-expanded'), 'false');
+
+  compactMedia.matches = true;
+  pane.click();
+  notify();
+  assert.equal(pane.getAttribute('aria-expanded'), 'true');
+  compactMedia.matches = false;
+  notify();
+  compactMedia.matches = true;
+  notify();
+  assert.equal(pane.getAttribute('aria-expanded'), 'false');
 });
 
 test('workspace focus and layout follow device selection while preserving the original search field and saved pane width policy', async () => {
