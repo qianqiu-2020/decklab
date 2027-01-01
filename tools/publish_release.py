@@ -269,7 +269,7 @@ def ensure_tag(tag, commit, *, create=True, verified_object=None):
 
 
 class Nexus:
-    def __init__(self, directory):
+    def __init__(self, directory, *, auth=None):
         channel = updates.packaged_update_channel(directory)
         if not channel:
             raise ValueError('Nexus publishing requires the internal update configuration')
@@ -277,7 +277,7 @@ class Nexus:
         self.repository, _, self.prefix = self.base.path.removeprefix('/repository/').partition('/')
         self.context = ssl.create_default_context(
             cafile=str(directory / updates.NEXUS_CA_FILE) if channel['nexus_ca'] else None)
-        self.auth = os.environ.get('NEXUS_BASIC_AUTH', '').strip()
+        self.auth = (os.environ.get('NEXUS_BASIC_AUTH', '') if auth is None else auth).strip()
         if not self.auth:
             raise ValueError('Set NEXUS_BASIC_AUTH from the approved private Nexus credential')
 
@@ -409,7 +409,7 @@ def checked_assets(directory, assets):
             raise ValueError('Attachment changed after verification: ' + name)
 
 
-def publish(args, pair, commit, notes, history, temporary):
+def publish(args, pair, commit, notes, history, temporary, *, nexus_auth=None):
     tag = 'v' + args.version
     community, internal = (pair['assets'][edition] for edition in ('community', 'internal'))
     workflow = pair.get('github_workflow')
@@ -422,7 +422,7 @@ def publish(args, pair, commit, notes, history, temporary):
         raise ValueError('Missing tagged workflow evidence')
     checked_assets(args.internal, internal)
     internal_data = internal_manifest(args.version, internal, notes, commit=commit)
-    nexus = Nexus(args.internal_config)
+    nexus = Nexus(args.internal_config, auth=nexus_auth)
     latest, latest_headers = nexus.read('latest.json')
     if latest:
         previous = json.loads(latest)
@@ -559,7 +559,22 @@ def record_publication(receipt, report, audited, *, mirror_enabled=True):
     return 0
 
 
-def main():
+def publication_request(parser, checked, argv):
+    """Only the receipt destination and explicit write/readback flags may change."""
+    requested = parser.parse_args(argv)
+    expected = dict(vars(checked), receipt=requested.receipt, publish=True, verify_both_downloads=True)
+    if (not checked.nexus_only or checked.publish or checked.verify_github_downloads
+            or vars(requested) != expected or requested.receipt.resolve() == checked.receipt.resolve()):
+        raise ValueError('Expected the same verified inputs, a separate receipt, --publish and --verify-both-downloads')
+    return requested
+
+
+def main(argv=None, *, after_preflight=None, nexus_auth=None):
+    """Run a dry check or publish. A trusted caller may approve this live dry run in process.
+
+    The caller receives an immutable copy of the dry receipt and must separately request
+    publication. A previous receipt can never substitute for verification of the current files.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('version')
     parser.add_argument('--community', type=Path,
@@ -579,7 +594,9 @@ def main():
     parser.add_argument('--publish', action='store_true', help='publish after checking both channels')
     parser.add_argument('--nexus-only', action='store_true',
                         help='require an already published GitHub release, never write to GitHub or push a mirror')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if after_preflight is not None and (not args.nexus_only or args.publish):
+        parser.error('The approval callback requires an initial --nexus-only dry run')
     if args.nexus_only and args.community is not None:
         parser.error('--nexus-only reads the public workflow and cannot take --community')
     try:
@@ -636,10 +653,18 @@ def main():
                     edition: check_release(getattr(args, edition), pair['assets'][edition], args.version, edition, RECEIPT)
                     for edition in ('community', 'internal')
                 }
-            args.receipt.write_text(json.dumps(report, indent=2) + '\n')
+            dry_run = (json.dumps(report, indent=2) + '\n').encode()
+            args.receipt.write_bytes(dry_run)
+            if after_preflight is not None:
+                request = after_preflight(dry_run)
+                if request is None:
+                    return 0
+                args = publication_request(parser, args, request)
+                args.receipt.parent.mkdir(parents=True, exist_ok=True)
+                args.receipt.write_bytes(dry_run)
             if not args.publish:
                 return 0
-            report.update(publish(args, pair, commit, notes, history, temporary))
+            report.update(publish(args, pair, commit, notes, history, temporary, nexus_auth=nexus_auth))
             command = [sys.executable, 'tools/check_published_editions.py', '--version', args.version,
                        '--internal-config', str(args.internal_config.resolve()), '--candidates', str(candidate)]
             if args.verify_both_downloads:

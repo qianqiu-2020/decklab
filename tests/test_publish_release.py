@@ -309,6 +309,60 @@ class PublishReleaseTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         release.read_candidate(receipt, version)
 
+    def test_live_approval_keeps_the_dry_receipt_and_does_not_duplicate_assembly(self):
+        version, commit, public, run, draft = self.workflow_release()
+        workflow = dict(run_id=run['id'], release_id=draft['id'], tag='v' + version, commit=commit,
+                        asset_ids={a['name']: a['id'] for a in draft['assets']}, tag_object='f' * 40)
+        private = dict(public, darwin=dict(public['darwin'], sha256='1' * 64))
+        mac = dict(channel_sha256='2' * 64, dmg_source_sha256='3' * 64,
+                   menu_sha256='4' * 64, payload_sha256={'internal': '5' * 64})
+        report = dict(schema=1, version=version, public_commit=commit, application_matches=True,
+                      assets=dict(community=public, internal=private), macos=mac, native_installs={})
+        with TemporaryDirectory() as folder:
+            dry, final = (Path(folder) / name for name in ('check.json', 'published.json'))
+            args = [version, '--commit', commit, '--internal', folder, '--nexus-only', '--internal-config', folder]
+            approved = [*args, '--receipt', str(final), '--publish', '--verify-both-downloads']
+
+            def confirm(receipt):
+                self.assertEqual(receipt, dry.read_bytes())
+                self.assertEqual(json.loads(receipt)['candidate']['github_workflow'], workflow)
+                self.assertFalse(final.exists())
+                publish.assert_not_called()
+                return approved
+
+            with (patch.object(release, 'git', side_effect=[commit, f'## [{version}] - 2026-01-02\n\n- ok\n']),
+                  patch.object(release, 'extract', return_value='notes'),
+                  patch.object(release, 'verified_draft', return_value=(public, workflow)) as remote,
+                  patch('tools.check_release_editions.check_internal_release', return_value=report) as local,
+                  patch.object(release, 'publish', return_value={}) as publish,
+                  patch.object(release, 'readback', return_value={}) as readback,
+                  patch.object(release, 'record_publication', return_value=0) as record):
+                self.assertEqual(release.main([*args, '--receipt', str(dry)], after_preflight=confirm,
+                                              nexus_auth='test-only'), 0)
+                remote.assert_called_once_with(version, commit, 'notes', public_only=True)
+                local.assert_called_once()
+                publish.assert_called_once()
+                self.assertEqual(publish.call_args.kwargs['nexus_auth'], 'test-only')
+                self.assertEqual(final.read_bytes(), dry.read_bytes())
+                self.assertIn('--verify-both-downloads', readback.call_args.args[0])
+                self.assertFalse(record.call_args.kwargs['mirror_enabled'])
+                self.assertEqual(record.call_args.args[0], final)
+
+    def test_live_approval_does_not_accept_input_changes_or_implicit_writes(self):
+        import argparse
+        parser = argparse.ArgumentParser()
+        for flag in ('nexus-only', 'publish', 'verify-github-downloads', 'verify-both-downloads'):
+            parser.add_argument('--' + flag, action='store_true')
+        parser.add_argument('--receipt', type=Path)
+        parser.add_argument('--commit')
+        args = ['--nexus-only', '--commit', 'original', '--receipt', 'dry.json']
+        checked = parser.parse_args(args)
+        good = [*args, '--receipt', 'final.json', '--publish', '--verify-both-downloads']
+        for invalid in [good[:-1], good[:-2], [*good, '--receipt', 'dry.json'],
+                        [*good, '--commit', 'another'], good[1:]]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                release.publication_request(parser, checked, invalid)
+
     def test_unverified_metadata_stops_without_fetching_files(self):
         version, commit, _, run, draft = self.workflow_release()
         with (patch.object(release, 'release_info', return_value=draft) as lookup,

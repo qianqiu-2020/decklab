@@ -3,8 +3,10 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -76,11 +78,11 @@ def public_build(repository, revision, *, center_version=None):
         sources[name] = sha256(data).hexdigest()
     center = None
     if 'static/app.js' not in sources or center_version is not None:
-        center = build_public_assets(git, commit, sources, center_version)
+        center = build_public_assets(git, commit, sources, center_version, repository)
     return commit, sources, center
 
 
-def build_public_assets(git, commit, sources, center_version):
+def build_public_assets(git, commit, sources, center_version, repository):
     # Build both browser bundles once in a fresh archive. The pinned center
     # recipe checks the input and output digests again before reusing them.
     with TemporaryDirectory(prefix='decklab-public-assets-') as folder:
@@ -102,6 +104,16 @@ def build_public_assets(git, commit, sources, center_version):
             source.extractall(root)
         # Older tags carry their browser bundles as blobs.
         if 'static/app.js' not in sources:
+            if 'DECKLAB_BUILD_FRONTEND_SHA256' in os.environ:
+                # Import only generated files. All source and dependency hashes
+                # are checked against the clean archive below, never the worktree.
+                for relative in ('frontend/.build-state.json', *asset_digests(repository)):
+                    src = repository / relative
+                    if src.resolve() != src.absolute():
+                        raise ValueError('Unexpected link in prebuilt frontend')
+                    target = root / relative
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, target)
             prepare_frontend(root)
             sources.update({name: digest for name, digest in asset_digests(root).items()
                             if name.startswith('static/')})

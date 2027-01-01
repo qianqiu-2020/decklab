@@ -687,6 +687,42 @@ class ReleaseEditionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'root of its own checkout'):
                 public_sources(root / 'static', commit)
 
+    def test_pinned_browser_receipt_is_checked_against_the_tagged_sources(self):
+        from tools.frontend_assets import prepare_frontend
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.public_tree(root, generated=True)
+            (root / 'frontend/package-lock.json').write_text('{}')
+            git = ['git', '-C', str(root)]
+            subprocess.run([*git, 'init', '--quiet'], check=True)
+            subprocess.run([*git, 'add', '.'], check=True)
+            subprocess.run([*git, '-c', 'user.name=Tester', '-c', 'user.email=operator@example.test',
+                            'commit', '-qm', 'source fixture'], check=True)
+
+            def build(*args, **kwargs):
+                (root / 'frontend/node_modules').mkdir(exist_ok=True)
+                (root / 'frontend/node_modules/.package-lock.json').write_text('locked')
+                (root / 'static/app.js').write_text('generated')
+                (root / 'native/fleet-center/ui').mkdir(parents=True, exist_ok=True)
+                (root / 'native/fleet-center/ui/app.js').write_text('center')
+
+            with (patch('tools.frontend_assets.shutil.which', return_value='node'),
+                  patch('tools.frontend_assets.subprocess.run', side_effect=build)):
+                prepare_frontend(root)
+            pin = hashlib.sha256((root / 'frontend/.build-state.json').read_bytes()).hexdigest()
+            (root / 'frontend/src/app.ts').write_text('uncommitted edit')
+            with patch.dict('os.environ', DECKLAB_BUILD_FRONTEND_SHA256=pin):
+                _, files = public_sources(root, 'HEAD')
+                self.assertEqual(files['static/app.js'], hashlib.sha256(b'generated').hexdigest())
+                (root / 'static/app.js').write_text('other')
+                with self.assertRaisesRegex(ValueError, 'Prebuilt browser assets'):
+                    public_sources(root, 'HEAD')
+                (root / 'static/app.js').write_text('generated')
+                subprocess.run([*git, '-c', 'user.name=Tester', '-c', 'user.email=operator@example.test',
+                                'commit', '-aqm', 'other frontend sources'], check=True)
+                with self.assertRaisesRegex(ValueError, 'Prebuilt browser assets'):
+                    public_sources(root, 'HEAD')
+
     def test_public_source_builds_untracked_browser_bundles_from_the_reviewed_commit(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
