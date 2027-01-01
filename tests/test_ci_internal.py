@@ -31,13 +31,63 @@ def manifest():
 
 
 class InternalPipeline(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix' and shutil.which('install'), 'Requires the Linux packaging tools')
+    def test_ubuntu_packages_use_one_verified_mirror(self):
+        # Intercept both apt-get calls, including the update before certificates are installed.
+        script = (ci.ROOT / 'tools/ci/ubuntu.sh').read_text().replace(
+            '. /etc/os-release', 'ID=ubuntu; VERSION_CODENAME=jammy')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ca = root / 'runner cert.pem'
+            ca.write_text('runner CA')
+            apt = root / 'apt-get'
+            apt.write_text("""#!/bin/bash
+set -eu
+echo "$*" >> calls
+for arg in "$@"; do
+  case $arg in
+    Dir::Etc::sourcelist=*) cat "${arg#*=}" >> sources ;;
+    Acquire::https::*::CAInfo=*) cmp "${arg#*=}" "$CI_SERVER_TLS_CA_FILE" ;;
+  esac
+done
+exit "${apt_status:-0}"
+""")
+            apt.chmod(0o700)
+            env = dict(PATH=directory + ':/usr/bin:/bin', TMPDIR=directory,
+                       CI_SERVER_TLS_CA_FILE=str(ca), DECKLAB_INTERNAL_BASE=BASE)
+
+            def run(**settings):
+                return subprocess.run(['bash', '-c', script, 'ubuntu.sh', 'jq', 'zstd'],
+                                      env={**env, **settings}, cwd=root, capture_output=True, text=True)
+
+            calls = root / 'calls'
+            self.assertNotEqual(run(DECKLAB_INTERNAL_BASE='http://packages.example.test/repository/x/y').returncode, 0)
+            self.assertFalse(calls.exists())
+            result = run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            update, install = calls.read_text().splitlines()
+            self.assertIn('update -qq', update)
+            self.assertIn('install -qy --no-install-recommends jq zstd', install)
+            for command in (update, install):
+                self.assertIn('Dir::Etc::sourceparts=-', command)
+                self.assertIn('Acquire::https::packages.example.test::Proxy=DIRECT', command)
+                self.assertIn('Acquire::https::packages.example.test::CAInfo=', command)
+            self.assertEqual((root / 'sources').read_text().splitlines(), 2 * [
+                'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] '
+                f'https://packages.example.test/repository/ubuntu {suite} main universe'
+                for suite in ('jammy', 'jammy-updates', 'jammy-security')])
+            calls.unlink()
+            self.assertNotEqual(run(apt_status='100').returncode, 0)
+            self.assertEqual(len(calls.read_text().splitlines()), 1)
+            self.assertFalse(any(path.is_dir() for path in root.iterdir()))
+
     @unittest.skipUnless(os.name == 'posix' and shutil.which('sha256sum'), 'Requires the Linux SDK tools')
     def test_go_sdk_mirror_fails_over_only_on_transfer_error(self):
         script = (ci.ROOT / 'tools/ci/linux-package.sh').read_text()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            # Only the simulated package managers and downloader are on PATH.
-            for program in ('apt-get', 'tar', 'python3'):
+            # Skip the Ubuntu helper, extraction and packaging in this SDK test.
+            for program in ('bash', 'tar', 'python3'):
                 (root / program).symlink_to('/bin/true')
             for program in ('mktemp', 'sha256sum', 'rm'):
                 (root / program).symlink_to(shutil.which(program))

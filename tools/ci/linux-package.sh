@@ -1,9 +1,7 @@
 #!/bin/bash
 # Build with the same pinned Ubuntu static libraries as a release.
 set -euo pipefail
-export DEBIAN_FRONTEND=noninteractive
-apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o APT::Update::Error-Mode=any update -qq
-apt-get install -qy --no-install-recommends ca-certificates curl git python3 gcc-11 libc6-dev musl-tools \
+bash tools/ci/ubuntu.sh ca-certificates curl git python3 gcc-11 libc6-dev musl-tools \
   libdeflate-dev libusb-1.0-0 openssl xz-utils zstd
 
 sdk=$(mktemp -d)

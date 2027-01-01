@@ -99,8 +99,7 @@ internal-arch:
       when: never
     - when: on_success
   script:
-    - apt-get -o Acquire::Retries=2 -o APT::Update::Error-Mode=any update -qq
-    - DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends libarchive-tools zstd jq openssl
+    - bash tools/ci/ubuntu.sh libarchive-tools zstd jq openssl
     - (cd dist && sha256sum --check SHA256SUMS)
     - bash packaging/arch/build.sh dist/decklab_*+local.g*_amd64.deb dist
     - (cd dist && sha256sum decklab-internal-*+local.g*.pkg.tar.zst > SHA256SUMS)
