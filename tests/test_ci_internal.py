@@ -83,7 +83,8 @@ exit "${apt_status:-0}"
 
     @unittest.skipUnless(os.name == 'posix' and shutil.which('sha256sum'), 'Requires the Linux SDK tools')
     def test_go_sdk_mirror_fails_over_only_on_transfer_error(self):
-        script = (ci.ROOT / 'tools/ci/linux-package.sh').read_text()
+        script = (ci.ROOT / 'tools/ci/linux-package.sh').read_text().replace(
+            '. tools/ci/go-sdk.sh', (ci.ROOT / 'tools/ci/go-sdk.sh').read_text())
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             # Skip the Ubuntu helper, extraction and packaging in this SDK test.

@@ -161,3 +161,26 @@ internal-release:
     expire_in: never
     paths:
       - dist/
+
+# A maintainer refreshes these only after a toolchain or dependency change.
+# Consumers pin the resulting archive digests in a separate reviewed commit.
+.go-seed:
+  stage: test
+  image: ${DECKLAB_CI_IMAGE_PREFIX}golang:1.26.12-bookworm
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $DECKLAB_PREPARE_GO == "1" && $CI_PIPELINE_SOURCE =~ /^(push|web)$/'
+  script:
+    - bash tools/ci/go-seed.sh "$ROLE"
+
+prepare-go:
+  extends: .go-seed
+  parallel:
+    matrix:
+      - ROLE: [checks, windows, darwin]
+
+prepare-go-ubuntu:
+  extends: .go-seed
+  image: ${DECKLAB_CI_IMAGE_PREFIX}ubuntu:22.04
+  parallel:
+    matrix:
+      - ROLE: [ubuntu, runtime]
