@@ -115,7 +115,7 @@ def compare(old, new):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    cli.add_argument('--write', action='store_true', help='record additions in the snapshot')
+    cli.add_argument('--write', action='store_true', help='record additions and reviewed catalogue changes')
     cli.add_argument('--allow-breaking', action='store_true',
                      help='also record removals and changes after an explicit decision')
     cli.add_argument('--catalog', type=Path, help='export the verified tool schemas and instructions for the native station')
@@ -127,10 +127,16 @@ def main():
         print('BREAKING ' + line)
     for line in additions:
         print('added    ' + line)
-    if args.catalog and not (breaking or additions):
+    # Text-only changes affect the packaged catalogue, even when every
+    # existing client can continue to use the same schemas and permissions.
+    catalog_changed = old is not None and old.get('catalog_sha256') != new['catalog_sha256']
+    if catalog_changed:
+        print('MCP catalogue changed. Review the tools and flash guide before running --write.')
+    changed = breaking or additions or catalog_changed
+    if args.catalog and not changed:
         args.catalog.write_bytes(catalog_bytes(tool_catalog()))
     if not args.write:
-        return 1 if breaking or additions else 0
+        return 1 if changed else 0
     if breaking and not args.allow_breaking:
         print('Refusing to record breaking changes without --allow-breaking.', file=sys.stderr)
         return 1

@@ -2,12 +2,13 @@ import copy
 import hashlib
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools import native_catalog  # noqa: E402
+from tools import contract_snapshot, native_catalog  # noqa: E402
 from tools.contract_snapshot import FLASH_SKILL, SNAPSHOT, assembled_catalog, compare, current, tool_catalog  # noqa: E402
 
 
@@ -242,6 +243,16 @@ class ContractSnapshotTest(unittest.TestCase):
         with patch('tools.contract_snapshot.tool_catalog', return_value=catalog):
             with self.assertRaisesRegex(ValueError, 'refresh the contract snapshot'):
                 native_catalog.content()
+
+    def test_cli_rejects_unreviewed_guide_before_export(self):
+        catalog = tool_catalog()
+        catalog['flashPrompt']['text'] += '\nChanged instructions.'
+        with tempfile.TemporaryDirectory() as temp:
+            dest = Path(temp) / 'catalog.json'
+            with patch.object(contract_snapshot, 'tool_catalog', return_value=catalog), \
+                    patch.object(sys, 'argv', ['contract_snapshot.py', '--catalog', str(dest)]):
+                self.assertEqual(contract_snapshot.main(), 1)
+                self.assertFalse(dest.exists())
 
     def test_station_contract_matches_snapshot(self):
         recorded = json.loads(SNAPSHOT.read_text(encoding='utf-8'))
