@@ -440,8 +440,10 @@ func (s *Station) recoverImage(r request) (int, object, error) {
 	}
 	row := m["task"].(*stationtask.TaskReceipt)
 	var f object
+	var scope []string
 	if r.principal != nil {
-		if e = s.authorizeRecovery(r, row.BoardTargets, id, row.Actor); e != nil {
+		scope = row.ImageRecoveryScope()
+		if e = s.authorizeRecovery(r, scope, id, row.Actor); e != nil {
 			return 0, nil, e
 		}
 	}
@@ -465,7 +467,7 @@ func (s *Station) recoverImage(r request) (int, object, error) {
 	}
 	m, e = s.readJob(lookup, id)
 	if e == nil && r.principal != nil {
-		s.noteRecovery(r, row.BoardTargets, "image-prepare", id, m)
+		s.noteRecovery(r, scope, "image-prepare", id, m)
 	}
 	return 200, m, e
 }

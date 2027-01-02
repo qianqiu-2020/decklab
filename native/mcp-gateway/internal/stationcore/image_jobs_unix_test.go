@@ -3,6 +3,7 @@
 package stationcore
 
 import (
+	"bytes"
 	"context"
 	"decklab/mcp-gateway/internal/stationflash"
 	"decklab/mcp-gateway/internal/stationimage"
@@ -61,6 +62,103 @@ func TestOfflineImagePreparation(t *testing.T) {
 	} else {
 		f.waitJob(t, text(fresh, "id"))
 	}
+}
+
+func TestOwnerFindsInterruptedDelegatedImageInLibrary(t *testing.T) {
+	f := apiStation(t, false)
+	const agent = "shared-agent/0123456789abcdef"
+	serial := f.a.serial()
+	file := child(f.call(t, "artifact-create", object{"actor": agent, "serial": serial,
+		"connection_id": f.a.id, "name": "Debian-K3.img", "size": 3}, 200), "artifact")
+	q := object{"actor": agent, "serial": serial, "id": file["id"]}
+	f.call(t, "artifact-append", object{"actor": agent, "serial": serial, "id": file["id"],
+		"offset": 0, "data_b64": base64.StdEncoding.EncodeToString([]byte("abc"))}, 200)
+	f.call(t, "artifact-seal", q, 200)
+	f.s.config.Flash = func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
+		return nil, &stationflash.Failure{Message: "worker cleanup unconfirmed", CleanupUnknown: true}
+	}
+	task := f.waitJob(t, text(child(f.call(t, "image-prepare", q, 202), "task"), "id"))
+	if child(task, "flash")["recovery_required"] != true {
+		t.Fatal(task)
+	}
+	for _, viewer := range []request{
+		{ctx: t.Context(), actor: "web"},
+		{ctx: t.Context(), actor: "shared-agent/9876543210abcdef", owner: true},
+	} {
+		if receipt, err := f.s.latestPreparation(viewer, text(file, "id")); err != nil || receipt != nil {
+			t.Fatalf("unrelated viewer received another actor's task: %v, %v", receipt, err)
+		}
+	}
+	row := f.call(t, "devices?session_activity=1", nil, 200)["devices"].([]any)[0].(object)
+	if row["task_busy"] != false || row["task_activity"] != nil {
+		t.Errorf("a cache hold made the device unavailable: %v", row["task_activity"])
+	}
+	images := f.call(t, "image-library", nil, 200)["artifacts"].([]any)
+	image := images[0].(object)
+	prep := child(image, "preparation_task")
+	if image["id"] != file["id"] || image["state"] != "claimed" || prep["id"] != task["id"] || child(prep, "flash")["recovery_required"] != true {
+		t.Errorf("owner cannot find the task for the claimed package: %v", image)
+	}
+	receipt := child(f.call(t, "image-prepare", object{"action": "recover", "task_id": task["id"],
+		"attempt_id": child(task, "flash")["attempt_id"], "confirm_stopped": true, "reason": "fixture helper exited"}, 200), "task")
+	if receipt["state"] != task["state"] || child(receipt, "flash")["recovery_required"] != false {
+		t.Fatal(receipt)
+	}
+	released := f.call(t, "image-library?serial="+serial, nil, 200)["artifacts"].([]any)[0].(object)
+	if released["state"] != "ready" || child(released, "preparation_task")["id"] != task["id"] {
+		t.Fatalf("missing original receipt after release: %v", released)
+	}
+	f.s.config.Flash = func(ctx context.Context, op string, q object, event stationflash.EventSink) (object, error) {
+		if op != "prepare-image" {
+			panic("cache preparation must not touch a board")
+		}
+		return object{"artifact_sha256": child(q, "artifact")["sha256"], "files": []any{object{"name": "image.bin"}}}, nil
+	}
+	newTask := child(f.call(t, "image-prepare", object{"id": file["id"]}, 202), "task")
+	if done := f.waitJob(t, text(newTask, "id")); done["state"] != "completed" || done["id"] == task["id"] {
+		t.Fatal(done)
+	}
+}
+
+func TestImagePreparationRecoveryUsesOriginalBoardScope(t *testing.T) {
+	f := apiStation(t, false)
+	f.s.config.Flash = func(context.Context, string, object, stationflash.EventSink) (object, error) {
+		return nil, &stationflash.Failure{Message: "worker cleanup unconfirmed", CleanupUnknown: true}
+	}
+	const actor = "shared-agent/0123456789abcdef"
+	file := f.stageNamed(t, "disk.img", []byte("cached"))
+	job := child(f.call(t, "image-prepare", object{"id": file["id"]}, 202), "task")
+	task := f.waitJob(t, text(job, "id"))
+	confirm := object{"action": "recover", "task_id": task["id"], "attempt_id": child(task, "flash")["attempt_id"],
+		"actor": actor, "serial": f.a.serial(), "confirm_stopped": true, "reason": "fixture worker exited"}
+	attempt := func(serial string, want int) object {
+		t.Helper()
+		body, _ := json.Marshal(confirm)
+		req, err := http.NewRequest("POST", f.server.URL+"/api/image-prepare", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		header, _ := json.Marshal(object{"actor": actor, "serial": serial})
+		req.Header.Set("X-DeckLab-Recovery-Maintainer", string(header))
+		resp, err := f.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var got object
+		if err = json.NewDecoder(resp.Body).Decode(&got); err != nil || resp.StatusCode != want {
+			t.Fatalf("image recovery: want %d got %d %v", want, resp.StatusCode, got["error"])
+		}
+		return got
+	}
+	attempt("OTHER-BOARD", 403)
+	got := attempt(f.a.serial(), 200)
+	row := child(got, "task")
+	if got["recovered_by"] != actor || got["audit_pending"] != nil || row["id"] != task["id"] ||
+		row["state"] != task["state"] || child(row, "flash")["recovery_required"] != false {
+		t.Fatal(got)
+	}
+	f.expect(t, "")
 }
 
 func TestImagePreparationRecovery(t *testing.T) {

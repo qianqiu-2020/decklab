@@ -7,7 +7,7 @@ import {draw as drawReport} from './report-view';
 import {load as stationReport} from './station-report';
 import {SupportPicker} from './support-logs';
 import {createRequest} from '../tasks/client';
-import {confirm, terminate} from '../tasks/recovery';
+import {confirm, confirmAttempt, terminate} from '../tasks/recovery';
 import {describeTask, type Task} from './task-report';
 
 
@@ -78,7 +78,8 @@ interface DiagnosticsOptions {
   getBoard: (key: string) => Board | undefined;
   isCurrent: (context: DeviceContext) => boolean;
   controllerName: (controller?: Controller | null) => string;
-  canRecover: () => boolean;
+  canRecover: (kind?: string) => boolean;
+  imageRecovered?: () => void;
 }
 interface OpenReport extends ReportView {
   context: DeviceContext | null;
@@ -333,9 +334,12 @@ export function create(options: DiagnosticsOptions) {
 
   async function recoverTask(view: Report) {
     const state = active, task = view.task, recovery = task?.recovery;
-    if (!state || !task || !recovery || recovery.submitted || state.busy || !options.canRecover()
+    if (!state || !task || !recovery || recovery.submitted || state.busy || !options.canRecover(recovery.kind)
         || !current(state) || state.report !== view) return;
-    const question = recovery.driverHold
+    const image = recovery.kind === 'image-prepare';
+    const question = image
+      ? '请先确认原镜像准备进程已停止。释放缓存占用会保留原包，不会重试或刷板。确认释放？'
+      : recovery.driverHold
       ? '请核对板卡和控制器，确认上一次操作已停止。释放后允许新的操作，不会重发指令或更改原结果。确认释放？'
       : '仅在已独立确认原任务和外部执行进程停止后恢复。恢复不代表操作成功，也不会回滚板卡改动。是否确认已停止？';
     if (!window.confirm(translate(question))) return;
@@ -347,10 +351,13 @@ export function create(options: DiagnosticsOptions) {
     state.busy = true;
     draw();
     try {
-      const receipt = await confirm<Task>(requestTask, recovery, reason);
+      const receipt = image
+        ? await confirmAttempt<Task>(requestTask, recovery, {}, '/api/task?id=' + encodeURIComponent(recovery.id), reason)
+        : await confirm<Task>(requestTask, recovery, reason);
+      if (image) options.imageRecovered?.();
       if (!latest()) return;
       state.report = {...describeTask(state.context, receipt, size, options.canRecover), windowLog:view.windowLog};
-      state.status = translate('已人工恢复执行占用；原任务结果保持不变');
+      state.status = translate(image ? '已释放镜像占用。请到镜像商店的「已下载」重新准备镜像。' : '已人工恢复执行占用；原任务结果保持不变');
     } catch (error) {
       if (latest()) {
         state.status = [translate('恢复尚未确认'), errorText(error), translate('请先查询原操作，不重复恢复')].join(' · ');

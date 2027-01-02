@@ -6,6 +6,18 @@
 
 ## [Unreleased]
 
+## [1.19.235] - 2027-01-02
+
+### Added
+
+- 镜像准备中断后，管理员可在「镜像商店 → 已下载」查看原任务。确认旧进程停止后，点「释放镜像占用」，即可用原包重新准备，无需重复下载。
+- Debian 测试计划会说明哪些系统镜像已经准备好。没有匹配的镜像时，可直接打开「已下载」，准备好原包再返回选取。
+
+### Fixed
+
+- 修复下载或解包镜像时整板被误占、解包中断后所有通路都显示「待恢复」的问题。测试当前系统不再受镜像缓存占用影响。
+- 修复管理员找不到由助手发起的中断任务，以及原板维护者无法确认镜像准备进程已停止的问题。待恢复的包会优先显示。
+
 ## [1.19.234] - 2027-01-02
 
 ### Added
@@ -1716,7 +1728,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.234...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.235...HEAD
+[1.19.235]: https://github.com/qianqiu-2020/decklab/compare/v1.19.234...v1.19.235
 [1.19.234]: https://github.com/qianqiu-2020/decklab/compare/v1.19.233...v1.19.234
 [1.19.233]: https://github.com/qianqiu-2020/decklab/compare/v1.19.232...v1.19.233
 [1.19.232]: https://github.com/qianqiu-2020/decklab/compare/v1.19.231...v1.19.232

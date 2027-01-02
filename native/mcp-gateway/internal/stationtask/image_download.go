@@ -198,8 +198,13 @@ func imageLibraryRows(ctx context.Context, conn *sql.Conn, req imageDownloadRequ
 	}
 	reply := imageDownloadReply{Tasks: &ids}
 	if !req.History {
+		// One interrupted preparation can block new work across the station.
+		// Keep its package reachable even after more recent uploads fill the list.
 		artifacts, err := imageIDs(ctx, conn, "SELECT id FROM transfer_artifacts WHERE "+artifactScope+
-			" AND direction='upload' AND state IN ('ready','claimed') ORDER BY updated DESC LIMIT 100", args)
+			` AND direction='upload' AND state IN ('ready','claimed')
+			ORDER BY EXISTS(SELECT 1 FROM flash_resource_holds h WHERE h.task_id=transfer_artifacts.task_id
+				AND h.state='recovery' AND h.resource GLOB '`+imageCacheResource+`*') DESC,
+				updated DESC, id DESC LIMIT 100`, args)
 		if err != nil {
 			return imageDownloadReply{}, err
 		}

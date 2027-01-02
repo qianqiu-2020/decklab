@@ -309,7 +309,7 @@ func bindSlotControl(ctx context.Context, tx *sql.Tx, req boardIdentityRequest, 
 		OR EXISTS(SELECT 1 FROM flash_resource_holds WHERE resource=? AND task_id<>?)
 		OR EXISTS(SELECT 1 FROM tasks t WHERE t.id<>? AND t.state IN ('queued','running')
 			AND (EXISTS(SELECT 1 FROM task_board_targets b WHERE b.task_id=t.id AND b.serial=?)
-				OR EXISTS(SELECT 1 FROM task_targets x WHERE x.task_id=t.id AND x.serial=?)))`,
+				OR EXISTS(SELECT 1 FROM task_targets x WHERE x.task_id=t.id AND x.serial=? AND `+boardTaskTarget+`)))`,
 		parent.Connection, serial, "board:"+serial, parent.ID, parent.ID, serial, serial).Scan(&busy)
 	if err != nil {
 		return nil, err

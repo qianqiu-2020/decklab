@@ -71,7 +71,8 @@ function TaskReportActions({task, report, copyText, loadSerial, recoverTask, ter
   return h(Fragment, null,
     h('div', {className:'ft-actions task-report-actions'},
       task.recovery ? h('button', {type:'button', disabled:task.recovery.submitted,
-        onClick: () => recoverTask(report)}, task.recovery.driverHold || task.recovery.kind === 'serial-rescue' || task.recovery.kind === 'ssh-enable'
+        onClick: () => recoverTask(report)}, task.recovery.kind === 'image-prepare' ? '释放镜像占用' :
+        task.recovery.driverHold || task.recovery.kind === 'serial-rescue' || task.recovery.kind === 'ssh-enable'
         ? '确认停止并释放板卡' : task.recovery.kind === 'identify'
           ? '确认停止并释放串口' : '确认停止并释放控制槽位') : null,
       task.termination ? h('button', {type:'button', disabled:task.termination.submitted,

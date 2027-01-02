@@ -9,6 +9,34 @@ import (
 	"testing"
 )
 
+func TestImageRecoveryScopeRequiresUnambiguousRecordedPackage(t *testing.T) {
+	id, artifact := strings.Repeat("3", 24), strings.Repeat("a", 24)
+	d := imagePrepareDetails{NativeImagePrepare: true, Operation: "image-preparation", AttemptID: id,
+		ArtifactID: artifact, ImageSHA256: strings.Repeat("0", 64), WriteResult: "not-started"}
+	flash, _ := json.Marshal(d)
+	target := taskTarget{Serial: "test-board", ConnectionID: imagePrepareTarget + artifact}
+	row := TaskReceipt{ID: id, Kind: imagePrepareKind, Flash: flash, Targets: []taskTarget{target}}
+	if scope := row.ImageRecoveryScope(); len(scope) != 1 || scope[0] != target.Serial {
+		t.Fatal(scope)
+	}
+	for _, mutate := range []func(*TaskReceipt){
+		func(r *TaskReceipt) { r.Targets[0].Serial = "" },
+		func(r *TaskReceipt) { r.Targets[0].ConnectionID = imagePrepareTarget + id },
+		func(r *TaskReceipt) { r.Targets = append(r.Targets, target) },
+		func(r *TaskReceipt) { r.BoardTargets = []string{"another-board"} },
+		func(r *TaskReceipt) { r.ID = artifact },
+		func(r *TaskReceipt) { r.Kind = "flash" },
+		func(r *TaskReceipt) { r.Flash = nil },
+	} {
+		invalid := row
+		invalid.Targets = []taskTarget{target}
+		mutate(&invalid)
+		if scope := invalid.ImageRecoveryScope(); len(scope) != 0 {
+			t.Errorf("invalid scope %v for %v", scope, invalid)
+		}
+	}
+}
+
 func TestNativeImagePreparationUsesOneDurableHostTask(t *testing.T) {
 	for _, interruption := range []string{"completed", "lost-receipt", "before-launch"} {
 		t.Run(interruption, func(t *testing.T) {

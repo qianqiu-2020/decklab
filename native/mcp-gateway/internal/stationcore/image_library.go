@@ -143,7 +143,7 @@ func (s *Station) imageIndex(r request) (object, error) {
 	return page, nil
 }
 func (s *Station) latestPreparation(r request, id string) (*stationtask.TaskReceipt, error) {
-	q := stationtask.ImagePrepare{Action: "latest", ArtifactID: id}
+	q := stationtask.ImagePrepare{Action: "latest", ArtifactID: id, LibraryOwner: r.owner}
 	q.Actor = r.actor
 	latest, e := s.registry.ImagePrepare(r.ctx, q)
 	if e != nil || latest.TaskID == nil {

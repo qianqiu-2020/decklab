@@ -41,6 +41,7 @@ function create(options: Options) {
   const followed = new Map<string, Promise<DownloadResult | undefined>>();
   const downloads = new Map<string, DownloadRow>();
   const removals = new Set<string>();
+  const preparations = new Set<string>();
   const firmwareSelections = new Map<string, boolean>();
   let pairingRows: StoreImage[] = [], downloaded = new Map<string, string>();
   let picker: Picker = {}, selectionSession = 0;
@@ -196,7 +197,7 @@ function create(options: Options) {
   }
 
   async function removeImage(item: StoreImage) {
-    if (!item.id || removals.has(item.id) || !global.confirm('从控制机删除“' + item.name + '”？')) return;
+    if (!item.id || removals.has(item.id) || preparations.has(item.id) || !global.confirm('从控制机删除“' + item.name + '”？')) return;
     removals.add(item.id);
     draw();
     try {
@@ -215,23 +216,47 @@ function create(options: Options) {
     }
   }
 
+  async function prepareLocal(item: StoreImage) {
+    const id = item.id, session = selectionSession;
+    if (!id || preparations.has(id) || removals.has(id) || item.state !== 'ready' ||
+        item.preparation_task?.flash?.recovery_required || source !== 'local' || !entries.includes(item)) return;
+    preparations.add(id);
+    draw();
+    try {
+      const task = await requestPreparation(item);
+      await follow(task, item.name);
+    } catch (error) {
+      if (session === selectionSession && dialog.open && source === 'local') status(errorMessage(error));
+    } finally {
+      preparations.delete(id);
+      if (session === selectionSession && dialog.open && source === 'local') draw();
+    }
+  }
+
   function ImageRow({item, local}: {item: StoreImage; local: boolean}) {
     const facts = [local ? options.formatBytes(item.size || 0) : kindLabels[item.kind || '']];
     if (!local && (item.size_label || item.size)) facts.push(item.size ? options.formatBytes(item.size) : item.size_label || '');
     if (item.modified) facts.push(item.modified);
     if (!local && !picker.streamURL && downloadState(item) === 'cached') facts.push('已缓存');
     if (!local && !picker.streamURL && downloadState(item) === 'downloading') facts.push('正在下载');
-    const preparation = item.preparation_task, preparing = preparation && ['queued','running'].includes(preparation.state);
-    if (local && preparation) facts.push(preparing ? '准备中' : preparation.state === 'completed' ? '已准备' : '准备未完成');
-    if (local && item.state === 'claimed' && !preparing) facts.push('正在使用');
+    const preparation = item.preparation_task, preparing = preparations.has(item.id || '') ||
+      preparation && ['queued','running'].includes(preparation.state);
+    const held = preparation?.flash?.recovery_required === true;
+    if (local && (preparation || preparing)) facts.push(held ? '待恢复' : preparing ? '准备中' : preparation?.state === 'completed' ? '已准备' : '准备未完成');
+    if (local && item.state === 'claimed' && !preparing && !held) facts.push('正在使用');
     let annotation: import('preact').ComponentChildren = null;
     let action: import('preact').ComponentChildren = null;
     if (local) {
       const unusable = !supported(item) ? '不支持此镜像格式'
         : item.state === 'claimed' && !preparing ? '镜像正在被任务使用' : '';
-      action = h('div', {class:'is-actions'},
+      const canPrepare = !choose && !held && !preparing && !!item.id && item.state === 'ready' &&
+        supported(item) && packageFile(item) && preparation?.state !== 'completed';
+      action = held && preparation.id && options.openTaskDetails
+        ? button('查看恢复任务', () => options.openTaskDetails?.(preparation.id))
+        : h('div', {class:'is-actions'},
+        canPrepare && button(preparation ? '重新准备镜像' : '准备镜像', () => void prepareLocal(item), {disabled:removals.has(item.id || '')}),
         choose && button('使用', () => selected(item), {disabled:!!unusable, title:unusable || undefined}),
-        button('删除', () => removeImage(item), {disabled:item.state === 'claimed' || removals.has(item.id || '')}));
+        button('删除', () => removeImage(item), {disabled:held || item.state === 'claimed' || !!preparing || removals.has(item.id || '')}));
     } else if (picker.streamURL && firmwareItem(item)) {
       annotation = h('small', null, '按包内分区表写入 NOR。');
       action = button('填入固件 URL', () => selected({...item, norFirmware:true}));
@@ -305,6 +330,7 @@ function create(options: Options) {
     if (local) {
       const library = filterLibrary(matching, filter, libraryFilters);
       matching = library.images;
+      matching.sort((a,b) => Number(!!b.preparation_task?.flash?.recovery_required) - Number(!!a.preparation_task?.flash?.recovery_required));
       libraryFilters = library.filters;
       libraryOptions = library.choices;
     }
@@ -423,7 +449,6 @@ function create(options: Options) {
       paintStore();
     }).then(result => {
       complete = true;
-      if (source === 'local' && dialog.open) loadLibrary();
       return result ?? undefined;
     }).catch(error => {
       row.text = (name ? name + ' · ' : '') + errorMessage(error);
@@ -434,9 +459,26 @@ function create(options: Options) {
       else row.cancellable = false;
       paintStore();
       loadTaskHistory();
+      if (source === 'local' && dialog.open && (complete || preparing)) void loadLibrary();
     });
     followed.set(task.id, watcher);
     return watcher;
+  }
+  async function findPreparation(image: StoreImage) {
+    return (await client.request<ImageLibrary>('/api/image-library')).artifacts
+      .find(row => row.id === image.id && row.sha256 === image.sha256)?.preparation_task;
+  }
+  async function requestPreparation(image: StoreImage) {
+    let task: ImageTask | undefined;
+    try {
+      task = (await client.request<{task: ImageTask}>('/api/image-prepare', {id:image.id})).task;
+    } catch (error) {
+      // A lost reply must never trigger a second POST or reuse the old failure.
+      task = await findPreparation(image);
+      if (!task || task.id === image.preparation_task?.id) throw error;
+    }
+    if (!task?.id || task.kind !== 'image-prepare') throw new Error('没有可核对的镜像准备任务。');
+    return task;
   }
   // Downloads return a snapshot of the preparation child. Wait for that
   // original task before returning a writable artifact to the plan editor.
@@ -449,16 +491,7 @@ function create(options: Options) {
     if (!prep) {
       // An older download receipt may lack the child. Look up the sealed
       // artifact before requesting preparation, also after a lost response.
-      const lookup = async () => (await client.request<ImageLibrary>('/api/image-library')).artifacts
-        .find(row => row.id === image.id && row.sha256 === image.sha256)?.preparation_task;
-      prep = await lookup();
-      if (!prep) {
-        try { prep = (await client.request<{task: ImageTask}>('/api/image-prepare', {id:image.id})).task; }
-        catch (error) {
-          prep = await lookup();
-          if (!prep) throw error;
-        }
-      }
+      prep = await findPreparation(image) || await requestPreparation(image);
     }
     if (prep?.kind !== 'image-prepare' || !prep.id) throw new Error('没有可核对的镜像准备任务。');
     const ready = prep.state === 'completed' ? prep.result : await follow(prep, image.name);
@@ -542,8 +575,8 @@ function create(options: Options) {
     choose = typeof onChoose === 'function' ? onChoose : null;
     const forced = isSource(picker.source) ? picker.source : '';
     viewKey = picker.streamURL ? 'stream' : picker.fileOnly ? 'partition' : picker.firmwareOnly ? 'firmware' : forced || 'store';
-    if (picker.debianChannel) viewKey = '';
-    const saved: SavedView = picker.debianChannel ? {} : picker.fromStream && views.stream || views[viewKey] || (picker.streamURL && views.store) || {};
+    if (picker.debianChannel || picker.onClose) viewKey = '';
+    const saved: SavedView = !viewKey ? {} : picker.fromStream && views.stream || views[viewKey] || (picker.streamURL && views.store) || {};
     const remote = preferOrganization ? 'internal' : 'public';
     // Older views saved 'public' even when the user never chose a source.
     // New implicit defaults follow the current edition and configuration.
@@ -588,6 +621,9 @@ function create(options: Options) {
     dialog.close();
   }
   dialog.addEventListener('cancel', retireView);
+  dialog.addEventListener('close', () => {
+    if (!dialog.open) picker.onClose?.();
+  });
   if (global.addEventListener) global.addEventListener('pagehide', saveView);
   paintStore();
   function setOrganizationAvailable(available: boolean, preferred = preferOrganization) {
@@ -607,7 +643,10 @@ function create(options: Options) {
     storage.updateAccess();
     if (dialog.open) paintStore();
   }
-  return {open, setOrganizationAvailable, openStorage:storage.open, refreshAccess};
+  function refreshLibrary() {
+    if (dialog.open && source === 'local') void loadLibrary();
+  }
+  return {open, setOrganizationAvailable, openStorage:storage.open, refreshAccess, refreshLibrary};
 }
 
 export const imageStore = {create};

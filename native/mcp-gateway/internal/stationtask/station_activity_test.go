@@ -2,7 +2,68 @@
 
 package stationtask
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestImageCacheScopeDoesNotOccupyBoard(t *testing.T) {
+	ctx := t.Context()
+	db, claim := boardLeaseFixture(t)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := strings.Repeat("1", 24)
+	exec("INSERT INTO tasks(id,kind,state) VALUES (?,'image-download','queued')", id)
+	exec("INSERT INTO task_targets VALUES (?,?,?)", id, claim.Serial, imageDownloadTarget)
+	check := func(stage string) {
+		t.Helper()
+		got, err := readBoardTaskActivity(ctx, db)
+		if a, ok := got[claim.Serial]; err != nil || !ok || a.Busy || a.Recovery || a.Exclusive || len(a.Paths) > 0 {
+			t.Errorf("%s: host task reported as board activity: %v, %v", stage, got, err)
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if err := pendingBoardTasks(ctx, tx, claim.Serial, "", ""); err != nil {
+			t.Errorf("%s: image cache blocked board: %v", stage, err)
+		}
+		if err := requireTeamBoardIdle(ctx, tx, claim.Serial, ""); err != nil {
+			t.Errorf("%s: image cache blocked a current-system test plan: %v", stage, err)
+		}
+	}
+	check("downloading")
+	exec("UPDATE tasks SET kind='image-prepare',state='running'")
+	exec("UPDATE task_targets SET connection_id=?", imagePrepareTarget+id)
+	exec("INSERT INTO flash_resource_holds VALUES (?,?,'active',1)", imageCacheResource+strings.Repeat("a", 64), id)
+	check("preparing")
+	// A serial migration may have indexed even the synthetic image target.
+	exec("INSERT INTO connection_identities(connection_id,serial) VALUES (?,?)", imagePrepareTarget+id, claim.Serial)
+	check("after serial migration")
+	exec("UPDATE tasks SET state='interrupted'")
+	exec("UPDATE flash_resource_holds SET state='recovery'")
+	check("interrupted")
+	if got, err := stationActivityWithOwners(ctx, db, "board_input_owners"); err != nil || !got.ResourceHolds || got.BlockingTaskID != id {
+		t.Fatalf("lost the station hold: %+v, %v", got, err)
+	}
+	exec("INSERT INTO flash_resource_holds VALUES (?,?,'recovery',1)", "board:"+claim.Serial, id)
+	if got, err := readBoardTaskActivity(ctx, db); err != nil || !got[claim.Serial].Recovery || !got[claim.Serial].Busy {
+		t.Fatalf("explicit board hold must still block: %+v, %v", got, err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := requireTeamBoardIdle(ctx, tx, claim.Serial, ""); err != busyTeamRun {
+		t.Fatalf("test plan ignored an explicit board hold: %v", err)
+	}
+}
 
 func TestBoardTaskActivityResolvesOnlyAffectedBoards(t *testing.T) {
 	db, _ := boardLeaseFixture(t)

@@ -3,12 +3,12 @@ import {details,firmwareItem,unknownChip,unknownVariant,type Picker,type StoreIm
 import type {Image,Step} from './case-plan-model';
 
 export type SystemSource='current'|'previous'|'daily'|'version'|'prepared';
-export type ImagePicker=(select:(item:StoreImage)=>void,options:Picker)=>void;
+export type ImagePicker=(select:((item:StoreImage)=>void)|null,options:Picker)=>void;
 export const needsFlash=(source:SystemSource)=>source==='daily'||source==='version'||source==='prepared';
 export const flashDefaults=():Step=>({kind:'flash',skip_ec:true,verify:'required'});
 
 export function preparedImages(items:Image[]) {
-  return items.filter(item=>item.state==='ready' && item.preparation_task?.state==='completed');
+  return items.filter(item=>item.state==='ready' && item.preparation_task?.state==='completed' && !item.preparation_task.flash?.recovery_required);
 }
 
 // Only filter recognizable conflicts in custom file names. The station

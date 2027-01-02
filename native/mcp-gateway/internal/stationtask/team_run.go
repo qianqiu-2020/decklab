@@ -287,7 +287,7 @@ func requireTeamBoardIdle(ctx context.Context, tx *sql.Tx, serial, originalTask 
 			WHERE t.task_id=h.task_id AND (f.serial=? OR f.serial IS NULL OR f.serial=''))))
 		OR EXISTS(SELECT 1 FROM tasks t WHERE t.id<>? AND t.state IN ('queued','running') AND t.kind NOT IN ('team-plan','case-plan','command-session')
 			AND (EXISTS (SELECT 1 FROM task_targets x LEFT JOIN connection_identities c ON x.connection_id=c.connection_id
-				WHERE x.task_id=t.id AND (x.serial=? OR c.serial=?))
+				WHERE x.task_id=t.id AND `+boardTaskTarget+` AND (x.serial=? OR c.serial=?))
 				OR EXISTS (SELECT 1 FROM task_board_targets x WHERE x.task_id=t.id AND x.serial=?)
 				OR EXISTS (SELECT 1 FROM task_flash_targets x JOIN flash_targets f ON f.id=x.target_id
 					WHERE x.task_id=t.id AND (f.serial=? OR f.serial IS NULL OR f.serial=''))))`,

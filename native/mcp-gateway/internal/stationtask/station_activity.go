@@ -86,17 +86,24 @@ func activityPath(kind string) string {
 	return ""
 }
 
+// Host image jobs record a serial for artifact visibility and task history.
+// Serial migration can also index their synthetic connection IDs. Ignore both
+// in task_targets, while keeping explicit board, USB and resource bindings.
+const boardTaskTarget = "coalesce(t.kind,'') NOT IN ('image-download','image-prepare')"
+
 // A delegated plan may hold only team-plan:<serial>, even after interruption.
 // A target without a serial can conflict with every board, but is not evidence
 // that any particular board is being flashed.
 const occupiedBoardTasks = `WITH occupied(task_id) AS MATERIALIZED (
 		SELECT id FROM tasks WHERE state IN ('queued','running') AND kind IS NOT 'command-session'
 		UNION SELECT task_id FROM flash_resource_holds
+	), physical_targets AS MATERIALIZED (
+		SELECT x.serial,x.connection_id,x.task_id FROM occupied JOIN task_targets x USING(task_id)
+			LEFT JOIN tasks t ON t.id=x.task_id WHERE ` + boardTaskTarget + `
 	), targets(serial,task_id) AS MATERIALIZED (
 		SELECT b.serial,task_id FROM occupied JOIN task_board_targets b USING(task_id)
-		UNION SELECT t.serial,task_id FROM occupied JOIN task_targets t USING(task_id) WHERE t.serial<>''
-		UNION SELECT c.serial,task_id FROM occupied JOIN task_targets t USING(task_id)
-			JOIN connection_identities c USING(connection_id)
+		UNION SELECT serial,task_id FROM physical_targets WHERE serial<>''
+		UNION SELECT c.serial,task_id FROM physical_targets JOIN connection_identities c USING(connection_id)
 		UNION SELECT coalesce(f.serial,''),task_id FROM occupied JOIN task_flash_targets x USING(task_id)
 			JOIN flash_targets f ON f.id=x.target_id
 		UNION SELECT b.serial,h.task_id FROM boards b JOIN flash_resource_holds h

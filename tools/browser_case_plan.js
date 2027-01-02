@@ -49,11 +49,17 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
       version_id:'13',firmware_sha256:'f'.repeat(64),case_id:verifyItem.id,case_revision:verifyItem.revision};
     f.templates=[];f.saves=[];f.caseQueries=0;
     f.readCatalog=[];f.downloads=[];f.prepared=[];
+    f.imageOperations=[];
     const names={flash:'刷写系统镜像',shell:item.name,check:'核对操作系统',titanx:'软件重启与唤醒',visual:'检查应用窗口与标题'};
     const response=(data,status=200)=>Promise.resolve(Response.json(data,{status}));
     window.fetch=(input,init)=>{
       const url=new URL(input instanceof Request? input.url:input,location.href);
       const path=url.pathname,query=Object.fromEntries(url.searchParams);
+      if (path==='/api/access' && f.held) return original(input,init).then(async data=>{
+        const access=await data.json();
+        f.ownerAccess=true;
+        return Response.json({...access,board_recovery_authorized:true});
+      });
       if (path==='/api/case-plans') {
         const {action,template,plan,request_id,key,serial,connection_id,review,confirm_flash}=JSON.parse(init.body);
         const target={key,serial,connection_id};
@@ -190,6 +196,24 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
         if (f.start.length===1) return Promise.reject(new Error('lost acknowledgment'));
         return response({...target,task_id:id,request_id},202);
       }
+      if (path==='/api/task' && f.held && query.id===f.held.preparation_task.id) return response({task:f.held.preparation_task});
+      if (path==='/api/image-prepare') {
+        const q=JSON.parse(init.body), artifact=f.held, before=artifact?.preparation_task;
+        f.imageOperations.push(q);
+        if (before?.flash?.recovery_required && q.action==='recover' && q.task_id===before.id &&
+            q.attempt_id===before.flash.attempt_id && q.confirm_stopped && q.reason==='模拟进程已退出') {
+          before.flash.recovery_required=false;
+          before.flash.recovery_confirmation={process_stopped_confirmed:true,actor:'web',reason:q.reason,attempt_id:q.attempt_id};
+          artifact.state='ready';
+          return response({task:before});
+        }
+        if (artifact?.state==='ready' && q.id===artifact.id && before?.state==='interrupted') {
+          const {id,name,sha256}=artifact;
+          artifact.preparation_task={id:'f'.repeat(24),kind:'image-prepare',state:'completed',result:{artifact:{id,name,sha256}}};
+          return Promise.reject(new Error('lost preparation reply'));
+        }
+        return response({error:'unexpected preparation'},409);
+      }
       if (path==='/api/tasks' && query.history==='cases') return response({tasks:f.tasks});
       if (path==='/api/task' && (query.id || query.request_id)) {
         f.queries.push(query);
@@ -250,7 +274,8 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
         if (f.saves.length===1) return Promise.reject(new TypeError('lost save response'));
         return response({case:f.mixed});
       }
-      if (path==='/api/image-library') return response({artifacts:[image,...f.prepared]});
+      if (path==='/api/image-library') return response({artifacts:f.held ? [f.held,
+        {...image,name:'Debian-13-Firmware-K3.tar.gz',size:2097152}, {...image,name:'Debian-13-GNOME-K1.tar.gz',size:1073741824}] : [image,...f.prepared]});
       if (path==='/api/image-catalog') {
         const dir=(name,base=query.path)=>({name,path:base+name+'/',kind:'directory'});
         f.readCatalog.push(query.path);
@@ -426,6 +451,46 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   assert.equal(await run(()=>document.querySelector('#case-plan-editor').innerText.includes('500 轮')),false);
   assert.deepEqual(await evaluate('planFixture.templates'),[]);
   assert.deepEqual(await evaluate('planFixture.start'),[]);
+  assert.deepEqual((await completeScope()).slice(0,3),['K3','daily','all']);
+  const store='#image-store-dialog';
+  await run(()=>{
+    planFixture.held={id:'2'.repeat(24),name:'Debian-13-GNOME-K3-202401020600.tar.gz',size:1073741824,sha256:'b'.repeat(64),state:'claimed',
+      preparation_task:{id:'5'.repeat(24),kind:'image-prepare',state:'interrupted',outcome:'unknown',updated:1700000000,
+        flash:{native_image_prepare:true,recovery_required:true,attempt_id:'6'.repeat(24),write_result:'not-started'}}};
+    planFixture.oldPrompt=window.prompt;
+    window.prompt=()=>'模拟进程已退出';
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await until(()=>evaluate('planFixture.ownerAccess'),'mock owner access for cache release');
+  await fieldValue('系统来源','prepared');
+  await waitText(root,'镜像准备中断');
+  await size(390);
+  await run(()=>document.querySelector('#case-plan-editor .plan-source').scrollIntoView({block:'center'}));
+  await snapshot('mobile-preparation-held');
+  assert.equal(await evaluate("document.querySelectorAll('#case-plan-editor .plan-source select')[1].disabled"),true);
+  await press('打开已下载');
+  await waitText(store,'查看恢复任务');
+  await snapshot('mobile-preparation-downloads');
+  await press('查看恢复任务',store);
+  await waitText('#diagnostics-body','释放镜像占用');
+  await snapshot('mobile-preparation-recovery');
+  await press('释放镜像占用','#diagnostics-body');
+  await waitText('#diagnostics-status','已释放镜像占用');
+  await click('#diagnostics-close');
+  await waitText(store,'重新准备镜像');
+  await snapshot('mobile-preparation-retry');
+  await press('重新准备镜像',store);
+  await waitText('#is-list .is-row','已准备');
+  await click('#is-close');
+  await waitText(root,'选择系统包');
+  assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#case-plan-editor .plan-source select')[1].options,o=>o.value)"),['','2'.repeat(24)]);
+  assert.deepEqual(await evaluate('planFixture.imageOperations.map(q=>q.action || q.id)'),['recover','2'.repeat(24)]);
+  assert.deepEqual(await evaluate('planFixture.downloads'),[]);
+  await evaluate('delete planFixture.held; window.prompt=planFixture.oldPrompt; document.dispatchEvent(new Event("visibilitychange"))');
+  await size(1480);
+  assert.deepEqual(await evaluate('planFixture.templates'),[]);
+  assert.deepEqual(await evaluate('planFixture.start'),[]);
+  await fieldValue('系统来源','current');
   await press('Debian 选测');
   const queries=await evaluate('planFixture.caseQueries');
   await evaluate('planFixture.layers=null');
@@ -497,7 +562,6 @@ module.exports = async function casePlan({evaluate,rpc,until,saveScreenshot,init
   assert.equal(await evaluate('planFixture.templates.at(-1).auto_image'),undefined);
   await openCheck('K3');
   await fieldValue('系统来源','daily');
-  const store='#image-store-dialog';
   await waitText(store,'Debian-13-GNOME-K3-202401020600.tar.gz');
   assert.equal(await evaluate("document.querySelector('#is-list').innerText.includes('GNOME-K1')"),false);
   assert.deepEqual(await evaluate('planFixture.downloads'),[]);

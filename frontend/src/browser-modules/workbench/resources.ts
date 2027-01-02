@@ -157,5 +157,9 @@ export function renderResources(host: HTMLElement, board: Board | null | undefin
         entry({name:'整板', icon:occupied ? 'lock' : 'cpu-2', state:boardState, tone:boardTone,
           detail:whole ? [describe(whole)] : blocksBoard ? [t('扩展通路')] : [],
           hint:t('本机预约到期且通路空闲时自动归还。中心分配请到中心管理。')}),
-        recovery && h('p', null, t('待恢复时先在任务中核实原操作。串口下方可恢复整板或串口预约，其他预约见输入选项。'))))), host);
+        recovery && h('p', null, t(board.task_activity?.recovery || Object.values(paths).includes('recovery')
+          ? '点「查看任务」，在原任务详情中核对结果和恢复操作。'
+          : whole?.state === 'recovery' || serial?.state === 'recovery'
+            ? '请在串口下方核对并恢复预约。'
+            : '请在串口下方的「输入选项」中核对并恢复通路预约。'))))), host);
 }

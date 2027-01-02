@@ -93,6 +93,7 @@ export function createPlans(o:Options) {
   let template:TemplateDraft|undefined,checks:ReleaseCheck[]=[];
   let cases:Case[]=[], visual:Catalog|undefined, images:Image[]=[];
   let system:SystemSource='current', writing=flashDefaults(), loadingImages=false;
+  let imageHold=false;
   const knownImages=new Map<string,Image>();
   let origin:{board:Target;id?:string;use:boolean}|undefined;
   const testSuite=()=>!!visual?.test_user && (['login','desktop','local-desktop'].includes(form.suite) || desktopSuite(form.suite));
@@ -442,7 +443,7 @@ export function createPlans(o:Options) {
       empty && h('option',{value:''},empty),items.map(([k,v])=>h('option',{key:k,value:k},v))));
   }
   function resetSource(next:SystemSource='current') {
-    system=next;writing=flashDefaults();images=[];loadingImages=false;message='';
+    system=next;writing=flashDefaults();images=[];imageHold=false;loadingImages=false;message='';
   }
   function pickSystem(source:SystemSource) {
     const board=selected[0],chip=form.chip,gen=++generation;
@@ -458,6 +459,7 @@ export function createPlans(o:Options) {
         const data=await request<{artifacts:Image[]}>('/api/image-library?serial='+encodeURIComponent(board.serial));
         if (!valid()) return;
         if (!o.boards().some(b=>sameBoard(b,board))) throw new Error('板卡连接已变化，请重新选择。');
+        imageHold=data.artifacts.some(f=>f.preparation_task?.flash?.recovery_required);
         const ready=preparedImages(data.artifacts);
         if (item) {
           const {os,fw}=checkedDownloads(item,ready);
@@ -504,6 +506,12 @@ export function createPlans(o:Options) {
     if (visual?.debian_release_image===true) options.push(['previous','当前系统 · 核对上次刷机记录']);
     const systems=images.filter(f=>compatibleImage(f,form.chip));
     const os=systems.find(f=>f.id===writing.artifact_id);
+    function openDownloads() {
+      const gen=generation;
+      o.openImageStore?.(null,{source:'local',onClose:()=>{
+        if (gen===generation && panel==='template' && system==='prepared' && o.visible('plan')) pickSystem('prepared');
+      }});
+    }
     return h('div',{class:'plan-source'},
       h('div',{class:'plan-source-line'},
         chooser('系统来源',options,system,v=>pickSystem(v as SystemSource),''),
@@ -514,11 +522,17 @@ export function createPlans(o:Options) {
         h('small',null,system==='previous'?'按本板最近一次刷写记录核对启动盘和可读版本。':'只检查当前运行的 Debian。切换测试范围不会刷机。')),
       system==='current' && plan.steps.some(s=>s.kind==='flash') && h('p',{class:'plan-warn'},'追加时会保留计划中已有的刷机步骤，本次选测不再刷机。'),
       needsFlash(system) && h(Fragment,null,
-        system==='prepared' && entry('刷新镜像列表',()=>pickSystem(system),loadingImages),
+        system==='prepared' && !loadingImages && !systems.length && h('div',{class:'plan-image'},
+          h('small',null,'这里只列出工位已解包并校验的系统镜像，单独的固件不在此列。'),
+          imageHold ? h('p',{class:'plan-warn'},'镜像准备中断。请在「已下载」查看恢复任务，释放占用后重新准备原包，无需重下。') :
+            o.openImageStore && h('small',null,'已有原包可在「已下载」准备。需要新镜像可直接将系统来源改为 Daily 或 Version。')),
+        system==='prepared' && h('div',{class:'case-meta'},
+          !loadingImages && !systems.length && o.openImageStore && entry('打开已下载',openDownloads,false,'pri'),
+          entry('刷新镜像列表',()=>pickSystem(system),loadingImages)),
         os && h('div',{class:'plan-image'},h('strong',{'data-i18n-ignore':''},os.name),
           h('details',{class:'plan-image-receipt'},h('summary',null,'查看镜像摘要'),h('small',null,'SHA-256 ',os.sha256))),
         os && h('div',{class:'plan-fields'},flashFields(writing,invalidate,form.chip)),
-        h('p',{class:'plan-warn'},'计划将先覆盖所选磁盘，再复位并核对启动结果。',writing.firmware_artifact_id && '同时写入 NOR 固件。')));
+        os && h('p',{class:'plan-warn'},'计划将先覆盖所选磁盘，再复位并核对启动结果。',writing.firmware_artifact_id && '同时写入 NOR 固件。')));
   }
   async function generateTemplate(append=false) {
     if (pending || composition || selected.length!==1 || !form.chip || panel!=='template' || !visual) return;

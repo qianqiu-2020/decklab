@@ -45,7 +45,7 @@ export interface Summary extends Environment {
   kind:Step['kind']; name?:string; title?:string; revision?:number; target?:string;
   execution_mode?:string; script_channels?:string[]; project?:string; script_sha256?:string; image?:Image|PlanImage; firmware?:Image; wiring_revision?:string;
 }
-export interface Image {id:string; name:string; sha256:string; state?:string; preparation_task?:{state:string}}
+export interface Image {id:string; name:string; sha256:string; state?:string; preparation_task?:Pick<import('../image-store/model').ImageTask,'state'|'flash'>}
 export interface Dispatch {
   boot_id?:string; lease_generation?:number; reservation_id?:string;
   channel:string; command_index?:number; retry?:boolean; switched_from?:string; reason?:string;

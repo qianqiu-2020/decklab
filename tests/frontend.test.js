@@ -2210,7 +2210,8 @@ test('view-only desktop, unverified inventory and recovery are distinct from key
   const summary = blocked.get('transport-status');
   assert.match(summary.textContent,/刷机 USB待恢复/);
   assert.match(summary.textContent,/整板待恢复/);
-  assert.doesNotMatch(summary.textContent,/可输入|可预约|未占用/);
+  assert.match(summary.textContent,/查看任务.*任务详情/);
+  assert.doesNotMatch(summary.textContent,/可输入|可预约|未占用|串口下方/);
 });
 
 test('only a verified idle inventory advertises a free board, separate from USB connectivity', async () => {
@@ -8854,6 +8855,45 @@ async function rescueDetails(task, options = {}) {
     .find(child => child.textContent === '确认停止并释放板卡');
   return {h, row, body, recovery};
 }
+
+test('an interrupted image is released from its original task without rerunning preparation or taking a board', async () => {
+  const reason = '已确认镜像解包进程退出';
+  const task = {id:'e'.repeat(24), kind:'image-prepare', state:'interrupted', outcome:'unknown', updated:1700000000,
+    flash:{native_image_prepare:true, attempt_id:'d'.repeat(24), write_result:'not-started', recovery_required:true},
+    result:{image:{name:'Debian-K3.tar.gz'}}};
+  const release = body => body.children.find(child => child.className === 'ft-actions task-report-actions').children
+    .find(child => child.textContent === '释放镜像占用');
+  for (const [original, authorized] of [[task,false], [{...task,state:'running'},true],
+    [{...task,flash:{...task.flash,attempt_id:undefined}},true],
+    [{...task,flash:{...task.flash,recovery_required:false}},true]]) {
+    const {body} = await rescueDetails(original,{authorized});
+    assert.equal(release(body), undefined);
+  }
+  let confirmed = false, note = '';
+  const {h,body} = await rescueDetails(task,{confirm:() => confirmed,prompt:() => note});
+  assert.match(body.textContent, /镜像缓存待恢复/);
+  assert.match(body.textContent, /未写盘/);
+  release(body).click();
+  confirmed = true;
+  release(body).click();
+  assert.equal(h.requests.filter(r => r.url === '/api/image-prepare').length, 0);
+  note = reason;
+  release(body).click();
+  release(body).click();
+  const request = h.take('/api/image-prepare');
+  assert.deepEqual(request.body, {action:'recover',task_id:task.id,attempt_id:task.flash.attempt_id,reason,confirm_stopped:true});
+  request.reject(new Error('lost reply')); await drain();
+  const verify = h.take('/api/task');
+  assert.equal(verify.url, '/api/task?id=' + task.id);
+  verify.resolve({task:{...task,flash:{...task.flash,recovery_required:false,recovery_confirmation:{
+    actor:'web',attempt_id:task.flash.attempt_id,reason,process_stopped_confirmed:true,confirmed_at:1700000001}}}});
+  await drain();
+  assert.equal(release(body), undefined);
+  assert.match(body.textContent, /结果未知/);
+  assert.match(h.get('diagnostics-status').textContent, /重新准备镜像/);
+  assert.equal(h.requests.filter(r => r.url === '/api/image-prepare').length, 1);
+  assert.equal(h.requests.filter(r => ['/api/task-recovery','/api/flash-recovery','/api/input-release'].includes(r.url)).length, 0);
+});
 
 test('serial driver recovery follows the original board task and preserves an unknown outcome', async () => {
   const reason = '控制器已停止，板上未通电';

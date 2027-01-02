@@ -25,20 +25,21 @@ var (
 
 type imagePrepareRequest struct {
 	desktopAdmission
-	Action      string          `json:"action"`
-	Event       string          `json:"event"`
-	TaskID      string          `json:"task_id"`
-	ArtifactID  string          `json:"artifact_id"`
-	CacheDigest string          `json:"cache_digest"`
-	AttemptID   string          `json:"attempt_id"`
-	Workspace   string          `json:"workspace"`
-	Error       string          `json:"error"`
-	Reason      string          `json:"reason"`
-	Cancelled   bool            `json:"cancelled"`
-	Entered     bool            `json:"entered"`
-	Stopped     bool            `json:"stopped"`
-	Result      json.RawMessage `json:"result"`
-	Progress    json.RawMessage `json:"progress"`
+	LibraryOwner bool            `json:"-"`
+	Action       string          `json:"action"`
+	Event        string          `json:"event"`
+	TaskID       string          `json:"task_id"`
+	ArtifactID   string          `json:"artifact_id"`
+	CacheDigest  string          `json:"cache_digest"`
+	AttemptID    string          `json:"attempt_id"`
+	Workspace    string          `json:"workspace"`
+	Error        string          `json:"error"`
+	Reason       string          `json:"reason"`
+	Cancelled    bool            `json:"cancelled"`
+	Entered      bool            `json:"entered"`
+	Stopped      bool            `json:"stopped"`
+	Result       json.RawMessage `json:"result"`
+	Progress     json.RawMessage `json:"progress"`
 }
 
 type imagePrepareReply struct {
@@ -83,6 +84,34 @@ func (d imagePrepareDetails) valid(id string) bool {
 	return taskReceiptID.MatchString(d.ArtifactID) && desktopDigest.MatchString(d.ImageSHA256) &&
 		(d.Operation == "image-preparation" && d.OutputArtifactID == "" ||
 			d.Operation == "image-workspace" && (d.OutputArtifactID == "" || taskReceiptID.MatchString(d.OutputArtifactID)))
+}
+
+// ImageRecoveryScope identifies the grant that can confirm a stopped cache
+// worker. Its serial scopes access to the package, not use of a physical board.
+// A station-wide or ambiguous package can only be recovered by its owner.
+func (t *TaskReceipt) ImageRecoveryScope() []string {
+	if t.Kind != imagePrepareKind || len(t.Targets) != 1 || len(t.FlashTargets) != 0 {
+		return nil
+	}
+	var d imagePrepareDetails
+	if json.Unmarshal(t.Flash, &d) != nil || !d.valid(t.ID) {
+		return nil
+	}
+	prefix := imagePrepareTarget
+	if d.Operation == "image-workspace" {
+		prefix = imageWorkspaceTarget
+	}
+	target := t.Targets[0]
+	if target.Serial == "" || target.ResolvedSerial != nil || target.ConnectionID != prefix+d.ArtifactID ||
+		d.Operation == controllerImageImport {
+		return nil
+	}
+	for _, serial := range t.BoardTargets {
+		if serial != target.Serial {
+			return nil
+		}
+	}
+	return []string{target.Serial}
 }
 
 func nativeImagePrepareBinding(ctx context.Context, db artifactQueryer, id string) (imagePrepareDetails, error) {
@@ -254,9 +283,11 @@ func imagePrepareJournal(ctx context.Context, db *sql.Conn, req imagePrepareRequ
 			return imagePrepareReply{}, badImagePrepare
 		}
 		var id string
+		// The station owner can already read delegated uploads and their
+		// history. Join the same receipts in the library after a reconnect.
 		err := db.QueryRowContext(ctx, `SELECT t.id FROM tasks t JOIN task_targets s ON s.task_id=t.id
-			WHERE t.kind='image-prepare' AND t.actor=? AND s.connection_id=? ORDER BY t.created DESC,t.id DESC LIMIT 1`,
-			req.Actor, imagePrepareTarget+req.ArtifactID).Scan(&id)
+			WHERE t.kind='image-prepare' AND (t.actor=? OR ?) AND s.connection_id=? ORDER BY t.created DESC,t.id DESC LIMIT 1`,
+			req.Actor, req.Actor == "web" && req.LibraryOwner, imagePrepareTarget+req.ArtifactID).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return imagePrepareReply{}, nil
 		}

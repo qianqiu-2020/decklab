@@ -430,7 +430,9 @@ function startWorkbench(browser: Window) {
   updateWorkspaceTools = workspace.updateTools;
   const diagnostics = diagnosticsModule.create({
     byId:$, fetch:fetch, getBoard:deviceDirectory.find, isCurrent:isCurrent, formatBytes:fmt, copyText:copyText,
-    controllerName:terminalControllerName, canRecover: canRecoverHolds
+    controllerName:terminalControllerName,
+    canRecover: kind => kind === 'image-prepare' ? boardRecoveryAuthorized : canRecoverHolds(),
+    imageRecovered: () => imageStore.refreshLibrary()
   });
   $('b-system-diagnostics').addEventListener('click', diagnostics.system);
   const taskUI: TaskUI = mountWorkbenchTasks({

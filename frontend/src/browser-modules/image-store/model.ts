@@ -34,9 +34,11 @@ export interface ImageLibrary {artifacts: StoreImage[]; tasks?: ImageTask[]; seq
 export interface DownloadResult {artifact?: StoreImage; download?: {name: string}; image?: {name: string}; preparation_task?: ImageTask}
 export interface ImageTask extends TaskSummary {
   progress?: {phase?: string; done?: number; total?: number};
+  flash?: {recovery_required?: boolean};
   result?: DownloadResult;
 }
 export interface Picker {
+  onClose?: () => void;
   debianChannel?: 'daily' | 'version';
   source?: Source;
   chip?: Chip;

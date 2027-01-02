@@ -8,6 +8,31 @@ import (
 	"testing"
 )
 
+func TestImageLibraryKeepsInterruptedPreparationReachable(t *testing.T) {
+	ctx := t.Context()
+	conn, _ := boardJournalFixture(t)
+	if _, err := conn.ExecContext(ctx, testArtifactSchema+`;
+		INSERT INTO tasks(id,kind,state) VALUES ('held','image-prepare','interrupted');
+		INSERT INTO flash_resource_holds VALUES ('flash-image:abc','held','recovery',1);
+		INSERT INTO transfer_artifacts VALUES ('old','agent','one','upload','old.img',1,1,'abc','claimed','held',1,1);
+		WITH RECURSIVE recent(n) AS (VALUES(2) UNION ALL SELECT n+1 FROM recent WHERE n<101)
+		INSERT INTO transfer_artifacts SELECT CAST(n AS TEXT),'agent','two','upload','new.img',1,1,'def','ready',NULL,n,n FROM recent`); err != nil {
+		t.Fatal(err)
+	}
+	other := "two"
+	for _, q := range []imageDownloadRequest{{Actor: "web"}, {Actor: "agent", Serial: &other}} {
+		reply, err := imageLibraryRows(ctx, conn, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows := *reply.Artifacts
+		if len(rows) != 100 || q.Actor == "web" && (rows[0] != "old" || rows[1] != "101") ||
+			q.Serial != nil && (rows[0] != "101" || rows[99] != "2") {
+			t.Fatalf("unexpected recovery priority or board filter for %s: %d entries starting with %v", q.Actor, len(rows), rows[:min(2, len(rows))])
+		}
+	}
+}
+
 func TestImageDownloadAliasFollowsOriginalTaskWithoutSecondWorker(t *testing.T) {
 	conn, _ := boardJournalFixture(t)
 	ctx := t.Context()
