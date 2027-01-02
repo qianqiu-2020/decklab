@@ -1,17 +1,18 @@
 import type {FlashCataloguePreparation} from './catalogue';
 import type {FlashFirmwareJob} from './firmware-inputs';
 import type {FlashImageArtifact} from './image-inputs';
-import {confirmAttempt} from '../../tasks/recovery';
-import type {Attempt} from '../../tasks/recovery';
+import {errorMessage} from '../../tasks/client';
+import {checkImageRetry, confirmAttempt, linkedImageRetry, type Attempt, type ImageAttempt} from '../../tasks/recovery';
 
 /* Present the preparation task shared by every board using this image. */
 export interface FlashImagePreparationJob extends FlashFirmwareJob {
+  image_recovery_pending?: boolean;
   kind?: string;
   outcome?: string;
   cancel_requested?: boolean;
   progress?: {phase?: string; done?: number; total?: number};
-  flash?: NonNullable<Attempt['flash']> & {preview_progress?: FlashStageProgress};
-  result?: NonNullable<Attempt['result']> & {artifact?: Pick<FlashImageArtifact, 'id' | 'name'>; preparation?: FlashCataloguePreparation};
+  flash?: ImageAttempt & {preview_progress?: FlashStageProgress};
+  result?: NonNullable<Attempt['result']> & {artifact?: Pick<FlashImageArtifact, 'id' | 'name' | 'sha256'>; preparation?: FlashCataloguePreparation};
 }
 
 export const {createImagePreparation, mountImagePreparation} = (function (browser: Window) {
@@ -85,7 +86,8 @@ export const {createImagePreparation, mountImagePreparation} = (function (browse
         const latest = receipt || (await options.request<{task: Job}>('/api/image-prepare',
           {id, ...(retry ? {request_id:options.requestId()} : {})})).task;
         if (jobs.get(id) !== marker) return;
-        await options.watch(latest, {key:''}, value => {
+        const watch = (job: Job, original?: Job) => options.watch(job, {key:''}, value => {
+          if (original) checkImageRetry(original, value);
           const known = jobs.get(id);
           if (!known || (known !== marker && known.id !== value.id)) return;
           if (known.id === value.id && active(value)) {
@@ -96,6 +98,15 @@ export const {createImagePreparation, mountImagePreparation} = (function (browse
           jobs.set(id, value);
           if (options.selected(id)) options.paint();
         });
+        try {
+          await watch(latest);
+        } catch (error) {
+          if (jobs.get(id) !== marker) return;
+          const next = await linkedImageRetry(options.request, marker, artifact);
+          if (!next) throw error;
+          if (jobs.get(id) !== marker) return;
+          await watch(next, marker);
+        }
       } catch (error) {
         const latest = jobs.get(id);
         if (!latest || (latest !== marker && (latest.id !== marker.id || !active(latest)))) return;
@@ -129,7 +140,7 @@ export const {createImagePreparation, mountImagePreparation} = (function (browse
     async function recover(artifactId: string, current: Job, reason: string) {
       const original = jobs.get(artifactId), id = current.id, attempt = current.flash?.attempt_id;
       if (original?.kind !== 'image-prepare' || !id || !attempt || original.id !== id ||
-          original.flash?.attempt_id !== attempt || !original.flash.recovery_required) return;
+          original.image_recovery_pending || original.flash?.attempt_id !== attempt || !original.flash.recovery_required) return;
       const errorVisible = options.recoveryErrorVisible(artifactId);
       try {
         const reviewed = {...original, id, kind:original.kind};
@@ -150,16 +161,17 @@ export const {createImagePreparation, mountImagePreparation} = (function (browse
   function Preparation({view, presentation}: {view: View; presentation: Presentation}) {
     const {artifactId, job, directory, cancelling} = view;
     const {state, error, progress = {}} = job;
+    const recovering = state === 'interrupted' && job.image_recovery_pending === true;
     const running = active(job);
     const phases: Record<string, string> = {
       'checking-image-sha256':'校验镜像 SHA-256', 'expanding-image':directory ? '建立目录快照' : '解压镜像',
       'checking-payloads':'校验包内文件', 'reading-payload-metadata':'读取文件系统与版本信息',
       'reclaiming-image-cache':'正在释放闲置的镜像准备缓存',
     };
-    const trouble = !running && state !== 'completed' && state !== 'cancelled';
-    const copyAvailable = !running && state !== 'cancelled' && !!error;
-    const retryable = !running && state !== 'completed' && !job.flash?.recovery_required;
-    const status = state === 'completed' ? '镜像已准备，可复用于其他板卡' : running
+    const trouble = !recovering && !running && state !== 'completed' && state !== 'cancelled';
+    const copyAvailable = !recovering && !running && state !== 'cancelled' && !!error;
+    const retryable = !job.image_recovery_pending && !running && state !== 'completed' && !job.flash?.recovery_required;
+    const status = recovering ? '正在自动恢复镜像准备…' : state === 'completed' ? '镜像已准备，可复用于其他板卡' : running
       ? cancelling ? '正在取消镜像准备…' : phases[progress.phase || ''] || '等待准备镜像'
       : state === 'cancelled' ? '已取消镜像准备，可更换镜像。' : '镜像准备未完成';
     const elapsed = running && job.flash?.preview_progress;
@@ -173,7 +185,7 @@ export const {createImagePreparation, mountImagePreparation} = (function (browse
       && !error && !job.flash?.recovery_required && !directory && artifact?.id === artifactId
       && /^[^/\\]+\.tar\.gz$/i.test(artifact.name)
       && preparation?.reused === false && preparation.decoder === 'pgzip' && preparation.parallel_readback === true;
-    const receipt = trouble && error ? tr(error) : tr(status) + (parallel ? ' · ' + tr('已并行校验') : '');
+    const receipt = trouble && error ? tr(errorMessage(error) || error) : tr(status) + (parallel ? ' · ' + tr('已并行校验') : '');
     const storage = trouble && error && /磁盘|额度|空间不足|quota|free space/i.test(error) && presentation.storage?.();
     return h(Fragment, null,
       h('div', {class:'fl-preparation-head'},
@@ -222,7 +234,7 @@ export const {createImagePreparation, mountImagePreparation} = (function (browse
       root.dataset.state = current?.job.state || '';
       render(current ? h(Preparation, {view:current, presentation}) : null, summary);
       const view = current, key = view ? recoveryKey(view) : '';
-      const action = view && view.job.flash?.recovery_required === true && !!view.job.id && !!view.job.flash.attempt_id;
+      const action = view && !view.job.image_recovery_pending && view.job.flash?.recovery_required === true && !!view.job.id && !!view.job.flash.attempt_id;
       render(h('div', {id:'fl-image-recovery', hidden:!action},
         action && h(Recovery, {key, busy:pending.has(key), submit:reason => { void release(view, reason); }})), recovery);
     }

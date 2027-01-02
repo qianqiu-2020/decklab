@@ -73,8 +73,15 @@ func taskLock(base, id string, flags int) (*Lock, error) {
 // TaskStopped is called only after the job can no longer dispatch. IDs are
 // never reused. Remove a stale file only while owning its exclusive lock.
 func TaskStopped(base, id string) error {
+	return CheckInterruptedTask(base, id, true)
+}
+
+// CheckInterruptedTask requires positive lock evidence for legacy attempts.
+// For a tracked attempt every executor inherits a lock before starting. No
+// file means either no child started or the last worker was already joined.
+func CheckInterruptedTask(base, id string, tracked bool) error {
 	lock, err := taskLock(base, id, 0)
-	if errors.Is(err, os.ErrNotExist) {
+	if tracked && errors.Is(err, os.ErrNotExist) {
 		// A missing file is normal for older jobs, a missing registry is not.
 		_, err = os.Stat(base)
 		return err

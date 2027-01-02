@@ -8,6 +8,7 @@ interface ReportProps {
   copyText(text: string): void;
   loadSerial(report: Report): void;
   recoverTask(report: Report): void;
+  showImageTask(id: string): void;
   terminateTask(report: Report): void;
 }
 interface DialogProps extends Omit<ReportProps, 'report'> {
@@ -65,11 +66,13 @@ function downloadSerial(id: string, data: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function TaskReportActions({task, report, copyText, loadSerial, recoverTask, terminateTask}: ReportProps & {task: TaskReport}) {
+function TaskReportActions({task, report, copyText, loadSerial, recoverTask, terminateTask, showImageTask}: ReportProps & {task: TaskReport}) {
   const log = report.windowLog;
   const raw = log?.data;
   return h(Fragment, null,
     h('div', {className:'ft-actions task-report-actions'},
+      task.linkedImage ? h('button', {type:'button', onClick:() => task.linkedImage && showImageTask(task.linkedImage)},
+        task.originalImage ? '查看原准备任务' : '查看重新准备任务') : null,
       task.recovery ? h('button', {type:'button', disabled:task.recovery.submitted,
         onClick: () => recoverTask(report)}, task.recovery.kind === 'image-prepare' ? '释放镜像占用' :
         task.recovery.driverHold || task.recovery.kind === 'serial-rescue' || task.recovery.kind === 'ssh-enable'
@@ -130,14 +133,14 @@ function SupportActions({view, support, toggleLogs, redraw}: {view:View} & Pick<
     view.manualCopy && h('textarea', {readOnly:true, value:view.manualCopy, 'aria-label':'手动复制', onFocus:(e:Event) => (e.currentTarget as HTMLTextAreaElement).select()}));
 }
 
-function DiagnosticsDialog({view, close, refresh, copy, support, toggleLogs, redraw, copyText, loadSerial, recoverTask, terminateTask}: DialogProps) {
+function DiagnosticsDialog({view, close, refresh, copy, support, toggleLogs, redraw, copyText, loadSerial, recoverTask, terminateTask, showImageTask}: DialogProps) {
   const report = view?.report;
   return h(Fragment, null,
     h('div', {className:'agent-share-head'},
       h('strong', {id:'diagnostics-title'}, view?.label || '诊断详情'),
       h('button', {id:'diagnostics-close', type:'button', onClick:close}, '关闭')),
     h('div', {id:'diagnostics-body'}, view?.support && h(SupportActions, {view, support, toggleLogs, redraw}), report
-      ? h(ReportContent, {report, copyText, loadSerial, recoverTask, terminateTask}) : null),
+      ? h(ReportContent, {report, copyText, loadSerial, recoverTask, terminateTask, showImageTask}) : null),
     h('p', {id:'diagnostics-status', role:'status'}, view?.status || ''),
     h('div', {className:'agent-share-actions'},
       h('button', {id:'diagnostics-refresh', type:'button', disabled:!view || view.busy,

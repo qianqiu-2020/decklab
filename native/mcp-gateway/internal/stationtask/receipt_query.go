@@ -14,6 +14,8 @@ import (
 )
 
 type ReceiptQuery struct {
+	// A live collector snapshot, never read from a request or persisted.
+	PendingImages map[string]bool `json:"-"`
 	// Only the in-process, board-scoped round reader needs the full history.
 	TeamArchive         bool    `json:"-"`
 	Actor               string  `json:"actor"`
@@ -48,6 +50,8 @@ type flashTarget struct {
 }
 
 type TaskReceipt struct {
+	ImageRecoveryPending bool `json:"image_recovery_pending,omitempty"`
+
 	LeaseChannel      string          `json:"lease_channel,omitempty"`
 	LeaseGeneration   int64           `json:"lease_generation,omitempty"`
 	SessionName       string          `json:"session_name,omitempty"`
@@ -170,6 +174,7 @@ func queryOne(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRepl
 		// A lookup by request returns the identity that resolved this receipt.
 		record.RequestID = req.RequestID
 	}
+	record.ImageRecoveryPending = req.PendingImages[record.ID]
 	reply := ReceiptReply{Status: 200, Task: &record}
 	if req.CommandsAfter != nil {
 		if record.Kind != commandSessionKind {
@@ -383,6 +388,7 @@ func queryList(ctx context.Context, conn *sql.Conn, req ReceiptQuery) ReceiptRep
 		if err != nil {
 			return receiptUnavailable(err, "task receipts unavailable")
 		}
+		record.ImageRecoveryPending = req.PendingImages[record.ID]
 		encoded, err := json.Marshal(record)
 		if err != nil {
 			return receiptUnavailable(err, "task receipts unavailable")

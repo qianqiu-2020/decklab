@@ -471,3 +471,58 @@ func TestTaskStatusListKeepsUnscopedAndSharedTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestImageRetryReceipts(t *testing.T) {
+	id, next := strings.Repeat("b", 24), strings.Repeat("d", 24)
+	flash := Object{"operation": "image-preparation", "native_image_prepare": true, "attempt_id": id, "write_result": "not-started", "cleanup_confirmed": true, "recovery_required": false,
+		"recovery_confirmation": Object{"attempt_id": id, "actor": "collector", "process_stopped_confirmed": true, "reason": "private reason", "retry_task_id": next}}
+	original := Object{"id": id, "kind": "image-prepare", "state": "interrupted", "outcome": "unknown", "flash": flash}
+	pending := Object{"id": id, "kind": "image-prepare", "state": "interrupted", "image_recovery_pending": true, "flash": Object{"recovery_required": true}}
+	if taskStatus(pending)["image_recovery_pending"] != true || !strings.Contains(MCPTaskProgress(pending), "自动") {
+		t.Error("pending cleanup looks like a request for manual release")
+	}
+	final, failed := MCPTaskResult(original)
+	if !failed || !strings.Contains(MCPTaskProgress(original), "重新准备") {
+		t.Fatal(final)
+	}
+	for _, v := range []Object{obj(taskStatus(original), "flash"), obj(taskListRow(original), "flash"), obj(taskView(Object{"task": original}, true), "result"), obj(obj(final, "task"), "flash")} {
+		proof := obj(v, "recovery_confirmation")
+		if proof["retry_task_id"] != next || proof["process_stopped_confirmed"] != true || proof["reason"] != nil {
+			t.Fatal(v)
+		}
+	}
+	proof := obj(flash, "recovery_confirmation")
+	for _, tc := range []struct {
+		target Object
+		key    string
+		value  any
+	}{
+		{proof, "actor", "web"}, {proof, "attempt_id", next}, {proof, "retry_task_id", id},
+		{flash, "retry_of", next}, {flash, "cleanup_confirmed", false}, {flash, "write_result", "started"},
+		{original, "state", "failed"}, {original, "id", nil},
+	} {
+		saved, exists := tc.target[tc.key]
+		tc.target[tc.key] = tc.value
+		if strings.Contains(MCPTaskProgress(original), "retry_task_id") || obj(obj(taskStatus(original), "flash"), "recovery_confirmation")["retry_task_id"] != nil {
+			t.Errorf("unverified link via %s", tc.key)
+		}
+		if exists {
+			tc.target[tc.key] = saved
+		} else {
+			delete(tc.target, tc.key)
+		}
+	}
+	delete(flash, "recovery_confirmation")
+	flash["retry_of"] = id
+	flash["attempt_id"] = next
+	retry := Object{"id": next, "kind": "image-prepare", "state": "running", "flash": flash}
+	for _, v := range []Object{obj(taskStatus(retry), "flash"), obj(taskListRow(retry), "flash"), obj(taskView(Object{"task": retry}, true), "result")} {
+		if v["retry_of"] != id {
+			t.Fatal(v)
+		}
+	}
+	retry["kind"] = "flash"
+	if obj(taskStatus(retry), "flash")["retry_of"] != nil {
+		t.Fatal("non-image link")
+	}
+}

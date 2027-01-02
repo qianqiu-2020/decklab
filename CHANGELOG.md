@@ -6,6 +6,13 @@
 
 ## [Unreleased]
 
+## [1.19.236] - 2027-01-02
+
+### Fixed
+
+- 工位重启打断镜像解包后，工位会等原进程退出、原包空闲，再自动释放缓存占用。已保存的原包仍可用且权限和空间允许时，工位会重新准备一次，无需重复下载。此过程不会刷写或复位板卡。
+- 刷机页和镜像商店会跟踪恢复进度。任务详情保留中断记录，可跳转查看重新准备的结果。已取消的任务、外部路径引用和再次中断的重试不会自动重跑。无法确认进程已退出时，仍可在「已下载」核实后手动释放。
+
 ## [1.19.235] - 2027-01-02
 
 ### Added
@@ -1728,7 +1735,8 @@
 - Allow vertical wheel scrolling over boot comparison text and inline highlights
   while preserving horizontal scrolling for long lines.
 
-[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.235...HEAD
+[Unreleased]: https://github.com/qianqiu-2020/decklab/compare/v1.19.236...HEAD
+[1.19.236]: https://github.com/qianqiu-2020/decklab/compare/v1.19.235...v1.19.236
 [1.19.235]: https://github.com/qianqiu-2020/decklab/compare/v1.19.234...v1.19.235
 [1.19.234]: https://github.com/qianqiu-2020/decklab/compare/v1.19.233...v1.19.234
 [1.19.233]: https://github.com/qianqiu-2020/decklab/compare/v1.19.232...v1.19.233

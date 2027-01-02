@@ -214,6 +214,25 @@ function setup(request, storage=new Map()){
   wrongReceipt.store.open();await wrongReceipt.source('local');wrongReceipt.consent(true);
   wrongReceipt.buttons().find(n=>n.textContent==='删除').fire();await flush();
   assert.match(wrongReceipt.ids['is-status'].textContent,/删除结果未确认/);
+  // A library reopened while the collector is still checking a worker
+  // follows the interrupted task and never loops on a rejected task read.
+  {
+    const original={id:'f'.repeat(24),state:'claimed',name:'Debian-K3.tar.gz',size:12,
+      preparation_task:{id:'b'.repeat(24),kind:'image-prepare',state:'interrupted',image_recovery_pending:true,
+        flash:{recovery_required:true}}};
+    const requests=[];
+    const resuming=setup((url,payload)=>{
+      requests.push([url,payload]);
+      return Promise.resolve({artifacts:[original]});
+    });
+    resuming.store.open(null,{source:'local'});await flush();
+    assert.match(resuming.ids['is-list'].textContent,/正在自动恢复镜像准备/);
+    assert.doesNotMatch(resuming.ids['is-downloads'].textContent,/取消准备/);
+    assert.equal(resuming.watches.length,1);
+    resuming.watches[0].update({id:'mismatched'});
+    await flush();await flush();
+    assert.deepEqual(requests.map(([url])=>url),['/api/image-library?group=fastboot-sequences']);
+  }
   const classified=setup(()=>Promise.resolve({artifacts:[
     {id:'debian',name:'Debian-13-GNOME-K3-v1.0rc3.tar.gz',size:1},
     {id:'buildroot',name:'k1-buildroot.zip',size:1},
@@ -376,6 +395,10 @@ function setup(request, storage=new Map()){
       const artifact={id:id.repeat(24),name:body.name,sha256:id.repeat(64),state:'ready'};
       const result={artifact:mode==='wrong'?{...artifact,sha256:'0'.repeat(64)}:artifact};
       const preparation_task=mode==='lost'?undefined:{id:'prep-'+id,kind:'image-prepare',state:mode==='pending'?'running':'completed',result};
+      if (mode==='resumed') return {task:{id:'download-'+id,state:'completed',result:{artifact,
+        preparation_task:{id:'c'.repeat(24),kind:'image-prepare',state:'interrupted',outcome:'unknown',
+          flash:{...details,attempt_id:'c'.repeat(24),recovery_confirmation:{attempt_id:'c'.repeat(24),
+            actor:'collector',process_stopped_confirmed:true,retry_task_id:'d'.repeat(24)}}}}}};
       return {task:{id:'download-'+id,state:'completed',result:{artifact,preparation_task}}};
     });
     const open=async channel=>{
@@ -405,6 +428,18 @@ function setup(request, storage=new Map()){
     mode='lost';pick();await flush();await flush();
     assert.equal(selected.name,earlier.name);
     assert.equal(selected.preparation_task.state,'completed');
+    assert.equal(requests.filter(v=>v==='prepare').length,1);
+    const details={operation:'image-preparation',native_image_prepare:true,image_sha256:original.sha256,
+      artifact_id:original.id,cleanup_confirmed:true,write_result:'not-started',recovery_required:false};
+    mode='resumed';selected=undefined;
+    await open('version');
+    pick();await flush();await flush();
+    assert.equal(scoped.watches.length,2);
+    scoped.watches[1].update({kind:'image-prepare',state:'completed',outcome:'acknowledged',
+      flash:{...details,attempt_id:'d'.repeat(24),retry_of:'c'.repeat(24)},result:{artifact:original}});
+    await flush();await flush();
+    assert.equal(selected.preparation_task.id,'d'.repeat(24));
+    assert.equal(selected.name,pairedOS.name);
     assert.equal(requests.filter(v=>v==='prepare').length,1);
     mode='complete';selected=undefined;
     await open('version');

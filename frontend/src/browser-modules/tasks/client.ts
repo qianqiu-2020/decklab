@@ -24,6 +24,7 @@ const states = { queued: '等待执行', running: '执行中', completed: '已�
 export function stateLabel(state?: string) { return lookup(states, state); }
 export function active(task: {state?: string}) { return task.state === 'queued' || task.state === 'running'; }
 export function errorMessage(message?: string) {
+  if (message === 'collector restarted during image preparation') return '工位重启，镜像准备中断。';
   if (message === 'terminal input already submitted; inspect the original terminal') {
     return '此输入已提交，未重复写入。请先查看原终端，确认上一次输入的结果。';
   }
@@ -112,7 +113,10 @@ export function createClient(fetch: typeof window.fetch) {
           try { onUpdate(current); }
           catch (error) { const failure = taskError(error); failure.permanent = true; throw failure; }
         }
-        if (active(current)) return false;
+        // The original receipt remains interrupted while the collector checks
+        // its worker. Keep polling that ID until the retry link is committed.
+        if (active(current) || (current.kind === 'image-prepare' && current.state === 'interrupted' &&
+            current.image_recovery_pending === true)) return false;
         if (current.state === 'completed') resolve(current.result || missingResult || null);
         else {
           var failure: TaskFailure = new Error(errorMessage(current.error) || stateLabel(current.state) || '任务失败');

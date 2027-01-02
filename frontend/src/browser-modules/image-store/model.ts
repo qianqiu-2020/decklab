@@ -33,8 +33,9 @@ export interface CatalogPage {entries: CatalogImage[]; sources?: {id: string}[]}
 export interface ImageLibrary {artifacts: StoreImage[]; tasks?: ImageTask[]; sequences?: FastbootDirectory[]}
 export interface DownloadResult {artifact?: StoreImage; download?: {name: string}; image?: {name: string}; preparation_task?: ImageTask}
 export interface ImageTask extends TaskSummary {
+  image_recovery_pending?: boolean;
   progress?: {phase?: string; done?: number; total?: number};
-  flash?: {recovery_required?: boolean};
+  flash?: import('../tasks/recovery').ImageAttempt;
   result?: DownloadResult;
 }
 export interface Picker {

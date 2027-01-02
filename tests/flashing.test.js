@@ -287,6 +287,55 @@ test('normal flash can cancel each extraction and choose a new image while cance
   assert.equal(h.requests.some(r=>r.url==='/api/task-start'),false);
 });
 
+test('after reconnect only an exact automatic preparation retry can enable preview', async () => {
+  const id='1'.repeat(24), next='2'.repeat(24);
+  for (const [active,change,wrongResult] of [[false,null],[true,null],[true,'stale'],[false,{artifact_id:'other'}],
+    [false,{retry_of:'wrong'}],[true,{image_sha256:'e'.repeat(64)}],[false,null,true],[true,null,true]]) {
+    const h=harness();h.api.open(board);
+    h.take('/api/flash-capabilities').resolve({...capabilities,image_preparation_supported:true});await drain();
+    h.take('/api/tasks').resolve({tasks:[]});await drain();
+    h.get('fl-artifact').value=artifact.id;h.get('fl-artifact').emit('change');
+    const flash={native_image_prepare:true,operation:'image-preparation',artifact_id:artifact.id,image_sha256:artifact.sha256,
+      write_result:'not-started',recovery_required:false,cleanup_confirmed:true};
+    h.take('/api/image-prepare').resolve({task:{id,kind:'image-prepare',state:'running'}});await drain();
+    if (active) {
+      h.take('/api/task?id='+id).resolve({task:{id,kind:'image-prepare',state:'interrupted',
+        image_recovery_pending:true,flash:{...flash,attempt_id:id,recovery_required:true,cleanup_confirmed:false}}});
+      await drain();
+      assert.equal(h.get('fl-plan').disabled,true);
+      assert.equal(h.get('fl-image-recovery').hidden,true);
+      assert.match(h.get('fl-image-preparation-status').textContent,/自动恢复/);
+      const poll=[...h.timers.values()][0];poll();await drain();
+      if (change==='stale') {
+        h.take('/api/task?id='+id).resolve({task:{id:'different',kind:'image-prepare',state:'completed'}});
+        await drain();
+        assert.match(h.get('fl-image-preparation-status').textContent,/不匹配/);
+        assert.equal(h.get('fl-image-recovery').hidden,true);
+        assert.equal(h.get('fl-image-preparation-retry').hidden,true);
+        assert.equal(h.get('fl-plan').disabled,true);
+        continue;
+      }
+    }
+    h.take('/api/task?id='+id).resolve({task:{id,kind:'image-prepare',state:'interrupted',outcome:'unknown',
+      flash:{...flash,attempt_id:id,recovery_confirmation:{attempt_id:id,actor:'collector',
+        process_stopped_confirmed:true,retry_task_id:next}}}});await drain();
+    assert.equal(h.get('fl-plan').disabled,true);
+    const lookup=h.take('/api/task?id='+next);
+    assert.equal(lookup.payload,undefined);
+    const replacement={id:next,kind:'image-prepare',state:'running',flash:{...flash,retry_of:id,attempt_id:next}};
+    if (active) {
+      lookup.resolve({task:replacement});await drain();
+      assert.equal(h.get('fl-plan').disabled,true);
+    }
+    (active?h.take('/api/task?id='+next):lookup).resolve({task:{...replacement,state:'completed',outcome:'acknowledged',
+      flash:{...replacement.flash,...change},result:{artifact:wrongResult?{...artifact,id:'other'}:artifact,preparation:{metadata_version:3}}}});
+    await drain();
+    assert.equal(h.get('fl-plan').disabled,!!change||!!wrongResult);
+    assert.equal(h.get('fl-image-recovery').hidden,true);
+    assert.equal(h.requests.some(r=>['/api/task-start','/api/flash-plan','/api/image-prepare'].includes(r.url)),false);
+  }
+});
+
 test('image recovery reads the original confirmation after a lost reply without starting a board action', async () => {
   const h=harness();h.api.open(board);
   h.take('/api/flash-capabilities').resolve({...capabilities,image_preparation_supported:true});await drain();

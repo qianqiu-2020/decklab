@@ -9,6 +9,7 @@ export function adbRecoverable(task: Task | null | undefined, ctx: TaskContext |
 }
 
 export interface Confirmation {
+  retry_task_id?: string;
   confirmed_stopped?: boolean;
   process_stopped_confirmed?: boolean;
   attempt_id?: string;
@@ -35,6 +36,59 @@ export interface Attempt {
 }
 
 type RequestTask = <R extends object>(url: string, payload?: object) => Promise<R>;
+
+export interface ImageAttempt {
+  operation?: string;
+  native_image_prepare?: boolean;
+  attempt_id?: string;
+  retry_of?: string;
+  image_sha256?: string;
+  artifact_id?: string;
+  write_result?: string;
+  recovery_required?: boolean;
+  cleanup_confirmed?: boolean;
+  recovery_confirmation?: Confirmation;
+}
+
+export function imageRetryId(task: {id?: string; kind?: string; state?: string; flash?: ImageAttempt}) {
+  const f = task.flash, proof = f?.recovery_confirmation;
+  if (task.kind === 'image-prepare' && task.state === 'interrupted' && /^[0-9a-f]{24}$/.test(task.id || '') &&
+      f?.native_image_prepare === true && f.write_result === 'not-started' &&
+      f.operation === 'image-preparation' && !f.retry_of && f.attempt_id === task.id && f.cleanup_confirmed &&
+      f.recovery_required === false && proof?.actor === 'collector' && proof.attempt_id === task.id &&
+      proof.process_stopped_confirmed && /^[0-9a-f]{24}$/.test(proof.retry_task_id || '') && proof.retry_task_id !== task.id)
+    return proof.retry_task_id;
+}
+
+interface ImageReceipt {
+  id?: string;
+  kind?: string;
+  state?: string;
+  flash?: ImageAttempt;
+  result?: {artifact?: {id?: string; sha256?: string}};
+}
+
+// Validate each response, including the final artifact after a queued retry.
+export function checkImageRetry(original: ImageReceipt, task?: ImageReceipt) {
+  const next = task?.flash, f = original.flash, id = imageRetryId(original);
+  const result = task?.result?.artifact;
+  if (!id || !f?.artifact_id || !/^[0-9a-f]{64}$/.test(f.image_sha256 || '') ||
+      task?.id !== id || task.kind !== original.kind || next?.native_image_prepare !== true || next.operation !== f.operation ||
+      next.attempt_id !== id || next.retry_of !== original.id || next.artifact_id !== f.artifact_id ||
+      next.image_sha256 !== f.image_sha256 || next.write_result !== 'not-started' ||
+      (task.state === 'completed' && (result?.id !== f.artifact_id || result.sha256 !== f.image_sha256)))
+    throw new Error('任务响应与请求不匹配');
+}
+
+// Only follow the collector's link, never a filename or a new preparation POST.
+export async function linkedImageRetry<T extends ImageReceipt>(
+    request: RequestTask, original: T, expected?: {id: string; sha256?: string}): Promise<T | undefined> {
+  const id = imageRetryId(original), f = original.flash;
+  if (!id || !f || (expected && (f.artifact_id !== expected.id || expected.sha256 !== f.image_sha256))) return;
+  const {task} = await request<{task?: T}>('/api/task?id=' + encodeURIComponent(id));
+  checkImageRetry(original, task);
+  return task;
+}
 
 export async function confirmAttempt<T extends Attempt>(request: RequestTask, original: T,
   scope: object, originalQuery: string, reason: string, actor = 'web'): Promise<T> {

@@ -145,7 +145,7 @@ func copyDriverStatus(out, data Object) {
 func taskStatus(task Object) Object {
 	row := fields(task, []string{
 		"id", "request_id", "kind", "state", "outcome", "updated", "error", "command_session_id", "command_index", "lease_channel", "lease_generation", "session_name",
-		"cancel_requested", "cancel_effective", "cancel_requested_at", "cancel_wait_seconds",
+		"image_recovery_pending", "cancel_requested", "cancel_effective", "cancel_requested_at", "cancel_wait_seconds",
 	})
 	if row["error"] == "" {
 		delete(row, "error")
@@ -183,6 +183,7 @@ func taskStatus(task Object) Object {
 	if flash := obj(task, "flash"); flash != nil {
 		status := fields(flash, []string{"storage_writes", "steps_completed"})
 		copyOperationStatus(status, flash)
+		copyImageRetry(status, task)
 		if len(status) > 0 {
 			row["flash"] = status
 		}
@@ -239,6 +240,43 @@ func copyOperationStatus(out, data Object) {
 	}
 }
 
+func isImagePreparation(task, f Object) bool {
+	id := str(task, "id")
+	return task["kind"] == "image-prepare" && receiptID.MatchString(id) && f["attempt_id"] == id &&
+		f["operation"] == "image-preparation" && f["native_image_prepare"] == true && f["write_result"] == "not-started"
+}
+
+func imageRetryTaskID(task Object) string {
+	f := obj(task, "flash")
+	p := obj(f, "recovery_confirmation")
+	next := str(p, "retry_task_id")
+	if task["state"] == "interrupted" && isImagePreparation(task, f) && str(f, "retry_of") == "" &&
+		f["cleanup_confirmed"] == true && f["recovery_required"] == false && p["actor"] == "collector" &&
+		p["process_stopped_confirmed"] == true && p["attempt_id"] == task["id"] && next != task["id"] && receiptID.MatchString(next) {
+		return next
+	}
+	return ""
+}
+
+// Preserve the link even in compact polling responses. Never include the
+// recovery reason (free text), local workspace or an unverified task ID.
+func copyImageRetry(out, task Object) {
+	f := obj(task, "flash")
+	if !isImagePreparation(task, f) {
+		return
+	}
+	if id := str(f, "retry_of"); receiptID.MatchString(id) && id != task["id"] {
+		out["retry_of"] = id
+	}
+	if p := obj(f, "recovery_confirmation"); p != nil && p["attempt_id"] == task["id"] {
+		proof := fields(p, []string{"process_stopped_confirmed", "confirmed_at"})
+		if id := imageRetryTaskID(task); id != "" {
+			proof["retry_task_id"] = id
+		}
+		out["recovery_confirmation"] = proof
+	}
+}
+
 func copyCommandStatus(out, data Object) {
 	for _, key := range []string{"command_count", "successful_commands", "failed_commands", "unknown_commands", "cancelled_commands", "last_command_id", "active_command_id", "active_cancel_requested", "lease_released", "lease_state", "cleanup_confirmed"} {
 		if v, ok := data[key]; ok {
@@ -252,7 +290,7 @@ func copyCommandStatus(out, data Object) {
 func taskListRow(task Object) Object {
 	row := fields(task, []string{
 		"id", "request_id", "kind", "state", "outcome", "error", "created", "updated", "elapsed_seconds",
-		"cancel_requested", "cancel_requested_at", "cancel_effective", "cancel_wait_seconds", "cancel_hint",
+		"image_recovery_pending", "cancel_requested", "cancel_requested_at", "cancel_effective", "cancel_wait_seconds", "cancel_hint",
 		"targets", "board_targets", "flash_targets", "plan_url", "command_session_id", "command_index", "lease_channel", "lease_generation", "session_name",
 	})
 	if progress := obj(task, "progress"); progress != nil {
@@ -277,6 +315,7 @@ func taskListRow(task Object) Object {
 	}
 	if flash := obj(task, "flash"); flash != nil {
 		row["flash"] = fields(flash, []string{"prepared_target_generation", "write_result", "verify_result", "recovery_required", "failure"})
+		copyImageRetry(obj(row, "flash"), task)
 	}
 	return row
 }
@@ -386,6 +425,7 @@ func taskView(result Object, compact bool) Object {
 		summary["control"] = Object{"observation": observation}
 	}
 	copyDriverStatus(summary, data)
+	copyImageRetry(summary, task)
 	for _, key := range flashFields {
 		if v, ok := flash[key]; ok {
 			summary[key] = v
@@ -400,7 +440,7 @@ func taskView(result Object, compact bool) Object {
 			out[key] = ""
 		}
 	}
-	for _, key := range []string{"elapsed_seconds", "cancel_requested", "cancel_requested_at", "cancel_effective", "cancel_wait_seconds", "cancel_hint", "command_session_id", "command_index", "lease_channel", "lease_generation", "session_name"} {
+	for _, key := range []string{"elapsed_seconds", "image_recovery_pending", "cancel_requested", "cancel_requested_at", "cancel_effective", "cancel_wait_seconds", "cancel_hint", "command_session_id", "command_index", "lease_channel", "lease_generation", "session_name"} {
 		if v, ok := task[key]; ok {
 			out[key] = v
 		}

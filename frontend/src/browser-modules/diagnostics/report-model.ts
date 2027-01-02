@@ -20,6 +20,8 @@ export interface TaskReport {
   progress?: {done: number; total: number};
   steps: TaskStep[];
   serialUrl?: string;
+  linkedImage?: string;
+  originalImage?: boolean;
   recovery?: import('../tasks/recovery').Snapshot & {submitted?: boolean; driverHold?: boolean; flash?: {attempt_id?: string}};
   termination?: {id: string; updated?: number; submitted?: boolean};
 }

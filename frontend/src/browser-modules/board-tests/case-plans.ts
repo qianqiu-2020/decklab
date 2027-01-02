@@ -524,7 +524,7 @@ export function createPlans(o:Options) {
       needsFlash(system) && h(Fragment,null,
         system==='prepared' && !loadingImages && !systems.length && h('div',{class:'plan-image'},
           h('small',null,'这里只列出工位已解包并校验的系统镜像，单独的固件不在此列。'),
-          imageHold ? h('p',{class:'plan-warn'},'镜像准备中断。请在「已下载」查看恢复任务，释放占用后重新准备原包，无需重下。') :
+          imageHold ? h('p',{class:'plan-warn'},'镜像准备中断。请在「已下载」查看恢复进度。若仍待恢复，请核对原任务后释放占用。') :
             o.openImageStore && h('small',null,'已有原包可在「已下载」准备。需要新镜像可直接将系统来源改为 Daily 或 Version。')),
         system==='prepared' && h('div',{class:'case-meta'},
           !loadingImages && !systems.length && o.openImageStore && entry('打开已下载',openDownloads,false,'pri'),

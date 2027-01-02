@@ -523,7 +523,7 @@ func (s *Station) taskConflict(r request, id string, e error) (object, error) {
 
 func (s *Station) readJob(r request, id string) (object, error) {
 	q := stationtask.ReceiptQuery{TaskID: &id, Actor: r.actor, HideBatches: !r.owner, ConnectionScope: r.connection != "", ConnectionID: optional(r.connection), Serial: optional(text(r.data, "serial"))}
-	result, e := s.registry.Receipt(r.ctx, q)
+	result, e := s.taskReceipt(r.ctx, q)
 	if e != nil {
 		return nil, e
 	}

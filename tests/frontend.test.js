@@ -8856,6 +8856,31 @@ async function rescueDetails(task, options = {}) {
   return {h, row, body, recovery};
 }
 
+test('automatic image recovery shows both original and replacement without offering a second release', async () => {
+  const id='a'.repeat(24), next='b'.repeat(24);
+  const task={id,kind:'image-prepare',state:'interrupted',outcome:'unknown',updated:1700000000,
+    error:'collector restarted; execution outcome may be partial; not automatically replayed',
+    targets:[{connection_id:'image-prepare:fixture'}],
+    flash:{native_image_prepare:true,operation:'image-preparation',attempt_id:id,write_result:'not-started',
+      cleanup_confirmed:true,recovery_required:false,recovery_confirmation:{actor:'collector',attempt_id:id,
+        process_stopped_confirmed:true,retry_task_id:next}}};
+  const pending=await rescueDetails({...task,image_recovery_pending:true,
+    flash:{...task.flash,cleanup_confirmed:false,recovery_required:true,recovery_confirmation:undefined}});
+  assert.match(pending.body.textContent,/正在自动恢复镜像准备/);
+  assert.doesNotMatch(pending.body.textContent,/释放镜像占用|强制终止|not automatically replayed/);
+  const {h,body}=await rescueDetails(task);
+  assert.match(body.textContent,/镜像缓存已自动释放/);
+  assert.match(body.textContent,new RegExp('重新准备任务'+next));
+  assert.doesNotMatch(body.textContent,/释放镜像占用|核对板卡|not automatically replayed/);
+  body.children.find(child=>child.className==='ft-actions task-report-actions').children
+    .find(child=>child.textContent==='查看重新准备任务').click();
+  const lookup=h.take('/api/task',request=>request.url.includes('id='+next));
+  assert.equal(lookup.payload,undefined);
+  lookup.resolve({task:{...task,id:next,state:'completed',outcome:'acknowledged',error:'',
+    flash:{...task.flash,attempt_id:next,retry_of:id,recovery_confirmation:undefined}}});await drain();
+  assert.match(body.textContent,new RegExp('原准备任务'+id));
+});
+
 test('an interrupted image is released from its original task without rerunning preparation or taking a board', async () => {
   const reason = '已确认镜像解包进程退出';
   const task = {id:'e'.repeat(24), kind:'image-prepare', state:'interrupted', outcome:'unknown', updated:1700000000,

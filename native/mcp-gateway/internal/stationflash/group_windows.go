@@ -33,7 +33,12 @@ func startWindowsGroup(cmd *exec.Cmd, web bool) (func() bool, error) {
 		limit.BasicLimitInformation.LimitFlags |= windows.JOB_OBJECT_LIMIT_BREAKAWAY_OK
 	}
 	_, e = windows.SetInformationJobObject(job, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&limit)), uint32(unsafe.Sizeof(limit)))
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW}
+	// Retain only the explicit worker marker handles across suspended launch.
+	attr := &syscall.SysProcAttr{CreationFlags: windows.CREATE_SUSPENDED | windows.CREATE_NO_WINDOW}
+	if !web && cmd.SysProcAttr != nil {
+		attr.AdditionalInheritedHandles = cmd.SysProcAttr.AdditionalInheritedHandles
+	}
+	cmd.SysProcAttr = attr
 	if e == nil {
 		e = cmd.Start()
 	}

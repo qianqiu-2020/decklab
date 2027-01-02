@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -122,6 +123,31 @@ func (s *Store) archive(r *Record) (*archiveRef, error) {
 		return nil, archiveChanged()
 	}
 	return &a, nil
+}
+
+// StoredImage returns a sealed upload suitable for unattended preparation.
+// Check both source markers even if a stray blob exists. Never resolve an
+// external path here. Ready sources cannot be converted into references.
+func (s *Store) StoredImage(ctx context.Context, id string, o Owner) (*Record, error) {
+	l := s.lock(id)
+	defer s.unlock(id, l)
+	r, err := s.get(ctx, id, o)
+	if err != nil {
+		return nil, err
+	}
+	if r.Direction != "upload" || r.State != "ready" || r.TaskID != nil {
+		return nil, problem(409, "artifact is unavailable")
+	}
+	for _, suffix := range []string{".directory.json", ".archive.json"} {
+		if _, err := s.root.Lstat(id + suffix); !errors.Is(err, os.ErrNotExist) {
+			return nil, problem(409, "image source is not a stored upload")
+		}
+	}
+	f, err := s.file(id+".bin", r.Size, false)
+	if err != nil {
+		return nil, err
+	}
+	return r, f.Close()
 }
 
 // ReadImage is deliberately separate from Read. Only image preparation,

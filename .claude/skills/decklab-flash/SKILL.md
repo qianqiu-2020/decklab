@@ -111,7 +111,7 @@ Debian 选测默认使用当前系统。`daily` 和 `version` 只指定测试范
 
 镜像准备与刷机分开核对。本地镜像导入时，原 `image-prepare` 任务中 `result.preparation.decoder` 记录本次报告的解码器。Apple 芯片上的 `parallel_readback=true` 表示并行校验本地文件。命中缓存或旧组件可能没有这些字段。目标盘是否回读以对应的刷机回执为准。
 
-若 `list_downloaded_images` 显示原包已下载但准备中断，先用 `get_task` 核对原准备任务。只有在 `flash.recovery_required=true` 且操作者已确认原进程停止并授权恢复后，才用 `confirm_image_preparation_recovery` 提交原任务号、`flash.attempt_id` 和核查依据。丢失响应时先回查原任务。此占用只涉及镜像缓存，无需恢复整板预约。原包可用后按需调用 `prepare_cached_image`，无需重新下载。
+若 `list_downloaded_images` 显示原包已下载但准备中断，先用 `get_task` 核对原准备任务。采集器重启后可能自动释放缓存并重新准备一次。`image_recovery_pending=true` 时继续查询原任务，勿手动释放或重提。若有 `flash.recovery_confirmation.retry_task_id`，查询该任务并核对 `flash.retry_of`、原包编号和摘要，避免重复提交。只有在 `flash.recovery_required=true` 且操作者已确认原进程停止并授权恢复后，才用 `confirm_image_preparation_recovery` 提交原任务号、`flash.attempt_id` 和核查依据。丢失响应时先回查原任务。此占用只涉及镜像缓存，无需恢复整板预约。原包可用后按需调用 `prepare_cached_image`，无需重新下载。
 
 - 若开机后才连接串口且已获准主动识别，核对原刷机结果和当前连接后再调用 `start_task(kind="identify", device, connection_id, request_id)`。只有通用主机名且已核实所装系统时，主用户或全设备维护者可在支持的工位上选用 `login_os`。只选择一次，实际系统以板上读回为准。原请求未确认时查询原任务。
 

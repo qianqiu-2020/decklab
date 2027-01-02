@@ -145,6 +145,8 @@ func MCPTaskProgress(task Object) string {
 func mcpTaskOutcome(task Object) (string, bool) {
 	data, flash := obj(task, "result"), obj(task, "flash")
 	switch {
+	case task["kind"] == "image-prepare" && task["state"] == "interrupted" && task["image_recovery_pending"] == true:
+		return "工位正在自动恢复镜像准备，请继续查询原任务", true
 	case data["recovery_required"] == true || flash["recovery_required"] == true ||
 		!active(task) && (data["may_still_be_running"] == true || flash["may_still_be_running"] == true):
 		return "需核对原任务并确认执行器已停止，请勿重试", true
@@ -154,6 +156,8 @@ func mcpTaskOutcome(task Object) (string, bool) {
 		return "任务已排队", true
 	case active(task):
 		return mcpWorking(task), true
+	case imageRetryTaskID(task) != "":
+		return "原准备任务已中断，工位已提交重新准备任务，请按 retry_task_id 查询结果", true
 	case task["state"] == "interrupted":
 		return "任务中断，请核对原任务回执", true
 	case data["cleanup_confirmed"] == false || flash["cleanup_confirmed"] == false ||
@@ -292,6 +296,7 @@ func mcpFlashResult(row, task, result, data Object) {
 			f["storage_writes"] = stationflash.SequenceStorageWrites(script)
 		}
 		mcpStorage(f, flash)
+		copyImageRetry(f, task)
 	}
 }
 

@@ -753,7 +753,7 @@ close_channel(session_id="<session_id>", request_id="sample-close-003")
 | `disconnect_previous_desktop` | 操作者确认后，按 `list_desktop_sessions` 返回的会话编号断开原桌面连接，使用 `list_devices` 返回的当前板卡连接和自己的 `control_id`。确认断开后，用同一个 `control_id` 打开桌面。回执丢失时先回查原会话 |
 | `confirm_task_recovery` | 先用 `get_task` 核对原任务。操作者确认原任务及外部进程已停止后，提交原任务的 `updated` 和判断依据，恢复该任务的占用。工位管理员和授权板卡的维护者都可以调用，见下文「板卡维护者的恢复权限」。响应丢失时按原任务编号查找确认记录 |
 | `confirm_flash_recovery` | 按原任务的 `attempt_id` 和 USB 目标代次确认执行器已停止。维护者可以解除授权板卡上任何发起者的刷机、板卡用例和团队任务的恢复占用。中心分配留下的占用除外。原写入结果保留，掉线后按原任务查询 |
-| `confirm_image_preparation_recovery` | 用 `get_task` 核对原准备任务及 `flash.attempt_id`。操作者确认原进程已停止后，提交原编号和核查依据。维护者的授权必须覆盖原包绑定的板卡。无明确板卡归属时由工位管理员处理。只释放镜像缓存占用，保留原包与任务结果。响应丢失时回查原确认 |
+| `confirm_image_preparation_recovery` | 先用 `get_task` 查询原准备任务。`image_recovery_pending=true` 时继续查原任务。若有 `flash.recovery_confirmation.retry_task_id`，跟踪该任务。仅当仍需恢复且操作者已确认原进程停止时，提交原任务编号、`flash.attempt_id` 和核查依据。维护者的授权必须覆盖原包绑定的板卡。无明确板卡归属时由工位管理员处理。只释放镜像缓存占用，保留原包与任务结果。响应丢失时回查原确认 |
 | `recover_board_lease` | 由工位管理员或授权板卡的维护者恢复遗留的整板预约或单个命令会话。先用 `get_input_owner` 核对原预约，操作者确认已停止后，按原范围提交 `expected_generation` 和原因。恢复通路时两次调用都指定同一 `channel`，从 `channel_owners` 找到原会话的代次。代次已变化时需重新核对 |
 | `skip_flash_verification` | 经操作者明确确认后，停止原刷机任务允许跳过的剩余回读。按任务编号和原目标查询实际校验结果 |
 | `list_agent_grants` / `create_agent_grant` / `revoke_agent_grant` | 查看网页中的授权记录，按全部设备、序列号或当前串口连接签发授权，并按编号撤销。新令牌只在签发回执中返回。撤销回执说明关联会话是否已关闭 |
@@ -1097,6 +1097,8 @@ get_task(device=serial, request_id=request_id, until="terminal", wait_seconds=15
 如果通路为 `serial-driver`，同样取该驱动的 `revision` 作为 `wiring_revision`，省略 `driver_action`。
 
 ### 镜像与写入计划
+
+采集器重启后，工位在确认旧进程已退出后自动释放独立镜像准备占用。符合条件的原包最多自动重新准备一次。原任务保持 `interrupted`，在 `image_recovery_pending=true` 期间继续用 `get_task` 查询原任务。恢复结束后，跟踪 `flash.recovery_confirmation.retry_task_id` 指向的新任务，核对新任务的 `flash.retry_of` 和原包编号。不要因原任务中断重复提交。手动释放、取消和控制机路径引用不会自动重试。
 
 遇到镜像准备空间不足，先用 `list_downloaded_images(history=true)` 找原任务，再用 `get_task` 查看额度和原包大小。请工位管理员在[镜像商店 → 磁盘占用](image-store.md#管理镜像占用的空间)核对可清理量。MCP 不提供全站缓存清理操作。
 

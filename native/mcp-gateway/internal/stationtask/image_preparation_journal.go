@@ -25,21 +25,23 @@ var (
 
 type imagePrepareRequest struct {
 	desktopAdmission
-	LibraryOwner bool            `json:"-"`
-	Action       string          `json:"action"`
-	Event        string          `json:"event"`
-	TaskID       string          `json:"task_id"`
-	ArtifactID   string          `json:"artifact_id"`
-	CacheDigest  string          `json:"cache_digest"`
-	AttemptID    string          `json:"attempt_id"`
-	Workspace    string          `json:"workspace"`
-	Error        string          `json:"error"`
-	Reason       string          `json:"reason"`
-	Cancelled    bool            `json:"cancelled"`
-	Entered      bool            `json:"entered"`
-	Stopped      bool            `json:"stopped"`
-	Result       json.RawMessage `json:"result"`
-	Progress     json.RawMessage `json:"progress"`
+	LibraryOwner  bool            `json:"-"`
+	TrackedWorker bool            `json:"-"`
+	RetryOf       string          `json:"-"`
+	Action        string          `json:"action"`
+	Event         string          `json:"event"`
+	TaskID        string          `json:"task_id"`
+	ArtifactID    string          `json:"artifact_id"`
+	CacheDigest   string          `json:"cache_digest"`
+	AttemptID     string          `json:"attempt_id"`
+	Workspace     string          `json:"workspace"`
+	Error         string          `json:"error"`
+	Reason        string          `json:"reason"`
+	Cancelled     bool            `json:"cancelled"`
+	Entered       bool            `json:"entered"`
+	Stopped       bool            `json:"stopped"`
+	Result        json.RawMessage `json:"result"`
+	Progress      json.RawMessage `json:"progress"`
 }
 
 type imagePrepareReply struct {
@@ -50,6 +52,8 @@ type imagePrepareReply struct {
 }
 
 type imagePrepareDetails struct {
+	TrackedWorker        bool                      `json:"tracked_worker,omitempty"`
+	RetryOf              string                    `json:"retry_of,omitempty"`
 	PreviewProgress      json.RawMessage           `json:"preview_progress,omitempty"`
 	NativeImagePrepare   bool                      `json:"native_image_prepare"`
 	AttemptID            string                    `json:"attempt_id"`
@@ -66,6 +70,7 @@ type imagePrepareDetails struct {
 }
 
 type imagePrepareConfirmation struct {
+	RetryTaskID string  `json:"retry_task_id,omitempty"`
 	AttemptID   string  `json:"attempt_id"`
 	Actor       string  `json:"actor"`
 	Reason      string  `json:"reason"`
@@ -224,6 +229,11 @@ func acceptImagePreparation(ctx context.Context, db *sql.Conn, req imagePrepareR
 			(row.State != "ready" && row.State != "claimed") || !desktopDigest.MatchString(row.SHA256) {
 			return reply, staleImagePrepare
 		}
+		if req.RetryOf != "" {
+			if err = linkImageRetry(ctx, tx, req, plan.TaskID, row); err != nil {
+				return reply, err
+			}
+		}
 		now := desktopJournalTime()
 		if _, err = tx.ExecContext(ctx, `INSERT INTO tasks(id,kind,actor,client_id,state,progress,result,error,created,updated,cancel_requested)
 			VALUES (?,?,?,?,'queued','{}','{"_task_outcome":"not-issued"}','',?,?,0)`,
@@ -238,7 +248,7 @@ func acceptImagePreparation(ctx context.Context, db *sql.Conn, req imagePrepareR
 			req.Actor, req.RequestID, req.InputDigest, plan.TaskID); err != nil {
 			return reply, err
 		}
-		details := imagePrepareDetails{NativeImagePrepare: true, AttemptID: plan.TaskID, Operation: operation,
+		details := imagePrepareDetails{NativeImagePrepare: true, AttemptID: plan.TaskID, Operation: operation, RetryOf: req.RetryOf,
 			ArtifactID: row.ID, ImageSHA256: row.SHA256, WriteResult: "not-started", CleanupConfirmed: true}
 		if err = saveImagePreparation(ctx, tx, plan.TaskID, details, true); err != nil {
 			return reply, err
@@ -411,6 +421,7 @@ func changeImagePreparation(ctx context.Context, tx *sql.Tx, req imagePrepareReq
 			return false, err
 		}
 		d.Dispatched, d.CleanupConfirmed, d.Workspace = true, false, req.Workspace
+		d.TrackedWorker = req.TrackedWorker
 		outcome = "issued"
 		if err = saveImagePreparation(ctx, tx, req.TaskID, d, false); err != nil {
 			return false, err
@@ -557,9 +568,13 @@ func recoverImagePreparation(ctx context.Context, tx *sql.Tx, req imagePrepareRe
 		}
 		return false, staleImagePrepare
 	}
+	return releaseImagePreparation(ctx, tx, d, req.Actor, reason)
+}
+
+func releaseImagePreparation(ctx context.Context, tx *sql.Tx, d imagePrepareDetails, actor, reason string) (bool, error) {
 	now := desktopJournalTime()
 	result, err := tx.ExecContext(ctx, `DELETE FROM flash_resource_holds WHERE task_id=? AND resource=? AND state='recovery'`,
-		req.TaskID, imageCacheResource+d.ImageSHA256)
+		d.AttemptID, imageCacheResource+d.ImageSHA256)
 	if err != nil {
 		return false, err
 	}
@@ -571,20 +586,20 @@ func recoverImagePreparation(ctx context.Context, tx *sql.Tx, req imagePrepareRe
 		return false, staleImagePrepare
 	}
 	if d.Operation == "image-workspace" {
-		err = releaseWorkspaceArtifacts(ctx, tx, req.TaskID, d, now)
+		err = releaseWorkspaceArtifacts(ctx, tx, d.AttemptID, d, now)
 	} else {
 		_, err = tx.ExecContext(ctx, `UPDATE transfer_artifacts SET state='ready',task_id=NULL,updated=?
-			WHERE id=? AND task_id=? AND state='claimed' AND sha256=?`, now, d.ArtifactID, req.TaskID, d.ImageSHA256)
+			WHERE id=? AND task_id=? AND state='claimed' AND sha256=?`, now, d.ArtifactID, d.AttemptID, d.ImageSHA256)
 	}
 	if err != nil {
 		return false, err
 	}
 	d.RecoveryRequired, d.CleanupConfirmed = false, true
-	d.RecoveryConfirmation = &imagePrepareConfirmation{AttemptID: req.AttemptID, Actor: req.Actor, Reason: reason, ConfirmedAt: now, Stopped: true}
-	if err = saveImagePreparation(ctx, tx, req.TaskID, d, false); err != nil {
+	d.RecoveryConfirmation = &imagePrepareConfirmation{AttemptID: d.AttemptID, Actor: actor, Reason: reason, ConfirmedAt: now, Stopped: true}
+	if err = saveImagePreparation(ctx, tx, d.AttemptID, d, false); err != nil {
 		return false, err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE tasks SET updated=? WHERE id=?`, now, req.TaskID)
+	_, err = tx.ExecContext(ctx, `UPDATE tasks SET updated=? WHERE id=?`, now, d.AttemptID)
 	return err == nil, err
 }
 
@@ -611,5 +626,9 @@ func restartImagePreparation(ctx context.Context, tx *sql.Tx, id string) error {
 	if d.Dispatched {
 		outcome = "unknown"
 	}
-	return updateImagePreparationTask(ctx, tx, id, "interrupted", outcome, interruptedReason, value, now)
+	reason := interruptedReason
+	if d.Operation == "image-preparation" {
+		reason = "collector restarted during image preparation"
+	}
+	return updateImagePreparationTask(ctx, tx, id, "interrupted", outcome, reason, value, now)
 }

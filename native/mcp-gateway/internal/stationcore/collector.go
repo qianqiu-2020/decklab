@@ -87,6 +87,8 @@ type Options struct {
 }
 
 type Station struct {
+	imageRecoveries sync.Map // original task ID -> struct{}, only while startup recovery is in progress
+
 	links          *linkManager
 	leaseDeadlines sync.Map // reservation ID -> *leaseDeadline, current collector only
 	hiddenSerial   atomic.Pointer[map[string]bool]
@@ -529,6 +531,7 @@ func Open(ctx context.Context, opts Options) (s *Station, err error) {
 	s.workers.Go(s.runCaptureJournal)
 	s.workers.Go(s.expireStagedFiles)
 	s.workers.Go(s.expireLeases)
+	s.startImageRecovery()
 	return s, nil
 }
 

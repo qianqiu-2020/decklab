@@ -251,6 +251,10 @@ export function create(options: DiagnosticsOptions) {
   function draw() {
     const view = active, report = view?.report;
     drawReport(dialog, view, {close, loadSerial, recoverTask, terminateTask,
+      showImageTask:id => {
+        if (view && current(view) && view.report === report)
+          open('任务详情', view.context, () => task(view.context, id));
+      },
       refresh:() => { if (view) void refresh(view); },
       copy:() => { if (view) copyReport(view); },
       toggleLogs:() => { if (view) toggleLogs(view); },

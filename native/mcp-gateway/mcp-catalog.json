@@ -10252,7 +10252,7 @@
     },
     {
       "name": "prepare_cached_image",
-      "description": "Prepare a sealed image from the station's library. Read the existing task with get_task to obtain its partition catalogue. The task operates on the station, with no board IO.",
+      "description": "Prepare a sealed image from the station's library. Read the existing task with get_task to obtain its partition catalogue. If interrupted by a collector restart, poll the original task while image_recovery_pending is true. Follow flash.recovery_confirmation.retry_task_id when present and verify flash.retry_of. Do not duplicate the retry. The task operates on the station, with no board IO.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": false,
@@ -10286,7 +10286,7 @@
     },
     {
       "name": "confirm_image_preparation_recovery",
-      "description": "The station owner, or a maintainer when the preparation belongs to a board in its grant. After the operator confirms the original workstation image preparation process has stopped, release its cache hold using the task ID and flash.attempt_id from get_task. This preserves the original outcome and does not start a new preparation. After a lost response the tool reads back the original confirmation.",
+      "description": "The station owner, or a maintainer when the preparation belongs to a board in its grant. Poll get_task while image_recovery_pending is true and check for a retry_task_id first. Only while flash.recovery_required is true and the operator has confirmed the original workstation image preparation process has stopped, release its cache hold using the task ID and flash.attempt_id from get_task. This preserves the original outcome and does not start a new preparation. After a lost response the tool reads back the original confirmation.",
       "annotations": {
         "readOnlyHint": false,
         "destructiveHint": true,

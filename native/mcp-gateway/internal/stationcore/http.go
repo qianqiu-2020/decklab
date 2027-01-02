@@ -772,14 +772,14 @@ func (s *Station) tasks(r request) (object, error) {
 		q.ActiveCases = q.CaseHistory && p("status") == "running"
 		q.FileTransferHistory = p("history") == "file-transfer" || p("category") == "file-transfer"
 	}
-	result, e := s.registry.Receipt(r.ctx, q)
+	result, e := s.taskReceipt(r.ctx, q)
 	if e != nil {
 		return nil, e
 	}
 	if q.FlashEventsAfter == nil && result.Status == 404 && q.TaskID != nil && r.principal != nil && r.actor != "web" && (r.principal.serial == "" || r.principal.serial == p("serial")) {
 		q.Actor = "web"
 		q.HideBatches = true
-		other, err := s.registry.Receipt(r.ctx, q)
+		other, err := s.taskReceipt(r.ctx, q)
 		if err != nil {
 			return nil, err
 		}

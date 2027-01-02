@@ -2,6 +2,7 @@
 import type {ComponentChildren} from 'preact';
 import {ImageStoreView} from './view';
 import {createStorage} from './storage';
+import {checkImageRetry, linkedImageRetry} from '../tasks/recovery';
 import {createClient} from '../tasks/client';
 import {phaseLabel} from '../tasks/presentation';
 import {browseCatalog, type CatalogUpdate} from './catalog';
@@ -241,8 +242,8 @@ function create(options: Options) {
     if (!local && !picker.streamURL && downloadState(item) === 'downloading') facts.push('正在下载');
     const preparation = item.preparation_task, preparing = preparations.has(item.id || '') ||
       preparation && ['queued','running'].includes(preparation.state);
-    const held = preparation?.flash?.recovery_required === true;
-    if (local && (preparation || preparing)) facts.push(held ? '待恢复' : preparing ? '准备中' : preparation?.state === 'completed' ? '已准备' : '准备未完成');
+    const held = preparation?.flash?.recovery_required === true || preparation?.image_recovery_pending === true;
+    if (local && (preparation || preparing)) facts.push(preparation?.image_recovery_pending ? '正在自动恢复镜像准备…' : held ? '待恢复' : preparing ? '准备中' : preparation?.state === 'completed' ? '已准备' : '准备未完成');
     if (local && item.state === 'claimed' && !preparing && !held) facts.push('正在使用');
     let annotation: import('preact').ComponentChildren = null;
     let action: import('preact').ComponentChildren = null;
@@ -404,6 +405,9 @@ function create(options: Options) {
       if (seq !== generation || source !== 'local') return;
       entries = data.artifacts; sequences = data.sequences || []; draw(); status(completion);
       (data.tasks || []).forEach(task => follow(task));
+      for (const item of data.artifacts) {
+        if (item.preparation_task?.image_recovery_pending) void follow(item.preparation_task, item.name);
+      }
     } catch (error) { if (seq === generation) status(errorMessage(error)); }
     finally { if (seq === generation) { loading = false; paintStore(); } }
   }
@@ -433,7 +437,7 @@ function create(options: Options) {
       paintStore();
     }
   }
-  function follow(task: ImageTask, givenName?: string) {
+  function follow(task: ImageTask, givenName?: string, original?: ImageTask): Promise<DownloadResult | undefined> {
     const existing = followed.get(task.id);
     if (existing) return existing;
     const preparing = task.kind === 'image-prepare', name = givenName || taskName(task);
@@ -441,8 +445,15 @@ function create(options: Options) {
       cancellable:true, cancelPending:false};
     downloads.set(task.id, row);
     paintStore();
-    let complete = false;
+    let complete = false, refresh = preparing && !task.image_recovery_pending;
     const watcher = client.watchResult<ImageTask, DownloadResult>(task, {key:''}, current => {
+      if (original) checkImageRetry(original, current);
+      if (current.image_recovery_pending) {
+        row.cancellable = false;
+        row.text = name + ' · 正在自动恢复镜像准备…';
+        paintStore();
+        return;
+      }
       const {phase, done = 0, total = 0} = current.progress || {};
       row.text = name + ' · ' + (phaseLabel?.(phase) || (preparing ? '准备镜像' : '控制机下载'))
         + (done > 0 || total > 0 ? '：' + options.formatBytes(done) + (total ? ' / ' + options.formatBytes(total) : '') : '');
@@ -450,7 +461,21 @@ function create(options: Options) {
     }).then(result => {
       complete = true;
       return result ?? undefined;
-    }).catch(error => {
+    }).catch(async error => {
+      if (preparing && error?.task?.id === task.id) {
+        refresh = true;
+        try {
+          const next = await linkedImageRetry<ImageTask>(client.request, error.task);
+          if (next) {
+            complete = true;
+            downloads.delete(task.id);
+            const result = await follow(next, name, error.task);
+            return result && {...result, preparation_task:next};
+          }
+        } catch (lookupError) {
+          error = lookupError;
+        }
+      }
       row.text = (name ? name + ' · ' : '') + errorMessage(error);
       return undefined;
     }).finally(() => {
@@ -459,7 +484,9 @@ function create(options: Options) {
       else row.cancellable = false;
       paintStore();
       loadTaskHistory();
-      if (source === 'local' && dialog.open && (complete || preparing)) void loadLibrary();
+      // Reopening a pending task follows it again. Stop on an unreadable
+      // receipt instead of repeatedly fetching the same library and task.
+      if (source === 'local' && dialog.open && (complete || refresh)) void loadLibrary();
     });
     followed.set(task.id, watcher);
     return watcher;
@@ -497,7 +524,7 @@ function create(options: Options) {
     const ready = prep.state === 'completed' ? prep.result : await follow(prep, image.name);
     if (ready?.artifact?.id !== image.id || ready.artifact.sha256 !== image.sha256)
       throw new Error('镜像尚未准备好，请核对镜像任务记录。');
-    return {...image, preparation_task:{...prep, state:'completed', result:ready}};
+    return {...image, preparation_task:{...(ready.preparation_task || prep), state:'completed', result:ready}};
   }
   async function startDownload(item: StoreImage, firmware: StoreImage | null) {
     if (!item.url || jobs.has(item.url) || preparingSelection === selectionSession) return;

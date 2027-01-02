@@ -187,4 +187,4 @@ export interface TaskStart extends ConnectionOptions {
   resolve_flash_target?: boolean;
 }
 export interface RequestResponse {error?: string; ok?: boolean}
-export interface WatchedTask {id?: string; state?: string; error?: string; kind?: string; request_id?: string}
+export interface WatchedTask {image_recovery_pending?: boolean; id?: string; state?: string; error?: string; kind?: string; request_id?: string}

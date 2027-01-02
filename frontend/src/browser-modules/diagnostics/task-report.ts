@@ -1,3 +1,4 @@
+import {imageRetryId} from '../tasks/recovery';
 import {flashPhaseLabels} from '../flashing/evidence/phase-labels';
 import {active, errorMessage, lookup, stateLabel} from '../tasks/client';
 import {taskName, driverReceipt, phaseLabel, serialWaitLabel, taskStageTransport, taskTransportRoute} from '../tasks/presentation';
@@ -10,6 +11,7 @@ import {time, translate, known, addTo, type Field, type Report, type Section} fr
 
 
 export interface Task {
+  image_recovery_pending?: boolean;
   id: string;
   kind: string;
   request_id?: string;
@@ -28,7 +30,7 @@ export interface Task {
   flash_targets?: {target_id?: string; generation?: string}[];
   flash?: {slot_control?: object; identify_attachment?: object; identify_batch?: object; ssh_key_restore?: SshKeyRestore;
     write_result?: FlashOperationOutcome; verify_result?: FlashOperationOutcome;
-    native_image_prepare?: boolean; attempt_id?: string; recovery_required?: boolean;
+    operation?: string; retry_of?: string; cleanup_confirmed?: boolean; native_image_prepare?: boolean; attempt_id?: string; recovery_required?: boolean;
     recovery_confirmation?: import('../tasks/recovery').Confirmation};
   result?: ControlResult & {
     code?: string;
@@ -83,7 +85,8 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   const {id} = t, p = t.progress || {};
   const kindLabel = taskName(t);
   const sections: Section[] = [], section = addTo(sections);
-  const running = active(t);
+  const recovering = t.kind === 'image-prepare' && t.image_recovery_pending === true;
+  const running = active(t) || recovering;
   const route = taskTransportRoute(t);
   const state = stateLabel(t.state) || t.state || '状态未知';
   const outcome = known(outcomes, t.outcome);
@@ -104,13 +107,18 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   const confirmation = result.recovery_confirmation;
   const image = t.kind === 'image-prepare' && t.flash?.native_image_prepare === true ? t.flash : undefined;
   const imageHeld = image?.recovery_required === true && !image.recovery_confirmation;
-  const imageOwner = imageHeld && allowRecovery(t.kind);
+  const automatic = image?.operation === 'image-preparation' && image.recovery_confirmation?.actor === 'collector'
+    && image.recovery_confirmation.process_stopped_confirmed && image.cleanup_confirmed && !image.recovery_required;
+  const retry = imageRetryId({id, kind:t.kind, state:t.state, flash:{...image, write_result:writeResult}});
+  const parent = image?.operation === 'image-preparation' && /^[0-9a-f]{24}$/.test(image.retry_of || '') ? image.retry_of : undefined;
+  const imageOwner = !recovering && imageHeld && allowRecovery(t.kind);
   const observation = custom ? '' : known({'not-checked':'板卡响应未核对', waiting:'尚未核实刷机 USB 与串口的关联',
     'usb-identity-verified':'已确认刷机 USB 属于当前板卡'}, result.control?.observation);
   const serialWait = serialWaitLabel(result.serial_receipt?.wait_rx_bytes);
   const driver = driverReceipt(t);
   const facts: Field[] = [
-    ['镜像缓存', imageHeld ? '待恢复' : image?.recovery_confirmation ? '已释放' : '', imageHeld ? 'warning' : undefined],
+    ['镜像缓存', recovering ? '正在自动恢复镜像准备…' : imageHeld ? '待恢复' : automatic ? '已自动释放' : image?.recovery_confirmation ? '已释放' : '', imageHeld ? 'warning' : undefined],
+    ['重新准备任务', retry], ['原准备任务', parent],
     ['仪表读数', driver.reading],
     ['恢复执行占用', driverHold ? confirmation?.confirmed_stopped ? '已人工释放，原结果不变' : '待确认恢复' : ''],
     ['执行结果', outcome], ['板卡序列号', boards.join(' → ')], ['任务通路', route],
@@ -129,14 +137,15 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   ];
   const uncertainGuidance = t.targets?.length || t.flash_targets?.length || t.kind.startsWith('hardware-')
     ? '请先核对板卡当前状态和本次回执，再继续操作。' : '请先核对本次任务回执，再决定是否重试。';
-  const error = errorMessage(t.error) || (t.outcome === 'unknown' && !imageHeld ? uncertainGuidance : '');
-  if (imageHeld && !imageOwner) facts.push(['下一步', '请工位管理员核对原任务并释放镜像占用。']);
+  const error = recovering || automatic ? '' : errorMessage(t.error) || (t.outcome === 'unknown' && !image ? uncertainGuidance : '');
+  if (!recovering && automatic && !retry && !t.cancel_requested) facts.push(['下一步', '可在「已下载」重新准备原包，无需重下。']);
+  if (!recovering && imageHeld && !imageOwner) facts.push(['下一步', '请工位管理员核对原任务并释放镜像占用。']);
   section('任务记录', [['任务编号', id], ['请求编号', t.request_id], ['操作', kindLabel],
     ['状态', state], ...facts, ['发起来源', result.collaborator?.name ? t.actor : ''],
     ['阶段', phase], ['进度', !batch && progress ? progress.done + ' / ' + progress.total : ''],
     ['最后更新', time(t.updated)],
     ['接线诊断', t.kind === 'hardware-enter-download' && !batch ? diagnosisCode(result) : ''],
-    ['错误代码', t.result?.code], ['错误详情', t.error]]);
+    ['错误代码', t.result?.code], ['错误详情', recovering || automatic ? '' : t.error]]);
   const targets: Field[] = (t.targets || []).map(function (target) {
     return ['目标连接', [target.resolved_serial || target.serial, target.connection_id].filter(Boolean).join(' · ')];
   });
@@ -169,7 +178,7 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   // A record that still reads as running although its worker has stopped can
   // be neither cancelled nor recovered; the collector decides whether a worker
   // remains before it accepts the termination.
-  const canTerminate = running && updated != null && Number.isFinite(updated) && allowRecovery();
+  const canTerminate = !recovering && running && updated != null && Number.isFinite(updated) && allowRecovery();
   if (t.kind === 'serial-rescue') {
     section('重新连接串口', [['恢复执行占用', confirmation?.confirmed_stopped === true
         ? [translate('已确认'), time(confirmation.confirmed_at), confirmation.actor].filter(Boolean).join(' · ') : ''],
@@ -177,7 +186,7 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
   }
   if (t.kind === 'image-download' || t.kind === 'image-prepare') {
     section('镜像详情', [['文件名', artifact.name || dl.name || result.image?.name],
-      ['执行编号', image?.attempt_id], ['检查原因', image?.recovery_confirmation?.reason],
+      ['执行编号', image?.attempt_id], ['检查原因', automatic ? '工位已确认原解包进程退出。' : image?.recovery_confirmation?.reason],
       ['下载连接', known({http:'HTTP', 'verified-https':'HTTPS（验证证书）',
         'organization-https':'组织镜像 HTTPS（允许自签名证书）'}, dl.transport)],
       ['最近的 HTTP 响应', dl.http_status], ['已跟随重定向', dl.redirects],
@@ -235,6 +244,7 @@ export function describeTask(ctx: Pick<TaskContext, 'key' | 'serial'> | null, t:
     + '&key=' + encodeURIComponent(ctx.key) + '&serial=' + encodeURIComponent(ctx.serial) : undefined;
   return {sections, task:{id, title:driver.name || kindLabel, literalTitle:!!driver.name,
     state, running, tone, facts, phase, error, steps, summary, serialUrl,
+    linkedImage:retry || parent, originalImage:!!parent,
     // Batch counters finish at the first pass. Binding and boot checks can still be running.
     progress: !batch && running && progress && progress.total > 1 ? progress : undefined,
     recovery:canRecover ? {id, updated, kind:t.kind, state:t.state, outcome:t.outcome, driverHold, flash:image} : undefined,

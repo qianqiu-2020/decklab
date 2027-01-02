@@ -15,6 +15,7 @@ import (
 	"decklab/mcp-gateway/internal/stationartifact"
 	"decklab/mcp-gateway/internal/stationconfig"
 	"decklab/mcp-gateway/internal/stationflash"
+	"decklab/mcp-gateway/internal/stationowner"
 	"decklab/mcp-gateway/internal/stationtask"
 )
 
@@ -75,9 +76,7 @@ func (s *Station) startImagePreparation(r request) (int, object, error) {
 	if row.Direction != "upload" || row.State != "ready" && row.State != "claimed" || !stationtask.ValidDigest(row.SHA256) {
 		return 409, nil, problem(409, "image must be sealed before preparation")
 	}
-	q := stationtask.ImagePrepare{Action: "match", ArtifactID: id}
-	q.Actor, q.ClientID, q.Serial, q.RequestID = r.actor, r.client, row.Serial, text(r.data, "request_id")
-	q.InputDigest = fingerprint(stationconfig.ASCIIJSON(object{"kind": "image-prepare", "artifact_id": id, "sha256": row.SHA256, "serial": row.Serial}))
+	q := imagePreparationRequest(r, row)
 	if r.data["request_id"] != nil {
 		match, e := s.registry.ImagePrepare(r.ctx, q)
 		if e != nil {
@@ -109,19 +108,31 @@ func (s *Station) startImagePreparation(r request) (int, object, error) {
 	q.Action = "accept"
 	return s.submitImage(r, q, func(j *job) error { return j.preparation(row, o) })
 }
+
+func imagePreparationRequest(r request, row *stationartifact.Record) stationtask.ImagePrepare {
+	q := stationtask.ImagePrepare{Action: "match", ArtifactID: row.ID}
+	q.Actor, q.ClientID, q.Serial, q.RequestID = r.actor, r.client, row.Serial, text(r.data, "request_id")
+	q.InputDigest = fingerprint(stationconfig.ASCIIJSON(object{"kind": "image-prepare", "artifact_id": row.ID, "sha256": row.SHA256, "serial": row.Serial}))
+	return q
+}
+
 func (s *Station) submitImage(r request, q stationtask.ImagePrepare, run func(*job) error) (int, object, error) {
+	task, e := s.launchImage(r, q, run)
+	if e != nil {
+		return 0, nil, e
+	}
+	doc, e := s.readJob(r, task)
+	return 202, doc, e
+}
+
+func (s *Station) launchImage(r request, q stationtask.ImagePrepare, run func(*job) error) (string, error) {
 	j := &job{s: s, r: r, kind: "image-prepare", run: run}
 	j.accept = func(j *job, cap stationtask.WorkerCapacity) (stationtask.Accepted, error) {
 		q.Active, q.Limit = cap.Active, cap.Limit
 		res, err := s.registry.ImagePrepare(r.ctx, q)
 		return imageAccepted(res.TaskID, res.Replayed, err)
 	}
-	task, e := j.launch()
-	if e != nil {
-		return 0, nil, e
-	}
-	doc, e := s.readJob(r, task)
-	return 202, doc, e
+	return j.launch()
 }
 
 // Older layout v2 receipts cannot distinguish a combined package without
@@ -330,7 +341,12 @@ func (j *job) preparation(row *stationartifact.Record, o stationartifact.Owner) 
 			if e = j.hostedImageCheck(); e != nil {
 				return nil, e
 			}
-			if e = j.prepChange(stationtask.ImagePrepare{Event: "begin", Workspace: j.s.imageDir(row.SHA256)}); e != nil {
+			ctx, finish, e := stationowner.TrackImageWorker(ctx, j.id)
+			if e != nil {
+				return nil, problem(503, "could not secure the image preparation worker")
+			}
+			defer finish()
+			if e = j.prepChange(stationtask.ImagePrepare{Event: "begin", Workspace: j.s.imageDir(row.SHA256), TrackedWorker: true}); e != nil {
 				return nil, e
 			}
 			return j.preparePinned(ctx, row, o)
